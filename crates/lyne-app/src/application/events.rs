@@ -433,6 +433,49 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "reproduces item 2 (cancel after the callback's gapless swap); fix pending in P2"]
+    async fn cancel_after_callback_swap_still_publishes_the_promoted_track() {
+        use crate::application::test_support::{
+            render_across_track_end, stage_ready_gapless_preload, STAGED_NEXT_SAMPLE,
+        };
+        let root =
+            std::env::temp_dir().join(format!("lyne-gapless-cancel-{}", rand::random::<u64>()));
+        let state = crate::application::test_support::test_app_state_for_analysis(&root, 1, 1);
+        state
+            .app_db
+            .replace_queue_entries("active", &["first.wav".into(), "second.wav".into()])
+            .unwrap();
+        let entries = state.app_db.list_queue_entries("active").unwrap();
+        let shared = state.player.lock().shared_state();
+        *shared.current_track_path.write() = Some("first.wav".into());
+        shared.set_current_queue_entry_id(Some(entries[0].entry_id));
+        stage_ready_gapless_preload(&shared, "second.wav", entries[1].entry_id);
+
+        // The callback crosses the boundary and swaps the staged track in.
+        let output = render_across_track_end(&shared);
+        assert!(
+            output[4..]
+                .iter()
+                .all(|sample| (*sample - STAGED_NEXT_SAMPLE).abs() < 0.001),
+            "fixture: the second track must be audible, got {output:?}"
+        );
+        // A control-side cancel lands before the bridge publishes the swap.
+        state.player.lock().cancel_preload();
+        apply_gapless_swap_side_effects(&state, &shared).await;
+
+        assert_eq!(
+            shared.current_track_path.read().as_deref(),
+            Some("second.wav"),
+            "audio moved to the next track but its path was never published"
+        );
+        assert_eq!(shared.current_queue_entry_id(), Some(entries[1].entry_id));
+        assert!(state.event_failure.lock().is_none());
+        drop(shared);
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
     async fn gapless_commit_uses_queue_occurrence_and_is_consumed_once_without_subscribers() {
         let root =
             std::env::temp_dir().join(format!("lyne-gapless-identity-{}", rand::random::<u64>()));

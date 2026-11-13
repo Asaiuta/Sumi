@@ -460,6 +460,21 @@ impl AtomicPlayerState {
 
 type RetiredAudioBuffer = (Arc<Vec<f64>>, Option<Arc<DecodedMemoryLease>>);
 
+/// Check-then-publish commit points a test can interleave with the thread that
+/// invalidates them. The hook runs after the publisher's last staleness check
+/// and before its first shared write.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PublishPoint {
+    /// Decode worker, before it records a failed load.
+    LoadWorkerError,
+    /// Audio command thread, before it publishes an installed V2 session.
+    StreamingInstall,
+}
+
+#[cfg(test)]
+type BeforePublishHook = (PublishPoint, Box<dyn FnOnce() + Send>);
+
 /// Shared state between audio thread and main thread
 pub struct SharedState {
     pub state: AtomicPlayerState,
@@ -734,6 +749,9 @@ pub struct SharedState {
     /// Diagnostics: times the graveyard was full and a resource had to be dropped
     /// on the realtime thread as a last resort.
     pub retired_resource_drop_in_rt_count: AtomicU64,
+    /// One-shot interleaving hooks. Never reached from a callback.
+    #[cfg(test)]
+    before_publish_hooks: parking_lot::Mutex<Vec<BeforePublishHook>>,
 }
 
 impl SharedState {
@@ -996,6 +1014,33 @@ impl SharedState {
             pending_dsp_chain: ArrayQueue::new(1),
             retired_resources: ArrayQueue::new(256),
             retired_resource_drop_in_rt_count: AtomicU64::new(0),
+            #[cfg(test)]
+            before_publish_hooks: parking_lot::Mutex::new(Vec::new()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_before_publish(
+        &self,
+        point: PublishPoint,
+        hook: impl FnOnce() + Send + 'static,
+    ) {
+        self.before_publish_hooks
+            .lock()
+            .push((point, Box::new(hook)));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn before_publish(&self, point: PublishPoint) {
+        let hook = {
+            let mut hooks = self.before_publish_hooks.lock();
+            hooks
+                .iter()
+                .position(|(registered, _)| *registered == point)
+                .map(|index| hooks.swap_remove(index).1)
+        };
+        if let Some(hook) = hook {
+            hook();
         }
     }
 

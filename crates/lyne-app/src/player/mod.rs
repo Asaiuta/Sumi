@@ -580,6 +580,8 @@ impl AudioPlayer {
                         return;
                     }
                     log::error!("Async load failed: {}", e);
+                    #[cfg(test)]
+                    shared_state.before_publish(state::PublishPoint::LoadWorkerError);
                     if is_current {
                         shared_state
                             .load_error_count
@@ -1232,6 +1234,38 @@ mod tests {
         assert_ne!(
             shared.event_flags.load(Ordering::Relaxed) & EVENT_PLAYBACK_SEEKED,
             0
+        );
+    }
+
+    #[test]
+    #[ignore = "reproduces item 1 (failed load counted twice); fix pending in P2"]
+    fn failed_load_is_counted_once() {
+        let mut player = build_streaming_policy_player(false);
+        let shared = player.shared_state();
+        let missing = std::env::temp_dir().join(format!(
+            "lyne-missing-load-{}-{}.wav",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+
+        player
+            .load(&missing.to_string_lossy())
+            .expect("load admission");
+        // The command handler raises this flag last, after its own count.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while shared.event_flags.load(Ordering::Acquire) & EVENT_LOAD_ERROR == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the failed load was never reported"
+            );
+            std::thread::yield_now();
+        }
+
+        assert!(shared.load_error.read().is_some());
+        assert_eq!(
+            shared.load_error_count.load(Ordering::Relaxed),
+            1,
+            "one failed load must be counted once"
         );
     }
 }

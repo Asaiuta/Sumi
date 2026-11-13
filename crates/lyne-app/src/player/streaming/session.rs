@@ -452,6 +452,12 @@ fn run_worker(
             if control.is_cancelled() {
                 return Ok(());
             }
+            #[cfg(test)]
+            before_source_seek_activation(
+                control,
+                activation_target,
+                StreamingDecodeState::EndOfStream,
+            );
             activate_source_seek_if_ready(
                 rt,
                 epoch,
@@ -509,6 +515,8 @@ fn run_worker(
         if control.is_cancelled() {
             return Ok(());
         }
+        #[cfg(test)]
+        before_source_seek_activation(control, activation_target, rt.producer().decode_state);
         activate_source_seek_if_ready(
             rt,
             epoch,
@@ -587,6 +595,23 @@ fn reset_window_after_readers(
             }
             Err(error) => return Err(WorkerError::Window(error)),
         }
+    }
+}
+
+/// Fires only when the following activation will publish.
+#[cfg(test)]
+fn before_source_seek_activation(
+    control: &ProducerWorkerControl,
+    activation_target: Option<u64>,
+    state: StreamingDecodeState,
+) {
+    if activation_target.is_some()
+        && matches!(
+            state,
+            StreamingDecodeState::Ready | StreamingDecodeState::EndOfStream
+        )
+    {
+        control.before_source_seek_activation();
     }
 }
 
@@ -888,6 +913,51 @@ mod tests {
             .get_or_init(|| Mutex::new(()))
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Holds a publishing thread at a commit point while the test runs the
+    /// invalidating side. It spins instead of parking, so a producer command's
+    /// unpark token is still there when the worker next parks.
+    #[derive(Clone, Default)]
+    struct CommitGate {
+        reached: Arc<AtomicBool>,
+        released: Arc<AtomicBool>,
+    }
+
+    impl CommitGate {
+        fn hold(&self, limit: Duration) {
+            use std::sync::atomic::Ordering;
+            self.reached.store(true, Ordering::Release);
+            let deadline = Instant::now() + limit;
+            while !self.released.load(Ordering::Acquire) && Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+        }
+
+        fn is_reached(&self) -> bool {
+            self.reached.load(std::sync::atomic::Ordering::Acquire)
+        }
+
+        fn release(&self) {
+            self.released
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    /// Hold for publications whose invalidator is a real `AudioPlayer::load`.
+    /// Bounded: a load that waits on a commit boundary for the held
+    /// publication to finish must not deadlock against the hold.
+    const LOAD_COMMIT_HOLD: Duration = Duration::from_secs(2);
+
+    fn missing_track_path() -> String {
+        std::env::temp_dir()
+            .join(format!(
+                "lyne-stream-session-missing-{}-{}.wav",
+                std::process::id(),
+                rand::random::<u64>()
+            ))
+            .to_string_lossy()
+            .into_owned()
     }
 
     #[test]
@@ -1452,6 +1522,174 @@ mod tests {
             .expect("join");
         assert_eq!(shared.current_time_secs(), 0.75);
         assert_eq!(old_rt.seek_telemetry().requests, 0);
+    }
+
+    #[test]
+    #[ignore = "reproduces item 1 (V2 install publishes into a newer load); fix pending in P2"]
+    fn streaming_install_cannot_publish_into_a_newer_load() {
+        use crate::player::{state::AudioCommand, state::PublishPoint, AudioPlayer};
+        use std::sync::atomic::Ordering;
+
+        let _guard = session_test_guard();
+        let fixture = TempWav::pcm16(1, 16_000, &vec![0; 16_000]);
+        let parts = PcmWindow::create(
+            PcmWindowGeometry::for_slot_count(1, 4).expect("geometry"),
+            3,
+            17,
+            DecodedMemoryOwner::ActiveWindow,
+        )
+        .expect("window");
+        let mut session =
+            PersistentStreamingSession::start_local(fixture.open(1), parts, config(16_000))
+                .expect("session");
+        session.metadata.title = Some("Superseded".into());
+        let mut player =
+            AudioPlayer::new(crate::config::EngineSettings::default()).expect("player");
+        let shared = player.shared_state();
+        shared.load_generation.store(1, Ordering::Release);
+
+        let gate = CommitGate::default();
+        let install_gate = gate.clone();
+        shared.set_before_publish(PublishPoint::StreamingInstall, move || {
+            install_gate.hold(LOAD_COMMIT_HOLD)
+        });
+        player
+            .cmd_tx
+            .send(AudioCommand::InstallStreamingV2Session {
+                generation: 1,
+                settings_revision: 0,
+                autoplay: false,
+                cached_loudness: None,
+                session: Box::new(session),
+            })
+            .expect("install");
+        wait_until(Duration::from_secs(2), || gate.is_reached());
+
+        // The install has passed its generation check. The control thread now
+        // starts a newer load, which resets the track publication.
+        player
+            .load(&missing_track_path())
+            .expect("newer load admission");
+        gate.release();
+
+        // Joining after Shutdown drains the held install and the StopForLoad
+        // queued behind it without an output device.
+        player
+            .cmd_tx
+            .send(AudioCommand::Shutdown)
+            .expect("shutdown");
+        player
+            .audio_thread
+            .take()
+            .expect("audio thread")
+            .join()
+            .expect("join");
+        assert_eq!(
+            shared.track_metadata.read().title,
+            None,
+            "the superseded install published its metadata into the newer load"
+        );
+        assert_eq!(shared.total_frames.load(Ordering::Acquire), 0);
+        assert!(!shared.streaming_active.load(Ordering::Acquire));
+    }
+
+    #[test]
+    #[ignore = "reproduces item 1 (stale load_error published into a newer load); fix pending in P2"]
+    fn failed_load_cannot_publish_its_error_into_a_newer_load() {
+        use crate::player::{state::PublishPoint, workers::Kind, AudioPlayer};
+        use std::sync::atomic::Ordering;
+
+        let _guard = session_test_guard();
+        let newer = TempWav::pcm16(1, 16_000, &vec![0; 16_000]);
+        let mut player =
+            AudioPlayer::new(crate::config::EngineSettings::default()).expect("player");
+        let shared = player.shared_state();
+        let gate = CommitGate::default();
+        let worker_gate = gate.clone();
+        shared.set_before_publish(PublishPoint::LoadWorkerError, move || {
+            worker_gate.hold(LOAD_COMMIT_HOLD)
+        });
+
+        player
+            .load(&missing_track_path())
+            .expect("first load admission");
+        // A worker with no publication of its own exits without reaching the gate.
+        wait_until(Duration::from_secs(5), || {
+            gate.is_reached() || player.workers.running(Kind::Decode) == 0
+        });
+
+        // The failed worker is past its cancellation and generation checks.
+        // The control thread now starts a newer load that succeeds.
+        player
+            .load(&newer.path.to_string_lossy())
+            .expect("newer load admission");
+        gate.release();
+        wait_until(Duration::from_secs(5), || {
+            player.workers.running(Kind::Decode) == 0 && !shared.is_loading.load(Ordering::Acquire)
+        });
+
+        assert_eq!(
+            shared.load_error.read().clone(),
+            None,
+            "the superseded load's failure was published into the newer load"
+        );
+    }
+
+    #[test]
+    #[ignore = "reproduces item 3 (superseded source seek re-activated); fix pending in P2"]
+    fn superseded_source_seek_is_never_activated() {
+        const LATEST_FRAME: u64 = 8_000;
+
+        let _guard = session_test_guard();
+        let geometry = PcmWindowGeometry::for_slot_count(1, 4).expect("geometry");
+        let fixture = TempWav::pcm16(1, 44_100, &vec![1; geometry.slot_frames() * 3]);
+        let parts =
+            PcmWindow::create(geometry, 3, 17, DecodedMemoryOwner::ActiveWindow).expect("window");
+        let session =
+            PersistentStreamingSession::start_local(fixture.open(15), parts, config(44_100))
+                .expect("start session");
+        wait_until(Duration::from_secs(2), || {
+            session.rt.producer().produced_end_frame >= 17 + geometry.slot_frames() as u64
+        });
+
+        let gate = CommitGate::default();
+        let worker_gate = gate.clone();
+        let mut raced = false;
+        session.producer.set_before_source_seek_activation(move || {
+            // Only the first activation is raced; the latest one must go through.
+            if !std::mem::replace(&mut raced, true) {
+                worker_gate.hold(Duration::from_secs(10));
+            }
+        });
+
+        crate::player::audio_thread::request_persistent_source_seek(&session, 4_000.0 / 44_100.0);
+        wait_until(Duration::from_secs(2), || gate.is_reached());
+        // The worker found no newer command and no cancellation and is about to
+        // activate the first target. The audio thread issues a newer seek now.
+        let latest_serial = crate::player::audio_thread::request_persistent_source_seek(
+            &session,
+            LATEST_FRAME as f64 / 44_100.0,
+        );
+        gate.release();
+        wait_until(Duration::from_secs(2), || {
+            session.producer.applied_source_seek_serial() == latest_serial
+                && session.rt.identity().active
+                && session.window.origin_frame() == LATEST_FRAME
+        });
+
+        assert_eq!(
+            session
+                .rt
+                .seek_request()
+                .map(|request| request.target_frame),
+            Some(LATEST_FRAME)
+        );
+        // Every activation publishes exactly one callback seek request.
+        assert_eq!(
+            session.rt.seek_telemetry().requests,
+            1,
+            "the worker activated the superseded source seek"
+        );
     }
 
     #[test]

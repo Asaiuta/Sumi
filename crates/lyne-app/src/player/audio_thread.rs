@@ -320,6 +320,9 @@ impl AudioThreadRuntime {
             self.retire_streaming_session(session);
             return;
         }
+        #[cfg(test)]
+        self.shared_state
+            .before_publish(super::state::PublishPoint::StreamingInstall);
         if let Some(previous) = self.streaming_session.replace(session) {
             self.retire_streaming_session(previous);
         }

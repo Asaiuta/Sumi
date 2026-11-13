@@ -218,6 +218,10 @@ struct ProducerControl {
     applied_source_seek_serial: AtomicU64,
     cancelled: AtomicBool,
     worker_thread: std::sync::OnceLock<Thread>,
+    /// Runs on the worker after its last command/cancel check, immediately
+    /// before it activates an applied source seek.
+    #[cfg(test)]
+    before_source_seek_activation: Mutex<Option<Box<dyn FnMut() + Send>>>,
 }
 
 impl ProducerControl {
@@ -232,6 +236,8 @@ impl ProducerControl {
             applied_source_seek_serial: AtomicU64::new(0),
             cancelled: AtomicBool::new(false),
             worker_thread: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            before_source_seek_activation: Mutex::new(None),
         }
     }
 
@@ -323,6 +329,13 @@ impl ProducerWorkerControl {
             .applied_source_seek_serial
             .store(serial, Ordering::Release);
     }
+
+    #[cfg(test)]
+    pub(crate) fn before_source_seek_activation(&self) {
+        if let Some(hook) = self.control.before_source_seek_activation.lock().as_mut() {
+            hook();
+        }
+    }
 }
 
 pub(crate) struct PersistentProducerHandle {
@@ -379,6 +392,11 @@ impl PersistentProducerHandle {
 
     pub(crate) fn cancel(&self) {
         self.control.cancel();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_before_source_seek_activation(&self, hook: impl FnMut() + Send + 'static) {
+        *self.control.before_source_seek_activation.lock() = Some(Box::new(hook));
     }
 
     pub(crate) fn retire(mut self, reaper: &ProducerReaperHandle) -> Result<(), Self> {
