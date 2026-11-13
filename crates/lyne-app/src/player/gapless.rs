@@ -221,11 +221,25 @@ impl GaplessManager {
         Ok(())
     }
 
-    /// Cancel pending preload
-    ///
-    /// Called when user manually changes track or seeks.
+    /// Cancel a staged or in-flight preload. A swap the callback already
+    /// performed is not undone: its pending identity stays for the post-swap
+    /// publication, which alone clears `gapless_swap_pending`.
     pub fn cancel_preload(shared: &SharedState) {
         let _publication = shared.preload_publication.lock();
+        if shared.withdraw_staged_preload() {
+            Self::clear_pending(shared);
+        }
+    }
+
+    /// Track replacement: also drops a swap that was never published.
+    pub(super) fn discard_preload(shared: &SharedState) {
+        let _publication = shared.preload_publication.lock();
+        shared.finish_gapless_swap();
+        shared.withdraw_staged_preload();
+        Self::clear_pending(shared);
+    }
+
+    fn clear_pending(shared: &SharedState) {
         shared.preload_generation.fetch_add(1, Ordering::AcqRel);
         shared
             .preload_inflight_generation
@@ -244,7 +258,6 @@ impl GaplessManager {
         *shared.pending_cached_loudness.write() = None;
         shared.pending_ready.store(false, Ordering::Relaxed);
         shared.needs_preload.store(false, Ordering::Relaxed);
-        shared.gapless_swap_pending.store(false, Ordering::Release);
         shared
             .pending_target_gain_db
             .store(0.0_f64.to_bits(), Ordering::Relaxed);
@@ -602,6 +615,37 @@ mod tests {
     }
 
     #[test]
+    fn cancel_leaves_a_completed_swap_and_track_replacement_drops_it() {
+        let shared = SharedState::new();
+        let generation = shared
+            .begin_preload("promoted.wav".into(), Some(7))
+            .unwrap();
+        // The callback took the staged track and signalled the swap.
+        assert!(shared.claim_staged_preload());
+        shared.gapless_swap_pending.store(true, Ordering::Release);
+
+        GaplessManager::cancel_preload(&shared);
+        assert!(shared.gapless_swap_pending.load(Ordering::Acquire));
+        assert_eq!(
+            shared.pending_file_path.read().as_deref(),
+            Some("promoted.wav")
+        );
+        assert_eq!(shared.pending_queue_entry_id(), Some(7));
+        assert_eq!(
+            shared.preload_generation.load(Ordering::Acquire),
+            generation
+        );
+
+        GaplessManager::discard_preload(&shared);
+        assert!(!shared.gapless_swap_pending.load(Ordering::Acquire));
+        assert!(shared.pending_file_path.read().is_none());
+        // A withdrawn preload can no longer be swapped in.
+        assert!(!shared.claim_staged_preload());
+        assert!(shared.begin_preload("next.wav".into(), Some(8)).is_ok());
+        assert!(shared.claim_staged_preload());
+    }
+
+    #[test]
     fn preload_capacity_estimate_accounts_for_resampler_tail() {
         assert_eq!(
             estimated_output_sample_capacity(48_000, 48_000, 96_000, 2, true),
@@ -635,7 +679,6 @@ mod tests {
         });
         shared.pending_ready.store(true, Ordering::Relaxed);
         shared.needs_preload.store(true, Ordering::Relaxed);
-        shared.gapless_swap_pending.store(true, Ordering::Relaxed);
         shared
             .pending_target_gain_db
             .store(3.0_f64.to_bits(), Ordering::Relaxed);
@@ -655,7 +698,6 @@ mod tests {
         assert!(shared.pending_cached_loudness.read().is_none());
         assert!(!shared.pending_ready.load(Ordering::Relaxed));
         assert!(!shared.needs_preload.load(Ordering::Relaxed));
-        assert!(!shared.gapless_swap_pending.load(Ordering::Relaxed));
         assert_eq!(
             f64::from_bits(shared.pending_target_gain_db.load(Ordering::Relaxed)),
             0.0

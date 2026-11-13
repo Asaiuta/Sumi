@@ -446,19 +446,23 @@ impl AudioPlayer {
             path
         );
         let workers = Arc::clone(&self.workers);
+        let shared = Arc::clone(&self.shared_state);
+        // One commit: a publication of the outgoing load either completed
+        // before this reset or finds the new generation and is dropped. Taken
+        // before the worker reservation, the order the audio thread uses.
+        let commit = shared.load_publication.lock();
         let reservation = workers.reserve(workers::Kind::Decode)?;
-        self.stop_for_track_load();
-        GaplessManager::cancel_preload(&self.shared_state);
-        self.cancel_current_load();
         let load_cancel = reservation.cancellation();
-        self.current_load_cancel = Some(Arc::clone(&load_cancel));
-        let generation = self
-            .shared_state
-            .load_generation
-            .fetch_add(1, Ordering::AcqRel)
-            + 1;
-
-        self.begin_loading_track(path, autoplay);
+        let generation = {
+            let _commit = commit;
+            self.stop_for_track_load();
+            GaplessManager::discard_preload(&shared);
+            self.retire_current_load();
+            self.current_load_cancel = Some(Arc::clone(&load_cancel));
+            let generation = shared.load_generation.fetch_add(1, Ordering::AcqRel) + 1;
+            self.begin_loading_track(path, autoplay);
+            generation
+        };
 
         let path_owned = path.to_string();
         let access_owned = access.clone();
@@ -544,6 +548,8 @@ impl AudioPlayer {
                 .map(Some)
             };
 
+            // Early outs only. The audio thread commits or drops the result
+            // against the generation when it handles the command.
             let is_current = shared_state.load_generation.load(Ordering::Acquire) == generation;
 
             match result {
@@ -582,12 +588,6 @@ impl AudioPlayer {
                     log::error!("Async load failed: {}", e);
                     #[cfg(test)]
                     shared_state.before_publish(state::PublishPoint::LoadWorkerError);
-                    if is_current {
-                        shared_state
-                            .load_error_count
-                            .fetch_add(1, Ordering::Relaxed);
-                        *shared_state.load_error.write() = Some(e.clone());
-                    }
                     let _ = cmd_tx.send(AudioCommand::LoadError {
                         generation,
                         message: e,
@@ -674,14 +674,14 @@ impl AudioPlayer {
     }
 
     fn cancel_current_load(&mut self) {
-        self.cancel_current_load_inner(false);
+        let shared = Arc::clone(&self.shared_state);
+        let _commit = shared.load_publication.lock();
+        self.retire_current_load();
     }
 
-    fn cancel_current_load_inner(&mut self, loading_after_cancel: bool) {
-        let was_loading = self
-            .shared_state
-            .is_loading
-            .swap(loading_after_cancel, Ordering::AcqRel);
+    /// Caller holds `load_publication`.
+    fn retire_current_load(&mut self) {
+        let was_loading = self.shared_state.is_loading.swap(false, Ordering::AcqRel);
         if let Some(cancel) = self.current_load_cancel.take() {
             cancel.store(true, Ordering::Release);
         }
@@ -911,7 +911,7 @@ impl AudioPlayer {
     pub(crate) fn request_shutdown(&mut self) {
         self.workers.close();
         self.stop();
-        GaplessManager::cancel_preload(&self.shared_state);
+        GaplessManager::discard_preload(&self.shared_state);
         let _ = self.cmd_tx.send(AudioCommand::Shutdown);
     }
 
@@ -1238,7 +1238,43 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "reproduces item 1 (failed load counted twice); fix pending in P2"]
+    fn rapid_loads_stops_and_cancels_do_not_deadlock() {
+        let (done, finished) = std::sync::mpsc::channel();
+        let driver = std::thread::spawn(move || {
+            // One player per decode path: the load commit differs between them.
+            for streaming_first_buffer in [true, false] {
+                let mut player = AudioPlayer::new(EngineSettings {
+                    streaming_first_buffer,
+                    ..EngineSettings::default()
+                })
+                .expect("player");
+                let missing = std::env::temp_dir()
+                    .join(format!("lyne-missing-stress-{}.wav", rand::random::<u64>()));
+                let missing = missing.to_string_lossy();
+                let mut admitted = 0;
+                for round in 0..200 {
+                    // "Workers are busy" is a valid admission result here.
+                    admitted += usize::from(player.load(&missing).is_ok());
+                    match round % 4 {
+                        0 => player.stop(),
+                        1 => player.cancel_preload(),
+                        // Let the audio thread commit a result against the next load.
+                        2 => std::thread::sleep(std::time::Duration::from_millis(1)),
+                        _ => {}
+                    }
+                }
+                assert!(admitted >= 50, "only {admitted} loads were admitted");
+                player.shutdown().expect("shutdown");
+            }
+            let _ = done.send(());
+        });
+        finished
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("load, stop, cancel and shutdown deadlocked");
+        driver.join().unwrap();
+    }
+
+    #[test]
     fn failed_load_is_counted_once() {
         let mut player = build_streaming_policy_player(false);
         let shared = player.shared_state();

@@ -744,13 +744,13 @@ fn promote_pending_buffer_if_matching(
         return Ok(false);
     }
 
-    if shared
-        .pending_ready
-        .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
+    // Only a legacy full buffer is promoted here; a windowed preload stays
+    // staged for the callback. The callback may be swapping the same buffer in
+    // at the track boundary.
+    if !shared.pending_ready.load(Ordering::Acquire) || !shared.withdraw_staged_preload() {
         return Ok(false);
     }
+    shared.pending_ready.store(false, Ordering::Release);
 
     let Some(samples) = shared.pending_buffer.swap(None) else {
         log::warn!(
@@ -771,7 +771,6 @@ fn promote_pending_buffer_if_matching(
     shared.preload_generation.fetch_add(1, Ordering::AcqRel);
     shared.cancel_preload_signal.store(true, Ordering::Release);
     shared.needs_preload.store(false, Ordering::Release);
-    shared.gapless_swap_pending.store(false, Ordering::Release);
 
     // Slot-published reset: supersedes any unconsumed seek request from the
     // outgoing track (M1 protocol; see `SharedState::request_seek_to_frame`).
@@ -1142,6 +1141,30 @@ mod tests {
         assert_eq!(
             pending_promotion_readiness(&shared, r"D:\Music\next.flac", Some(7)),
             PendingPromotionReadiness::Ready
+        );
+    }
+
+    #[test]
+    fn legacy_promote_leaves_a_ready_windowed_preload_to_the_callback() {
+        let shared = streaming_ready_fixture();
+        // The windowed engine never writes the legacy pending format, so it
+        // matches the current one exactly when a 44.1 kHz stereo track plays.
+        shared.sample_rate.store(44_100, Ordering::Relaxed);
+
+        let promoted = promote_pending_buffer_if_matching(
+            &shared,
+            &AtomicLoudnessState::default(),
+            r"D:\Music\next.flac",
+            Some(7),
+        )
+        .expect("a windowed preload is not an error");
+
+        assert!(!promoted);
+        assert_eq!(shared.pending_queue_entry_id(), Some(7));
+        assert!(shared.pending_file_path.read().is_some());
+        assert!(
+            shared.claim_staged_preload(),
+            "the callback can no longer swap the windowed preload in"
         );
     }
 

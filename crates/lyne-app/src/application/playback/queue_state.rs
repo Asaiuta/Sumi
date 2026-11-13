@@ -140,6 +140,38 @@ pub(crate) fn reconcile_runtime_after_library_cleanup(
     }
 }
 
+/// The one invalidation point for queue mutations that can change which entry
+/// follows the cursor: remove, clear, replace, shuffle, and later insert/move.
+/// A preload staged for an entry that is no longer the successor is cancelled
+/// and its row returned to `queued`. Inside the end-of-track window the
+/// callback raises `needs_preload` again on its next block, so the supervisor
+/// stages the new successor.
+pub(crate) fn queue_order_changed(data: &Arc<AppState>) {
+    data.playback.intent.fetch_add(1, Ordering::AcqRel);
+    let shared = data.player.lock().shared_state();
+    if let Some(staged) = shared.pending_queue_entry_id() {
+        // An unreadable queue cannot vouch for the staged entry: cancel it.
+        let successor = data
+            .app_db
+            .peek_next_queue_entry("active", shared.current_queue_entry_id())
+            .unwrap_or_else(|error| {
+                log::warn!("Failed to inspect the queue successor: {error}");
+                None
+            });
+        if successor.map(|entry| entry.entry_id) != Some(staged) {
+            data.player.lock().cancel_preload();
+            if let Err(error) = data
+                .app_db
+                .mark_queue_entry_status("active", staged, "queued")
+            {
+                log::warn!("Failed to requeue cancelled preload entry {staged}: {error}");
+            }
+            sync_queue_snapshot_from_shared(data, &shared);
+        }
+    }
+    emit_queue_updated_from_shared(&shared);
+}
+
 pub(crate) fn emit_queue_updated(data: &Arc<AppState>) {
     let player = data.player.lock();
     let shared = player.shared_state();

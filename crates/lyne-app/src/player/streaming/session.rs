@@ -460,6 +460,7 @@ fn run_worker(
             );
             activate_source_seek_if_ready(
                 rt,
+                control,
                 epoch,
                 &mut activation_target,
                 StreamingDecodeState::EndOfStream,
@@ -519,6 +520,7 @@ fn run_worker(
         before_source_seek_activation(control, activation_target, rt.producer().decode_state);
         activate_source_seek_if_ready(
             rt,
+            control,
             epoch,
             &mut activation_target,
             rt.producer().decode_state,
@@ -559,11 +561,14 @@ fn apply_source_seek(
         .checked_add(1)
         .ok_or_else(|| WorkerError::Decoder("streaming epoch overflow".to_string()))?;
     *origin_frame = target_frame;
-    rt.publish_identity(WindowIdentitySnapshot {
-        generation: command.generation,
-        epoch: *epoch,
-        active: false,
-    });
+    {
+        let _commit = control.lock_seek_publication();
+        rt.publish_identity(WindowIdentitySnapshot {
+            generation: command.generation,
+            epoch: *epoch,
+            active: false,
+        });
+    }
     reset_window_after_readers(publisher, *epoch, target_frame, control)?;
     rt.publish_render_cursor(target_frame);
     rt.publish_producer(ProducerSnapshot {
@@ -615,16 +620,27 @@ fn before_source_seek_activation(
     }
 }
 
+/// Activate the applied source seek unless a newer command superseded it. The
+/// check and the publication are one commit with the command owner, which
+/// deactivates the identity and publishes its command under the same lock. A
+/// superseded target is dropped when the worker applies that command.
 fn activate_source_seek_if_ready(
     rt: &StreamingRtView,
+    control: &ProducerWorkerControl,
     epoch: u64,
     activation_target: &mut Option<u64>,
     state: StreamingDecodeState,
 ) {
-    if !matches!(
-        state,
-        StreamingDecodeState::Ready | StreamingDecodeState::EndOfStream
-    ) {
+    if activation_target.is_none()
+        || !matches!(
+            state,
+            StreamingDecodeState::Ready | StreamingDecodeState::EndOfStream
+        )
+    {
+        return;
+    }
+    let _commit = control.lock_seek_publication();
+    if control.is_superseded() {
         return;
     }
     let Some(target_frame) = activation_target.take() else {
@@ -1525,7 +1541,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "reproduces item 1 (V2 install publishes into a newer load); fix pending in P2"]
     fn streaming_install_cannot_publish_into_a_newer_load() {
         use crate::player::{state::AudioCommand, state::PublishPoint, AudioPlayer};
         use std::sync::atomic::Ordering;
@@ -1594,7 +1609,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "reproduces item 1 (stale load_error published into a newer load); fix pending in P2"]
     fn failed_load_cannot_publish_its_error_into_a_newer_load() {
         use crate::player::{state::PublishPoint, workers::Kind, AudioPlayer};
         use std::sync::atomic::Ordering;
@@ -1636,7 +1650,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "reproduces item 3 (superseded source seek re-activated); fix pending in P2"]
     fn superseded_source_seek_is_never_activated() {
         const LATEST_FRAME: u64 = 8_000;
 

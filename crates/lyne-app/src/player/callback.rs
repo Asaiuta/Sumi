@@ -1348,8 +1348,11 @@ fn try_activate_pending_v2(
         StreamingDecodeState::Ready | StreamingDecodeState::EndOfStream => {}
         _ => return GaplessTransition::Unavailable,
     }
+    if !shared.claim_staged_preload() {
+        return GaplessTransition::Unavailable;
+    }
     let pending = Arc::clone(pending_arc);
-    // Cancellation and the callback compete for this exact publication slot.
+    // The audio thread's session teardown competes for this exact slot.
     let removed = shared
         .streaming_pending_v2_rt
         .compare_and_swap(&*pending_guard, None);
@@ -1357,6 +1360,7 @@ fn try_activate_pending_v2(
     drop(removed);
     drop(pending_guard);
     if !claimed {
+        shared.unclaim_staged_preload();
         shared.retire_audio_resource(RetiredAudioResource::StreamingRtView(pending));
         return GaplessTransition::Obsolete;
     }
@@ -1374,6 +1378,7 @@ fn try_activate_pending_v2(
         .is_some_and(|rt| Arc::ptr_eq(rt, current));
     drop(displaced);
     if !activated {
+        shared.unclaim_staged_preload();
         shared.retire_audio_resource(RetiredAudioResource::StreamingRtView(pending));
         shared
             .streaming_pending_abandon
@@ -1420,11 +1425,12 @@ fn try_activate_pending_gapless(
     shared: &SharedState,
     loudness_state: &Arc<AtomicLoudnessState>,
 ) -> bool {
-    if !shared.pending_ready.load(Ordering::Acquire) {
+    if !shared.pending_ready.load(Ordering::Acquire) || !shared.claim_staged_preload() {
         return false;
     }
 
     let Some(next) = shared.pending_buffer.swap(None) else {
+        shared.unclaim_staged_preload();
         return false;
     };
     let next_reservation = shared.pending_buffer_reservation.swap(None);
@@ -3893,6 +3899,7 @@ mod tests {
         });
 
         let shared = SharedState::new();
+        shared.begin_preload("next.wav".into(), Some(9)).unwrap();
         shared.streaming_generation.store(1, Ordering::Release);
         shared.load_generation.store(1, Ordering::Release);
         shared.streaming_active.store(true, Ordering::Release);
@@ -3964,6 +3971,12 @@ mod tests {
             4
         );
         assert!(shared.gapless_swap_pending.load(Ordering::Acquire));
+        // A cancel landing after the swap leaves the promoted identity for the
+        // post-swap publication.
+        crate::player::gapless::GaplessManager::cancel_preload(&shared);
+        assert!(shared.gapless_swap_pending.load(Ordering::Acquire));
+        assert_eq!(shared.pending_file_path.read().as_deref(), Some("next.wav"));
+        assert_eq!(shared.pending_queue_entry_id(), Some(9));
 
         // Next callback renders from the swapped-in pending window at frame 4.
         shared

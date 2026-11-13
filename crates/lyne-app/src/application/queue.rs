@@ -56,7 +56,7 @@ impl QueueService {
                 .app_db
                 .replace_queue_entries_with_sources("active", &entries)
                 .map_err(AppError::Failed)?;
-            changed(state);
+            queue_state::queue_order_changed(state);
             state
                 .app_db
                 .list_queue_entries("active")
@@ -89,7 +89,7 @@ impl QueueService {
                 .app_db
                 .remove_queue_entry("active", entry_id)
                 .map_err(AppError::Failed)?;
-            changed(state);
+            queue_state::queue_order_changed(state);
             state
                 .app_db
                 .list_queue_entries("active")
@@ -103,7 +103,7 @@ impl QueueService {
                 .app_db
                 .clear_queue("active")
                 .map_err(AppError::Failed)?;
-            changed(state);
+            queue_state::queue_order_changed(state);
             Ok(Vec::new())
         })
     }
@@ -315,11 +315,6 @@ fn resolve_inputs(
         .collect()
 }
 
-fn changed(state: &Arc<AppState>) {
-    state.playback.intent.fetch_add(1, Ordering::AcqRel);
-    queue_state::emit_queue_updated(state);
-}
-
 fn select_queue_entry_for_play(
     entries: Vec<QueueEntryRecord>,
     entry_id: Option<i64>,
@@ -458,7 +453,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "reproduces item 2 (removed queue entry still swapped in at EOF); fix pending in P2"]
     async fn removed_next_entry_is_not_swapped_in_at_the_track_boundary() {
         use crate::application::test_support::{render_across_track_end, STAGED_NEXT_SAMPLE};
         let staged = stage_next_entry(&["first.wav", "second.wav", "third.wav"]);
@@ -484,7 +478,58 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "reproduces item 2 (queue clear leaves a staged preload); fix pending in P2"]
+    async fn edits_that_keep_the_successor_keep_its_staged_preload() {
+        let staged = stage_next_entry(&["first.wav", "second.wav", "third.wav"]);
+        let services = crate::application::AppServices::from_state(&staged.state);
+        let intent = &staged.state.playback.intent;
+        let before = intent.load(std::sync::atomic::Ordering::Acquire);
+
+        services
+            .queue()
+            .remove(staged.entries[2].entry_id)
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+
+        let (preload, next) = staged.staged_and_next();
+        assert_eq!(preload, Some(staged.entries[1].entry_id));
+        assert_eq!(preload, next);
+        assert!(intent.load(std::sync::atomic::Ordering::Acquire) > before);
+        staged.close();
+    }
+
+    #[tokio::test]
+    async fn invalidated_preload_is_requeued_and_requested_again_near_the_track_end() {
+        use std::sync::atomic::Ordering;
+        let staged = stage_next_entry(&["first.wav", "second.wav"]);
+        let services = crate::application::AppServices::from_state(&staged.state);
+        let entry_id = staged.entries[1].entry_id;
+        staged
+            .state
+            .app_db
+            .mark_queue_entry_status("active", entry_id, "preloading")
+            .unwrap();
+
+        services
+            .playback()
+            .shuffle(crate::player::ShuffleMode::On)
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+
+        let row = staged.state.app_db.queue_entry_by_id("active", entry_id);
+        assert_eq!(row.unwrap().unwrap().status, "queued");
+        assert!(!staged.shared.needs_preload.load(Ordering::Acquire));
+        // The current track is inside its last five seconds: the next callback
+        // asks for the new successor.
+        crate::application::test_support::render_across_track_end(&staged.shared);
+        assert!(staged.shared.needs_preload.load(Ordering::Acquire));
+        staged.close();
+    }
+
+    #[tokio::test]
     async fn clearing_the_queue_drops_the_staged_preload() {
         let staged = stage_next_entry(&["first.wav", "second.wav"]);
         let services = crate::application::AppServices::from_state(&staged.state);
@@ -500,7 +545,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "reproduces item 2 (shuffle leaves a staged preload); fix pending in P2"]
     async fn shuffling_drops_a_staged_preload_that_is_no_longer_next() {
         // Two entries make the shuffled order deterministic: it must differ
         // from the original, so the staged entry moves ahead of the cursor.
