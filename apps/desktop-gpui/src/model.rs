@@ -1,7 +1,23 @@
 mod modes;
 pub use modes::{RepeatMode, ShuffleMode};
 use serde::{Deserialize, Serialize};
-use std::time::Instant;
+use std::{
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+
+/// A seek the user asked for that the engine has not confirmed yet.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SeekIntent {
+    position: f64,
+    until: Instant,
+}
+
+/// Upper bound on how long a requested seek stands in for the engine clock.
+/// The V2 callback confirms within a few milliseconds; this only covers a seek
+/// the engine never applies, so the display returns to the real clock instead
+/// of freezing on a target that will not arrive.
+const SEEK_INTENT_TIMEOUT: Duration = Duration::from_millis(2_000);
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Word {
@@ -46,6 +62,10 @@ pub struct Playback {
     pub ancillary_revision: u64,
     /// Explicit seek identity, independent of periodic clock corrections.
     pub seek_revision: u64,
+    /// The pending seek target. Shared by every clone: each surface keeps its
+    /// own projection of the same playback state, and they must agree on the
+    /// target or one of them rewinds the others.
+    pub(crate) seek_intent: Arc<Mutex<Option<SeekIntent>>>,
     pub error: Option<String>,
 }
 
@@ -72,6 +92,7 @@ impl Default for Playback {
             clock_revision: 0,
             ancillary_revision: 0,
             seek_revision: 0,
+            seek_intent: Arc::new(Mutex::new(None)),
             error: None,
         }
     }
@@ -126,7 +147,13 @@ impl Playback {
         self.duration = state.duration.max(0.);
         self.position = state.current_time.clamp(0., self.duration);
         self.playing = state.is_playing;
+        // A reported revision above ours is the engine saying it applied a
+        // seek; that is the only signal that retires a pending target.
+        let confirmed = state.seek_revision > self.seek_revision;
         self.seek_revision = self.seek_revision.max(state.seek_revision);
+        if confirmed {
+            self.confirm_seek();
+        }
         self.anchor = now;
         self.volume = f64::from(state.volume).clamp(0., 1.);
         self.repeat = RepeatMode::parse(&state.repeat_mode);
@@ -234,7 +261,44 @@ impl Playback {
         *self = next;
         true
     }
+    /// Record the target of a seek the user has asked for. Display clocks read
+    /// it until the engine confirms, so no surface can rewind to the position
+    /// the drag started from.
+    pub fn intend_seek(&self, position: f64, now: Instant) {
+        let position = position.clamp(0., self.duration.max(0.));
+        *self.intent_slot() = Some(SeekIntent {
+            position,
+            until: now + SEEK_INTENT_TIMEOUT,
+        });
+    }
+
+    /// The pending target while it is still unconfirmed and unexpired.
+    pub fn seek_intent_position(&self, now: Instant) -> Option<f64> {
+        let mut slot = self.intent_slot();
+        match *slot {
+            Some(intent) if now < intent.until => Some(intent.position),
+            Some(_) => {
+                *slot = None;
+                None
+            }
+            None => None,
+        }
+    }
+
+    fn confirm_seek(&self) {
+        *self.intent_slot() = None;
+    }
+
+    fn intent_slot(&self) -> MutexGuard<'_, Option<SeekIntent>> {
+        self.seek_intent
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     pub fn at(&self, now: Instant) -> f64 {
+        if let Some(position) = self.seek_intent_position(now) {
+            return position;
+        }
         let elapsed = if self.playing {
             now.saturating_duration_since(self.anchor).as_secs_f64()
         } else {
@@ -266,11 +330,15 @@ impl Playback {
                 self.anchor = now;
                 match event {
                     Event::Play { .. } => self.playing = true,
-                    Event::Pause { .. } | Event::Stop { .. } | Event::PlaybackEnded(_) => {
-                        self.playing = false
+                    Event::Pause { .. } => self.playing = false,
+                    Event::Stop { .. } | Event::PlaybackEnded(_) => {
+                        self.playing = false;
+                        // The target belongs to the track that just ended.
+                        self.confirm_seek();
                     }
                     Event::Seek { revision, .. } => {
-                        self.seek_revision = self.seek_revision.max(*revision)
+                        self.seek_revision = self.seek_revision.max(*revision);
+                        self.confirm_seek();
                     }
                     _ => {}
                 }
@@ -280,10 +348,12 @@ impl Playback {
             Event::LoadError(error) => {
                 self.error = Some(error.clone());
                 self.playing = false;
+                self.confirm_seek();
                 self.transport_revision += 1;
             }
             Event::TrackChanged(snapshot) => {
                 self.apply_snapshot(snapshot, now);
+                self.confirm_seek();
                 self.transport_revision += 1;
                 self.clock_revision += 1;
             }

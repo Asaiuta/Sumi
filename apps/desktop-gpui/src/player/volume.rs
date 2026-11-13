@@ -126,7 +126,7 @@ impl Render for VolumeControl {
         };
         self.slider.update(cx, |slider, cx| {
             slider.configure(
-                position(self.gain) as f32,
+                Some(position(self.gain) as f32),
                 1.,
                 SliderStyle {
                     ink,

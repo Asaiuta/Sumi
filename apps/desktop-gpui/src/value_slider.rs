@@ -103,7 +103,7 @@ impl ValueSlider {
                 SliderEvent::Release(value) => {
                     this.dragging = false;
                     let value = value.end() as f64;
-                    client.send(match kind {
+                    match kind {
                         SliderKind::Seek => {
                             let position = value * this.duration;
                             let position = if cx
@@ -115,10 +115,22 @@ impl ValueSlider {
                             } else {
                                 position
                             };
-                            Command::Seek(position.clamp(0., this.duration.max(0.)))
+                            let position = position.clamp(0., this.duration.max(0.));
+                            // From here the display must read the target, not the
+                            // position the drag started from. Both projections are
+                            // written: a surface may still hold a clone made before
+                            // this slider received its own.
+                            let now = Instant::now();
+                            if let Some(playback) = &this.playback {
+                                playback.intend_seek(position, now);
+                            }
+                            if let Ok(playback) = client.playback.lock() {
+                                playback.intend_seek(position, now);
+                            }
+                            client.send(Command::Seek(position));
                         }
-                        SliderKind::Volume => Command::Volume(volume_gain(value)),
-                    });
+                        SliderKind::Volume => client.send(Command::Volume(volume_gain(value))),
+                    }
                 }
             }
             cx.notify();
@@ -194,9 +206,12 @@ impl ValueSlider {
         self.lyrics = lyrics;
         self.lyric_offset = f64::from(offset_ms) / 1000.;
     }
+    /// `ratio` is `Some` only for a slider whose value has a single writer. The
+    /// seek rail passes `None` because its own render is that writer; a second
+    /// writer here would drive the thumb from an older projection.
     pub fn configure(
         &mut self,
-        ratio: f32,
+        ratio: Option<f32>,
         duration: f64,
         style: SliderStyle,
         window: &mut Window,
@@ -220,7 +235,10 @@ impl ValueSlider {
             cx.notify();
         }
         self.duration = duration;
-        if !self.dragging && (self.state.read(cx).value().end() - ratio).abs() > 0.0001 {
+        if let Some(ratio) = ratio
+            && !self.dragging
+            && (self.state.read(cx).value().end() - ratio).abs() > 0.0001
+        {
             self.state.update(cx, |state, cx| {
                 state.set_value(ratio.clamp(0., 1.), window, cx)
             });
@@ -424,6 +442,9 @@ fn next_pixel(
     physical_width: f32,
     now: Instant,
 ) -> Option<Instant> {
+    if playback.seek_intent_position(now).is_some() {
+        return None;
+    }
     let position = playback.at(now);
     if !physical_width.is_finite()
         || physical_width <= 0.

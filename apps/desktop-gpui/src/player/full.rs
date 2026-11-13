@@ -365,11 +365,6 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let ratio = if self.playback.duration > 0. {
-            (self.playback.at(Instant::now()) / self.playback.duration) as f32
-        } else {
-            0.
-        };
         let offset = cx
             .global::<crate::preferences::Preferences>()
             .lyric_offsets
@@ -377,7 +372,7 @@ impl PlayerView {
         slider.update(cx, |slider, cx| {
             slider.set_lyrics(self.lyrics.lines.clone(), offset);
             slider.configure(
-                ratio,
+                None,
                 self.playback.duration,
                 crate::value_slider::SliderStyle {
                     ink: rail.ink,

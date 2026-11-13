@@ -238,6 +238,105 @@ fn lyric_lookup_handles_leading_silence_exact_boundary_and_backward_seek() {
 }
 
 #[test]
+fn requested_seek_holds_the_display_clock_until_the_engine_confirms() {
+    let now = Instant::now();
+    let playing = |position, revision| PlaybackSnapshot {
+        duration: 100.,
+        current_time: position,
+        is_playing: true,
+        seek_revision: revision,
+        ..snapshot()
+    };
+    let mut p = Playback::default();
+    p.apply_snapshot(&playing(3., 0), now);
+    assert_eq!(p.at(now), 3.);
+
+    // The user asks for 50s; the engine has not applied it yet.
+    p.intend_seek(50., now);
+    assert_eq!(p.at(now), 50.);
+
+    // A position event from before the seek must not pull the display back.
+    p.apply_application_event(
+        &Event::Position {
+            position: 3.4,
+            timestamp: 0,
+        },
+        now,
+    );
+    assert_eq!((p.position, p.at(now)), (3.4, 50.));
+
+    // Nor must a snapshot still carrying the old position.
+    p.apply_snapshot(&playing(3.5, 0), now);
+    assert_eq!((p.position, p.at(now)), (3.5, 50.));
+
+    // A snapshot that advances the revision is the engine confirming the seek.
+    p.apply_snapshot(&playing(50., 1), now);
+    assert_eq!(p.at(now), 50.);
+    assert_eq!(p.seek_intent_position(now), None);
+
+    // Once confirmed the clock interpolates again, so it keeps running.
+    assert!(p.at(now + Duration::from_secs(1)) > 50.);
+}
+
+#[test]
+fn unconfirmed_seek_expires_instead_of_freezing_the_clock() {
+    let now = Instant::now();
+    let mut p = Playback::default();
+    p.apply_snapshot(
+        &PlaybackSnapshot {
+            duration: 100.,
+            current_time: 3.,
+            is_playing: true,
+            ..snapshot()
+        },
+        now,
+    );
+    p.intend_seek(50., now);
+    assert_eq!(p.at(now), 50.);
+    // A seek the engine never applies must not pin the display forever: once
+    // the intent expires the clock returns to the real, interpolated position.
+    let late = now + Duration::from_millis(2_001);
+    assert!((p.at(late) - 5.001).abs() < 1e-6);
+    assert_eq!(p.seek_intent_position(late), None);
+}
+
+#[test]
+fn track_change_and_stop_discard_a_pending_seek() {
+    let now = Instant::now();
+    let mut p = Playback::default();
+    p.apply_snapshot(
+        &PlaybackSnapshot {
+            duration: 100.,
+            current_time: 3.,
+            is_playing: true,
+            ..snapshot()
+        },
+        now,
+    );
+    p.intend_seek(50., now);
+    p.apply_application_event(
+        &Event::Stop {
+            position: 0.,
+            timestamp: 0,
+        },
+        now,
+    );
+    assert_eq!(p.seek_intent_position(now), None);
+
+    p.intend_seek(50., now);
+    let next = PlaybackSnapshot {
+        duration: 40.,
+        current_time: 0.,
+        file_path: Some("b.wav".into()),
+        media_id: Some("b".into()),
+        ..snapshot()
+    };
+    p.apply_application_event(&Event::TrackChanged(Arc::new(next)), now);
+    assert_eq!(p.seek_intent_position(now), None);
+    assert_eq!(p.at(now), 0.);
+}
+
+#[test]
 fn snapshot_recovers_small_seek_and_events_do_not_double_count_it() {
     let mut state = PlaybackSnapshot {
         duration: 100.,
