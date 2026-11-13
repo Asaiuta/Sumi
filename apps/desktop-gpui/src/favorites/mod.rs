@@ -20,7 +20,7 @@ pub struct FavoritesView {
     kind: Kind,
     selected_kind: Kind,
     items: Vec<Entry>,
-    identities: HashSet<u64>,
+    identities: HashSet<crate::ncm::Id>,
     offset: usize,
     more: bool,
     loading: bool,

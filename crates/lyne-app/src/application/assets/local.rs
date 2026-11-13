@@ -87,9 +87,9 @@ pub(super) fn read_current_local_lyrics(
 
 pub(super) fn read_local_override_lyrics(
     lyric_dirs: &[String],
-    song_id: i64,
+    song_id: u64,
 ) -> Result<Option<(Vec<lyrics::LyricLine>, String)>, String> {
-    if song_id <= 0 || lyric_dirs.is_empty() {
+    if song_id == 0 || lyric_dirs.is_empty() {
         return Ok(None);
     }
 
@@ -177,7 +177,7 @@ fn canonical_local_lyric_dirs(lyric_dirs: &[String]) -> Vec<PathBuf> {
 
 fn find_local_override_lyric_file(
     root: &Path,
-    song_id: i64,
+    song_id: u64,
     extension: &str,
 ) -> Result<Option<PathBuf>, String> {
     let mut stack = vec![root.to_path_buf()];
@@ -232,7 +232,7 @@ fn find_local_override_lyric_file(
     Ok(None)
 }
 
-fn matches_local_override_lyric_name(path: &Path, song_id: i64, extension: &str) -> bool {
+fn matches_local_override_lyric_name(path: &Path, song_id: u64, extension: &str) -> bool {
     let Some(file_extension) = path.extension().and_then(|value| value.to_str()) else {
         return false;
     };

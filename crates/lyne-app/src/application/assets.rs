@@ -19,7 +19,7 @@ pub struct CoverArt {
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CurrentLyricsRequest {
-    pub song_id: Option<i64>,
+    pub song_id: Option<crate::TrackId>,
     pub lyric_dirs: Vec<String>,
 }
 

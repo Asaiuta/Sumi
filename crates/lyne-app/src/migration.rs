@@ -105,7 +105,25 @@ pub(crate) fn run_migrations_with_webdav_fallback(
             include_str!("../migrations/017_catalog_revision.sql"),
         )?;
     }
+
+    if current < 18 {
+        apply_sql_migration(
+            conn,
+            18,
+            include_str!("../migrations/018_online_track_sources.sql"),
+        )?;
+    }
     Ok(())
+}
+
+/// Returns a migrated test database to the schema-17 source table.
+#[cfg(test)]
+pub(crate) fn revert_online_track_sources(conn: &Connection) {
+    conn.execute_batch(&format!(
+        "DROP TABLE online_track_sources; {NCM_TRACK_SOURCES_SQL}
+         DELETE FROM schema_version WHERE version >= 18;"
+    ))
+    .unwrap();
 }
 
 fn current_version(conn: &Connection) -> Result<i64, String> {
@@ -294,26 +312,26 @@ fn apply_ncm_accounts_migration(conn: &mut Connection) -> Result<(), String> {
     })
 }
 
+const NCM_TRACK_SOURCES_SQL: &str = r#"
+    CREATE TABLE IF NOT EXISTS ncm_track_sources (
+        media_id        TEXT PRIMARY KEY,
+        source_path     TEXT NOT NULL,
+        song_id         INTEGER NOT NULL,
+        source_page_url TEXT,
+        resolved_at     INTEGER NOT NULL,
+        scrobbled_at    INTEGER,
+        scrobble_secs   INTEGER,
+        FOREIGN KEY(media_id) REFERENCES media_items(media_id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_ncm_track_sources_song_id
+        ON ncm_track_sources(song_id);
+"#;
+
 fn apply_ncm_track_sources_migration(conn: &mut Connection) -> Result<(), String> {
     apply_migration_tx(conn, 8, |tx| {
-        tx.execute_batch(
-            r#"
-            CREATE TABLE IF NOT EXISTS ncm_track_sources (
-                media_id        TEXT PRIMARY KEY,
-                source_path     TEXT NOT NULL,
-                song_id         INTEGER NOT NULL,
-                source_page_url TEXT,
-                resolved_at     INTEGER NOT NULL,
-                scrobbled_at    INTEGER,
-                scrobble_secs   INTEGER,
-                FOREIGN KEY(media_id) REFERENCES media_items(media_id) ON DELETE CASCADE
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_ncm_track_sources_song_id
-                ON ncm_track_sources(song_id);
-            "#,
-        )
-        .map_err(|e| format!("Failed to create NCM track source table: {}", e))
+        tx.execute_batch(NCM_TRACK_SOURCES_SQL)
+            .map_err(|e| format!("Failed to create NCM track source table: {}", e))
     })
 }
 
@@ -387,6 +405,7 @@ mod tests {
     fn codec_upgrade_preserves_known_encodings_and_invalidates_old_scan_metadata_once() {
         let mut conn = Connection::open_in_memory().unwrap();
         run_migrations(&mut conn).unwrap();
+        revert_online_track_sources(&conn);
         conn.execute_batch("INSERT INTO media_items (media_id, source_path, source_kind, added_at, updated_at, mtime, codec)
             VALUES ('known', 'known.wav', 'local', 1, 1, 20, 'pcm_f32le'),
                    ('unknown', 'unknown.wav', 'local', 1, 1, 20, NULL);
@@ -431,6 +450,7 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         run_migrations(&mut conn).unwrap();
+        revert_online_track_sources(&conn);
         conn.execute_batch("DROP TABLE local_track_likes").unwrap();
         conn.execute("DELETE FROM schema_version WHERE version >= 12", [])
             .unwrap();
@@ -450,7 +470,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 17);
+        assert_eq!(version, 18);
         let indexed: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM pragma_index_list('playback_queue_entries') WHERE name = 'idx_playback_queue_entries_source_key'",
@@ -507,6 +527,7 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(BASELINE_SQL).unwrap();
         conn.execute_batch(LIBRARY_ROOT_MEMBERSHIPS_SQL).unwrap();
+        conn.execute_batch(NCM_TRACK_SOURCES_SQL).unwrap();
         conn.execute_batch("DROP TABLE playback_queue_entries; ALTER TABLE media_items ADD COLUMN mtime REAL; ALTER TABLE media_items ADD COLUMN size_bytes INTEGER;").unwrap();
         conn.execute_batch(
             r#"
@@ -560,7 +581,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 17);
+        assert_eq!(version, 18);
     }
 
     #[test]
@@ -1078,7 +1099,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 17);
+        assert_eq!(version, 18);
         let foreign_key_errors: i64 = conn
             .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
                 row.get(0)

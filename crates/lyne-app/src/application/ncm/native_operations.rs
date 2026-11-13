@@ -1,11 +1,14 @@
 //! Named native provider operations; no transport routes cross this boundary.
 use super::{
-    browse::{self, Entry, Kind},
+    browse::{self, Entry, Id, Kind},
     cloud_page,
     collection::{self, CollectionKind, DetailRoute, PageRequest},
-    favorites_page, NcmService, RequestContext,
+    favorites_page, ncm_id, NcmService, RequestContext,
 };
-use crate::application::{jobs::Ticket, AppError};
+use crate::{
+    application::{jobs::Ticket, AppError},
+    TrackId,
+};
 use ncm_api_rs::{ApiResponse, CryptoType, Query, RequestOption};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -169,7 +172,11 @@ impl NcmService {
         })
     }
 
-    pub fn delete_cloud_tracks(&self, user: u64, ids: Vec<u64>) -> Result<Ticket<()>, AppError> {
+    pub fn delete_cloud_tracks(
+        &self,
+        user: u64,
+        ids: Vec<TrackId>,
+    ) -> Result<Ticket<()>, AppError> {
         self.perform(true, move |context| async move {
             require_user(&context, user)?;
             // The SDK's single-song helper wraps `id` in one array element;
@@ -193,7 +200,7 @@ impl NcmService {
         })
     }
 
-    pub fn account_liked_ids(&self, user: u64) -> Result<Ticket<Vec<u64>>, AppError> {
+    pub fn account_liked_ids(&self, user: u64) -> Result<Ticket<Vec<TrackId>>, AppError> {
         self.perform(false, move |context| async move {
             require_user(&context, user)?;
             let value = checked(
@@ -210,6 +217,7 @@ impl NcmService {
                 .iter()
                 .filter_map(Value::as_u64)
                 .filter(|id| *id > 0 && seen.insert(*id))
+                .map(TrackId::Ncm)
                 .collect())
         })
     }
@@ -217,13 +225,13 @@ impl NcmService {
     pub fn set_online_liked(
         &self,
         user: u64,
-        id: u64,
+        id: TrackId,
         liked: bool,
     ) -> Result<Ticket<()>, AppError> {
         self.perform(true, move |context| async move {
             require_user(&context, user)?;
             let query = query(&context)
-                .param("id", &positive(id)?.to_string())
+                .param("id", &ncm_id(id)?.to_string())
                 .param("like", if liked { "true" } else { "false" });
             checked(context.client.like(&query).await?)?;
             Ok(())
@@ -234,7 +242,7 @@ impl NcmService {
     pub fn account_song_details(
         &self,
         user: u64,
-        ids: Vec<u64>,
+        ids: Vec<TrackId>,
     ) -> Result<Ticket<Vec<Entry>>, AppError> {
         self.perform(false, move |context| async move {
             require_user(&context, user)?;
@@ -250,7 +258,7 @@ impl NcmService {
             let mut by_id: HashMap<_, _> = songs
                 .iter()
                 .filter_map(|song| browse::entry(song, Kind::Song))
-                .map(|song| (song.id, song))
+                .filter_map(|song| Some((song.id.track()?, song)))
                 .collect();
             Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
         })
@@ -332,7 +340,7 @@ impl NcmService {
         &self,
         user: u64,
         playlist: u64,
-        ids: Vec<u64>,
+        ids: Vec<TrackId>,
     ) -> Result<Ticket<()>, AppError> {
         self.perform(true, move |context| async move {
             require_user(&context, user)?;
@@ -374,14 +382,14 @@ fn keyword(value: &str) -> Result<&str, AppError> {
     Ok(value)
 }
 
-fn id_list(ids: &[u64]) -> Result<String, AppError> {
+fn id_list(ids: &[TrackId]) -> Result<String, AppError> {
     if ids.is_empty() || ids.len() > 1000 {
         return Err(AppError::InvalidInput(
             "Expected 1 to 1000 track ids".into(),
         ));
     }
     ids.iter()
-        .map(|id| positive(*id).map(|id| id.to_string()))
+        .map(|id| ncm_id(*id).map(|id| id.to_string()))
         .collect::<Result<Vec<_>, _>>()
         .map(|ids| ids.join(","))
 }
@@ -399,9 +407,9 @@ fn checked(response: ApiResponse) -> Result<Value, AppError> {
     Ok(response.body)
 }
 
-fn cloud_delete_payload(ids: &[u64]) -> Result<Value, AppError> {
+fn cloud_delete_payload(ids: &[TrackId]) -> Result<Value, AppError> {
     id_list(ids)?;
-    Ok(serde_json::json!({"songIds": ids.iter().map(u64::to_string).collect::<Vec<_>>()}))
+    Ok(serde_json::json!({"songIds": ids.iter().map(|id| id.local()).collect::<Vec<_>>()}))
 }
 
 async fn subscribed(context: &RequestContext, route: DetailRoute) -> Result<bool, AppError> {
@@ -471,12 +479,9 @@ async fn collection_page(
     let mut items = collection::entries(&value[field], kind);
     let consumed = if let PageRequest::Tracks { ids, .. } = &request {
         if route.kind == CollectionKind::Playlist {
-            items.retain(|item| ids.contains(&item.id));
-            items.sort_by_key(|item| {
-                ids.iter()
-                    .position(|id| *id == item.id)
-                    .unwrap_or(usize::MAX)
-            });
+            let position = |item: &Entry| ids.iter().position(|id| item.id == Id::Track(*id));
+            items.retain(|item| position(item).is_some());
+            items.sort_by_key(|item| position(item).unwrap_or(usize::MAX));
             ids.len()
         } else {
             raw.len()
@@ -499,10 +504,10 @@ mod tests {
     #[test]
     fn cloud_batch_deletion_encodes_each_song_as_an_id() {
         assert_eq!(
-            cloud_delete_payload(&[11, 22]).unwrap(),
+            cloud_delete_payload(&[TrackId::Ncm(11), TrackId::Ncm(22)]).unwrap(),
             serde_json::json!({"songIds":["11","22"]})
         );
-        assert!(cloud_delete_payload(&[0]).is_err());
+        assert!(cloud_delete_payload(&[TrackId::Ncm(0)]).is_err());
         assert!(cloud_delete_payload(&[]).is_err());
     }
 
@@ -523,7 +528,7 @@ mod tests {
         assert!(matches!(
             services
                 .ncm()
-                .set_online_liked(42, 1, true)
+                .set_online_liked(42, TrackId::Ncm(1), true)
                 .unwrap()
                 .blocking_result(),
             Err(AppError::Conflict(_))

@@ -1,4 +1,4 @@
-use super::invalid;
+use super::{invalid, ncm_id};
 
 use ncm_api_rs::Query;
 
@@ -30,17 +30,16 @@ pub(super) async fn list_ncm_song_detail_tracks(
 ) -> Result<Vec<NcmTrackSummary>, AppError> {
     let ids = body
         .ids
-        .iter()
-        .copied()
-        .filter(|id| *id > 0)
-        .collect::<Vec<_>>();
+        .into_iter()
+        .map(ncm_id)
+        .collect::<Result<Vec<_>, _>>()?;
     if ids.is_empty() {
         return invalid("NCM song ids must include at least one positive id");
     }
 
     let mut query = Query::new().param(
         "ids",
-        &ids.iter().map(i64::to_string).collect::<Vec<_>>().join(","),
+        &ids.iter().map(u64::to_string).collect::<Vec<_>>().join(","),
     );
     inject_active_ncm_cookie(data, &mut query);
 
@@ -66,18 +65,20 @@ pub(super) async fn list_ncm_heartbeat_tracks(
     data: &RequestContext,
     body: HeartbeatTracksRequest,
 ) -> Result<Vec<NcmTrackSummary>, AppError> {
-    if body.song_id <= 0 {
-        return invalid("NCM heartbeat trigger song id must be positive");
-    }
+    let song_id = ncm_id(body.song_id)?;
     if body.playlist_id <= 0 {
         return invalid("NCM heartbeat playlist id must be positive");
     }
 
-    let start_song_id = body.start_song_id.unwrap_or(body.song_id);
+    let start_song_id = body
+        .start_song_id
+        .map(ncm_id)
+        .transpose()?
+        .unwrap_or(song_id);
     let count = body.count.unwrap_or(1).clamp(1, 50);
 
     let mut query = Query::new()
-        .param("id", &body.song_id.to_string())
+        .param("id", &song_id.to_string())
         .param("pid", &body.playlist_id.to_string())
         .param("sid", &start_song_id.to_string())
         .param("count", &count.to_string());
@@ -93,10 +94,7 @@ pub(super) async fn trash_ncm_personal_fm_track(
     data: &RequestContext,
     body: PersonalFmTrashRequest,
 ) -> Result<(), AppError> {
-    let song_id = body.song_id;
-    if song_id <= 0 {
-        return invalid("NCM personal FM song id must be positive");
-    }
+    let song_id = ncm_id(body.song_id)?;
 
     let mut query = Query::new().param("id", &song_id.to_string());
     inject_active_ncm_cookie(data, &mut query);
@@ -111,10 +109,7 @@ pub(super) async fn dislike_ncm_daily_song(
     data: &RequestContext,
     body: DailySongDislikeRequest,
 ) -> Result<Option<NcmTrackSummary>, AppError> {
-    let song_id = body.song_id;
-    if song_id <= 0 {
-        return invalid("NCM daily song id must be positive");
-    }
+    let song_id = ncm_id(body.song_id)?;
 
     let mut query = Query::new().param("id", &song_id.to_string());
     inject_active_ncm_cookie(data, &mut query);

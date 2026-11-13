@@ -60,7 +60,7 @@ impl OffsetControl {
     ) {
         let identity_changed = self.track.file_path != track.file_path
             || self.track.media_id != track.media_id
-            || self.track.ncm_song_id != track.ncm_song_id;
+            || self.track.track_id != track.track_id;
         let value = cx.global::<Preferences>().lyric_offsets.get(track);
         let changed =
             identity_changed || value != self.value || ink != self.ink || (!active && self.open);

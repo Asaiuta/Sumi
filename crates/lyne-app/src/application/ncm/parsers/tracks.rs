@@ -1,5 +1,6 @@
 use super::super::types::{NcmCloudTracksPage, NcmTrackDetail, NcmTrackSummary};
 use super::{read_artist_summaries, read_artists, read_non_empty_string};
+use crate::TrackId;
 use serde_json::Value;
 
 const EXPLICIT_CONTENT_MARK: i64 = 1_048_576;
@@ -152,13 +153,13 @@ pub(crate) fn read_song_url_rich(payload: &Value) -> Option<NcmUrlInfo> {
     })
 }
 
-pub(crate) fn read_song_detail(payload: &Value, fallback_song_id: i64) -> Option<NcmTrackDetail> {
+pub(crate) fn read_song_detail(payload: &Value, fallback_song_id: u64) -> Option<NcmTrackDetail> {
     let songs = payload.get("songs")?.as_array()?;
     let target = songs
         .iter()
         .find(|song| {
             song.get("id")
-                .and_then(Value::as_i64)
+                .and_then(Value::as_u64)
                 .is_some_and(|id| id == fallback_song_id)
         })
         .or_else(|| songs.first())?;
@@ -291,7 +292,7 @@ pub(crate) fn read_artist_tracks(payload: &Value) -> Vec<NcmTrackSummary> {
         .collect()
 }
 
-pub(crate) fn read_likelist_ids(payload: &Value) -> Vec<i64> {
+pub(crate) fn read_likelist_ids(payload: &Value) -> Vec<TrackId> {
     payload
         .get("data")
         .and_then(|data| data.get("ids"))
@@ -299,7 +300,9 @@ pub(crate) fn read_likelist_ids(payload: &Value) -> Vec<i64> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(Value::as_i64)
+        .filter_map(Value::as_u64)
+        .filter(|id| *id > 0)
+        .map(TrackId::Ncm)
         .collect()
 }
 
@@ -329,7 +332,7 @@ fn read_cloud_track_summary(value: &Value) -> Option<NcmTrackSummary> {
         .or_else(|| item.get("songInfo"))
         .unwrap_or(value);
     let mut track = read_track_summary(song)?;
-    track.id = format!("ncm-cloud-song-{}", track.song_id);
+    track.id = format!("ncm-cloud-song-{}", track.song_id.local());
     track.is_cloud = true;
     track.size_bytes = item
         .get("fileSize")
@@ -341,7 +344,10 @@ fn read_cloud_track_summary(value: &Value) -> Option<NcmTrackSummary> {
 
 pub(crate) fn read_track_summary(value: &Value) -> Option<NcmTrackSummary> {
     let item = value.as_object()?;
-    let song_id = item.get("id").and_then(Value::as_i64)?;
+    let song_id = item
+        .get("id")
+        .and_then(Value::as_u64)
+        .filter(|id| *id > 0)?;
     let title = item.get("name").and_then(read_non_empty_string)?;
     let album = item
         .get("al")
@@ -354,7 +360,7 @@ pub(crate) fn read_track_summary(value: &Value) -> Option<NcmTrackSummary> {
 
     Some(NcmTrackSummary {
         id: format!("ncm-song-{}", song_id),
-        song_id,
+        song_id: TrackId::Ncm(song_id),
         source_path: format!("https://music.163.com/#/song?id={}", song_id),
         title: Some(title),
         artist: read_artists(item.get("ar"))

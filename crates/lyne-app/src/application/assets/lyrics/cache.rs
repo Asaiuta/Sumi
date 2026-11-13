@@ -9,7 +9,7 @@ const MAX_ENTRY_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum OnlineLyricKey {
-    Ncm(i64),
+    Track(crate::TrackId),
     Metadata {
         title: String,
         artist: Option<String>,
@@ -30,7 +30,7 @@ impl OnlineLyricKey {
 
     fn path(&self, cache_dir: &Path) -> PathBuf {
         let name = match self {
-            Self::Ncm(song_id) => format!("ncm-{song_id}.json"),
+            Self::Track(id) => format!("{}-{}.json", id.provider(), id.local()),
             Self::Metadata { title, artist } => {
                 use std::{
                     collections::hash_map::DefaultHasher,
@@ -99,7 +99,11 @@ mod tests {
         assert_eq!(first.path(directory), second.path(directory));
         assert_ne!(
             first.path(directory),
-            OnlineLyricKey::Ncm(42).path(directory)
+            OnlineLyricKey::Track(crate::TrackId::Ncm(42)).path(directory)
+        );
+        assert_eq!(
+            OnlineLyricKey::Track(crate::TrackId::Ncm(42)).path(directory),
+            directory.join("online-lyrics").join("ncm-42.json")
         );
         assert!(OnlineLyricKey::from_metadata(Some(" "), None).is_none());
     }
@@ -108,7 +112,7 @@ mod tests {
     fn corrupt_oversized_and_empty_entries_are_misses_and_writes_replace_atomically() {
         let directory =
             std::env::temp_dir().join(format!("lyne-lyric-cache-{}", rand::random::<u64>()));
-        let key = OnlineLyricKey::Ncm(42);
+        let key = OnlineLyricKey::Track(crate::TrackId::Ncm(42));
         let lines = read_embedded_lyric_lines("[00:01.00]first");
         write(&directory, &key, &lines);
         assert_eq!(read(&directory, &key).unwrap()[0].text, "first");

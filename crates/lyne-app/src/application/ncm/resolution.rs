@@ -1,4 +1,4 @@
-use super::{parsers::*, types::*, AppError, RequestContext};
+use super::{ncm_id, parsers::*, types::*, AppError, RequestContext};
 use crate::application::{changes::Domain, lyrics, online::quality::quality_fallback_ladder};
 use ncm_api_rs::{NcmError, Query};
 
@@ -27,7 +27,7 @@ async fn persist_resolved_track(
                     track.song_id
                 );
             }
-            if let Err(error) = state.app_db.record_ncm_track_source(
+            if let Err(error) = state.app_db.record_online_track_source(
                 &track.stream_url,
                 track.song_id,
                 Some(&track.source_page_url),
@@ -54,7 +54,7 @@ async fn persist_resolved_track(
 /// Fetches and parses the `song/url/v1` response for a single quality tier.
 async fn fetch_ncm_url_info(
     data: &RequestContext,
-    song_id: i64,
+    song_id: u64,
     level: &str,
     cookie: Option<&str>,
 ) -> Result<Option<NcmUrlInfo>, NcmError> {
@@ -89,7 +89,7 @@ fn is_remote_url(stream_url: &str) -> bool {
 /// failures by returning the default (empty) detail.
 async fn fetch_ncm_detail(
     data: &RequestContext,
-    song_id: i64,
+    song_id: u64,
     cookie: Option<&str>,
 ) -> NcmTrackDetail {
     let mut query = Query::new().param("ids", &song_id.to_string());
@@ -110,11 +110,7 @@ pub(super) async fn resolve(
     request: ResolveNcmTrackRequest,
     bypass_cache: bool,
 ) -> Result<ResolvedNcmTrack, AppError> {
-    if request.song_id <= 0 {
-        return Err(AppError::InvalidInput(
-            "NCM song id must be positive".to_string(),
-        ));
-    }
+    let ncm = ncm_id(request.song_id)?;
 
     // Application-level online configuration (cache / fallback / trial).
     let online = data.state.online.online_settings.get();
@@ -166,7 +162,7 @@ pub(super) async fn resolve(
         if let Some(cached) = cached {
             match crate::source_policy::validate_path(&cached.path.to_string_lossy()) {
                 Ok(local_path) => {
-                    let detail = fetch_ncm_detail(data, request.song_id, cookie.as_deref()).await;
+                    let detail = fetch_ncm_detail(data, ncm, cookie.as_deref()).await;
                     let track = ResolvedNcmTrack {
                         song_id: request.song_id,
                         stream_url: local_path,
@@ -195,7 +191,7 @@ pub(super) async fn resolve(
     }
 
     let detail_query = {
-        let mut detail_query = Query::new().param("ids", &request.song_id.to_string());
+        let mut detail_query = Query::new().param("ids", &ncm.to_string());
         if let Some(cookie) = cookie.as_deref() {
             detail_query.cookie = Some(cookie.to_string());
         }
@@ -206,7 +202,7 @@ pub(super) async fn resolve(
 
     // First attempt at the requested tier, resolved in parallel with the song
     // detail lookup (which is tier-independent).
-    let first_url_future = fetch_ncm_url_info(data, request.song_id, level, cookie.as_deref());
+    let first_url_future = fetch_ncm_url_info(data, ncm, level, cookie.as_deref());
     let (first_url_result, detail_result) =
         tokio::join!(first_url_future, data.client.song_detail(&detail_query));
 
@@ -233,7 +229,7 @@ pub(super) async fn resolve(
             .into_iter()
             .filter(|tier| !tier.eq_ignore_ascii_case(level))
         {
-            match fetch_ncm_url_info(data, request.song_id, tier, cookie.as_deref()).await {
+            match fetch_ncm_url_info(data, ncm, tier, cookie.as_deref()).await {
                 Ok(info) => {
                     if let Some(found) = accept_ncm_url(info, allow_trial) {
                         chosen = Some(found);
@@ -280,7 +276,7 @@ pub(super) async fn resolve(
     let actual_level = chosen.level.clone();
 
     let detail = match detail_result {
-        Ok(response) => read_song_detail(&response.body, request.song_id),
+        Ok(response) => read_song_detail(&response.body, ncm),
         Err(err) => {
             log::warn!(
                 "NCM resolve track {} detail -> ERROR: {} ({:.1?})",
@@ -321,15 +317,11 @@ pub(super) async fn resolve_ncm_track_supplement(
     body: ResolveNcmTrackSupplementRequest,
 ) -> Result<ResolvedNcmTrackSupplement, AppError> {
     let request = body;
-    if request.song_id <= 0 {
-        return Err(AppError::InvalidInput(
-            "NCM song id must be positive".into(),
-        ));
-    }
+    let ncm = ncm_id(request.song_id)?;
 
     let cookie = data.cookie.clone();
-    let mut detail_query = Query::new().param("ids", &request.song_id.to_string());
-    let mut dynamic_cover_query = Query::new().param("id", &request.song_id.to_string());
+    let mut detail_query = Query::new().param("ids", &ncm.to_string());
+    let mut dynamic_cover_query = Query::new().param("id", &ncm.to_string());
     if let Some(cookie) = cookie.as_deref() {
         detail_query.cookie = Some(cookie.to_string());
         dynamic_cover_query.cookie = Some(cookie.to_string());
@@ -348,7 +340,7 @@ pub(super) async fn resolve_ncm_track_supplement(
         tokio::join!(data.client.song_detail(&detail_query), dynamic_cover_future);
 
     let (detail, detail_error) = match detail_result {
-        Ok(response) => (read_song_detail(&response.body, request.song_id), None),
+        Ok(response) => (read_song_detail(&response.body, ncm), None),
         Err(err) => {
             let message = err.to_string();
             log::warn!(
@@ -402,14 +394,10 @@ pub(super) async fn resolve_ncm_track_lyrics(
     body: ResolveNcmTrackLyricsRequest,
 ) -> Result<ResolvedNcmTrackLyrics, AppError> {
     let request = body;
-    if request.song_id <= 0 {
-        return Err(AppError::InvalidInput(
-            "NCM song id must be positive".into(),
-        ));
-    }
+    let ncm = ncm_id(request.song_id)?;
 
     let cookie = data.cookie.clone();
-    let mut lyrics_query = Query::new().param("id", &request.song_id.to_string());
+    let mut lyrics_query = Query::new().param("id", &ncm.to_string());
     if let Some(cookie) = cookie.as_deref() {
         lyrics_query.cookie = Some(cookie.to_string());
     }
@@ -480,7 +468,7 @@ pub(super) async fn fetch_online_lyrics_for_metadata(
         }
     };
 
-    let mut lyric_query = Query::new().param("id", &song_id.to_string());
+    let mut lyric_query = Query::new().param("id", &song_id.local());
     super::inject_active_ncm_cookie(data, &mut lyric_query);
     match data.client.lyric_new(&lyric_query).await {
         Ok(response) => crate::application::lyrics::read_lyric_lines_from_payload(&response.body),
@@ -498,14 +486,11 @@ fn pick_best_lyrics_match(
     tracks: &[NcmTrackSummary],
     title: &str,
     artist: Option<&str>,
-) -> Option<i64> {
+) -> Option<crate::TrackId> {
     let title_lc = title.to_lowercase();
     let artist_lc = artist.map(str::to_lowercase);
-    let mut best: Option<(i32, i64)> = None;
+    let mut best: Option<(i32, crate::TrackId)> = None;
     for track in tracks {
-        if track.song_id <= 0 {
-            continue;
-        }
         let mut score = 0;
         if let Some(track_title) = track.title.as_deref() {
             let track_title = track_title.to_lowercase();

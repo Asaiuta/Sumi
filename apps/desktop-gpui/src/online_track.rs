@@ -9,6 +9,7 @@ use crate::{
     track_row::{TrackRow, quality_tag as tag},
 };
 use gpui_kit::{prelude::FluentBuilder, *};
+use lyne_app::TrackId;
 use std::sync::Arc;
 pub struct PresentationOptions {
     pub show_album: bool,
@@ -19,12 +20,14 @@ pub fn row<T: EventEmitter<Navigate> + 'static>(
     entry: &Entry,
     index: usize,
     show_album: bool,
-    current_song: Option<u64>,
+    current_song: Option<TrackId>,
     client: &Arc<Client>,
     window: &mut Window,
     cx: &mut Context<T>,
 ) -> AnyElement {
-    let id = entry.id;
+    let Some(id) = entry.id.track() else {
+        return div().into_any_element();
+    };
     let play_client = client.clone();
     let double_client = client.clone();
     presentation(
@@ -53,7 +56,7 @@ pub fn row<T: EventEmitter<Navigate> + 'static>(
 pub fn presentation<T: EventEmitter<Navigate> + 'static>(
     entry: &Entry,
     index: usize,
-    current_song: Option<u64>,
+    current_song: Option<TrackId>,
     client: &Arc<Client>,
     options: PresentationOptions,
     window: &Window,
@@ -63,7 +66,7 @@ pub fn presentation<T: EventEmitter<Navigate> + 'static>(
         show_album,
         metadata_links,
     } = options;
-    let id = entry.id;
+    let key = entry.key();
     let artwork = entry
         .cover
         .as_ref()
@@ -80,18 +83,24 @@ pub fn presentation<T: EventEmitter<Navigate> + 'static>(
         })
         .unwrap_or_else(|| cover(crate::track_row::cover_edge(cx), 8.).into_any_element());
     TrackRow {
-        like: crate::online_likes::button(
-            ("online-like", id),
-            client,
-            id,
-            28.,
-            20.,
-            crate::theme::colors(cx).accent,
-        )
-        .into_any_element(),
-        id: ElementId::from(("online-song", id)),
+        like: entry
+            .id
+            .track()
+            .map(|id| {
+                crate::online_likes::button(
+                    ("online-like", key),
+                    client,
+                    id,
+                    28.,
+                    20.,
+                    crate::theme::colors(cx).accent,
+                )
+                .into_any_element()
+            })
+            .unwrap_or_else(|| div().into_any_element()),
+        id: ElementId::from(("online-song", key)),
         number: index + 1,
-        current: current_song == Some(id),
+        current: current_song.is_some() && current_song == entry.id.track(),
         title: div()
             .flex()
             .items_baseline()
@@ -162,7 +171,7 @@ pub fn presentation<T: EventEmitter<Navigate> + 'static>(
             .into_any_element(),
         album: show_album.then(|| {
             link(
-                ("track-album", id).into(),
+                ("track-album", key).into(),
                 entry.album.clone(),
                 entry
                     .album_id

@@ -19,7 +19,7 @@ struct Intent {
 struct TrackIdentity {
     path: Option<String>,
     media: Option<String>,
-    online: Option<u64>,
+    online: Option<lyne_app::TrackId>,
     cover: bool,
 }
 impl TrackIdentity {
@@ -27,7 +27,7 @@ impl TrackIdentity {
         Self {
             path: p.file_path.clone(),
             media: p.media_id.clone(),
-            online: p.ncm_song_id,
+            online: p.track_id,
             cover: p.has_cover_art,
         }
     }

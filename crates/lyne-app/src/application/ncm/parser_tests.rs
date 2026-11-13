@@ -297,7 +297,7 @@ fn read_search_tracks_returns_stable_track_dto() {
         read_search_tracks(&payload),
         vec![NcmTrackSummary {
             id: "ncm-song-42".to_string(),
-            song_id: 42,
+            song_id: crate::TrackId::Ncm(42),
             source_path: "https://music.163.com/#/song?id=42".to_string(),
             title: Some("Needle".to_string()),
             artist: Some("A, B".to_string()),
@@ -485,7 +485,7 @@ fn read_playlist_tracks_supports_root_songs_and_legacy_fields() {
         read_playlist_tracks(&payload),
         vec![NcmTrackSummary {
             id: "ncm-song-7".to_string(),
-            song_id: 7,
+            song_id: crate::TrackId::Ncm(7),
             source_path: "https://music.163.com/#/song?id=7".to_string(),
             title: Some("Legacy".to_string()),
             artist: Some("Legacy Artist".to_string()),
@@ -598,7 +598,7 @@ fn read_discover_toplists_categories_and_wrapped_tracks() {
         read_top_song_tracks(&top_songs),
         vec![NcmTrackSummary {
             id: "ncm-song-5".to_string(),
-            song_id: 5,
+            song_id: crate::TrackId::Ncm(5),
             source_path: "https://music.163.com/#/song?id=5".to_string(),
             title: Some("Top Song".to_string()),
             artist: Some("Singer".to_string()),
@@ -713,7 +713,7 @@ fn read_home_feed_radar_and_personal_fm_preview() {
     });
     let track = NcmTrackSummary {
         id: "ncm-song-8".to_string(),
-        song_id: 8,
+        song_id: crate::TrackId::Ncm(8),
         source_path: "https://music.163.com/#/song?id=8".to_string(),
         title: Some("FM".to_string()),
         artist: Some("Artist".to_string()),
@@ -735,7 +735,7 @@ fn read_home_feed_radar_and_personal_fm_preview() {
     assert_eq!(
         track_covers(std::slice::from_ref(&track)),
         vec![NcmHomeTrackCover {
-            id: 8,
+            id: crate::TrackId::Ncm(8),
             url: Some("fm.jpg".to_string())
         }]
     );
@@ -770,7 +770,10 @@ fn read_daily_personal_and_artist_tracks_use_expected_roots() {
 fn read_likelist_ids_supports_wrapped_and_root_shapes() {
     assert_eq!(
         read_likelist_ids(&json!({ "data": { "ids": [1, 2, "bad", 3] } })),
-        vec![1, 2, 3]
+        [1, 2, 3].map(crate::TrackId::Ncm)
     );
-    assert_eq!(read_likelist_ids(&json!({ "ids": [4, 5] })), vec![4, 5]);
+    assert_eq!(
+        read_likelist_ids(&json!({ "ids": [4, 5] })),
+        [4, 5].map(crate::TrackId::Ncm)
+    );
 }

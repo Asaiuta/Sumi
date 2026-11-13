@@ -1,5 +1,6 @@
-use super::browse::{entry, Entry, Kind};
+use super::browse::{entry, Entry, Id, Kind};
 use crate::application::AppError;
+use crate::TrackId;
 use serde_json::Value;
 use std::collections::HashSet;
 type Result<T> = std::result::Result<T, AppError>;
@@ -41,7 +42,7 @@ impl DetailRoute {
             Kind::Playlist => CollectionKind::Playlist,
             Kind::Song => return None,
         };
-        Some(Self::new(kind, entry.id))
+        Some(Self::new(kind, entry.id.collection()?))
     }
     pub fn same_collection(self, other: Self) -> bool {
         self.kind == other.kind && self.id == other.id
@@ -55,7 +56,7 @@ pub struct Detail {
     pub tracks: Vec<Entry>,
     pub duration: f64,
     pub albums: Vec<Entry>,
-    pub missing: Vec<u64>,
+    pub missing: Vec<TrackId>,
     pub next_offset: usize,
     pub more: bool,
     pub albums_offset: usize,
@@ -89,7 +90,7 @@ pub fn parse(route: DetailRoute, value: &Value) -> Result<Detail> {
     }
     let entry = entry(raw, route.kind.kind())
         .ok_or_else(|| AppError::Upstream("Collection metadata missing".into()))?;
-    if entry.id != route.id {
+    if entry.id != Id::Collection(route.id) {
         return Err(AppError::Upstream(
             "Collection identity differs from request".into(),
         ));
@@ -102,7 +103,8 @@ pub fn parse(route: DetailRoute, value: &Value) -> Result<Detail> {
         .into_iter()
         .flatten()
         .filter_map(|v| v["id"].as_u64().filter(|id| *id > 0))
-        .filter(|id| have.insert(*id))
+        .map(TrackId::Ncm)
+        .filter(|id| have.insert(Id::Track(*id)))
         .collect::<Vec<_>>();
     let next_offset = songs.as_array().map_or(0, Vec::len);
     let more = if route.kind == CollectionKind::Artist {
@@ -133,7 +135,7 @@ pub fn parse(route: DetailRoute, value: &Value) -> Result<Detail> {
 
 #[derive(Clone, Debug)]
 pub enum PageRequest {
-    Tracks { offset: usize, ids: Vec<u64> },
+    Tracks { offset: usize, ids: Vec<TrackId> },
     Albums { offset: usize },
 }
 #[derive(Clone, Debug)]
@@ -151,7 +153,7 @@ mod tests {
         let value = json!({"code":200,"playlist":{"id":7,"name":"Night","tracks":[{"id":1,"name":"A"},{"id":1,"name":"A"}],"trackIds":[{"id":1},{"id":2},{"id":2},{"id":3},{"id":0}]}});
         let data = parse(route, &value).unwrap();
         assert_eq!(data.tracks.len(), 1);
-        assert_eq!(data.missing, vec![2, 3]);
+        assert_eq!(data.missing, vec![TrackId::Ncm(2), TrackId::Ncm(3)]);
         assert!(data.more);
         assert!(parse(DetailRoute::new(CollectionKind::Playlist, 8), &value).is_err());
     }

@@ -1,4 +1,5 @@
 use crate::application::lyrics::LyricLine;
+use crate::TrackId;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -64,7 +65,7 @@ pub struct PlaylistTracksRequest {
 #[derive(Deserialize)]
 pub struct PlaylistTrackUpdateRequest {
     pub playlist_id: i64,
-    pub song_ids: Vec<i64>,
+    pub song_ids: Vec<TrackId>,
     pub op: Option<String>,
 }
 
@@ -83,25 +84,25 @@ pub struct EntityTracksRequest {
 
 #[derive(Deserialize)]
 pub struct PersonalFmTrashRequest {
-    pub song_id: i64,
+    pub song_id: TrackId,
 }
 
 #[derive(Deserialize)]
 pub struct HeartbeatTracksRequest {
-    pub song_id: i64,
+    pub song_id: TrackId,
     pub playlist_id: i64,
-    pub start_song_id: Option<i64>,
+    pub start_song_id: Option<TrackId>,
     pub count: Option<i64>,
 }
 
 #[derive(Deserialize)]
 pub struct DailySongDislikeRequest {
-    pub song_id: i64,
+    pub song_id: TrackId,
 }
 
 #[derive(Deserialize)]
 pub struct SongDetailTracksRequest {
-    pub ids: Vec<i64>,
+    pub ids: Vec<TrackId>,
 }
 
 #[derive(Deserialize)]
@@ -117,19 +118,19 @@ pub struct CloudTracksRequest {
 
 #[derive(Deserialize)]
 pub struct CloudDeleteRequest {
-    pub song_id: i64,
+    pub song_id: TrackId,
 }
 
 #[derive(Deserialize)]
 pub struct CloudMatchRequest {
     pub user_id: i64,
-    pub song_id: i64,
-    pub adjust_song_id: i64,
+    pub song_id: TrackId,
+    pub adjust_song_id: TrackId,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ResolvedNcmTrack {
-    pub song_id: i64,
+    pub song_id: TrackId,
     pub stream_url: String,
     pub source_page_url: String,
     pub title: Option<String>,
@@ -145,7 +146,7 @@ pub struct ResolvedNcmTrack {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ResolvedNcmTrackSupplement {
-    pub song_id: i64,
+    pub song_id: TrackId,
     pub title: Option<String>,
     pub alias: Option<String>,
     pub artist: Option<String>,
@@ -160,7 +161,7 @@ pub struct ResolvedNcmTrackSupplement {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ResolvedNcmTrackLyrics {
-    pub song_id: i64,
+    pub song_id: TrackId,
     pub lyrics: Vec<LyricLine>,
 }
 
@@ -202,7 +203,7 @@ pub struct NcmPlaylistSummary {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct NcmTrackSummary {
     pub id: String,
-    pub song_id: i64,
+    pub song_id: TrackId,
     pub source_path: String,
     pub title: Option<String>,
     pub artist: Option<String>,
@@ -254,7 +255,7 @@ pub struct NcmHomeFeedCard {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct NcmHomeTrackCover {
-    pub id: i64,
+    pub id: TrackId,
     pub url: Option<String>,
 }
 
@@ -354,7 +355,7 @@ pub struct ArtistTracksPage {
 
 #[derive(Clone, Deserialize)]
 pub struct ResolveNcmTrackRequest {
-    pub song_id: i64,
+    pub song_id: TrackId,
     pub failed_source: Option<String>,
     pub level: Option<String>,
     pub source_page_url: String,
@@ -367,13 +368,13 @@ pub struct ResolveNcmTrackRequest {
 
 #[derive(Clone, Deserialize)]
 pub struct ResolveNcmTrackSupplementRequest {
-    pub song_id: i64,
+    pub song_id: TrackId,
     pub dynamic_cover: Option<bool>,
 }
 
 #[derive(Clone, Deserialize)]
 pub struct ResolveNcmTrackLyricsRequest {
-    pub song_id: i64,
+    pub song_id: TrackId,
 }
 
 pub struct PlayedNcmTrack {
@@ -391,8 +392,7 @@ mod resolve_request_tests {
     use super::ResolveNcmTrackRequest;
     #[test]
     fn resolve_retry_source_is_optional_and_requires_a_string() {
-        let mut value =
-            serde_json::json!({"song_id":42,"source_page_url":"https://music.163.com/song?id=42"});
+        let mut value = serde_json::json!({"song_id":"ncm:42","source_page_url":"https://music.163.com/song?id=42"});
         assert!(
             serde_json::from_value::<ResolveNcmTrackRequest>(value.clone())
                 .unwrap()

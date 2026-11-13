@@ -4,7 +4,7 @@ use super::*;
 pub(super) struct Heading {
     client: Arc<Client>,
     title: String,
-    identity: Option<crate::selection::TrackId>,
+    identity: Option<crate::selection::TrackRef>,
     compact: bool,
     ink: u32,
     likes_revision: (u64, u64),

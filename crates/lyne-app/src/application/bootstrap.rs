@@ -175,7 +175,7 @@ pub(crate) fn create_state(
             cache_jobs: Arc::new(Jobs::new(tokio::runtime::Handle::current(), 2)),
             ncm_client: Arc::clone(&ncm_client),
             ncm_audio_cache: Arc::new(crate::application::online::audio_cache::NcmAudioCache::new(
-                runtime_paths.cache_dir.join("ncm-audio"),
+                runtime_paths.cache_dir.clone(),
                 online_cfg.cache_max_bytes,
                 online_cfg.cache_enabled,
             )),

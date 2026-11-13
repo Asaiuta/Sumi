@@ -78,30 +78,30 @@ impl AppDatabase {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut statement = conn.prepare(
             "WITH plays AS (
-                SELECT l.*, CASE WHEN n.song_id IS NOT NULL THEN 'ncm:' || n.song_id ELSE l.media_id END AS identity
-                FROM listening_sessions l LEFT JOIN ncm_track_sources n ON n.media_id = l.media_id
+                SELECT l.*, CASE WHEN n.track_id IS NOT NULL THEN n.provider || ':' || n.track_id ELSE l.media_id END AS identity
+                FROM listening_sessions l LEFT JOIN online_track_sources n ON n.media_id = l.media_id
                 JOIN media_items m ON m.media_id = l.media_id
                 WHERE l.finalized = 1 AND l.listened_ms >= 5000
-                    AND (m.source_kind = 'local' OR n.song_id IS NOT NULL)
+                    AND (m.source_kind = 'local' OR n.track_id IS NOT NULL)
              ), ranked AS (
                 SELECT *, COUNT(*) OVER (PARTITION BY identity) AS play_count,
                     SUM(listened_ms) OVER (PARTITION BY identity) AS total_ms,
                     row_number() OVER (PARTITION BY identity ORDER BY started_at DESC, id DESC) AS rank
                 FROM plays
              )
-             SELECT r.media_id, n.song_id, m.source_path, m.title, m.artist, m.album,
+             SELECT r.media_id, n.provider || ':' || n.track_id, m.source_path, m.title, m.artist, m.album,
                 m.duration_secs, m.external_artwork_url,
                 EXISTS (SELECT 1 FROM cover_art_cache c WHERE c.media_id = r.media_id),
                 r.play_count, r.total_ms, r.started_at
              FROM ranked r JOIN media_items m ON m.media_id = r.media_id
-             LEFT JOIN ncm_track_sources n ON n.media_id = r.media_id
+             LEFT JOIN online_track_sources n ON n.media_id = r.media_id
              WHERE r.rank = 1 ORDER BY r.play_count DESC, r.started_at DESC, r.id DESC LIMIT ?1"
         ).map_err(|e| format!("Failed to prepare top listening query: {e}"))?;
         let tracks = statement
             .query_map(params![limit.clamp(1, 100) as i64], |row| {
                 Ok(ListeningTopTrack {
                     media_id: row.get(0)?,
-                    ncm_song_id: row.get(1)?,
+                    track_id: row.get(1)?,
                     source_path: row.get(2)?,
                     title: row.get(3)?,
                     artist: row.get(4)?,

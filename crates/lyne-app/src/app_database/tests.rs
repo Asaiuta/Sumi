@@ -1,6 +1,7 @@
 use super::*;
 use crate::decoder::TrackMetadata;
 use crate::webdav::WebDavConfig;
+use crate::TrackId;
 use std::collections::HashSet;
 use std::fs;
 
@@ -146,18 +147,27 @@ fn persists_ncm_track_source_and_scrobble_marker() {
     let source_path = "https://stream.example.test/song.mp3";
 
     let record = db
-        .record_ncm_track_source(source_path, 42, Some("https://music.163.com/#/song?id=42"))
+        .record_online_track_source(
+            source_path,
+            TrackId::Ncm(42),
+            Some("https://music.163.com/#/song?id=42"),
+        )
         .unwrap();
 
-    assert_eq!(record.song_id, 42);
+    assert_eq!(record.track_id, TrackId::Ncm(42));
     assert_eq!(record.source_path, source_path);
     assert_eq!(
-        db.ncm_track_source_for_path(source_path).unwrap().unwrap(),
+        db.online_track_source_for_path(source_path)
+            .unwrap()
+            .unwrap(),
         record
     );
 
-    db.mark_ncm_track_scrobbled(source_path, 37).unwrap();
-    let updated = db.ncm_track_source_for_path(source_path).unwrap().unwrap();
+    db.mark_online_track_scrobbled(source_path, 37).unwrap();
+    let updated = db
+        .online_track_source_for_path(source_path)
+        .unwrap()
+        .unwrap();
     assert_eq!(updated.scrobble_secs, Some(37));
     assert!(updated.scrobbled_at_epoch_secs.is_some());
 }
@@ -203,14 +213,18 @@ fn playback_history_includes_ncm_track_identity() {
         Some("https://p1.music.126.net/cover.jpg"),
     )
     .unwrap();
-    db.record_ncm_track_source(path, 12345, Some("https://music.163.com/#/song?id=12345"))
-        .unwrap();
+    db.record_online_track_source(
+        path,
+        TrackId::Ncm(12345),
+        Some("https://music.163.com/#/song?id=12345"),
+    )
+    .unwrap();
     db.append_playback_history(None, path, "play", Some(0.0), None)
         .unwrap();
 
     let history = db.recent_playback_history(10).unwrap();
     assert_eq!(history.len(), 1);
-    assert_eq!(history[0].ncm_song_id, Some(12345));
+    assert_eq!(history[0].track_id, Some(TrackId::Ncm(12345)));
     assert_eq!(
         history[0].ncm_source_page_url.as_deref(),
         Some("https://music.163.com/#/song?id=12345")
@@ -233,7 +247,8 @@ fn recent_tracks_deduplicate_before_limiting_and_clear_only_history() {
         "https://example.test/new.mp3",
     ] {
         db.record_media_stub(path).unwrap();
-        db.record_ncm_track_source(path, 12345, None).unwrap();
+        db.record_online_track_source(path, TrackId::Ncm(12345), None)
+            .unwrap();
         db.append_playback_history(None, path, "play", Some(0.0), None)
             .unwrap();
     }
@@ -245,7 +260,7 @@ fn recent_tracks_deduplicate_before_limiting_and_clear_only_history() {
     let rows = db.recent_playback_tracks(2).unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].source_path, "https://example.test/new.mp3");
-    assert_eq!(rows[0].ncm_song_id, Some(12345));
+    assert_eq!(rows[0].track_id, Some(TrackId::Ncm(12345)));
     assert_eq!(rows[1].source_path, local);
     assert_eq!(db.recent_playback_tracks(1).unwrap().len(), 1);
     assert_eq!(db.clear_playback_history().unwrap(), 603);
@@ -253,7 +268,7 @@ fn recent_tracks_deduplicate_before_limiting_and_clear_only_history() {
     assert!(db.recent_playback_tracks(10).unwrap().is_empty());
     assert!(db.media_metadata_for_path(local).unwrap().is_some());
     assert!(db
-        .ncm_track_source_for_path("https://example.test/new.mp3")
+        .online_track_source_for_path("https://example.test/new.mp3")
         .unwrap()
         .is_some());
 }
@@ -877,9 +892,9 @@ fn record_media_stub_merges_duplicate_legacy_and_canonical_rows() {
             .unwrap();
         conn.execute(
             r#"
-                INSERT INTO ncm_track_sources
-                    (media_id, source_path, song_id, resolved_at)
-                VALUES (?1, ?2, 42, ?3)
+                INSERT INTO online_track_sources
+                    (media_id, source_path, provider, track_id, resolved_at)
+                VALUES (?1, ?2, 'ncm', '42', ?3)
                 "#,
             params![legacy_media_id, legacy_path, now],
         )
@@ -898,9 +913,12 @@ fn record_media_stub_merges_duplicate_legacy_and_canonical_rows() {
         Some("https://img.example.test/cover.jpg")
     );
 
-    let track_source = db.ncm_track_source_for_path(legacy_path).unwrap().unwrap();
+    let track_source = db
+        .online_track_source_for_path(legacy_path)
+        .unwrap()
+        .unwrap();
     assert_eq!(track_source.media_id, canonical_media_id);
-    assert_eq!(track_source.song_id, 42);
+    assert_eq!(track_source.track_id, TrackId::Ncm(42));
 
     let conn = db.conn.lock().unwrap();
     let row_count: i64 = conn
@@ -1316,8 +1334,10 @@ fn migrations_create_schema_version_and_expected_columns() {
     assert!(db
         .has_column("playback_queue_entries", "shuffle_index")
         .unwrap());
-    assert!(db.has_column("ncm_track_sources", "song_id").unwrap());
-    assert!(db.has_column("ncm_track_sources", "scrobble_secs").unwrap());
+    assert!(db.has_column("online_track_sources", "track_id").unwrap());
+    assert!(db
+        .has_column("online_track_sources", "scrobble_secs")
+        .unwrap());
     assert!(db.has_column("local_playlists", "playlist_id").unwrap());
     assert!(db
         .has_column("local_playlist_items", "position_index")
@@ -1338,7 +1358,7 @@ fn migrations_create_schema_version_and_expected_columns() {
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    assert_eq!(versions, (1..=17).collect::<Vec<_>>());
+    assert_eq!(versions, (1..=18).collect::<Vec<_>>());
 
     let index_count: i64 = conn
             .query_row(
@@ -2282,7 +2302,7 @@ fn explicit_memberships_include_webdav_media_but_not_ncm_metadata() {
             None,
         )
         .unwrap();
-    db.record_ncm_track_source("https://music.example.test/song/42", 42, None)
+    db.record_online_track_source("https://music.example.test/song/42", TrackId::Ncm(42), None)
         .unwrap();
     add_library_membership(&db, local_root, &local_media);
     add_library_membership(&db, webdav_root, &webdav_media);
@@ -2387,9 +2407,9 @@ fn deleting_library_root_fully_cleans_legacy_media_references() {
         .unwrap();
         conn.execute(
             r#"
-            INSERT INTO ncm_track_sources
-                (media_id, source_path, song_id, resolved_at)
-            VALUES (?1, ?2, 42, 1)
+            INSERT INTO online_track_sources
+                (media_id, source_path, provider, track_id, resolved_at)
+            VALUES (?1, ?2, 'ncm', '42', 1)
             "#,
             params![actual_media_id, source_path],
         )
@@ -2429,7 +2449,7 @@ fn deleting_library_root_fully_cleans_legacy_media_references() {
     assert_eq!(table_row_count(&db, "playback_queue_entries"), 0);
     assert_eq!(table_row_count(&db, "local_playlist_items"), 0);
     assert_eq!(table_row_count(&db, "cover_art_cache"), 0);
-    assert_eq!(table_row_count(&db, "ncm_track_sources"), 0);
+    assert_eq!(table_row_count(&db, "online_track_sources"), 0);
     let snapshot = db.get_queue_snapshot().unwrap().unwrap();
     assert!(snapshot.current_track_path.is_none());
     assert!(snapshot.pending_track_path.is_none());
@@ -2563,7 +2583,8 @@ fn scan_finalize_enforces_root_source_kind_and_excludes_ncm_media() {
     let ncm_media = db
         .record_external_media_metadata(ncm_path, Some("NCM"), None, None, None, None)
         .unwrap();
-    db.record_ncm_track_source(ncm_path, 42, None).unwrap();
+    db.record_online_track_source(ncm_path, TrackId::Ncm(42), None)
+        .unwrap();
 
     db.begin_library_scan_seen_set(201).unwrap();
     db.mark_library_scan_seen_media_ids(201, &[local_media.clone(), webdav_media.clone()])
@@ -2609,4 +2630,96 @@ fn deleting_scanning_library_root_is_rejected_without_mutation() {
     assert_eq!(error, LIBRARY_ROOT_SCAN_IN_PROGRESS_ERROR);
     assert_eq!(db.list_library_roots().unwrap().len(), 1);
     assert_eq!(db.list_library_track_summaries().unwrap().len(), 1);
+}
+
+#[test]
+fn online_track_source_migration_preserves_queue_history_and_statistics_identity() {
+    let db = AppDatabase::in_memory().unwrap();
+    let (old, new) = (
+        "https://example.test/old.mp3",
+        "https://example.test/new.mp3",
+    );
+    {
+        let mut conn = db.conn.lock().unwrap();
+        crate::migration::revert_online_track_sources(&conn);
+        // One song behind two signed URLs, as schema 17 stored it.
+        for (index, path) in [old, new].into_iter().enumerate() {
+            let index = index as i64 + 1;
+            conn.execute_batch(&format!(
+                "INSERT INTO media_items (media_id, source_path, source_kind, added_at, updated_at)
+                    VALUES ('{path}', '{path}', 'remote', 1, 1);
+                 INSERT INTO ncm_track_sources
+                    (media_id, source_path, song_id, source_page_url, resolved_at, scrobbled_at, scrobble_secs)
+                    VALUES ('{path}', '{path}', 12345, 'https://music.163.com/song?id=12345', {index}, 9, 37);
+                 INSERT INTO playback_sessions
+                    (session_id, media_id, source_path, status, started_at, updated_at)
+                    VALUES ({index}, '{path}', '{path}', 'ended', {index}, {index});
+                 INSERT INTO listening_sessions
+                    (playback_session_id, media_id, started_at, listened_ms, finalized)
+                    VALUES ({index}, '{path}', {index}, 6000, 1);
+                 INSERT INTO playback_history (session_id, media_id, source_path, event_type, event_at)
+                    VALUES ({index}, '{path}', '{path}', 'play', {index});
+                 INSERT INTO playback_queue_entries
+                    (queue_id, position_index, source_path, media_id, added_at, updated_at)
+                    VALUES ('default', {index}, '{path}', '{path}', 1, 1);"
+            ))
+            .unwrap();
+        }
+        crate::migration::run_migrations(&mut conn).unwrap();
+        let violations: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(violations, 0);
+        let index_columns: String = conn
+            .query_row(
+                "SELECT group_concat(name) FROM pragma_index_info('idx_online_track_sources_track')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(index_columns, "provider,track_id");
+    }
+    assert!(!db.has_column("ncm_track_sources", "song_id").unwrap());
+    assert_eq!(table_row_count(&db, "online_track_sources"), 2);
+
+    let source = db.online_track_source_for_path(old).unwrap().unwrap();
+    assert_eq!(source.track_id, TrackId::Ncm(12345));
+    assert_eq!(
+        source.source_page_url.as_deref(),
+        Some("https://music.163.com/song?id=12345")
+    );
+    assert_eq!(
+        (
+            source.resolved_at_epoch_secs,
+            source.scrobbled_at_epoch_secs,
+            source.scrobble_secs
+        ),
+        (1, Some(9), Some(37))
+    );
+
+    let recent = db.recent_playback_tracks(10).unwrap();
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].source_path, new);
+    assert_eq!(recent[0].track_id, Some(TrackId::Ncm(12345)));
+    let history = db.recent_playback_history(10).unwrap();
+    assert_eq!(history.len(), 2);
+    assert!(history
+        .iter()
+        .all(|entry| entry.track_id == Some(TrackId::Ncm(12345))));
+
+    let top = db.top_listened_tracks(10).unwrap();
+    assert_eq!(top.len(), 1);
+    assert_eq!((top[0].play_count, top[0].listened_ms), (2, 12000));
+    assert_eq!(top[0].track_id, Some(TrackId::Ncm(12345)));
+
+    let queue = db.list_queue_entries("default").unwrap();
+    assert_eq!(
+        queue
+            .iter()
+            .map(|entry| entry.source_path.as_str())
+            .collect::<Vec<_>>(),
+        [old, new]
+    );
 }

@@ -9,7 +9,7 @@ pub struct Track {
     pub quality: Option<&'static str>,
     pub id: u64,
     pub media_id: Option<String>,
-    pub ncm_song_id: Option<u64>,
+    pub track_id: Option<lyne_app::TrackId>,
     pub source_path: String,
     pub title: Option<String>,
     pub artist: Option<String>,
@@ -24,7 +24,7 @@ impl From<lyne_app::app_database::PlaybackHistoryEntry> for Track {
             quality: None,
             id: t.id as u64,
             media_id: t.media_id,
-            ncm_song_id: t.ncm_song_id.and_then(|id| u64::try_from(id).ok()),
+            track_id: t.track_id,
             source_path: t.source_path,
             title: t.title,
             artist: t.artist,
@@ -48,8 +48,8 @@ impl Track {
             })
     }
     pub fn current(&self, playback: &Playback) -> bool {
-        if let Some(id) = self.ncm_song_id {
-            playback.ncm_song_id == Some(id)
+        if let Some(id) = self.track_id {
+            playback.track_id == Some(id)
         } else {
             self.media_id
                 .as_ref()
@@ -76,7 +76,7 @@ pub async fn resolve(
         if !client.online_preparation_current(generation) {
             return Ok(None);
         }
-        if let Some(id) = track.ncm_song_id {
+        if let Some(id) = track.track_id {
             let Some(resolved) = crate::online_playback::resolve(client, &[id], generation).await?
             else {
                 return Ok(None);
@@ -95,13 +95,13 @@ mod tests {
     #[test]
     fn provider_identity_survives_url_rotation_and_filter_uses_all_terms() {
         let track: Track = serde_json::from_value(serde_json::json!({
-            "id": 1, "media_id": "old-media", "ncm_song_id": 42,
+            "id": 1, "media_id": "old-media", "track_id": "ncm:42",
             "source_path": "https://example.invalid/expired", "title": "Night Sky",
             "artist": "Singer", "album": "Moon", "duration_secs": 60.0, "has_cover_art": false
         }))
         .unwrap();
         let playback = Playback {
-            ncm_song_id: Some(42),
+            track_id: Some(lyne_app::TrackId::Ncm(42)),
             media_id: Some("new-media".into()),
             ..Default::default()
         };

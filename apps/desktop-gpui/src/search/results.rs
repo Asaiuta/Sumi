@@ -154,7 +154,7 @@ impl SearchView {
                             .map(|entry| {
                                 let entry = entry.clone();
                                 crate::cover_card::CoverCard {
-                                    id: ("search-card", entry.id).into(),
+                                    id: ("search-card", entry.key()).into(),
                                     title: entry.name.clone(),
                                     subtitle: entry.artist.clone(),
                                     image: entry.cover.as_ref().and_then(|url| {

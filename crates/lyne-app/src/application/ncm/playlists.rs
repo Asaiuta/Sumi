@@ -1,4 +1,4 @@
-use super::{invalid, upstream};
+use super::{invalid, ncm_id, upstream};
 
 use ncm_api_rs::Query;
 
@@ -103,8 +103,8 @@ pub(super) async fn update_ncm_playlist_tracks(
     let song_ids = request
         .song_ids
         .into_iter()
-        .filter(|id| *id > 0)
-        .collect::<Vec<_>>();
+        .map(ncm_id)
+        .collect::<Result<Vec<_>, _>>()?;
     if song_ids.is_empty() {
         return invalid("NCM song ids must include at least one positive id");
     }
@@ -125,7 +125,7 @@ pub(super) async fn update_ncm_playlist_tracks(
             "tracks",
             &song_ids
                 .iter()
-                .map(i64::to_string)
+                .map(u64::to_string)
                 .collect::<Vec<_>>()
                 .join(","),
         )

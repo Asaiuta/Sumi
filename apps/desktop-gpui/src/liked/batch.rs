@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     batch_toolbar::{Action, BatchToolbar},
-    selection::TrackId,
+    selection::TrackRef,
 };
 
 impl LikedView {
@@ -13,7 +13,10 @@ impl LikedView {
                 .iter()
                 .filter(|&i| {
                     if self.online {
-                        self.selection.contains_online(self.remote[*i].id)
+                        self.remote[*i]
+                            .id
+                            .track()
+                            .is_some_and(|id| self.selection.contains_online(id))
                     } else {
                         self.selection
                             .contains_local(&self.catalog.library.tracks[*i].media_id)
@@ -23,27 +26,35 @@ impl LikedView {
         };
         self.selection.summarize(selected);
     }
-    pub(super) fn row_id(&self, row: usize) -> TrackId {
+    pub(super) fn row_id(&self, row: usize) -> Option<TrackRef> {
         let index = self.visible[row];
         if self.online {
-            TrackId::Online(self.remote[index].id)
+            self.remote[index].id.track().map(TrackRef::Online)
         } else {
-            TrackId::Local(self.catalog.library.tracks[index].media_id.clone())
+            Some(TrackRef::Local(
+                self.catalog.library.tracks[index].media_id.clone(),
+            ))
         }
     }
-    fn visible_ids(&self) -> Vec<TrackId> {
+    pub(super) fn row_selected(&self, row: usize) -> bool {
+        self.row_id(row)
+            .is_some_and(|id| self.selection.contains(&id))
+    }
+    fn visible_ids(&self) -> Vec<TrackRef> {
         (0..self.visible.len())
-            .map(|row| self.row_id(row))
+            .filter_map(|row| self.row_id(row))
             .collect()
     }
-    fn selected_ids(&self) -> Vec<TrackId> {
+    fn selected_ids(&self) -> Vec<TrackRef> {
         self.visible_ids()
             .into_iter()
             .filter(|id| self.selection.contains(id))
             .collect()
     }
     pub(super) fn toggle_row(&mut self, row: usize, cx: &mut Context<Self>) {
-        self.selection.toggle_visible(self.row_id(row));
+        if let Some(id) = self.row_id(row) {
+            self.selection.toggle_visible(id);
+        }
         cx.notify();
     }
     fn enqueue_selected(&mut self, cx: &mut Context<Self>) {
@@ -55,7 +66,7 @@ impl LikedView {
             self.client.send(Command::EnqueueMedia(
                 ids.into_iter()
                     .filter_map(|id| match id {
-                        TrackId::Local(id) => Some(id),
+                        TrackRef::Local(id) => Some(id),
                         _ => None,
                     })
                     .collect(),
@@ -70,7 +81,7 @@ impl LikedView {
         let ids = ids
             .into_iter()
             .filter_map(|id| match id {
-                TrackId::Online(id) => Some(id),
+                TrackRef::Online(id) => Some(id),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -153,8 +164,8 @@ impl LikedView {
                     this.selection.exit();
                 } else if !failures.is_empty() {
                     for id in removed {
-                        if this.selection.contains(&TrackId::Local(id.clone())) {
-                            this.selection.toggle(TrackId::Local(id));
+                        if this.selection.contains(&TrackRef::Local(id.clone())) {
+                            this.selection.toggle(TrackRef::Local(id));
                         }
                     }
                     this.summarize_selection();

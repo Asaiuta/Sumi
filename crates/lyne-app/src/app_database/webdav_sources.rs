@@ -26,8 +26,8 @@ pub(super) fn webdav_source_keys_for_media_path_tx(
               AND library_roots.source_key IS NOT NULL
               AND NOT EXISTS (
                   SELECT 1
-                  FROM ncm_track_sources
-                  WHERE ncm_track_sources.media_id = media_items.media_id
+                  FROM online_track_sources
+                  WHERE online_track_sources.media_id = media_items.media_id
               )
             ORDER BY library_roots.source_key ASC
             "#,

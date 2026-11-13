@@ -141,7 +141,7 @@ impl HomeView {
     }
     fn play_top(&self, index: usize) {
         if let Some(track) = self.top.get(index) {
-            self.client.send(if let Some(id) = track.ncm_song_id {
+            self.client.send(if let Some(id) = track.track_id {
                 Command::PlayOnline(id)
             } else {
                 Command::Load {

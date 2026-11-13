@@ -1,20 +1,23 @@
 pub use crate::playlists::data::Playlist;
-use crate::selection::TrackId;
+use crate::selection::TrackRef;
 use anyhow::{Context, Result, ensure};
 use lyne_app::application::AppServices;
 
 #[derive(Clone)]
 pub enum Target {
     Local(Vec<String>),
-    Online { user: u64, ids: Vec<u64> },
+    Online {
+        user: u64,
+        ids: Vec<lyne_app::TrackId>,
+    },
 }
 impl Target {
-    pub fn from_selection(ids: Vec<TrackId>, user: Option<u64>) -> Result<Self> {
+    pub fn from_selection(ids: Vec<TrackRef>, user: Option<u64>) -> Result<Self> {
         ensure!(!ids.is_empty(), "请选择歌曲");
-        if matches!(ids[0], TrackId::Local(_)) {
+        if matches!(ids[0], TrackRef::Local(_)) {
             let mut local = Vec::with_capacity(ids.len());
             for id in ids {
-                let TrackId::Local(id) = id else {
+                let TrackRef::Local(id) = id else {
                     anyhow::bail!("不能混合本地和在线歌曲");
                 };
                 local.push(id);
@@ -24,7 +27,7 @@ impl Target {
             let user = user.context("请先登录音乐平台")?;
             let mut remote = Vec::with_capacity(ids.len());
             for id in ids {
-                let TrackId::Online(id) = id else {
+                let TrackRef::Online(id) = id else {
                     anyhow::bail!("不能混合本地和在线歌曲");
                 };
                 remote.push(id);

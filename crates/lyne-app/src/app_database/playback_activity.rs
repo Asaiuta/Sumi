@@ -7,14 +7,14 @@ use super::{
 };
 
 const HISTORY_SELECT: &str = r#"
-    SELECT h.id, h.session_id, h.media_id, n.song_id, n.source_page_url,
+    SELECT h.id, h.session_id, h.media_id, n.provider || ':' || n.track_id, n.source_page_url,
            h.source_path, h.event_type, h.event_at,
            h.position_secs, h.payload_json, m.title, m.artist, m.album, m.duration_secs,
            EXISTS (SELECT 1 FROM cover_art_cache WHERE media_id = h.media_id LIMIT 1),
            m.external_artwork_url
     FROM playback_history h
     LEFT JOIN media_items m ON m.media_id = h.media_id
-    LEFT JOIN ncm_track_sources n ON n.media_id = h.media_id
+    LEFT JOIN online_track_sources n ON n.media_id = h.media_id
 "#;
 
 fn history_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlaybackHistoryEntry> {
@@ -23,7 +23,7 @@ fn history_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlaybackHistory
         id: row.get(0)?,
         session_id: row.get(1)?,
         media_id: row.get(2)?,
-        ncm_song_id: row.get(3)?,
+        track_id: row.get(3)?,
         ncm_source_page_url: row.get(4)?,
         source_path: row.get(5)?,
         event_type: row.get(6)?,
@@ -223,12 +223,12 @@ impl AppDatabase {
             r#"
             WITH ranked AS (
                 SELECT h.id, ROW_NUMBER() OVER (
-                    PARTITION BY CASE WHEN n.song_id IS NOT NULL THEN 'ncm:' || n.song_id
+                    PARTITION BY CASE WHEN n.track_id IS NOT NULL THEN n.provider || ':' || n.track_id
                                       ELSE 'media:' || COALESCE(h.media_id, h.source_path) END
                     ORDER BY h.event_at DESC, h.id DESC
                 ) AS rank
                 FROM playback_history h
-                LEFT JOIN ncm_track_sources n ON n.media_id = h.media_id
+                LEFT JOIN online_track_sources n ON n.media_id = h.media_id
                 WHERE h.event_type IN ('load_requested', 'play')
             )
             {HISTORY_SELECT}

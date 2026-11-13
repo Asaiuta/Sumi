@@ -247,9 +247,7 @@ impl LikedView {
             size: None,
         }
         .render_selection(
-            self.selection
-                .active
-                .then(|| self.selection.contains(&self.row_id(row))),
+            self.selection.active.then(|| self.row_selected(row)),
             window,
             cx,
             play,
@@ -349,9 +347,9 @@ impl Render for LikedView {
                                 .into_any_element();
                         }
                         if this.online {
-                            let song = this.client.playback.lock().ok().and_then(|p| p.ncm_song_id);
+                            let song = this.client.playback.lock().ok().and_then(|p| p.track_id);
                             if this.selection.active {
-                                let selected = this.selection.contains(&this.row_id(row));
+                                let selected = this.row_selected(row);
                                 let toggle =
                                     cx.listener(move |this, _, _, cx| this.toggle_row(row, cx));
                                 return crate::online_track::presentation(

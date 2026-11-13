@@ -35,7 +35,7 @@ pub struct Song {
     pub artist: Option<String>,
     pub media_id: String,
     pub source_path: String,
-    pub ncm_song_id: Option<u64>,
+    pub track_id: Option<lyne_app::TrackId>,
     pub play_count: u64,
 }
 pub async fn load(app: &AppServices) -> Result<(Activity, Vec<Song>)> {
@@ -82,7 +82,7 @@ pub async fn load(app: &AppServices) -> Result<(Activity, Vec<Song>)> {
                 artist: t.artist,
                 media_id: t.media_id,
                 source_path: t.source_path,
-                ncm_song_id: t.ncm_song_id.and_then(|id| u64::try_from(id).ok()),
+                track_id: t.track_id,
                 play_count: t.play_count,
             })
             .collect(),

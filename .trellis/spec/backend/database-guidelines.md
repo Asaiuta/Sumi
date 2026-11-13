@@ -427,7 +427,7 @@ POST /domain/ncm/user/likelist
   "tracks": [
     {
       "id": "ncm-song-42",
-      "song_id": 42,
+      "song_id": "ncm:42",
       "source_path": "https://music.163.com/#/song?id=42",
       "title": "Needle",
       "artist": "A, B",
@@ -605,7 +605,7 @@ POST /domain/ncm/track/resolve
 Content-Type: application/json
 
 {
-  "song_id": 123,
+  "song_id": "ncm:123",
   "level": "exhigh",
   "source_page_url": "https://music.163.com/#/song?id=123",
   "title": "fallback title",
@@ -620,7 +620,7 @@ Content-Type: application/json
 {
   "status": "success",
   "track": {
-    "song_id": 123,
+    "song_id": "ncm:123",
     "stream_url": "https://...",
     "source_page_url": "https://music.163.com/#/song?id=123",
     "title": "resolved title",
@@ -660,7 +660,7 @@ Content-Type: application/json
 
 | Case | Expected behavior |
 |------|-------------------|
-| `song_id <= 0` | Return a bad request; do not call NCM or write metadata |
+| `song_id` is not a canonical `TrackId` text (`ncm:<positive id>`) or names another provider | Return a bad request; do not call NCM or write metadata |
 | `level` is missing or blank | Use `"exhigh"` |
 | `cookie` is present | Copy it into both `song_url_v1` and `song_detail` `Query.cookie`; never log it |
 | `cookie` is missing | Fall back to the active backend NCM account cookie |
@@ -719,15 +719,27 @@ NCM listen reporting belongs to the Rust playback layer because the backend owns
 #### Data flow
 
 ```text
-/domain/ncm/track/resolve -> ncm_track_sources -> playback session lifecycle -> ncm_client.scrobble()
+/domain/ncm/track/resolve -> online_track_sources -> playback session lifecycle -> ncm_client.scrobble()
 ```
+
+#### Online track identity (2026-11-13)
+
+`lyne_app::TrackId` is the only representation of an online track: `Ncm(u64)`, `Qq([u8; 14])`,
+`Kugou([u8; 16])`, `Copy`, 24 bytes. Its canonical text `<provider>:<id>` is the serde form (HTTP
+`song_id`, snapshot/history/top-track `track_id`), the lyric-offset key, and `provider || ':' || track_id`
+in SQL. Do not pass a bare `i64`/`u64` song id across a function boundary outside the NetEase client
+calls themselves (`ncm_id(TrackId)` is the single narrowing point). Provider ids never enter
+`source_path`/`media_id` (media ids are lower-cased; QQ mids are case-sensitive). Audio cache files live in
+`cache_dir/{provider}-audio/{id}_{level}.{ext}`; lyric cache files are `{provider}-{id}.json`.
+Migration 12 still runs against `ncm_track_sources`; only code that runs after migration 18 may name
+`online_track_sources`.
 
 #### Signatures
 
 ```rust
-AppDatabase::record_ncm_track_source(source_path, song_id, source_page_url)
-AppDatabase::ncm_track_source_for_path(source_path)
-AppDatabase::mark_ncm_track_scrobbled(source_path, scrobble_secs)
+AppDatabase::record_online_track_source(source_path, track_id: TrackId, source_page_url)
+AppDatabase::online_track_source_for_path(source_path)
+AppDatabase::mark_online_track_scrobbled(source_path, scrobble_secs)
 ```
 
 ```rust
@@ -741,24 +753,24 @@ finish_ncm_scrobble_session(data, session_id, reason)
 
 | Case | Expected behavior |
 |------|-------------------|
-| NCM track resolves successfully | Persist `stream_url` to `song_id` in `ncm_track_sources` after `record_external_media_metadata()` |
+| NCM track resolves successfully | Persist `stream_url` to `(provider, track_id)` in `online_track_sources` after `record_external_media_metadata()` |
 | `/load` or queue play starts a mapped NCM stream | Start an in-memory scrobble session keyed by `playback_sessions.session_id` |
 | Player is playing and not loading | Accumulate elapsed `Instant` time only while the session is in an audible playing segment |
 | Player pauses | Stop the active segment without resetting accumulated time |
 | Session is replaced, stopped, or naturally ended | Finish the scrobble session and submit only when accumulated time is at least 30 seconds |
 | No active backend NCM cookie exists | Skip the submit without surfacing a playback error |
-| Submit succeeds | Mark `ncm_track_sources.scrobbled_at` and `scrobble_secs` for the stream |
+| Submit succeeds | Mark `online_track_sources.scrobbled_at` and `scrobble_secs` for the stream |
 | Frontend needs listen reporting | It should do nothing; Rust owns `/scrobble` calls |
 
 #### Good/Base/Bad Cases
 
-- Good: `/domain/ncm/track/resolve` records `stream_url -> song_id`, `/load` starts a mapped playback session, the playback supervisor accumulates only when `PlayerState::Playing && !is_loading`, and `finish_ncm_scrobble_session(..., "ended")` submits after at least 30 seconds.
-- Base: a local/WebDAV track has no `ncm_track_sources` row; scrobble setup returns early and playback continues normally.
+- Good: `/domain/ncm/track/resolve` records `stream_url -> TrackId`, `/load` starts a mapped playback session, the playback supervisor accumulates only when `PlayerState::Playing && !is_loading`, and `finish_ncm_scrobble_session(..., "ended")` submits after at least 30 seconds.
+- Base: a local/WebDAV track has no `online_track_sources` row (and a non-NetEase row is not scrobbled to NCM); scrobble setup returns early and playback continues normally.
 - Bad: a Solid effect imports `scrobble()` and submits on component cleanup or page refresh; this can double-report or lose listens and must be removed.
 
 #### Tests Required
 
-- Migration test for `ncm_track_sources` with `song_id`, `scrobbled_at`, and `scrobble_secs`.
+- Migration 18 test: a schema-17 database with queue, history, listening and `ncm_track_sources` rows upgrades to `online_track_sources(provider, track_id)` with recent tracks, top tracks and history identity unchanged.
 - Database test that resolving a stream can be read back by path and marked scrobbled.
 - `cargo test --lib` after changing playback session finish semantics.
 - Frontend typecheck after removing or changing any scrobble UI bridge.
@@ -786,7 +798,7 @@ POST /domain/ncm/track/supplement
 Content-Type: application/json
 
 {
-  "song_id": 123,
+  "song_id": "ncm:123",
   "cookie": "MUSIC_U=..."
 }
 ```
@@ -795,7 +807,7 @@ Content-Type: application/json
 {
   "status": "success",
   "supplement": {
-    "song_id": 123,
+    "song_id": "ncm:123",
     "title": "resolved title",
     "artist": "resolved artist",
     "album": "resolved album",
@@ -822,7 +834,7 @@ Content-Type: application/json
 
 | Case | Expected behavior |
 |------|-------------------|
-| `song_id <= 0` | Return a bad request; do not call NCM |
+| `song_id` is not a canonical `TrackId` text (`ncm:<positive id>`) or names another provider | Return a bad request; do not call NCM |
 | `cookie` is present | Copy it into both `song_detail` and `lyric_new` `Query.cookie`; never log it |
 | `cookie` is missing | Fall back to the active backend NCM account cookie |
 | Detail succeeds and lyric fails | Return detail fields, `lyrics: []`, and `lyrics_error` |

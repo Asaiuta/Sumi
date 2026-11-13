@@ -1,7 +1,7 @@
 //! A bounded dialog-owned lane for playlist reads and explicit mutations.
 mod data;
 mod view;
-use crate::{client::Client, selection::TrackId};
+use crate::{client::Client, selection::TrackRef};
 use data::{Job, Outcome, Playlist, Target};
 use gpui_kit::{
     component::input::{InputEvent, InputState},
@@ -85,7 +85,7 @@ impl PlaylistPicker {
     }
     pub fn open(
         &mut self,
-        ids: Vec<TrackId>,
+        ids: Vec<TrackRef>,
         user: Option<u64>,
         window: &mut Window,
         cx: &mut Context<Self>,

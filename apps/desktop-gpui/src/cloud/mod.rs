@@ -21,7 +21,7 @@ pub struct CloudView {
     active: bool,
     user: Option<u64>,
     tracks: Vec<Entry>,
-    identities: HashSet<u64>,
+    identities: HashSet<crate::ncm::Id>,
     visible: Arc<Vec<usize>>,
     index: Arc<crate::track_filter::SearchIndex>,
     filter: Entity<crate::track_filter::TrackFilter>,
@@ -41,7 +41,7 @@ pub struct CloudView {
     prepare: Option<Task<()>>,
     selection: crate::selection::Selection,
     picker: Entity<crate::playlist_picker::PlaylistPicker>,
-    confirm: Vec<(u64, String)>,
+    confirm: Vec<(lyne_app::TrackId, String)>,
     confirm_focus: FocusHandle,
     restore_focus: Option<FocusHandle>,
     mutation: Option<Task<()>>,
@@ -288,7 +288,11 @@ impl CloudView {
         if self.prepare.is_some() || self.loading || self.more || self.tracks.is_empty() {
             return;
         }
-        let ids = self.tracks.iter().map(|track| track.id).collect::<Vec<_>>();
+        let ids = self
+            .tracks
+            .iter()
+            .filter_map(|track| track.id.track())
+            .collect::<Vec<_>>();
         let client = self.client.clone();
         let generation = client.begin_online_preparation();
         let user = self.user;

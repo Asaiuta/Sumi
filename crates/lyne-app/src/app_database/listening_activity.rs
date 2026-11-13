@@ -46,7 +46,7 @@ fn groups(conn: &Connection, now: i64, artists: bool) -> rusqlite::Result<Vec<Li
                 TRIM(CASE WHEN ?2 THEN m.artist ELSE m.album END) AS name
             FROM listening_sessions l JOIN media_items m ON m.media_id = l.media_id
             WHERE l.finalized = 1 AND l.listened_ms >= 5000 AND l.started_at <= ?1
-                AND (m.source_kind = 'local' OR EXISTS (SELECT 1 FROM ncm_track_sources n WHERE n.media_id = m.media_id))
+                AND (m.source_kind = 'local' OR EXISTS (SELECT 1 FROM online_track_sources n WHERE n.media_id = m.media_id))
          ), ranked AS (
             SELECT *, COUNT(*) OVER (PARTITION BY name) AS plays,
                 row_number() OVER (PARTITION BY name ORDER BY started_at DESC, id DESC) AS rank

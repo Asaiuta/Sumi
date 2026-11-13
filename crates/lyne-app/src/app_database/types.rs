@@ -45,7 +45,7 @@ pub struct ListeningActivity {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ListeningTopTrack {
     pub media_id: String,
-    pub ncm_song_id: Option<i64>,
+    pub track_id: Option<crate::TrackId>,
     pub source_path: String,
     pub title: Option<String>,
     pub artist: Option<String>,
@@ -94,7 +94,7 @@ pub struct PlaybackHistoryEntry {
     pub id: i64,
     pub session_id: Option<i64>,
     pub media_id: Option<String>,
-    pub ncm_song_id: Option<i64>,
+    pub track_id: Option<crate::TrackId>,
     pub ncm_source_page_url: Option<String>,
     pub source_path: String,
     pub event_type: String,
@@ -521,10 +521,10 @@ pub struct NcmAccountUpsert {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct NcmTrackSourceRecord {
+pub struct OnlineTrackSourceRecord {
     pub media_id: String,
     pub source_path: String,
-    pub song_id: i64,
+    pub track_id: crate::TrackId,
     pub source_page_url: Option<String>,
     pub resolved_at_epoch_secs: u64,
     pub scrobbled_at_epoch_secs: Option<u64>,

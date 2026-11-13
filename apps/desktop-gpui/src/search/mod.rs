@@ -73,7 +73,7 @@ pub struct SearchView {
     _input: Subscription,
     cover_revision: u64,
     likes_revision: u64,
-    current_song: Option<u64>,
+    current_song: Option<lyne_app::TrackId>,
     _updates: Task<()>,
     _history_errors: Task<()>,
 }
@@ -103,7 +103,7 @@ impl SearchView {
                         let revision = this.client.covers.revision();
                         let likes_revision = this.client.online_likes.snapshot().revision;
                         let current_song =
-                            this.client.playback.lock().ok().and_then(|p| p.ncm_song_id);
+                            this.client.playback.lock().ok().and_then(|p| p.track_id);
                         if revision != this.cover_revision
                             || likes_revision != this.likes_revision
                             || current_song != this.current_song
@@ -335,8 +335,8 @@ impl SearchView {
         cx.notify();
     }
     fn pick(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
-        if entry.kind == Kind::Song {
-            self.client.send(Command::PlayOnline(entry.id));
+        if let Some(id) = entry.id.track() {
+            self.client.send(Command::PlayOnline(id));
             self.close(window, cx);
         } else {
             self.close(window, cx);

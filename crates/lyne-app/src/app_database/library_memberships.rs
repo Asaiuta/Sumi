@@ -120,6 +120,9 @@ fn webdav_media_belongs_to_root(
         || media_path.starts_with(&format!("{}/", root_path))
 }
 
+/// The membership backfill runs as migration 12, before migration 18 replaces this table.
+const MIGRATION_12_SOURCES: &str = "ncm_track_sources";
+
 pub(crate) fn backfill_library_root_memberships_and_cleanup_tx(
     conn: &Connection,
     webdav_fallback_base_url: Option<&str>,
@@ -159,7 +162,7 @@ pub(crate) fn backfill_library_root_memberships_and_cleanup_tx(
         .filter(|value| !value.is_empty());
     let ncm_media_ids = {
         let mut stmt = conn
-            .prepare("SELECT media_id FROM ncm_track_sources")
+            .prepare(&format!("SELECT media_id FROM {MIGRATION_12_SOURCES}"))
             .map_err(|e| format!("Failed to prepare NCM membership exclusion query: {}", e))?;
         let rows = stmt
             .query_map([], |row| row.get::<_, String>(0))
@@ -236,7 +239,7 @@ pub(crate) fn backfill_library_root_memberships_and_cleanup_tx(
         .map(|(target, _)| target)
         .collect::<Vec<_>>();
     let orphaned_local = targets_without_memberships(conn, local_targets)?;
-    cleanup_media_targets_tx(conn, &orphaned_local)
+    cleanup_media_targets_in(conn, &orphaned_local, MIGRATION_12_SOURCES)
 }
 
 fn load_all_cleanup_targets_with_kind(
@@ -318,6 +321,14 @@ pub(super) fn resolve_cleanup_targets_for_media_ids_tx(
 pub(super) fn cleanup_media_targets_tx(
     conn: &Connection,
     targets: &[LibraryCleanupTarget],
+) -> Result<LibraryCleanupReport, String> {
+    cleanup_media_targets_in(conn, targets, "online_track_sources")
+}
+
+fn cleanup_media_targets_in(
+    conn: &Connection,
+    targets: &[LibraryCleanupTarget],
+    sources_table: &str,
 ) -> Result<LibraryCleanupReport, String> {
     let mut unique_targets = Vec::with_capacity(targets.len());
     let mut seen_targets = HashSet::new();
@@ -600,7 +611,9 @@ pub(super) fn cleanup_media_targets_tx(
 
     let ncm_rows = {
         let mut stmt = conn
-            .prepare("SELECT media_id, source_path FROM ncm_track_sources")
+            .prepare(&format!(
+                "SELECT media_id, source_path FROM {sources_table}"
+            ))
             .map_err(|e| format!("Failed to prepare NCM source cleanup query: {}", e))?;
         let rows = stmt
             .query_map([], |row| {
@@ -614,7 +627,7 @@ pub(super) fn cleanup_media_targets_tx(
         if identities.matches(Some(&media_id), Some(&source_path)) {
             report.removed_ncm_source_count += conn
                 .execute(
-                    "DELETE FROM ncm_track_sources WHERE media_id = ?1",
+                    &format!("DELETE FROM {sources_table} WHERE media_id = ?1"),
                     params![media_id],
                 )
                 .map_err(|e| format!("Failed to delete NCM source mapping: {}", e))?
@@ -866,8 +879,8 @@ impl AppDatabase {
                           AND media_items.source_kind = 'remote'
                           AND NOT EXISTS (
                               SELECT 1
-                              FROM ncm_track_sources
-                              WHERE ncm_track_sources.media_id = media_items.media_id
+                              FROM online_track_sources
+                              WHERE online_track_sources.media_id = media_items.media_id
                           )
                       )
                   )
@@ -990,8 +1003,8 @@ impl AppDatabase {
                       AND media_items.source_kind = 'remote'
                       AND NOT EXISTS (
                           SELECT 1
-                          FROM ncm_track_sources
-                          WHERE ncm_track_sources.media_id = media_items.media_id
+                          FROM online_track_sources
+                          WHERE online_track_sources.media_id = media_items.media_id
                       )
                   )
               )

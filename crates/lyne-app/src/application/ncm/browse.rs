@@ -1,6 +1,7 @@
 //! Normalize provider payloads once, before they reach native view code.
 use crate::application::AppError;
 type Result<T> = std::result::Result<T, AppError>;
+use crate::TrackId;
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -39,9 +40,30 @@ impl Kind {
     }
 }
 
+/// A song is a provider-qualified track; collections keep NetEase numeric ids.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Id {
+    Track(TrackId),
+    Collection(u64),
+}
+impl Id {
+    pub fn track(self) -> Option<TrackId> {
+        match self {
+            Self::Track(id) => Some(id),
+            Self::Collection(_) => None,
+        }
+    }
+    pub fn collection(self) -> Option<u64> {
+        match self {
+            Self::Track(_) => None,
+            Self::Collection(id) => Some(id),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Entry {
-    pub id: u64,
+    pub id: Id,
     pub kind: Kind,
     pub name: String,
     pub artist: String,
@@ -111,7 +133,11 @@ pub(crate) fn entry(value: &Value, kind: Kind) -> Option<Entry> {
     .map(str::to_owned);
     Some(Entry {
         cloud: value["cloud"].as_bool().unwrap_or(false),
-        id,
+        id: if kind == Kind::Song {
+            Id::Track(TrackId::Ncm(id))
+        } else {
+            Id::Collection(id)
+        },
         kind,
         name: name.into(),
         artist,
@@ -251,7 +277,10 @@ mod tests {
         assert_eq!(page.next_offset, 2);
         let songs = page.items;
         assert_eq!(songs.len(), 1);
-        assert_eq!((songs[0].id, songs[0].duration), (9, 40.));
+        assert_eq!(
+            (songs[0].id, songs[0].duration),
+            (Id::Track(TrackId::Ncm(9)), 40.)
+        );
         assert_eq!(songs[0].artist, "A / B");
         assert_eq!(songs[0].album, "Moon");
         assert!(page.more);
