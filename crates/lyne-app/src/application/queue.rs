@@ -56,7 +56,7 @@ impl QueueService {
                 .app_db
                 .replace_queue_entries_with_sources("active", &entries)
                 .map_err(AppError::Failed)?;
-            changed(state);
+            queue_state::queue_order_changed(state);
             state
                 .app_db
                 .list_queue_entries("active")
@@ -89,7 +89,7 @@ impl QueueService {
                 .app_db
                 .remove_queue_entry("active", entry_id)
                 .map_err(AppError::Failed)?;
-            changed(state);
+            queue_state::queue_order_changed(state);
             state
                 .app_db
                 .list_queue_entries("active")
@@ -103,7 +103,7 @@ impl QueueService {
                 .app_db
                 .clear_queue("active")
                 .map_err(AppError::Failed)?;
-            changed(state);
+            queue_state::queue_order_changed(state);
             Ok(Vec::new())
         })
     }
@@ -315,11 +315,6 @@ fn resolve_inputs(
         .collect()
 }
 
-fn changed(state: &Arc<AppState>) {
-    state.playback.intent.fetch_add(1, Ordering::AcqRel);
-    queue_state::emit_queue_updated(state);
-}
-
 fn select_queue_entry_for_play(
     entries: Vec<QueueEntryRecord>,
     entry_id: Option<i64>,
@@ -388,6 +383,215 @@ mod tests {
         state.control.drain().unwrap();
         drop(state);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    struct StagedNext {
+        directory: std::path::PathBuf,
+        state: std::sync::Arc<crate::application::state::AppState>,
+        shared: std::sync::Arc<crate::player::SharedState>,
+        entries: Vec<QueueEntryRecord>,
+    }
+
+    /// `paths[0]` is playing its last frames and `paths[1]` is preloaded and
+    /// ready behind it.
+    fn stage_next_entry(paths: &[&str]) -> StagedNext {
+        let directory =
+            std::env::temp_dir().join(format!("lyne-queue-staged-{}", rand::random::<u64>()));
+        let state =
+            crate::application::test_support::test_app_state_for_analysis(&directory, 30, 1);
+        let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
+        state
+            .app_db
+            .replace_queue_entries("active", &paths)
+            .unwrap();
+        let entries = state.app_db.list_queue_entries("active").unwrap();
+        let shared = state.player.lock().shared_state();
+        shared.set_current_queue_entry_id(Some(entries[0].entry_id));
+        *shared.current_track_path.write() = Some(entries[0].source_path.clone());
+        crate::application::test_support::stage_ready_gapless_preload(
+            &shared,
+            &entries[1].source_path,
+            entries[1].entry_id,
+        );
+        StagedNext {
+            directory,
+            state,
+            shared,
+            entries,
+        }
+    }
+
+    impl StagedNext {
+        /// The ready preload's entry and the entry the queue would play next.
+        fn staged_and_next(&self) -> (Option<i64>, Option<i64>) {
+            let staged = self
+                .shared
+                .pending_ready
+                .load(std::sync::atomic::Ordering::Acquire)
+                .then(|| self.shared.pending_queue_entry_id())
+                .flatten();
+            let next = self
+                .state
+                .app_db
+                .peek_next_queue_entry("active", self.shared.current_queue_entry_id())
+                .unwrap()
+                .map(|entry| entry.entry_id);
+            (staged, next)
+        }
+
+        fn close(self) {
+            let Self {
+                directory,
+                state,
+                shared,
+                ..
+            } = self;
+            drop(shared);
+            drop(state);
+            std::fs::remove_dir_all(directory).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn removed_next_entry_is_not_swapped_in_at_the_track_boundary() {
+        use crate::application::test_support::{render_across_track_end, STAGED_NEXT_SAMPLE};
+        let staged = stage_next_entry(&["first.wav", "second.wav", "third.wav"]);
+        let services = crate::application::AppServices::from_state(&staged.state);
+
+        let remaining = services
+            .queue()
+            .remove(staged.entries[1].entry_id)
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+        assert_eq!(remaining.len(), 2);
+
+        let output = render_across_track_end(&staged.shared);
+        assert!(
+            output[4..]
+                .iter()
+                .all(|sample| (*sample - STAGED_NEXT_SAMPLE).abs() > 0.001),
+            "the removed queue entry was swapped in at the track boundary: {output:?}"
+        );
+        staged.close();
+    }
+
+    #[tokio::test]
+    async fn edits_that_keep_the_successor_keep_its_staged_preload() {
+        let staged = stage_next_entry(&["first.wav", "second.wav", "third.wav"]);
+        let services = crate::application::AppServices::from_state(&staged.state);
+        let intent = &staged.state.playback.intent;
+        let before = intent.load(std::sync::atomic::Ordering::Acquire);
+
+        services
+            .queue()
+            .remove(staged.entries[2].entry_id)
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+
+        let (preload, next) = staged.staged_and_next();
+        assert_eq!(preload, Some(staged.entries[1].entry_id));
+        assert_eq!(preload, next);
+        assert!(intent.load(std::sync::atomic::Ordering::Acquire) > before);
+        staged.close();
+    }
+
+    #[tokio::test]
+    async fn invalidated_preload_is_requeued_and_requested_again_near_the_track_end() {
+        use std::sync::atomic::Ordering;
+        let staged = stage_next_entry(&["first.wav", "second.wav"]);
+        let services = crate::application::AppServices::from_state(&staged.state);
+        let entry_id = staged.entries[1].entry_id;
+        staged
+            .state
+            .app_db
+            .mark_queue_entry_status("active", entry_id, "preloading")
+            .unwrap();
+
+        services
+            .playback()
+            .shuffle(crate::player::ShuffleMode::On)
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+
+        let row = staged.state.app_db.queue_entry_by_id("active", entry_id);
+        assert_eq!(row.unwrap().unwrap().status, "queued");
+        assert!(!staged.shared.needs_preload.load(Ordering::Acquire));
+        // The current track is inside its last five seconds: the next callback
+        // asks for the new successor.
+        crate::application::test_support::render_across_track_end(&staged.shared);
+        assert!(staged.shared.needs_preload.load(Ordering::Acquire));
+        staged.close();
+    }
+
+    #[tokio::test]
+    async fn clearing_the_queue_drops_the_staged_preload() {
+        let staged = stage_next_entry(&["first.wav", "second.wav"]);
+        let services = crate::application::AppServices::from_state(&staged.state);
+
+        services.queue().clear().unwrap().result().await.unwrap();
+
+        let (preload, next) = staged.staged_and_next();
+        assert!(
+            preload.is_none() || preload == next,
+            "staged preload {preload:?} is not the queue's next entry {next:?}"
+        );
+        staged.close();
+    }
+
+    #[tokio::test]
+    async fn shuffling_drops_a_staged_preload_that_is_no_longer_next() {
+        // Two entries make the shuffled order deterministic: it must differ
+        // from the original, so the staged entry moves ahead of the cursor.
+        let staged = stage_next_entry(&["first.wav", "second.wav"]);
+        let services = crate::application::AppServices::from_state(&staged.state);
+
+        services
+            .playback()
+            .shuffle(crate::player::ShuffleMode::On)
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+
+        let (preload, next) = staged.staged_and_next();
+        assert!(
+            preload.is_none() || preload == next,
+            "staged preload {preload:?} is not the queue's next entry {next:?}"
+        );
+        staged.close();
+    }
+
+    #[tokio::test]
+    async fn appended_entries_leave_a_staged_next_entry_valid() {
+        let staged = stage_next_entry(&["first.wav", "second.wav"]);
+        let services = crate::application::AppServices::from_state(&staged.state);
+        let appended = staged.directory.join("appended.wav");
+        std::fs::write(&appended, b"").unwrap();
+
+        let entries = services
+            .queue()
+            .enqueue(vec![super::QueueSource {
+                path: appended.to_string_lossy().into_owned(),
+                source_key: None,
+            }])
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+        assert_eq!(entries.len(), 3);
+
+        // Appending cannot change which entry follows the cursor, so the
+        // preload stays staged and still names the queue's next entry.
+        let (preload, next) = staged.staged_and_next();
+        assert_eq!(preload, Some(staged.entries[1].entry_id));
+        assert_eq!(preload, next);
+        staged.close();
     }
 
     fn entry(entry_id: i64, source_path: &str) -> QueueEntryRecord {

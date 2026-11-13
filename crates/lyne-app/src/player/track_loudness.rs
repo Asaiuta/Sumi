@@ -287,9 +287,9 @@ fn apply_background_loudness_gain_if_current(
     generation: u64,
     gain: Option<f64>,
 ) -> bool {
-    if shared_state.load_generation.load(Ordering::Acquire) != generation {
+    let Some(_commit) = shared_state.lock_load_publication(generation) else {
         return false;
-    }
+    };
 
     loudness_state.set_target_gain(gain.unwrap_or(0.0));
     shared_state.mark_background_loudness_applied();

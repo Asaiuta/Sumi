@@ -124,13 +124,12 @@ impl PlaybackService {
                 ShuffleMode::Heartbeat => Ok(()),
             }
             .map_err(AppError::Failed)?;
-            let (snapshot, shared) = {
+            queue_state::queue_order_changed(state);
+            let snapshot = {
                 let player = state.player.lock();
                 player.set_shuffle_mode(mode);
-                (state_view::get_player_state(&player), player.shared_state())
+                state_view::get_player_state(&player)
             };
-            state.playback.intent.fetch_add(1, Ordering::AcqRel);
-            queue_state::emit_queue_updated_from_shared(&shared);
             state.changes.publish(&[
                 super::changes::Domain::Transport,
                 super::changes::Domain::Queue,

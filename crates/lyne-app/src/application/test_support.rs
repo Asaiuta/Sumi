@@ -104,3 +104,60 @@ pub(crate) fn test_app_state_for_analysis(
         runtime_paths,
     })
 }
+
+/// Sample value of the track staged by [`stage_ready_gapless_preload`].
+pub(crate) const STAGED_NEXT_SAMPLE: f32 = 0.25;
+
+/// Leave `shared` playing a two-frame full-buffer track with `path` decoded
+/// and ready behind it, as the legacy preload worker publishes it.
+pub(crate) fn stage_ready_gapless_preload(
+    shared: &crate::player::SharedState,
+    path: &str,
+    entry_id: i64,
+) {
+    use std::sync::atomic::Ordering;
+    shared.audio_buffer.store(Arc::new(vec![0.5; 4]));
+    shared.total_frames.store(2, Ordering::Release);
+    shared.sample_rate.store(44_100, Ordering::Release);
+    shared.channels.store(2, Ordering::Release);
+    shared.state.store(crate::player::PlayerState::Playing);
+    let generation = shared
+        .begin_preload(path.to_string(), Some(entry_id))
+        .expect("begin preload");
+    let _publication = shared
+        .lock_preload_publication(generation)
+        .expect("preload publication");
+    shared.pending_total_frames.store(8, Ordering::Release);
+    shared.pending_sample_rate.store(44_100, Ordering::Release);
+    shared.pending_channels.store(2, Ordering::Release);
+    *shared.pending_metadata.write() = Some(crate::decoder::TrackMetadata {
+        title: Some(path.to_string()),
+        ..Default::default()
+    });
+    shared
+        .pending_buffer
+        .store(Some(Arc::new(vec![f64::from(STAGED_NEXT_SAMPLE); 16])));
+    shared.pending_ready.store(true, Ordering::Release);
+}
+
+/// Run one output callback that crosses the current track's last frame. The
+/// second half of the returned block is whatever followed the boundary.
+pub(crate) fn render_across_track_end(shared: &crate::player::SharedState) -> [f32; 8] {
+    let mut chain = crate::processor::DspChain::with_capacity(0, 44_100).expect("dsp chain");
+    let loudness = Arc::new(crate::processor::AtomicLoudnessState::default());
+    let (spectrum_tx, _spectrum_rx) = crossbeam::channel::bounded(4);
+    let mut scratch = crate::player::CallbackScratch::new(2);
+    let mut output = [0.0; 8];
+    crate::player::audio_callback_lockfree(
+        &mut output,
+        shared,
+        &mut chain,
+        None,
+        &loudness,
+        &spectrum_tx,
+        2,
+        &mut None,
+        &mut scratch,
+    );
+    output
+}

@@ -88,6 +88,18 @@ impl Workers {
         }
     }
 
+    /// Threads of `kind` that have not exited. Unlike `join`, this does not
+    /// cancel them.
+    #[cfg(test)]
+    pub fn running(&self, kind: Kind) -> usize {
+        self.0
+            .lock()
+            .workers
+            .iter()
+            .filter(|worker| worker.kind == kind && !worker.thread.is_finished())
+            .count()
+    }
+
     pub fn close(&self) {
         let mut state = self.0.lock();
         state.closed = true;

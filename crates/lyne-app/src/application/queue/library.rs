@@ -1,6 +1,6 @@
 use super::{
-    changed, queue_state, resolve_inputs, AppError, PlaybackSnapshot, QueueEntryRecord,
-    QueueService, QueueSource, Ticket,
+    queue_state, resolve_inputs, AppError, PlaybackSnapshot, QueueEntryRecord, QueueService,
+    QueueSource, Ticket,
 };
 use crate::app_database::QueueEntryInput;
 
@@ -48,7 +48,7 @@ impl QueueService {
                 .app_db
                 .replace_queue_entries_with_sources("active", &entries)
                 .map_err(AppError::Failed)?;
-            changed(state);
+            queue_state::queue_order_changed(state);
             let entry = state
                 .app_db
                 .queue_entry_at_position("active", index as i64)
@@ -90,7 +90,7 @@ impl QueueService {
             let result =
                 queue_state::append_queue_entries_with_sources_to_persistent_queue(state, &entries)
                     .map_err(AppError::Failed)?;
-            changed(state);
+            queue_state::queue_order_changed(state);
             Ok(result)
         })
     }
@@ -149,7 +149,7 @@ impl QueueService {
                         PlaylistLoadMode::ParseOnly => Ok(()),
                     }
                     .map_err(AppError::Failed)?;
-                    changed(&commit);
+                    queue_state::queue_order_changed(&commit);
                     Ok(parsed)
                 })
                 .await?

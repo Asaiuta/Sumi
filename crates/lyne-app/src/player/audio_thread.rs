@@ -316,10 +316,13 @@ impl AudioThreadRuntime {
         cached_loudness: Option<super::state::CachedLoudness>,
         session: PersistentStreamingSession,
     ) {
-        if self.shared_state.load_generation.load(Ordering::Acquire) != generation {
+        let shared = Arc::clone(&self.shared_state);
+        let Some(_commit) = shared.lock_load_publication(generation) else {
             self.retire_streaming_session(session);
             return;
-        }
+        };
+        #[cfg(test)]
+        shared.before_publish(super::state::PublishPoint::StreamingInstall);
         if let Some(previous) = self.streaming_session.replace(session) {
             self.retire_streaming_session(previous);
         }
@@ -506,9 +509,9 @@ impl AudioThreadRuntime {
             return false;
         };
         let generation = session.producer.generation();
-        if self.shared_state.load_generation.load(Ordering::Acquire) != generation {
+        let Some(_commit) = self.shared_state.lock_load_publication(generation) else {
             return false;
-        }
+        };
         #[cfg(windows)]
         if self.shared_state.state.load() == PlayerState::Paused && session.rt.identity().active {
             if let (Some(player), Some(request)) =
@@ -872,6 +875,7 @@ pub(crate) fn request_resident_window_seek(
     session: &PersistentStreamingSession,
     time_secs: f64,
 ) -> Option<u64> {
+    let _commit = session.producer.lock_seek_publication();
     let identity = session.rt.identity();
     if !identity.active || identity.generation != session.producer.generation() {
         return None;
@@ -903,6 +907,9 @@ pub(crate) fn request_persistent_source_seek(
     time_secs: f64,
 ) -> u64 {
     log::debug!("v2 src-seek: persistent path time={time_secs}");
+    // Deactivation and the command are one commit: the worker either activated
+    // its applied seek before this, or finds this command and does not.
+    let _commit = session.producer.lock_seek_publication();
     let identity = session.rt.identity();
     let target_frame = (time_secs.max(0.0) * f64::from(session.output_sample_rate)) as u64;
     session

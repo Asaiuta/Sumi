@@ -205,48 +205,44 @@ async fn apply_gapless_swap_side_effects(
         .control
         .submit_wait(move || {
             let _publication = shared.preload_publication.lock();
-            if shared.load_generation.load(Ordering::Acquire) != generation
-                || shared.preload_generation.load(Ordering::Acquire) != preload_generation
-            {
-                return Ok(false);
-            }
             // Clear only while owning publication. Otherwise a new preload can
             // overwrite the just-promoted track's path and metadata while this
             // event waits for the ordered control lane.
-            if !shared.gapless_swap_pending.swap(false, Ordering::AcqRel) {
+            if !shared.finish_gapless_swap()
+                || shared.load_generation.load(Ordering::Acquire) != generation
+                || shared.preload_generation.load(Ordering::Acquire) != preload_generation
+            {
+                // No swap, or a track replacement already discarded its identity.
                 return Ok(false);
             }
+            let Some(next_path) = shared.pending_file_path.write().take() else {
+                return Ok(false);
+            };
             owned.playback.intent.fetch_add(1, Ordering::AcqRel);
             let previous_queue_entry_id = shared.current_queue_entry_id();
             let next_queue_entry_id = shared.take_pending_queue_entry_id();
-            let next_path = shared.pending_file_path.write().take();
-            let next_metadata = shared.pending_metadata.write().take();
-            let next_cached_loudness = shared.pending_cached_loudness.write().take();
-            if let Some(ref path) = next_path {
-                *shared.file_path.write() = Some(path.clone());
-            }
-            if let Some(metadata) = next_metadata {
+            if let Some(metadata) = shared.pending_metadata.write().take() {
                 *shared.track_metadata.write() = metadata;
             }
+            let next_cached_loudness = shared.pending_cached_loudness.write().take();
             *shared.current_cached_loudness.write() = next_cached_loudness;
-            *shared.current_track_path.write() = next_path.clone();
+            *shared.file_path.write() = Some(next_path.clone());
+            *shared.current_track_path.write() = Some(next_path);
             shared.set_current_queue_entry_id(next_queue_entry_id);
-            if next_path.is_some() {
-                if let Some(entry_id) = previous_queue_entry_id {
-                    owned
-                        .app_db
-                        .mark_queue_entry_status("active", entry_id, "played")
-                        .map_err(AppError::Failed)?;
-                    shared
-                        .event_flags
-                        .fetch_or(EVENT_QUEUE_UPDATED, Ordering::Release);
-                }
-                if let Some(entry_id) = next_queue_entry_id {
-                    owned
-                        .app_db
-                        .mark_queue_entry_playing("active", entry_id)
-                        .map_err(AppError::Failed)?;
-                }
+            if let Some(entry_id) = previous_queue_entry_id {
+                owned
+                    .app_db
+                    .mark_queue_entry_status("active", entry_id, "played")
+                    .map_err(AppError::Failed)?;
+                shared
+                    .event_flags
+                    .fetch_or(EVENT_QUEUE_UPDATED, Ordering::Release);
+            }
+            if let Some(entry_id) = next_queue_entry_id {
+                owned
+                    .app_db
+                    .mark_queue_entry_playing("active", entry_id)
+                    .map_err(AppError::Failed)?;
             }
             Ok(true)
         })
@@ -427,6 +423,80 @@ mod tests {
             Some("replacement.wav")
         );
         assert!(state.event_failure.lock().is_none());
+        drop(shared);
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancel_after_callback_swap_still_publishes_the_promoted_track() {
+        use crate::application::test_support::{
+            render_across_track_end, stage_ready_gapless_preload, STAGED_NEXT_SAMPLE,
+        };
+        let root =
+            std::env::temp_dir().join(format!("lyne-gapless-cancel-{}", rand::random::<u64>()));
+        let state = crate::application::test_support::test_app_state_for_analysis(&root, 1, 1);
+        state
+            .app_db
+            .replace_queue_entries("active", &["first.wav".into(), "second.wav".into()])
+            .unwrap();
+        let entries = state.app_db.list_queue_entries("active").unwrap();
+        let shared = state.player.lock().shared_state();
+        *shared.current_track_path.write() = Some("first.wav".into());
+        shared.set_current_queue_entry_id(Some(entries[0].entry_id));
+        stage_ready_gapless_preload(&shared, "second.wav", entries[1].entry_id);
+
+        // The callback crosses the boundary and swaps the staged track in.
+        let output = render_across_track_end(&shared);
+        assert!(
+            output[4..]
+                .iter()
+                .all(|sample| (*sample - STAGED_NEXT_SAMPLE).abs() < 0.001),
+            "fixture: the second track must be audible, got {output:?}"
+        );
+        // A control-side cancel lands before the bridge publishes the swap.
+        state.player.lock().cancel_preload();
+        apply_gapless_swap_side_effects(&state, &shared).await;
+
+        assert_eq!(
+            shared.current_track_path.read().as_deref(),
+            Some("second.wav"),
+            "audio moved to the next track but its path was never published"
+        );
+        assert_eq!(shared.current_queue_entry_id(), Some(entries[1].entry_id));
+        assert!(state.event_failure.lock().is_none());
+        drop(shared);
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn track_change_without_a_swap_leaves_the_staged_preload_swappable() {
+        use crate::application::test_support::{
+            render_across_track_end, stage_ready_gapless_preload, STAGED_NEXT_SAMPLE,
+        };
+        let root =
+            std::env::temp_dir().join(format!("lyne-gapless-no-swap-{}", rand::random::<u64>()));
+        let state = crate::application::test_support::test_app_state_for_analysis(&root, 1, 1);
+        let shared = state.player.lock().shared_state();
+        *shared.current_track_path.write() = Some("first.wav".into());
+        stage_ready_gapless_preload(&shared, "second.wav", 2);
+
+        // Every completed load raises a track change too. On a track shorter
+        // than the preload window its handler runs after the successor is staged.
+        assert!(!apply_gapless_swap_side_effects(&state, &shared).await);
+
+        let output = render_across_track_end(&shared);
+        assert!(
+            output[4..]
+                .iter()
+                .all(|sample| (*sample - STAGED_NEXT_SAMPLE).abs() < 0.001),
+            "a track change that swapped nothing withdrew the staged preload: {output:?}"
+        );
+        assert_eq!(
+            shared.current_track_path.read().as_deref(),
+            Some("first.wav")
+        );
         drop(shared);
         drop(state);
         std::fs::remove_dir_all(root).unwrap();

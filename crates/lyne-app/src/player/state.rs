@@ -55,6 +55,12 @@ pub const AUDIO_COMMAND_CODE_ENSURE_PLAYBACK_PROGRESS: u64 = 4;
 pub(crate) const PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS: u64 = 300;
 pub(crate) const PLAYBACK_PROGRESS_REPLAY_GRACE_MS: u64 = 150;
 const NO_QUEUE_ENTRY_ID: i64 = -1;
+/// `SharedState::preload_claim`: the callback may swap the staged preload in.
+const PRELOAD_STAGED: u8 = 0;
+/// The callback swapped it in; its identity awaits publication.
+const PRELOAD_SWAPPED: u8 = 1;
+/// The control side cancelled, promoted or published it.
+const PRELOAD_WITHDRAWN: u8 = 2;
 
 // ============ Commands & State ============
 
@@ -460,6 +466,22 @@ impl AtomicPlayerState {
 
 type RetiredAudioBuffer = (Arc<Vec<f64>>, Option<Arc<DecodedMemoryLease>>);
 
+/// Check-then-publish commit points a test can interleave with the thread that
+/// invalidates them. The hook runs after the publisher's last staleness check
+/// and before its first shared write.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PublishPoint {
+    /// Decode worker, before it reports a failed load.
+    LoadWorkerError,
+    /// Audio command thread, inside the load commit, before it publishes an
+    /// installed V2 session.
+    StreamingInstall,
+}
+
+#[cfg(test)]
+type BeforePublishHook = (PublishPoint, Box<dyn FnOnce() + Send>);
+
 /// Shared state between audio thread and main thread
 pub struct SharedState {
     pub state: AtomicPlayerState,
@@ -713,8 +735,14 @@ pub struct SharedState {
     /// new preload invalidates older preload worker threads.
     pub preload_generation: AtomicU64,
     pub preload_inflight_generation: AtomicU64,
+    /// Who owns the staged preload: see [`SharedState::claim_staged_preload`].
+    preload_claim: AtomicU8,
     /// Off-RT publication/cancellation barrier. Never acquired by a callback.
     pub(crate) preload_publication: parking_lot::Mutex<()>,
+    /// Off-RT commit boundary for track loads: `load_generation` changes and
+    /// every publication guarded by it happen under this lock. Never acquired
+    /// by a callback. Taken before `preload_publication` when both are held.
+    pub(crate) load_publication: parking_lot::Mutex<()>,
 
     // Output format info (Defect 37 fix: for NoiseShaper bit depth)
     pub output_bits: std::sync::atomic::AtomicU32,
@@ -734,6 +762,9 @@ pub struct SharedState {
     /// Diagnostics: times the graveyard was full and a resource had to be dropped
     /// on the realtime thread as a last resort.
     pub retired_resource_drop_in_rt_count: AtomicU64,
+    /// One-shot interleaving hooks. Never reached from a callback.
+    #[cfg(test)]
+    before_publish_hooks: parking_lot::Mutex<Vec<BeforePublishHook>>,
 }
 
 impl SharedState {
@@ -773,6 +804,7 @@ impl SharedState {
             return Err("Gapless preload is ready or awaiting metadata publication".into());
         }
         let generation = self.preload_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.preload_claim.store(PRELOAD_STAGED, Ordering::Release);
         self.needs_preload.store(false, Ordering::Release);
         self.cancel_preload_signal.store(false, Ordering::Release);
         *self.pending_metadata.write() = None;
@@ -781,6 +813,16 @@ impl SharedState {
         self.preload_inflight_generation
             .store(generation, Ordering::Release);
         Ok(generation)
+    }
+
+    /// Commit a load's publication: `None` once a newer load or a cancel
+    /// superseded `generation`. The guard keeps both out until it drops.
+    pub(crate) fn lock_load_publication(
+        &self,
+        generation: u64,
+    ) -> Option<parking_lot::MutexGuard<'_, ()>> {
+        let publication = self.load_publication.lock();
+        (self.load_generation.load(Ordering::Acquire) == generation).then_some(publication)
     }
 
     pub(crate) fn lock_preload_publication(
@@ -795,6 +837,58 @@ impl SharedState {
         } else {
             Some(publication)
         }
+    }
+
+    /// The callback takes the staged preload for a swap. One compare-exchange
+    /// decides between it and a control-side cancel or manual promote, neither
+    /// of which the callback can exclude with a lock. After it succeeds the
+    /// pending path, queue entry and metadata belong to the promoted track
+    /// until the post-swap publication consumes them.
+    pub(crate) fn claim_staged_preload(&self) -> bool {
+        self.preload_claim
+            .compare_exchange(
+                PRELOAD_STAGED,
+                PRELOAD_SWAPPED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    /// The callback could not complete a swap it claimed.
+    pub(crate) fn unclaim_staged_preload(&self) {
+        let _ = self.preload_claim.compare_exchange(
+            PRELOAD_SWAPPED,
+            PRELOAD_STAGED,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+
+    /// Control side, under `preload_publication`: take the staged preload away
+    /// from the callback. `false` when the callback already swapped it in.
+    pub(crate) fn withdraw_staged_preload(&self) -> bool {
+        self.preload_claim
+            .compare_exchange(
+                PRELOAD_STAGED,
+                PRELOAD_WITHDRAWN,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .map_or_else(|claim| claim != PRELOAD_SWAPPED, |_| true)
+    }
+
+    /// The swap's pending identity was published or discarded; under
+    /// `preload_publication`. Returns whether a swap was awaiting publication;
+    /// without one the claim is left alone, because every completed load also
+    /// raises a track change and a preload may already be staged behind it.
+    pub(crate) fn finish_gapless_swap(&self) -> bool {
+        let swapped = self.gapless_swap_pending.swap(false, Ordering::AcqRel);
+        if swapped {
+            self.preload_claim
+                .store(PRELOAD_WITHDRAWN, Ordering::Release);
+        }
+        swapped
     }
 
     pub(crate) fn clear_pending_preload_if_matches(
@@ -989,13 +1083,42 @@ impl SharedState {
             load_generation: AtomicU64::new(0),
             preload_generation: AtomicU64::new(0),
             preload_inflight_generation: AtomicU64::new(0),
+            preload_claim: AtomicU8::new(PRELOAD_STAGED),
             preload_publication: parking_lot::Mutex::new(()),
+            load_publication: parking_lot::Mutex::new(()),
             output_bits: std::sync::atomic::AtomicU32::new(24), // Default 24-bit
             resample_quality: AtomicU8::new(resample_quality_to_u8(ResampleQuality::default())),
             dsp_needs_rebuild: AtomicBool::new(false),
             pending_dsp_chain: ArrayQueue::new(1),
             retired_resources: ArrayQueue::new(256),
             retired_resource_drop_in_rt_count: AtomicU64::new(0),
+            #[cfg(test)]
+            before_publish_hooks: parking_lot::Mutex::new(Vec::new()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_before_publish(
+        &self,
+        point: PublishPoint,
+        hook: impl FnOnce() + Send + 'static,
+    ) {
+        self.before_publish_hooks
+            .lock()
+            .push((point, Box::new(hook)));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn before_publish(&self, point: PublishPoint) {
+        let hook = {
+            let mut hooks = self.before_publish_hooks.lock();
+            hooks
+                .iter()
+                .position(|(registered, _)| *registered == point)
+                .map(|index| hooks.swap_remove(index).1)
+        };
+        if let Some(hook) = hook {
+            hook();
         }
     }
 

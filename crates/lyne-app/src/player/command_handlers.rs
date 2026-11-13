@@ -497,37 +497,36 @@ fn handle_load_complete_command(
     result: LoadResult,
 ) {
     let shared_state = context.shared_state;
-    if shared_state.load_generation.load(Ordering::Acquire) != generation {
+    let Some(_commit) = shared_state.lock_load_publication(generation) else {
         log::info!(
             "Ignoring stale async load complete for '{}' (generation {})",
             result.file_path,
             generation
         );
         return;
-    }
+    };
     log::info!(
         "Async load complete: {} frames @ {} Hz",
         result.total_frames,
         result.sample_rate
     );
     apply_loaded_track_result(context, result);
-    if shared_state.load_generation.load(Ordering::Acquire) == generation {
-        shared_state
-            .settings_runtime
-            .next_track_applied
-            .fetch_max(settings_revision, Ordering::AcqRel);
-    }
+    shared_state
+        .settings_runtime
+        .next_track_applied
+        .fetch_max(settings_revision, Ordering::AcqRel);
 }
 
+/// The only place a failed load is recorded and counted.
 fn handle_load_error_command(shared_state: &Arc<SharedState>, generation: u64, message: String) {
-    if shared_state.load_generation.load(Ordering::Acquire) != generation {
+    let Some(_commit) = shared_state.lock_load_publication(generation) else {
         log::info!(
             "Ignoring stale async load error for generation {}: {}",
             generation,
             message
         );
         return;
-    }
+    };
     log::error!("Async load failed: {}", message);
     shared_state.is_loading.store(false, Ordering::Release);
     shared_state.load_progress.store(0, Ordering::Relaxed);

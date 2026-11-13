@@ -218,6 +218,15 @@ struct ProducerControl {
     applied_source_seek_serial: AtomicU64,
     cancelled: AtomicBool,
     worker_thread: std::sync::OnceLock<Thread>,
+    /// Serialises the command owner and the worker over the RT view's identity
+    /// and seek-request slots, so each has one writer at a time and an
+    /// activation cannot interleave with a newer command. Never taken by a
+    /// callback.
+    seek_publication: Mutex<()>,
+    /// Runs on the worker after its last command/cancel check, immediately
+    /// before it activates an applied source seek.
+    #[cfg(test)]
+    before_source_seek_activation: Mutex<Option<Box<dyn FnMut() + Send>>>,
 }
 
 impl ProducerControl {
@@ -232,6 +241,9 @@ impl ProducerControl {
             applied_source_seek_serial: AtomicU64::new(0),
             cancelled: AtomicBool::new(false),
             worker_thread: std::sync::OnceLock::new(),
+            seek_publication: Mutex::new(()),
+            #[cfg(test)]
+            before_source_seek_activation: Mutex::new(None),
         }
     }
 
@@ -306,6 +318,16 @@ impl ProducerWorkerControl {
         Some(command)
     }
 
+    pub(crate) fn lock_seek_publication(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.control.seek_publication.lock()
+    }
+
+    /// Under `lock_seek_publication`: a command newer than the one this worker
+    /// applied is waiting, or the session is being retired.
+    pub(crate) fn is_superseded(&self) -> bool {
+        self.is_cancelled() || self.control.latest_after(self.consumed_serial).is_some()
+    }
+
     pub(crate) fn park_timeout(&self, timeout: Duration) {
         if !self.is_cancelled() {
             thread::park_timeout(timeout);
@@ -322,6 +344,13 @@ impl ProducerWorkerControl {
         self.control
             .applied_source_seek_serial
             .store(serial, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn before_source_seek_activation(&self) {
+        if let Some(hook) = self.control.before_source_seek_activation.lock().as_mut() {
+            hook();
+        }
     }
 }
 
@@ -371,6 +400,12 @@ impl PersistentProducerHandle {
         serial
     }
 
+    /// Held by the command owner while it publishes a seek to the RT view or
+    /// the mailbox.
+    pub(crate) fn lock_seek_publication(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.control.seek_publication.lock()
+    }
+
     pub(crate) fn applied_source_seek_serial(&self) -> u64 {
         self.control
             .applied_source_seek_serial
@@ -379,6 +414,11 @@ impl PersistentProducerHandle {
 
     pub(crate) fn cancel(&self) {
         self.control.cancel();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_before_source_seek_activation(&self, hook: impl FnMut() + Send + 'static) {
+        *self.control.before_source_seek_activation.lock() = Some(Box::new(hook));
     }
 
     pub(crate) fn retire(mut self, reaper: &ProducerReaperHandle) -> Result<(), Self> {
