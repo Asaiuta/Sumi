@@ -201,7 +201,10 @@ impl NcmService {
         })
     }
 
-    pub fn liked_song_ids(&self, request: LikelistRequest) -> Result<Ticket<Vec<i64>>, AppError> {
+    pub fn liked_song_ids(
+        &self,
+        request: LikelistRequest,
+    ) -> Result<Ticket<Vec<crate::TrackId>>, AppError> {
         self.perform(false, move |context| async move {
             cloud::list_ncm_likelist_ids(&context, request).await
         })
@@ -499,6 +502,12 @@ fn attach_cookie(query: &mut Query, cookie: Option<&str>) {
         .map(str::to_string);
 }
 
+/// NetEase endpoints address a track by its numeric id.
+fn ncm_id(id: crate::TrackId) -> Result<u64, AppError> {
+    id.ncm()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| AppError::InvalidInput("Track is not a NetEase track".into()))
+}
 fn invalid<T>(message: impl Into<String>) -> Result<T, AppError> {
     Err(AppError::InvalidInput(message.into()))
 }
@@ -543,7 +552,12 @@ mod tests {
         // A pre-cancelled public request also terminates before upstream dispatch.
         let request = services
             .ncm()
-            .track_lyrics_with_cancellation(ResolveNcmTrackLyricsRequest { song_id: 42 }, cancel)
+            .track_lyrics_with_cancellation(
+                ResolveNcmTrackLyricsRequest {
+                    song_id: crate::TrackId::Ncm(42),
+                },
+                cancel,
+            )
             .unwrap();
         assert!(matches!(
             request.blocking_result(),

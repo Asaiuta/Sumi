@@ -59,8 +59,11 @@ mod tests {
         assert_eq!(page.consumed, 3);
         assert!(page.more);
         assert_eq!(
-            page.items.iter().map(|entry| entry.id).collect::<Vec<_>>(),
-            [2]
+            page.items
+                .iter()
+                .map(|entry| entry.id.collection())
+                .collect::<Vec<_>>(),
+            [Some(2)]
         );
         assert_eq!(page.items[0].track_count, Some(25));
         assert!(

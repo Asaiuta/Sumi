@@ -6,14 +6,16 @@ use serde::{Deserialize, Serialize};
 pub struct LyricOffsets(Vec<(String, i32)>);
 impl LyricOffsets {
     pub fn get(&self, playback: &Playback) -> i32 {
+        // Read on every lyric frame: match keys in place instead of formatting one.
         self.0
             .iter()
-            .find(|(key, _)| {
-                if let Some(id) = playback.ncm_song_id {
-                    key.strip_prefix("ncm:").and_then(|v| v.parse::<u64>().ok()) == Some(id)
-                } else {
-                    playback.media_id.as_ref().or(playback.file_path.as_ref()) == Some(key)
+            .find(|(key, _)| match playback.track_id {
+                Some(id) => {
+                    key.split_once(':')
+                        .and_then(|(provider, id)| lyne_app::TrackId::from_parts(provider, id))
+                        == Some(id)
                 }
+                None => playback.media_id.as_ref().or(playback.file_path.as_ref()) == Some(key),
             })
             .map(|(_, value)| *value)
             .unwrap_or(0)
@@ -54,8 +56,8 @@ impl LyricOffsets {
 }
 fn identity(playback: &Playback) -> Option<String> {
     playback
-        .ncm_song_id
-        .map(|id| format!("ncm:{id}"))
+        .track_id
+        .map(|id| id.to_string())
         .or_else(|| playback.media_id.clone())
         .or_else(|| playback.file_path.clone())
 }
@@ -63,21 +65,23 @@ fn identity(playback: &Playback) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lyne_app::TrackId;
     #[test]
     fn offsets_follow_track_identity_reset_and_bound_storage() {
         let mut offsets = LyricOffsets::default();
         let mut playback = Playback {
-            ncm_song_id: Some(7),
+            track_id: Some(TrackId::Ncm(7)),
             file_path: Some("expired-url".into()),
             ..Default::default()
         };
         offsets.set(&playback, 500);
         playback.file_path = Some("renewed-url".into());
         assert_eq!(offsets.get(&playback), 500);
-        playback.ncm_song_id = Some(8);
+        playback.track_id = Some(TrackId::Ncm(8));
         assert_eq!(offsets.get(&playback), 0);
-        for id in 0..100 {
-            playback.ncm_song_id = Some(id);
+        assert_eq!(offsets.0[0].0, "ncm:7");
+        for id in 1..=100 {
+            playback.track_id = Some(TrackId::Ncm(id));
             offsets.set(&playback, 700_000);
         }
         assert_eq!(offsets.0.len(), 64);

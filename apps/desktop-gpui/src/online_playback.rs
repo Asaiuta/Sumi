@@ -1,7 +1,14 @@
 use crate::client::Client;
 use anyhow::{Result, ensure};
-use lyne_app::application::{AppServices, ncm::types::ResolveNcmTrackRequest};
-pub async fn resolve(client: &Client, ids: &[u64], generation: u64) -> Result<Option<Vec<String>>> {
+use lyne_app::{
+    TrackId,
+    application::{AppServices, ncm::types::ResolveNcmTrackRequest},
+};
+pub async fn resolve(
+    client: &Client,
+    ids: &[TrackId],
+    generation: u64,
+) -> Result<Option<Vec<String>>> {
     let mut paths = Vec::with_capacity(ids.len());
     for id in ids {
         if !client.online_preparation_current(generation) {
@@ -17,12 +24,12 @@ pub async fn resolve(client: &Client, ids: &[u64], generation: u64) -> Result<Op
     Ok(Some(paths))
 }
 
-pub fn request(id: u64, failed_source: Option<&str>) -> ResolveNcmTrackRequest {
+pub fn request(id: TrackId, failed_source: Option<&str>) -> ResolveNcmTrackRequest {
     ResolveNcmTrackRequest {
-        song_id: id as i64,
+        song_id: id,
         failed_source: failed_source.map(str::to_owned),
         level: None,
-        source_page_url: format!("https://music.163.com/song?id={id}"),
+        source_page_url: format!("https://music.163.com/song?id={}", id.local()),
         title: None,
         artist: None,
         album: None,
@@ -32,7 +39,7 @@ pub fn request(id: u64, failed_source: Option<&str>) -> ResolveNcmTrackRequest {
 }
 pub async fn resolve_track(
     app: &AppServices,
-    id: u64,
+    id: TrackId,
     failed_source: Option<&str>,
 ) -> Result<String> {
     Ok(app

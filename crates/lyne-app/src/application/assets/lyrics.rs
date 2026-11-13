@@ -85,9 +85,9 @@ fn prepare(
     };
     let stored_id = state
         .app_db
-        .ncm_track_source_for_path(path)
+        .online_track_source_for_path(path)
         .map_err(AppError::Failed)?
-        .map(|source| source.song_id);
+        .map(|source| source.track_id);
     if stored_id
         .zip(input.song_id)
         .is_some_and(|(stored, requested)| stored != requested)
@@ -97,7 +97,8 @@ fn prepare(
         ));
     }
     let song_id = stored_id.or(input.song_id);
-    if let Some(song_id) = song_id {
+    // User override files are named after the NetEase numeric id.
+    if let Some(song_id) = song_id.and_then(|id| id.ncm()) {
         if let Some((lyrics, source)) =
             local::read_local_override_lyrics(&input.lyric_dirs, song_id)
                 .map_err(AppError::Failed)?
@@ -125,7 +126,7 @@ fn prepare(
         }));
     }
     let key = match song_id {
-        Some(song_id) => Some(OnlineLyricKey::Ncm(song_id)),
+        Some(song_id) => Some(OnlineLyricKey::Track(song_id)),
         None if !remote => {
             OnlineLyricKey::from_metadata(track.title.as_deref(), track.artist.as_deref())
         }
@@ -152,7 +153,7 @@ pub(super) fn current_lyrics(
     let provider = services.clone();
     resolve_with(services, input, cancel, move |key, cancel| async move {
         match key {
-            OnlineLyricKey::Ncm(song_id) => provider
+            OnlineLyricKey::Track(song_id) => provider
                 .ncm()
                 .track_lyrics_with_cancellation(ResolveNcmTrackLyricsRequest { song_id }, cancel)?
                 .result()
@@ -179,11 +180,6 @@ where
     F: FnOnce(OnlineLyricKey, Cancellation) -> Fut + Send + 'static,
     Fut: Future<Output = Result<Vec<LyricLine>, AppError>> + Send + 'static,
 {
-    if input.song_id.is_some_and(|id| id <= 0) {
-        return Err(AppError::InvalidInput(
-            "NCM song id must be positive".into(),
-        ));
-    }
     let state = services.state()?;
     let captured_state = state.clone();
     let captured = state

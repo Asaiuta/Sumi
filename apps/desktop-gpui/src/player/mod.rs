@@ -698,7 +698,7 @@ pub(crate) fn same_presentation(a: &Playback, b: &Playback) -> bool {
         && a.album == b.album
         && a.file_path == b.file_path
         && a.media_id == b.media_id
-        && a.ncm_song_id == b.ncm_song_id
+        && a.track_id == b.track_id
         && a.volume == b.volume
         && a.repeat == b.repeat
         && a.shuffle == b.shuffle

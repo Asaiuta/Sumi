@@ -403,7 +403,7 @@ impl LikedView {
         let ids = self
             .visible
             .iter()
-            .map(|i| self.remote[*i].id)
+            .filter_map(|i| self.remote[*i].id.track())
             .collect::<Vec<_>>();
         let work = cx.background_executor().spawn(async move {
             if let Some(paths) = crate::online_playback::resolve(&client, &ids, generation).await? {

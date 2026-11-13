@@ -13,8 +13,11 @@ pub(crate) fn begin_ncm_scrobble_session(
     source_path: &str,
     is_playing: bool,
 ) {
-    let track_source = match data.app_db.ncm_track_source_for_path(source_path) {
-        Ok(Some(track_source)) => track_source,
+    let song_id = match data.app_db.online_track_source_for_path(source_path) {
+        Ok(Some(track_source)) => match track_source.track_id.ncm() {
+            Some(id) => id,
+            None => return,
+        },
         Ok(None) => return,
         Err(err) => {
             log::warn!("Failed to read NCM track source for scrobble: {}", err);
@@ -26,7 +29,7 @@ pub(crate) fn begin_ncm_scrobble_session(
         session_id,
         NcmScrobbleSession {
             source_path: source_path.to_string(),
-            song_id: track_source.song_id,
+            song_id,
             accumulated: Duration::ZERO,
             segment_started_at: is_playing.then(Instant::now),
         },
@@ -115,7 +118,7 @@ fn stop_ncm_scrobble_segment_inner(session: &mut NcmScrobbleSession) {
 async fn submit_ncm_scrobble(
     data: Arc<AppState>,
     source_path: String,
-    song_id: i64,
+    song_id: u64,
     listen_secs: u64,
     reason: String,
 ) {
@@ -144,7 +147,7 @@ async fn submit_ncm_scrobble(
         Ok(_) => {
             if let Err(err) = data
                 .app_db
-                .mark_ncm_track_scrobbled(&source_path, listen_secs)
+                .mark_online_track_scrobbled(&source_path, listen_secs)
             {
                 log::warn!(
                     "Failed to mark NCM song {} scrobbled after submit: {}",

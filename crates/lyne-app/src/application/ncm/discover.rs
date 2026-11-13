@@ -174,7 +174,7 @@ async fn fetch_home_liked_song_covers(
         "ids",
         &ids.iter()
             .take(9)
-            .map(i64::to_string)
+            .map(|id| id.local())
             .collect::<Vec<_>>()
             .join(","),
     );

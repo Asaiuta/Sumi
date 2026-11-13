@@ -158,14 +158,13 @@ impl StatisticsView {
     fn open_rank(&self, kind: usize, index: usize, cx: &mut Context<Self>) {
         if kind == 0 {
             if let Some(song) = self.songs.get(index) {
-                self.client.send(
-                    song.ncm_song_id
-                        .map(Command::PlayOnline)
-                        .unwrap_or_else(|| Command::Load {
+                self.client
+                    .send(song.track_id.map(Command::PlayOnline).unwrap_or_else(|| {
+                        Command::Load {
                             path: song.source_path.clone(),
                             source_key: None,
-                        }),
-                );
+                        }
+                    }));
             }
         } else if let Some(activity) = &self.activity {
             let groups = if kind == 1 {

@@ -62,7 +62,7 @@ mod tests {
             {"songName":"Missing identity"}
         ],"count":4,"size":"1024","maxSize":"4096"}),0).unwrap();
         assert_eq!(page.tracks.len(), 2);
-        assert_eq!(page.tracks[0].id, 8);
+        assert_eq!(page.tracks[0].id.track(), Some(crate::TrackId::Ncm(8)));
         assert_eq!(page.tracks[0].duration, 42.);
         assert_eq!(page.tracks[1].artist, "Local artist");
         assert_eq!(page.consumed, 3);

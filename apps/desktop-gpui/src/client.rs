@@ -26,7 +26,7 @@ pub enum Command {
         source_key: Option<String>,
     },
     Play,
-    PlayOnline(u64),
+    PlayOnline(lyne_app::TrackId),
     ResolvedOnline {
         intent: online::Intent,
         result: std::result::Result<String, String>,

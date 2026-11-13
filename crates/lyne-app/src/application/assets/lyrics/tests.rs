@@ -18,12 +18,12 @@ impl Fixture {
             directory,
         }
     }
-    fn activate(&self, path: &str, song_id: Option<i64>, embedded: Option<&str>) {
+    fn activate(&self, path: &str, song_id: Option<u64>, embedded: Option<&str>) {
         let state = self.app.state().unwrap();
         if let Some(song_id) = song_id {
             state
                 .app_db
-                .record_ncm_track_source(path, song_id, None)
+                .record_online_track_source(path, crate::TrackId::Ncm(song_id), None)
                 .unwrap();
         }
         let path = path.to_owned();
@@ -84,7 +84,7 @@ fn first_http_play_uses_persisted_id_and_cache_survives_url_and_audio_path_chang
     f.activate("https://media.example.test/first.flac", Some(42), None);
     let lyrics = f
         .read_with(Cancellation::default(), |key, _| async move {
-            assert_eq!(key, OnlineLyricKey::Ncm(42));
+            assert_eq!(key, OnlineLyricKey::Track(crate::TrackId::Ncm(42)));
             Ok(read_embedded_lyric_lines("[00:01.00]exact first play"))
         })
         .blocking_result()
@@ -102,7 +102,7 @@ fn first_http_play_uses_persisted_id_and_cache_survives_url_and_audio_path_chang
     f.activate("https://media.example.test/other.flac", Some(43), None);
     let other = f
         .read_with(Cancellation::default(), |key, _| async move {
-            assert_eq!(key, OnlineLyricKey::Ncm(43));
+            assert_eq!(key, OnlineLyricKey::Track(crate::TrackId::Ncm(43)));
             Ok(read_embedded_lyric_lines("[00:01.00]different song"))
         })
         .blocking_result()
@@ -171,7 +171,7 @@ fn local_metadata_fallback_retains_legacy_cache_but_does_not_pollute_exact_ids()
     f.activate("https://media.example.test/exact.flac", Some(42), None);
     let exact = f
         .read_with(Cancellation::default(), |key, _| async move {
-            assert_eq!(key, OnlineLyricKey::Ncm(42));
+            assert_eq!(key, OnlineLyricKey::Track(crate::TrackId::Ncm(42)));
             Ok(read_embedded_lyric_lines("[00:01.00]exact match"))
         })
         .blocking_result()
@@ -191,7 +191,7 @@ fn missing_track_unknown_http_and_mismatched_explicit_id_do_not_query_provider()
         .assets()
         .current_lyrics(
             CurrentLyricsRequest {
-                song_id: Some(43),
+                song_id: Some(crate::TrackId::Ncm(43)),
                 lyric_dirs: vec![],
             },
             Cancellation::default(),
@@ -199,16 +199,6 @@ fn missing_track_unknown_http_and_mismatched_explicit_id_do_not_query_provider()
         .unwrap()
         .blocking_result();
     assert!(matches!(result, Err(AppError::Conflict(_))));
-    assert!(matches!(
-        f.app.assets().current_lyrics(
-            CurrentLyricsRequest {
-                song_id: Some(0),
-                lyric_dirs: vec![]
-            },
-            Cancellation::default()
-        ),
-        Err(AppError::InvalidInput(_))
-    ));
 }
 
 #[test]

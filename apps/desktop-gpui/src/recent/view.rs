@@ -124,9 +124,14 @@ impl RecentView {
                 ("recent-like", track.id),
                 &self.client,
                 track
-                    .ncm_song_id
-                    .map(crate::selection::TrackId::Online)
-                    .or_else(|| track.media_id.clone().map(crate::selection::TrackId::Local)),
+                    .track_id
+                    .map(crate::selection::TrackRef::Online)
+                    .or_else(|| {
+                        track
+                            .media_id
+                            .clone()
+                            .map(crate::selection::TrackRef::Local)
+                    }),
                 28.,
                 20.,
                 crate::theme::colors(cx).accent,

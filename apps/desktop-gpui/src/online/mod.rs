@@ -42,7 +42,7 @@ pub struct OnlineView {
     fetch: Option<Task<()>>,
     cover_revision: u64,
     likes_revision: u64,
-    current_song: Option<u64>,
+    current_song: Option<lyne_app::TrackId>,
     description_open: bool,
     description_focus: FocusHandle,
     restore_focus: Option<FocusHandle>,
@@ -85,7 +85,7 @@ impl OnlineView {
                         let cover_revision = this.client.covers.revision();
                         let likes_revision = this.client.online_likes.snapshot().revision;
                         let current_song =
-                            this.client.playback.lock().ok().and_then(|p| p.ncm_song_id);
+                            this.client.playback.lock().ok().and_then(|p| p.track_id);
                         if this.cover_revision != cover_revision
                             || this.likes_revision != likes_revision
                             || this.current_song != current_song
@@ -348,7 +348,11 @@ impl OnlineView {
         let Some(detail) = &self.detail else {
             return;
         };
-        let ids: Vec<_> = self.visible.iter().map(|i| detail.tracks[*i].id).collect();
+        let ids: Vec<_> = self
+            .visible
+            .iter()
+            .filter_map(|i| detail.tracks[*i].id.track())
+            .collect();
         if ids.is_empty() {
             return;
         }

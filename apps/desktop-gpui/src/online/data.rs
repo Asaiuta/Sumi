@@ -1,6 +1,9 @@
 use crate::ncm::{Entry, Kind};
 use anyhow::Result;
-use lyne_app::application::{AppServices, ncm::collection};
+use lyne_app::{
+    TrackId,
+    application::{AppServices, ncm::collection},
+};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CollectionKind {
     Album,
@@ -37,7 +40,7 @@ impl DetailRoute {
             Kind::Playlist => CollectionKind::Playlist,
             Kind::Song => return None,
         };
-        Some(Self::new(kind, entry.id))
+        Some(Self::new(kind, entry.id.collection()?))
     }
     pub fn same_collection(self, other: Self) -> bool {
         self.kind == other.kind && self.id == other.id
@@ -50,7 +53,7 @@ pub struct Detail {
     pub tracks: Vec<Entry>,
     pub duration: f64,
     pub albums: Vec<Entry>,
-    pub missing: Vec<u64>,
+    pub missing: Vec<TrackId>,
     pub next_offset: usize,
     pub more: bool,
     pub albums_offset: usize,
@@ -72,7 +75,7 @@ impl From<DetailRoute> for collection::DetailRoute {
     }
 }
 pub enum PageRequest {
-    Tracks { offset: usize, ids: Vec<u64> },
+    Tracks { offset: usize, ids: Vec<TrackId> },
     Albums { offset: usize },
 }
 pub struct Page {

@@ -3,7 +3,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use crate::decoder::TrackMetadata;
 
 use super::library_memberships::reconcile_library_membership_identity;
-use super::ncm_track_sources::ncm_track_source_from_row;
+use super::online_track_sources::online_track_source_from_row;
 use super::{
     media_id_for_path, media_item_from_row, now_epoch_secs_i64, AppDatabase, CoverArtRecord,
     MediaCodecUpdate, MediaItemRecord, MediaMetadataBatchWriteReport, MediaMetadataScanInput,
@@ -789,12 +789,12 @@ fn reconcile_ncm_track_source_merge(
     let old_row = conn
         .query_row(
             r#"
-            SELECT media_id, source_path, song_id, source_page_url, resolved_at, scrobbled_at, scrobble_secs
-            FROM ncm_track_sources
+            SELECT media_id, source_path, provider || ':' || track_id, source_page_url, resolved_at, scrobbled_at, scrobble_secs
+            FROM online_track_sources
             WHERE media_id = ?1
             "#,
             params![old_media_id],
-            ncm_track_source_from_row,
+            online_track_source_from_row,
         )
         .optional()
         .map_err(|e| format!("Failed to read legacy NCM track source '{}': {}", old_media_id, e))?;
@@ -805,12 +805,12 @@ fn reconcile_ncm_track_source_merge(
     let canonical_row = conn
         .query_row(
             r#"
-            SELECT media_id, source_path, song_id, source_page_url, resolved_at, scrobbled_at, scrobble_secs
-            FROM ncm_track_sources
+            SELECT media_id, source_path, provider || ':' || track_id, source_page_url, resolved_at, scrobbled_at, scrobble_secs
+            FROM online_track_sources
             WHERE media_id = ?1
             "#,
             params![canonical_media_id],
-            ncm_track_source_from_row,
+            online_track_source_from_row,
         )
         .optional()
         .map_err(|e| {
@@ -821,7 +821,6 @@ fn reconcile_ncm_track_source_merge(
         })?;
 
     let merged_source_path = old_row.source_path.clone();
-    let merged_song_id = old_row.song_id;
     let merged_source_page_url = old_row.source_page_url.clone();
     let merged_resolved_at = old_row.resolved_at_epoch_secs;
     let merged_scrobbled_at = old_row.scrobbled_at_epoch_secs;
@@ -830,19 +829,17 @@ fn reconcile_ncm_track_source_merge(
     if canonical_row.is_some() {
         conn.execute(
             r#"
-            UPDATE ncm_track_sources
+            UPDATE online_track_sources
             SET source_path = ?2,
-                song_id = COALESCE(song_id, ?3),
-                source_page_url = COALESCE(source_page_url, ?4),
-                resolved_at = COALESCE(resolved_at, ?5),
-                scrobbled_at = COALESCE(scrobbled_at, ?6),
-                scrobble_secs = COALESCE(scrobble_secs, ?7)
+                source_page_url = COALESCE(source_page_url, ?3),
+                resolved_at = COALESCE(resolved_at, ?4),
+                scrobbled_at = COALESCE(scrobbled_at, ?5),
+                scrobble_secs = COALESCE(scrobble_secs, ?6)
             WHERE media_id = ?1
             "#,
             params![
                 canonical_media_id,
                 merged_source_path,
-                merged_song_id,
                 merged_source_page_url,
                 merged_resolved_at,
                 merged_scrobbled_at,
@@ -856,7 +853,7 @@ fn reconcile_ncm_track_source_merge(
             )
         })?;
         conn.execute(
-            "DELETE FROM ncm_track_sources WHERE media_id = ?1",
+            "DELETE FROM online_track_sources WHERE media_id = ?1",
             params![old_media_id],
         )
         .map_err(|e| {
@@ -870,7 +867,7 @@ fn reconcile_ncm_track_source_merge(
 
     conn.execute(
         r#"
-        UPDATE ncm_track_sources
+        UPDATE online_track_sources
         SET media_id = ?1,
             source_path = ?2,
             resolved_at = ?3

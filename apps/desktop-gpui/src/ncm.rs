@@ -1,5 +1,6 @@
 //! Normalize provider payloads once, before they reach native view code.
-use lyne_app::application::ncm::browse;
+pub use browse::Id;
+use lyne_app::{TrackId, application::ncm::browse};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
@@ -39,7 +40,7 @@ impl Kind {
 
 #[derive(Clone, Debug)]
 pub struct Entry {
-    pub id: u64,
+    pub id: Id,
     pub kind: Kind,
     pub name: String,
     pub artist: String,
@@ -55,6 +56,13 @@ pub struct Entry {
     pub track_count: Option<u64>,
 }
 impl Entry {
+    /// Element key; equal for equal identities within one list.
+    pub fn key(&self) -> u64 {
+        match self.id {
+            Id::Track(id) => track_key(id),
+            Id::Collection(id) => id,
+        }
+    }
     pub fn subtitle(&self) -> String {
         [self.artist.as_str(), self.album.as_str()]
             .into_iter()
@@ -62,6 +70,15 @@ impl Entry {
             .collect::<Vec<_>>()
             .join(" · ")
     }
+}
+
+pub fn track_key(id: TrackId) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    id.ncm().unwrap_or_else(|| {
+        let mut hasher = DefaultHasher::new();
+        id.hash(&mut hasher);
+        hasher.finish()
+    })
 }
 
 impl From<Kind> for browse::Kind {

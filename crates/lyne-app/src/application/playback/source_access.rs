@@ -264,7 +264,8 @@ mod tests {
             media_url,
             1,
         );
-        db.record_ncm_track_source(media_url, 42, None).unwrap();
+        db.record_online_track_source(media_url, crate::TrackId::Ncm(42), None)
+            .unwrap();
 
         let resolved = resolve_media_source(&db, media_url, None).unwrap();
 

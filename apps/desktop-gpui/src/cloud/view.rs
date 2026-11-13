@@ -253,12 +253,9 @@ impl Render for CloudView {
                             .on_click(cx.listener(|this, _, _, cx| this.load_more(cx)))
                             .into_any_element();
                         }
-                        let song = this.client.playback.lock().ok().and_then(|p| p.ncm_song_id);
+                        let song = this.client.playback.lock().ok().and_then(|p| p.track_id);
                         if this.selection.active {
-                            let selected =
-                                this.selection.contains(&crate::selection::TrackId::Online(
-                                    this.tracks[this.visible[row]].id,
-                                ));
+                            let selected = this.selected(&this.tracks[this.visible[row]]);
                             let toggle =
                                 cx.listener(move |this, _, _, cx| this.toggle_row(row, cx));
                             return crate::online_track::presentation(

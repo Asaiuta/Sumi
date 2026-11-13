@@ -93,7 +93,7 @@ pub(crate) fn test_app_state_for_analysis(
             cache_jobs: Arc::new(crate::application::jobs::Jobs::new(job_runtime, 2)),
             ncm_client: Arc::new(ncm_api_rs::create_client(None)),
             ncm_audio_cache: Arc::new(crate::application::online::audio_cache::NcmAudioCache::new(
-                runtime_paths.cache_dir.join("ncm-audio"),
+                runtime_paths.cache_dir.clone(),
                 crate::application::online::audio_cache::DEFAULT_NCM_AUDIO_CACHE_MAX_BYTES,
                 true,
             )),

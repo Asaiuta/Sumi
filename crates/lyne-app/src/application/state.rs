@@ -124,7 +124,7 @@ pub struct NcmScrobbleState {
 
 pub struct NcmScrobbleSession {
     pub source_path: String,
-    pub song_id: i64,
+    pub song_id: u64,
     pub accumulated: Duration,
     pub segment_started_at: Option<Instant>,
 }

@@ -1,10 +1,11 @@
 //! Selection follows stable identities across filtering and catalog refreshes.
+use lyne_app::TrackId;
 use std::collections::HashSet;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum TrackId {
+pub enum TrackRef {
     Local(String),
-    Online(u64),
+    Online(TrackId),
 }
 
 #[derive(Default)]
@@ -12,7 +13,7 @@ pub struct Selection {
     pub active: bool,
     pub epoch: u64,
     local: HashSet<String>,
-    online: HashSet<u64>,
+    online: HashSet<TrackId>,
     selected_visible: usize,
 }
 impl Selection {
@@ -33,17 +34,17 @@ impl Selection {
     pub fn contains_local(&self, id: &str) -> bool {
         self.local.contains(id)
     }
-    pub fn contains_online(&self, id: u64) -> bool {
+    pub fn contains_online(&self, id: TrackId) -> bool {
         self.online.contains(&id)
     }
-    pub fn contains(&self, id: &TrackId) -> bool {
+    pub fn contains(&self, id: &TrackRef) -> bool {
         match id {
-            TrackId::Local(id) => self.contains_local(id),
-            TrackId::Online(id) => self.contains_online(*id),
+            TrackRef::Local(id) => self.contains_local(id),
+            TrackRef::Online(id) => self.contains_online(*id),
         }
     }
     /// Row clicks operate on the current projection, so update its count in O(1).
-    pub fn toggle_visible(&mut self, id: TrackId) {
+    pub fn toggle_visible(&mut self, id: TrackRef) {
         if self.contains(&id) {
             self.selected_visible -= 1;
         } else {
@@ -51,14 +52,14 @@ impl Selection {
         }
         self.toggle(id);
     }
-    pub fn toggle(&mut self, id: TrackId) {
+    pub fn toggle(&mut self, id: TrackRef) {
         match id {
-            TrackId::Local(id) => {
+            TrackRef::Local(id) => {
                 if !self.local.remove(&id) {
                     self.local.insert(id);
                 }
             }
-            TrackId::Online(id) => {
+            TrackRef::Online(id) => {
                 if !self.online.remove(&id) {
                     self.online.insert(id);
                 }
@@ -71,7 +72,7 @@ impl Selection {
     pub fn all_visible(&self, visible: usize) -> bool {
         visible > 0 && self.selected_visible == visible
     }
-    pub fn toggle_all(&mut self, visible: Vec<TrackId>) {
+    pub fn toggle_all(&mut self, visible: Vec<TrackRef>) {
         let clear = !visible.is_empty() && visible.iter().all(|id| self.contains(id));
         self.local.clear();
         self.online.clear();
@@ -82,17 +83,17 @@ impl Selection {
         }
         self.selected_visible = self.len();
     }
-    fn insert(&mut self, id: TrackId) {
+    fn insert(&mut self, id: TrackRef) {
         match id {
-            TrackId::Local(id) => {
+            TrackRef::Local(id) => {
                 self.local.insert(id);
             }
-            TrackId::Online(id) => {
+            TrackRef::Online(id) => {
                 self.online.insert(id);
             }
         }
     }
-    pub fn invert(&mut self, visible: Vec<TrackId>) {
+    pub fn invert(&mut self, visible: Vec<TrackRef>) {
         let inverse: Vec<_> = visible
             .into_iter()
             .filter(|id| !self.contains(id))
@@ -105,7 +106,7 @@ impl Selection {
         self.selected_visible = self.len();
     }
     /// Check only selected identities against existing membership indexes.
-    pub fn retain(&mut self, local: impl Fn(&str) -> bool, online: impl Fn(u64) -> bool) {
+    pub fn retain(&mut self, local: impl Fn(&str) -> bool, online: impl Fn(TrackId) -> bool) {
         self.local.retain(|id| local(id));
         self.online.retain(|id| online(*id));
     }
@@ -116,19 +117,19 @@ mod tests {
     use super::*;
     #[test]
     fn selection_preserves_identity_across_filter_reorder_and_removal() {
-        let a = TrackId::Local("a".into());
-        let b = TrackId::Local("b".into());
-        let c = TrackId::Online(1);
+        let a = TrackRef::Local("a".into());
+        let b = TrackRef::Local("b".into());
+        let c = TrackRef::Online(TrackId::Ncm(1));
         let mut selection = Selection::default();
         selection.enter();
         selection.toggle(a.clone());
         selection.toggle(c.clone());
-        selection.retain(|id| id == "a" || id == "b", |id| id == 1);
+        selection.retain(|id| id == "a" || id == "b", |id| id == TrackId::Ncm(1));
         assert!(selection.contains(&a));
         selection.invert(vec![b.clone(), a.clone()]);
         assert!(selection.contains(&b));
         assert_eq!(selection.len(), 1);
-        selection.retain(|id| id == "a", |id| id == 1);
+        selection.retain(|id| id == "a", |id| id == TrackId::Ncm(1));
         assert_eq!(selection.len(), 0);
         selection.toggle_all(vec![a.clone(), a.clone()]);
         assert_eq!(selection.len(), 1);

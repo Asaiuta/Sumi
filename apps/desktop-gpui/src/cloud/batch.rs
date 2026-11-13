@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     batch_toolbar::{Action, BatchToolbar},
-    selection::TrackId,
+    selection::TrackRef,
 };
 
 impl CloudView {
@@ -11,27 +11,35 @@ impl CloudView {
         } else {
             self.visible
                 .iter()
-                .filter(|&i| self.selection.contains_online(self.tracks[*i].id))
+                .filter(|&i| self.selected(&self.tracks[*i]))
                 .count()
         };
         self.selection.summarize(selected);
     }
-    fn visible_ids(&self) -> Vec<TrackId> {
+    pub(super) fn selected(&self, track: &Entry) -> bool {
+        track
+            .id
+            .track()
+            .is_some_and(|id| self.selection.contains_online(id))
+    }
+    fn visible_ids(&self) -> Vec<TrackRef> {
         self.visible
             .iter()
-            .map(|i| TrackId::Online(self.tracks[*i].id))
+            .filter_map(|i| self.tracks[*i].id.track())
+            .map(TrackRef::Online)
             .collect()
     }
-    fn selected_ids(&self) -> Vec<u64> {
+    fn selected_ids(&self) -> Vec<lyne_app::TrackId> {
         self.visible
             .iter()
-            .map(|i| self.tracks[*i].id)
-            .filter(|id| self.selection.contains(&TrackId::Online(*id)))
+            .filter_map(|i| self.tracks[*i].id.track())
+            .filter(|id| self.selection.contains_online(*id))
             .collect()
     }
     pub(super) fn toggle_row(&mut self, row: usize, cx: &mut Context<Self>) {
-        self.selection
-            .toggle_visible(TrackId::Online(self.tracks[self.visible[row]].id));
+        if let Some(id) = self.tracks[self.visible[row]].id.track() {
+            self.selection.toggle_visible(TrackRef::Online(id));
+        }
         cx.notify();
     }
     pub(super) fn batch_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -52,7 +60,7 @@ impl CloudView {
                 let ids = self
                     .selected_ids()
                     .into_iter()
-                    .map(TrackId::Online)
+                    .map(TrackRef::Online)
                     .collect();
                 self.picker
                     .update(cx, |picker, cx| picker.open(ids, self.user, window, cx));
@@ -61,9 +69,9 @@ impl CloudView {
                 self.confirm = self
                     .visible
                     .iter()
-                    .map(|i| &self.tracks[*i])
-                    .filter(|track| self.selection.contains(&TrackId::Online(track.id)))
-                    .map(|track| (track.id, track.name.clone()))
+                    .filter_map(|i| Some((self.tracks[*i].id.track()?, &self.tracks[*i].name)))
+                    .filter(|(id, _)| self.selection.contains_online(*id))
+                    .map(|(id, name)| (id, name.clone()))
                     .collect();
                 if !self.confirm.is_empty() {
                     self.restore_focus = window.focused(cx);
@@ -146,7 +154,12 @@ impl CloudView {
         )
         .busy(self.mutation.is_some())
     }
-    fn delete(&mut self, targets: Vec<(u64, String)>, window: &mut Window, cx: &mut Context<Self>) {
+    fn delete(
+        &mut self,
+        targets: Vec<(lyne_app::TrackId, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(user) = self.user else {
             return;
         };

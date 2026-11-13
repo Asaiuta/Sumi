@@ -328,12 +328,9 @@ impl OnlineView {
                                                 .skip(row * columns)
                                                 .take(columns)
                                                 .map(|entry| {
-                                                    let route = DetailRoute::new(
-                                                        CollectionKind::Album,
-                                                        entry.id,
-                                                    );
+                                                    let route = DetailRoute::from_entry(entry);
                                                     crate::cover_card::CoverCard {
-                                                        id: ("artist-album", entry.id).into(),
+                                                        id: ("artist-album", entry.key()).into(),
                                                         title: entry.name.clone(),
                                                         subtitle: entry
                                                             .track_count
@@ -353,7 +350,9 @@ impl OnlineView {
                                                     }
                                                     .render(window, cx)
                                                     .on_click(cx.listener(move |_, _, _, cx| {
-                                                        cx.emit(Navigate(Route::Online(route)))
+                                                        if let Some(route) = route {
+                                                            cx.emit(Navigate(Route::Online(route)))
+                                                        }
                                                     }))
                                                 }),
                                         )

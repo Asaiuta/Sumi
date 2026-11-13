@@ -4,7 +4,7 @@ use super::*;
 #[derive(Clone)]
 pub struct Intent {
     pub generation: u64,
-    pub song: u64,
+    pub song: lyne_app::TrackId,
     pub failed_source: Option<String>,
 }
 

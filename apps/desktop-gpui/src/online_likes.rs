@@ -2,7 +2,7 @@
 //! Reads and mutations are ordered; changing account invalidates pending publication.
 use crate::updates::{self, Updates};
 use anyhow::{Context, Result, ensure};
-use lyne_app::application::AppServices;
+use lyne_app::{TrackId, application::AppServices};
 use std::{
     collections::{HashSet, VecDeque},
     sync::{
@@ -15,15 +15,15 @@ use std::{
 #[derive(Clone, Default)]
 pub struct Snapshot {
     pub user: Option<u64>,
-    pub ordered: Vec<u64>,
-    pub members: HashSet<u64>,
+    pub ordered: Vec<TrackId>,
+    pub members: HashSet<TrackId>,
     pub ready: bool,
     pub revision: u64,
 }
 #[derive(Clone, Copy)]
 enum Job {
     Refresh,
-    Toggle(u64),
+    Toggle(TrackId),
 }
 #[derive(Default)]
 struct State {
@@ -149,7 +149,7 @@ impl OnlineLikes {
         }
         let _ = self.wake.try_send(());
     }
-    pub fn toggle(&self, user: u64, id: u64) -> Result<()> {
+    pub fn toggle(&self, user: u64, id: TrackId) -> Result<()> {
         let mut state = self
             .state
             .lock()
@@ -165,7 +165,7 @@ impl OnlineLikes {
         let _ = self.wake.try_send(());
     }
 }
-fn run(app: &AppServices, user: u64, previous: &Snapshot, job: Job) -> Result<Vec<u64>> {
+fn run(app: &AppServices, user: u64, previous: &Snapshot, job: Job) -> Result<Vec<TrackId>> {
     match job {
         Job::Refresh => Ok(app.ncm().account_liked_ids(user)?.blocking_result()?),
         Job::Toggle(id) => {
@@ -187,7 +187,7 @@ fn run(app: &AppServices, user: u64, previous: &Snapshot, job: Job) -> Result<Ve
 pub fn button(
     id: impl Into<gpui_kit::ElementId>,
     client: &Arc<crate::client::Client>,
-    song: u64,
+    song: TrackId,
     edge: f32,
     glyph: f32,
     ink: u32,

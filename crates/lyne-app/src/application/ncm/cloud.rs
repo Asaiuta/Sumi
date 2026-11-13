@@ -1,4 +1,4 @@
-use super::invalid;
+use super::{invalid, ncm_id};
 
 use ncm_api_rs::Query;
 
@@ -10,7 +10,7 @@ use super::{types::*, AppError, RequestContext};
 pub(super) async fn list_ncm_likelist_ids(
     data: &RequestContext,
     body: LikelistRequest,
-) -> Result<Vec<i64>, AppError> {
+) -> Result<Vec<crate::TrackId>, AppError> {
     let uid = body.uid;
     if uid <= 0 {
         return invalid("NCM user id must be positive");
@@ -52,10 +52,7 @@ pub(super) async fn delete_ncm_cloud_track(
     data: &RequestContext,
     body: CloudDeleteRequest,
 ) -> Result<(), AppError> {
-    let song_id = body.song_id;
-    if song_id <= 0 {
-        return invalid("NCM cloud song id must be positive");
-    }
+    let song_id = ncm_id(body.song_id)?;
 
     let mut query = Query::new().param("id", &song_id.to_string());
     inject_active_ncm_cookie(data, &mut query);
@@ -77,20 +74,16 @@ pub(super) async fn match_ncm_cloud_track(
     if Some(request.user_id) != data.user_id {
         return Err(AppError::Conflict("Cloud mutation account changed".into()));
     }
-    if request.song_id <= 0 {
-        return invalid("NCM cloud song id must be positive");
-    }
-    if request.adjust_song_id <= 0 {
-        return invalid("NCM target song id must be positive");
-    }
-    if request.song_id == request.adjust_song_id {
+    let song_id = ncm_id(request.song_id)?;
+    let adjust_song_id = ncm_id(request.adjust_song_id)?;
+    if song_id == adjust_song_id {
         return invalid("NCM cloud target song id must differ from the source song id");
     }
 
     let mut query = Query::new()
         .param("uid", &request.user_id.to_string())
-        .param("sid", &request.song_id.to_string())
-        .param("asid", &request.adjust_song_id.to_string());
+        .param("sid", &song_id.to_string())
+        .param("asid", &adjust_song_id.to_string());
     inject_active_ncm_cookie(data, &mut query);
 
     match data.client.cloud_match(&query).await {

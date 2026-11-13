@@ -172,31 +172,31 @@ pub fn button(
         })
 }
 
-pub fn playback_id(playback: &Playback) -> Option<crate::selection::TrackId> {
-    if let Some(id) = playback.ncm_song_id {
-        return Some(crate::selection::TrackId::Online(id));
+pub fn playback_id(playback: &Playback) -> Option<crate::selection::TrackRef> {
+    if let Some(id) = playback.track_id {
+        return Some(crate::selection::TrackRef::Online(id));
     }
     playback
         .file_path
         .as_deref()
         .filter(|path| !path.starts_with("http://") && !path.starts_with("https://"))
         .and(playback.media_id.as_deref())
-        .map(|id| crate::selection::TrackId::Local(id.to_owned()))
+        .map(|id| crate::selection::TrackRef::Local(id.to_owned()))
 }
 
 pub fn for_track(
     id: impl Into<gpui_kit::ElementId>,
     client: &Arc<crate::client::Client>,
-    track: Option<crate::selection::TrackId>,
+    track: Option<crate::selection::TrackRef>,
     edge: f32,
     glyph: f32,
     ink: u32,
 ) -> crate::controls::ActionButton {
     match track {
-        Some(crate::selection::TrackId::Online(song)) => {
+        Some(crate::selection::TrackRef::Online(song)) => {
             crate::online_likes::button(id, client, song, edge, glyph, ink)
         }
-        Some(crate::selection::TrackId::Local(media)) => {
+        Some(crate::selection::TrackRef::Local(media)) => {
             button(id, client, Some(&media), edge, glyph, ink)
         }
         None => button(id, client, None, edge, glyph, ink),

@@ -19,7 +19,7 @@ mod local_playlists;
 mod local_track_likes;
 mod media_items;
 mod ncm_accounts;
-mod ncm_track_sources;
+mod online_track_sources;
 mod playback_activity;
 mod queue_entries;
 mod runtime_state;

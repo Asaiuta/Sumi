@@ -14,7 +14,7 @@ pub struct Summary {
 #[derive(Deserialize)]
 pub struct Track {
     pub media_id: String,
-    pub ncm_song_id: Option<u64>,
+    pub track_id: Option<lyne_app::TrackId>,
     pub source_path: String,
     pub title: Option<String>,
     pub artist: Option<String>,
@@ -59,7 +59,7 @@ pub async fn listening(app: &AppServices) -> Result<(Summary, Vec<Track>)> {
             .into_iter()
             .map(|t| Track {
                 media_id: t.media_id,
-                ncm_song_id: t.ncm_song_id.and_then(|id| u64::try_from(id).ok()),
+                track_id: t.track_id,
                 source_path: t.source_path,
                 title: t.title,
                 artist: t.artist,

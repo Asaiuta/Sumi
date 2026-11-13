@@ -3,7 +3,7 @@ use crate::{
     assets::icon,
     controls::{ActionButton, standard, tint},
     navigation::Route,
-    online::data::{CollectionKind, DetailRoute},
+    online::data::DetailRoute,
     typography::label,
 };
 use gpui_kit::{
@@ -233,14 +233,9 @@ impl Render for FavoritesView {
                             .gap(px(20.))
                             .children(this.items.iter().skip(row * columns).take(columns).map(
                                 |entry| {
-                                    let kind = match entry.kind {
-                                        Kind::Artist => CollectionKind::Artist,
-                                        Kind::Album => CollectionKind::Album,
-                                        _ => CollectionKind::Playlist,
-                                    };
-                                    let route = DetailRoute::new(kind, entry.id);
+                                    let route = DetailRoute::from_entry(entry);
                                     crate::cover_card::CoverCard {
-                                        id: ("favorite-cover", entry.id).into(),
+                                        id: ("favorite-cover", entry.key()).into(),
                                         title: entry.name.clone(),
                                         subtitle: if entry.kind == Kind::Playlist {
                                             entry
@@ -258,7 +253,11 @@ impl Render for FavoritesView {
                                     }
                                     .render(window, cx)
                                     .on_click(cx.listener(
-                                        move |_, _, _, cx| cx.emit(Navigate(Route::Online(route))),
+                                        move |_, _, _, cx| {
+                                            if let Some(route) = route {
+                                                cx.emit(Navigate(Route::Online(route)))
+                                            }
+                                        },
                                     ))
                                 },
                             ))

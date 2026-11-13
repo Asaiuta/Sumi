@@ -17,6 +17,7 @@ pub mod playlist;
 pub mod runtime;
 pub mod settings;
 pub(crate) mod source_policy;
+pub mod track_id;
 #[cfg(windows)]
 pub mod wasapi_output;
 pub mod webdav;
@@ -38,6 +39,7 @@ pub use processor::{
     AtomicLoudnessState, FFTConvolver, IirEqualizer, LoudnessInfo, LoudnessNormalizer, NoiseShaper,
     PeakLimiter, Resampler, StreamingResampler,
 };
+pub use track_id::TrackId;
 
 // Only the unit-test executable installs the allocation guard. It is active
 // inside explicit callback scopes and never changes production allocation.

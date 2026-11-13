@@ -25,7 +25,7 @@ pub struct PlaybackSnapshot {
     pub seek_revision: u64,
     pub file_path: Option<String>,
     pub media_id: Option<String>,
-    pub ncm_song_id: Option<i64>,
+    pub track_id: Option<crate::TrackId>,
     pub ncm_source_page_url: Option<String>,
     pub volume: f32,
     pub device_id: Option<usize>,
@@ -125,7 +125,7 @@ pub(crate) fn get_player_state(player: &AudioPlayer) -> PlaybackSnapshot {
         seek_revision: shared.seek_revision.load(Ordering::Acquire),
         file_path,
         media_id,
-        ncm_song_id: None,
+        track_id: None,
         ncm_source_page_url: None,
         volume,
         device_id: if device_id >= 0 {
@@ -232,8 +232,8 @@ fn enrich_state_from_media_database(app_db: &AppDatabase, state: &mut PlaybackSn
         state.external_artwork_url = item.external_artwork_url;
     }
 
-    if let Ok(Some(source)) = app_db.ncm_track_source_for_path(path) {
-        state.ncm_song_id = Some(source.song_id);
+    if let Ok(Some(source)) = app_db.online_track_source_for_path(path) {
+        state.track_id = Some(source.track_id);
         state.ncm_source_page_url = source.source_page_url;
     }
 }
@@ -327,7 +327,7 @@ mod tests {
             seek_revision: 0,
             file_path: Some(path.to_string()),
             media_id: None,
-            ncm_song_id: None,
+            track_id: None,
             ncm_source_page_url: None,
             volume: 1.0,
             device_id: None,
@@ -384,8 +384,12 @@ mod tests {
             Some("https://p1.music.126.net/cover.jpg"),
         )
         .unwrap();
-        db.record_ncm_track_source(path, 12345, Some("https://music.163.com/#/song?id=12345"))
-            .unwrap();
+        db.record_online_track_source(
+            path,
+            crate::TrackId::Ncm(12345),
+            Some("https://music.163.com/#/song?id=12345"),
+        )
+        .unwrap();
 
         let state = enrich_player_state(&db, raw_state_for_path(path));
 
@@ -394,7 +398,7 @@ mod tests {
         assert_eq!(state.album.as_deref(), Some("NCM Album"));
         assert_eq!(state.duration, 187.0);
         assert!(state.has_cover_art || state.external_artwork_url.is_some());
-        assert_eq!(state.ncm_song_id, Some(12345));
+        assert_eq!(state.track_id, Some(crate::TrackId::Ncm(12345)));
         assert_eq!(
             state.ncm_source_page_url.as_deref(),
             Some("https://music.163.com/#/song?id=12345")

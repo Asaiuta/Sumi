@@ -50,7 +50,7 @@ pub struct Playback {
     pub album: String,
     pub file_path: Option<String>,
     pub media_id: Option<String>,
-    pub ncm_song_id: Option<u64>,
+    pub track_id: Option<lyne_app::TrackId>,
     pub volume: f64,
     pub repeat: RepeatMode,
     pub shuffle: ShuffleMode,
@@ -81,7 +81,7 @@ impl Default for Playback {
             album: String::new(),
             file_path: None,
             media_id: None,
-            ncm_song_id: None,
+            track_id: None,
             volume: 0.7,
             repeat: RepeatMode::Off,
             shuffle: ShuffleMode::Off,
@@ -110,7 +110,7 @@ pub struct StateStamp {
     transport: u64,
     clock: u64,
     ancillary: u64,
-    identity: (Option<String>, Option<String>, Option<u64>),
+    identity: (Option<String>, Option<String>, Option<lyne_app::TrackId>),
 }
 
 impl Playback {
@@ -119,11 +119,7 @@ impl Playback {
             transport: self.transport_revision,
             clock: self.clock_revision,
             ancillary: self.ancillary_revision,
-            identity: (
-                self.file_path.clone(),
-                self.media_id.clone(),
-                self.ncm_song_id,
-            ),
+            identity: (self.file_path.clone(), self.media_id.clone(), self.track_id),
         }
     }
 
@@ -160,10 +156,7 @@ impl Playback {
         self.shuffle = ShuffleMode::parse(&state.shuffle_mode);
         self.file_path = state.file_path.clone();
         self.media_id = state.media_id.clone();
-        self.ncm_song_id = state
-            .ncm_song_id
-            .and_then(|id| u64::try_from(id).ok())
-            .filter(|id| *id > 0);
+        self.track_id = state.track_id;
         self.title = state
             .title
             .clone()
@@ -188,13 +181,13 @@ impl Playback {
         }
         let same_track = self.file_path == next.file_path
             && self.media_id == next.media_id
-            && self.ncm_song_id == next.ncm_song_id;
+            && self.track_id == next.track_id;
         let seeked = next.seek_revision != self.seek_revision;
         if !matches!(scope, ReplyScope::Snapshot) {
             if !same_track
                 || before.identity.0 != self.file_path
                 || before.identity.1 != self.media_id
-                || before.identity.2 != self.ncm_song_id
+                || before.identity.2 != self.track_id
             {
                 return false;
             }

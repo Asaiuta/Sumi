@@ -64,7 +64,10 @@ async fn enrich_missing_search_track_artwork(
 
     let mut detail_query = Query::new().param(
         "ids",
-        &ids.iter().map(i64::to_string).collect::<Vec<_>>().join(","),
+        &ids.iter()
+            .map(|id| id.local())
+            .collect::<Vec<_>>()
+            .join(","),
     );
     inject_active_ncm_cookie(data, &mut detail_query);
 
@@ -85,7 +88,7 @@ async fn enrich_missing_search_track_artwork(
     tracks
 }
 
-fn missing_artwork_song_ids(tracks: &[NcmTrackSummary]) -> Vec<i64> {
+fn missing_artwork_song_ids(tracks: &[NcmTrackSummary]) -> Vec<crate::TrackId> {
     let mut ids = Vec::new();
     for track in tracks {
         if track.artwork_url.is_some() || ids.contains(&track.song_id) {

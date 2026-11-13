@@ -99,13 +99,13 @@ fn track_change_restores_transport_and_clears_missing_metadata() {
         artist: Some("Artist".into()),
         album: Some("Album".into()),
         has_cover_art: true,
-        ncm_song_id: Some(42),
+        track_id: Some(lyne_app::TrackId::Ncm(42)),
         ..snapshot()
     };
     assert!(p.apply_application_event(&Event::TrackChanged(Arc::new(old)), now));
     assert_eq!(p.at(now + Duration::from_secs(1)), 13.);
     assert_eq!(p.title, "新曲");
-    assert_eq!(p.ncm_song_id, Some(42));
+    assert_eq!(p.track_id, Some(lyne_app::TrackId::Ncm(42)));
     let next = PlaybackSnapshot {
         duration: 12.,
         file_path: Some("new.wav".into()),
@@ -114,7 +114,7 @@ fn track_change_restores_transport_and_clears_missing_metadata() {
     assert!(p.apply_application_event(&Event::TrackChanged(Arc::new(next)), now));
     assert_eq!(p.title, "new.wav");
     assert!(p.artist.is_empty() && p.album.is_empty() && !p.has_cover_art);
-    assert_eq!(p.ncm_song_id, None);
+    assert_eq!(p.track_id, None);
 }
 
 #[test]
