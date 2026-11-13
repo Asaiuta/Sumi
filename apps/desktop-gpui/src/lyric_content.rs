@@ -1,0 +1,160 @@
+//! Display-only normalization from Next's default lyric renderer. Service data
+//! stays unchanged; segmentation runs once when a lyric snapshot is published.
+use crate::model::{LyricLine, Word};
+
+/// The renderer and its measured row geometry consume the same secondary rows.
+pub fn secondary_lines(
+    line: &LyricLine,
+    translation: bool,
+    romanization: bool,
+) -> impl Iterator<Item = &str> {
+    [
+        (translation, line.translated.as_deref()),
+        (romanization, line.roman.as_deref()),
+    ]
+    .into_iter()
+    .filter_map(|(visible, text)| text.filter(|text| visible && !text.is_empty()))
+}
+
+fn cjk(ch: char) -> bool {
+    matches!(ch as u32, 0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff |
+        0xf900..=0xfaff | 0x20000..=0x323af)
+}
+
+fn collapsed(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn prepare(lines: Vec<LyricLine>) -> Vec<LyricLine> {
+    let timed = lines.iter().any(|line| line.words.len() > 1);
+    lines
+        .into_iter()
+        .map(|mut line| {
+            line.translated = line.translated.as_deref().map(collapsed);
+            line.roman = line.roman.as_deref().map(collapsed);
+            if !timed || line.words.is_empty() {
+                line.text = collapsed(&line.text);
+                line.words.clear();
+                return line;
+            }
+            line.words = line.words.iter().flat_map(split).collect();
+            line.text = line.words.iter().map(|word| word.text.as_str()).collect();
+            line
+        })
+        .collect()
+}
+
+fn split(word: &Word) -> Vec<Word> {
+    let length = word
+        .text
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .map(char::len_utf16)
+        .sum::<usize>()
+        .max(1) as f64;
+    let duration = word.end_time - word.start_time;
+    let mut offset = 0.;
+    let mut result = Vec::new();
+    let mut push = |text: String, units: usize| {
+        let start = word.start_time + duration * offset / length;
+        offset += units as f64;
+        result.push(Word {
+            text,
+            start_time: start,
+            end_time: word.start_time + duration * offset / length,
+        });
+    };
+    let mut cursor = 0;
+    while cursor < word.text.len() {
+        let remainder = &word.text[cursor..];
+        let whitespace = remainder.starts_with(char::is_whitespace);
+        let end = remainder
+            .char_indices()
+            .find(|(_, ch)| ch.is_whitespace() != whitespace)
+            .map_or(remainder.len(), |(index, _)| index);
+        let part = &remainder[..end];
+        if whitespace {
+            push(" ".into(), 0);
+        } else if part.chars().all(cjk) {
+            for ch in part.chars() {
+                push(ch.to_string(), ch.len_utf16());
+            }
+        } else {
+            push(part.into(), part.encode_utf16().count());
+        }
+        cursor += end;
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cjk_atoms_keep_source_timing_while_whitespace_has_no_duration() {
+        let source = Word {
+            text: "月明かり slowly 照らして".into(),
+            start_time: 10.,
+            end_time: 24.,
+        };
+        let atoms = split(&source);
+        assert_eq!(atoms.len(), 11);
+        assert_eq!(atoms[0].text, "月");
+        assert_eq!((atoms[0].start_time, atoms[0].end_time), (10., 11.));
+        assert_eq!((atoms[4].start_time, atoms[4].end_time), (14., 14.));
+        assert_eq!((atoms[5].start_time, atoms[5].end_time), (14., 20.));
+        assert_eq!(atoms.last().unwrap().end_time, 24.);
+        assert_eq!(
+            atoms.iter().map(|w| w.text.as_str()).collect::<String>(),
+            source.text
+        );
+    }
+
+    #[test]
+    fn display_normalization_does_not_change_the_service_snapshot() {
+        let raw = LyricLine {
+            time: 0.,
+            end_time: Some(4.),
+            text: "月\n夜色\nA".into(),
+            translated: Some("One\n静かな夜\n月".into()),
+            roman: None,
+            words: vec![Word {
+                text: "月\n夜色\nA".into(),
+                start_time: 0.,
+                end_time: 4.,
+            }],
+        };
+        let shown = prepare(vec![raw.clone()]);
+        assert_eq!(shown[0].text, "月 夜色 A");
+        assert_eq!(shown[0].translated.as_deref(), Some("One 静かな夜 月"));
+        assert!(shown[0].words.is_empty());
+        assert_eq!(raw.text, "月\n夜色\nA");
+        assert_eq!(raw.words.len(), 1);
+    }
+
+    #[test]
+    fn secondary_rows_keep_translation_then_romanization_and_independent_visibility() {
+        let line = LyricLine {
+            time: 0.,
+            end_time: None,
+            text: "夜".into(),
+            words: Vec::new(),
+            translated: Some("Night".into()),
+            roman: Some("Yoru".into()),
+        };
+        assert_eq!(
+            secondary_lines(&line, true, true).collect::<Vec<_>>(),
+            ["Night", "Yoru"]
+        );
+        assert_eq!(
+            secondary_lines(&line, false, true).collect::<Vec<_>>(),
+            ["Yoru"]
+        );
+        assert_eq!(
+            secondary_lines(&line, true, false).collect::<Vec<_>>(),
+            ["Night"]
+        );
+        assert_eq!(secondary_lines(&line, false, false).count(), 0);
+    }
+}

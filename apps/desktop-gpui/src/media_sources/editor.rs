@@ -1,0 +1,244 @@
+use super::{Change, Changed, Draft, Sources};
+use crate::{
+    controls::ActionButton,
+    modal::Presentation,
+    text_input::{FieldSurface, TextInput},
+    typography::label,
+};
+use gpui_kit::{
+    base::{Dialog, actions::Confirm},
+    component::input::{InputEvent, InputState},
+    prelude::FluentBuilder,
+    *,
+};
+
+pub struct SourceEditor {
+    model: Entity<Sources>,
+    open: bool,
+    key: String,
+    deleting: Option<super::Source>,
+    fields: [Entity<InputState>; 4],
+    focus: FocusHandle,
+    restore: Option<FocusHandle>,
+    _subscriptions: Vec<Subscription>,
+}
+impl SourceEditor {
+    pub fn new(model: Entity<Sources>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let fields = std::array::from_fn(|i| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(["用于识别的别名", "https://music.example.com/dav", "", ""][i])
+                    .masked(i == 3)
+            })
+        });
+        let mut subscriptions = fields
+            .iter()
+            .map(|field| {
+                cx.subscribe(field, |_, _, event, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        subscriptions.push(cx.observe(&model, |_, _, cx| cx.notify()));
+        subscriptions.push(
+            cx.subscribe_in(&model, window, |this, _, event, window, cx| {
+                if (this.open && matches!(event, Changed::Saved))
+                    || (this.deleting.is_some() && matches!(event, Changed::Updated))
+                {
+                    this.close(window, cx);
+                }
+            }),
+        );
+        Self {
+            model,
+            open: false,
+            key: String::new(),
+            deleting: None,
+            fields,
+            focus: cx.focus_handle(),
+            restore: None,
+            _subscriptions: subscriptions,
+        }
+    }
+    pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).busy() {
+            return;
+        }
+        self.key = format!("native-{:016x}", rand::random::<u64>());
+        for field in &self.fields {
+            field.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        self.model.update(cx, |model, _| model.error = None);
+        self.restore = window.focused(cx);
+        self.open = true;
+        window.focus(&self.fields[0].focus_handle(cx), cx);
+        cx.notify();
+    }
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = false;
+        self.deleting = None;
+        self.fields[3].update(cx, |s, cx| s.set_value("", window, cx));
+        if let Some(focus) = self.restore.take() {
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
+    pub fn delete(&mut self, source: super::Source, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).busy() {
+            return;
+        }
+        self.deleting = Some(source);
+        self.restore = window.focused(cx);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+    fn valid(&self, cx: &App) -> bool {
+        !self.fields[0].read(cx).value().trim().is_empty()
+            && !self.fields[1].read(cx).value().trim().is_empty()
+    }
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if !self.open || !self.valid(cx) || self.model.read(cx).busy() {
+            return;
+        }
+        let values = self
+            .fields
+            .each_ref()
+            .map(|s| s.read(cx).value().to_string());
+        let [name, url, user, password] = values;
+        let draft = Draft {
+            source_key: self.key.clone(),
+            display_name: name.trim().into(),
+            base_url: url.trim().into(),
+            username: (!user.is_empty()).then_some(user),
+            password: (!password.is_empty()).then_some(password),
+            is_default: self.model.read(cx).current().is_none(),
+        };
+        self.model
+            .update(cx, |model, cx| model.change(Change::Save(draft), cx));
+    }
+}
+impl Render for SourceEditor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let owner = cx.entity().downgrade();
+        let confirmation = crate::confirmation::Confirmation::new(
+            "source-delete",
+            self.deleting.is_some(),
+            "删除媒体源",
+            self.model.read(cx).error.clone().unwrap_or_else(|| {
+                format!(
+                    "确定删除“{}”的连接配置吗？服务器上的文件不会被删除。",
+                    self.deleting
+                        .as_ref()
+                        .map(|s| s.display_name.as_str())
+                        .unwrap_or_default()
+                )
+            }),
+            self.focus.clone(),
+            move |confirmed, window, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    if confirmed {
+                        if let Some(source) = &this.deleting {
+                            let key = source.source_key.clone();
+                            this.model
+                                .update(cx, |m, cx| m.change(Change::Delete(key), cx));
+                        }
+                    } else {
+                        this.close(window, cx);
+                    }
+                });
+            },
+        )
+        .busy(self.model.read(cx).busy())
+        .layer(2, self.deleting.is_some());
+        let p = Presentation::sample("source-editor", self.open, window, cx);
+        if !p.visible {
+            return div().absolute().child(confirmation);
+        }
+        let colors = crate::theme::colors(cx);
+        let busy = self.model.read(cx).busy();
+        let mut content = div()
+            .id("source-form")
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(p.unit(20.))
+            .child(div().mb(p.unit(6.)).child(label("类型")))
+            .child(
+                crate::select_field::SelectField::new("source-type", "类型", &["WebDAV"], 0)
+                    .width((f32::from(window.viewport_size().width) - 74.).min(478.))
+                    .scaled(p.scale)
+                    .disabled(true),
+            );
+        for (i, name) in ["名称", "服务器地址", "用户名", "密码"]
+            .into_iter()
+            .enumerate()
+        {
+            content = content
+                .child(div().mt(p.unit(12.)).mb(p.unit(6.)).child(label(name)))
+                .child(crate::text_input::field(
+                    [
+                        "source-name",
+                        "source-url",
+                        "source-user",
+                        "source-password",
+                    ][i],
+                    TextInput::new(&self.fields[i]).disabled(busy),
+                    busy,
+                    FieldSurface {
+                        scale: p.scale,
+                        background: colors.surface,
+                    },
+                    window,
+                    cx,
+                ));
+        }
+        let popup = p
+            .frame("添加媒体源", 520., busy, window, cx)
+            .child(content)
+            .when_some(self.model.read(cx).error.clone(), |el, error| {
+                el.child(
+                    div()
+                        .px(p.unit(20.))
+                        .pt(p.unit(8.))
+                        .text_color(rgb(0xef4444))
+                        .child(label(error)),
+                )
+            })
+            .child(
+                p.footer().child(p.cancel(busy)).child(
+                    ActionButton::labeled("source-save", "保存", "", 36.)
+                        .solid(colors.accent, colors.on_accent)
+                        .scaled(p.scale)
+                        .disabled(busy || !self.valid(cx))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(Confirm { secondary: false }), cx)
+                        }),
+                ),
+            );
+        let deleting = self.deleting.is_some();
+        let owner = cx.entity().downgrade();
+        let open = self.open;
+        div()
+            .absolute()
+            .child(
+                Dialog::new(cx)
+                    .layer(2, !deleting)
+                    .focus_handle(self.focus.clone())
+                    .on_ok(move |_, _, _| open && !deleting && !busy)
+                    .on_cancel(move |_, _, _| open && !deleting && !busy)
+                    .request_close(move |confirmed, window, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            if confirmed {
+                                this.save(cx);
+                            } else {
+                                this.close(window, cx);
+                            }
+                        });
+                    })
+                    .backdrop(p.backdrop())
+                    .popup(popup),
+            )
+            .child(confirmation)
+    }
+}

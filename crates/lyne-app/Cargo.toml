@@ -1,0 +1,141 @@
+[package]
+name = "lyne-app"
+version = "2.0.0"
+edition = "2021"
+publish = false
+rust-version = "1.99"
+description = "Hi-Fi Audio Engine - Full Rust Native"
+
+[[bench]]
+name = "audio_convolver_perf"
+harness = false
+
+[[bench]]
+name = "audio_limiter_perf"
+harness = false
+
+[[bench]]
+name = "audio_derived_constants_perf"
+harness = false
+
+[[bench]]
+name = "audio_lockfree_params_perf"
+harness = false
+
+[[bench]]
+name = "audio_overall_perf"
+harness = false
+
+[[bench]]
+name = "audio_callback_chain_perf"
+harness = false
+
+[[bench]]
+name = "audio_callback_output_path_perf"
+harness = false
+
+[[bench]]
+name = "audio_resampler_streaming_perf"
+harness = false
+
+[[bench]]
+name = "audio_spectrum_handoff_perf"
+harness = false
+
+[[bench]]
+name = "audio_decode_preload_perf"
+harness = false
+
+[[bench]]
+name = "audio_biquad_perf"
+harness = false
+
+[[bench]]
+name = "audio_truepeak_perf"
+harness = false
+
+[[bench]]
+name = "audio_quality_measurements"
+harness = false
+
+[[bench]]
+name = "playback_load_budget_perf"
+harness = false
+
+[[bench]]
+name = "backend_ws_event_fanout_perf"
+harness = false
+
+[[bench]]
+name = "backend_library_scan_perf"
+harness = false
+
+[[bench]]
+name = "pcm_window_perf"
+harness = false
+
+[[bench]]
+name = "window_seek_perf"
+harness = false
+
+[[bench]]
+name = "source_seek_perf"
+harness = false
+
+[dependencies]
+audio-engine-core = { git = "https://github.com/Asaiuta/audio-engine-core", rev = "be7dad209be6dde2b73c210fdcd89950eb647192" }
+audio-automix = { git = "https://github.com/Asaiuta/audio-engine-core", rev = "be7dad209be6dde2b73c210fdcd89950eb647192" }
+audio-runtime-paths = { path = "../audio-runtime-paths" }
+# --- Core Audio ---
+lofty = "0.22"
+symphonia = { version = "0.6", features = ["all"] }
+cpal = "0.15"
+
+# --- Parallelism ---
+crossbeam = "0.8"
+jwalk = "0.8"
+parking_lot = "0.12"
+
+# --- Async application runtime ---
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# --- DSP ---
+rand = "0.8"
+arc-swap = "1.7"           # Lock-free Arc pointer swapping for audio buffers
+
+# --- Debug: Allocation tracking in audio callback ---
+assert_no_alloc = "1.1"
+
+# --- Database ---
+rusqlite = { version = "0.32", features = ["bundled"] }  # Loudness metadata persistence
+
+# --- Utilities ---
+log = "0.4"
+env_logger = "0.11"
+thiserror = "2"
+dotenv = "0.15"
+sha2 = "0.10"
+hex = "0.4"
+crc32fast = "1.4"
+encoding_rs = "0.8"
+percent-encoding = "2"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+quick-xml = { version = "0.36", features = ["serialize"] }
+ncm-api-rs = "0.1"
+
+[dev-dependencies]
+image = { version = "0.25.9", default-features = false, features = ["jpeg"] }
+rustfft = "6.2"
+ebur128 = "0.1"
+loom = "0.7"
+
+[features]
+default = []
+http-adapter = []
+loom-tests = []
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.22"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading"] }

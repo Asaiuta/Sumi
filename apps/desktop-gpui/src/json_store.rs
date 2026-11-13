@@ -1,0 +1,136 @@
+//! Bounded, coalescing disk writer shared by UI preferences and search history.
+use anyhow::{Context, Result, ensure};
+use serde::{Serialize, de::DeserializeOwned};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, mpsc},
+    thread,
+};
+
+const MAX_BYTES: u64 = 64 * 1024;
+
+pub struct JsonStore<T> {
+    pub initial: T,
+    pub errors: async_channel::Receiver<String>,
+    pending: Arc<Mutex<Option<T>>>,
+    wake: Option<mpsc::SyncSender<()>>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+impl<T: Default + Serialize + DeserializeOwned + Send + 'static> JsonStore<T> {
+    /// Startup reads precede the UI event loop. All subsequent writes run off it.
+    pub fn open(path: PathBuf, label: &'static str) -> Result<Self> {
+        let (errors_tx, errors) = async_channel::bounded(1);
+        let initial = read(&path).unwrap_or_else(|error| {
+            log::error!("Cannot load {label}: {error:#}");
+            let _ = errors_tx.try_send(format!("无法读取{label}"));
+            T::default()
+        });
+        let pending = Arc::new(Mutex::new(None::<T>));
+        let work = pending.clone();
+        let (wake, receiver) = mpsc::sync_channel(1);
+        let worker = thread::Builder::new()
+            .name("native-preferences".into())
+            .spawn(move || {
+                while receiver.recv().is_ok() {
+                    let value = work.lock().ok().and_then(|mut value| value.take());
+                    if let Some(value) = value
+                        && let Err(error) = write(&path, &value)
+                    {
+                        log::error!("Cannot save {label}: {error:#}");
+                        let _ = errors_tx.try_send(format!("{label}保存失败"));
+                    }
+                }
+            })?;
+        Ok(Self {
+            initial,
+            errors,
+            pending,
+            wake: Some(wake),
+            worker: Some(worker),
+        })
+    }
+
+    pub fn save(&self, value: T) {
+        if let Ok(mut pending) = self.pending.lock() {
+            *pending = Some(value);
+        }
+        if let Some(wake) = &self.wake {
+            let _ = wake.try_send(());
+        }
+    }
+}
+impl<T> Drop for JsonStore<T> {
+    fn drop(&mut self) {
+        self.wake.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+fn read<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_BYTES,
+        "JSON preferences exceed size limit"
+    );
+    Ok(serde_json::from_slice(&bytes)?)
+}
+pub(crate) fn write<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let bytes = serde_json::to_vec(value)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_BYTES,
+        "JSON preferences exceed size limit"
+    );
+    fs::create_dir_all(path.parent().context("Preferences path has no parent")?)?;
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut file = fs::File::create(&temporary)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result.context("Replace preferences atomically")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn last_edit_and_clear_survive_close_and_reopen() {
+        let directory = std::env::temp_dir().join(format!(
+            "native-json-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let path = directory.join("preferences.json");
+        {
+            let store = JsonStore::<Vec<String>>::open(path.clone(), "测试配置").unwrap();
+            for i in 0..100 {
+                store.save(vec![format!("value {i}")]);
+            }
+            store.save(vec!["latest".into()]);
+        }
+        {
+            let store = JsonStore::<Vec<String>>::open(path.clone(), "测试配置").unwrap();
+            assert_eq!(store.initial, ["latest"]);
+            store.save(Vec::new());
+        }
+        assert!(read::<Vec<String>>(&path).unwrap().is_empty());
+        write(&path, &["preserved"]).unwrap();
+        assert!(write(&path, &["x".repeat(MAX_BYTES as usize)]).is_err());
+        assert_eq!(read::<Vec<String>>(&path).unwrap(), ["preserved"]);
+        fs::remove_dir_all(directory).unwrap();
+    }
+}

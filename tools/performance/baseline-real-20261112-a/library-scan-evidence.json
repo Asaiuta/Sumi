@@ -1,0 +1,218 @@
+{
+  "probe": "lyne-library-scan-evidence",
+  "generated_at": "2026-11-11T16:45:23.631Z",
+  "base_url": "http://127.0.0.1:63894",
+  "root": "D:\\移动云盘挂载\\15869685321\\Music",
+  "summary": {
+    "pass": true,
+    "status": "success",
+    "media_items_found": 592,
+    "expected_pass": null
+  },
+  "input_inventory": {
+    "supported_files": 593,
+    "total_size_bytes": 23135983213,
+    "by_extension": {
+      "mp3": 46,
+      "flac": 547
+    }
+  },
+  "scan": {
+    "task_id": 1,
+    "root_id": 1,
+    "start_latency_ms": 33.51,
+    "elapsed_ms": 6124.164,
+    "task_elapsed_ms": 6087.924,
+    "status": "success",
+    "result": {
+      "display_name": "Evidence Music",
+      "indexed_files": 592,
+      "partial_reason": null,
+      "removed_files": 0,
+      "root_id": 1,
+      "scan_status": "completed",
+      "scanned_files": 593,
+      "source_key": null,
+      "source_kind": "local"
+    },
+    "error": null,
+    "samples": [
+      {
+        "at_ms": 9.798,
+        "latency_ms": 7.618,
+        "status": "scanning",
+        "result": {
+          "display_name": "Evidence Music",
+          "indexed_files": 0,
+          "partial_reason": null,
+          "removed_files": 0,
+          "root_id": 1,
+          "scan_status": null,
+          "scanned_files": 0,
+          "source_key": null,
+          "source_kind": "local"
+        },
+        "error": null
+      },
+      {
+        "at_ms": 1019.699,
+        "latency_ms": 3.826,
+        "status": "scanning",
+        "result": {
+          "display_name": "Evidence Music",
+          "indexed_files": 124,
+          "partial_reason": null,
+          "removed_files": 0,
+          "root_id": 1,
+          "scan_status": null,
+          "scanned_files": 126,
+          "source_key": null,
+          "source_kind": "local"
+        },
+        "error": null
+      },
+      {
+        "at_ms": 2029.021,
+        "latency_ms": 3.196,
+        "status": "scanning",
+        "result": {
+          "display_name": "Evidence Music",
+          "indexed_files": 248,
+          "partial_reason": null,
+          "removed_files": 0,
+          "root_id": 1,
+          "scan_status": null,
+          "scanned_files": 251,
+          "source_key": null,
+          "source_kind": "local"
+        },
+        "error": null
+      },
+      {
+        "at_ms": 3048.682,
+        "latency_ms": 4.175,
+        "status": "scanning",
+        "result": {
+          "display_name": "Evidence Music",
+          "indexed_files": 348,
+          "partial_reason": null,
+          "removed_files": 0,
+          "root_id": 1,
+          "scan_status": null,
+          "scanned_files": 351,
+          "source_key": null,
+          "source_kind": "local"
+        },
+        "error": null
+      },
+      {
+        "at_ms": 4066.751,
+        "latency_ms": 3.589,
+        "status": "scanning",
+        "result": {
+          "display_name": "Evidence Music",
+          "indexed_files": 448,
+          "partial_reason": null,
+          "removed_files": 0,
+          "root_id": 1,
+          "scan_status": null,
+          "scanned_files": 452,
+          "source_key": null,
+          "source_kind": "local"
+        },
+        "error": null
+      },
+      {
+        "at_ms": 5074.872,
+        "latency_ms": 2.006,
+        "status": "scanning",
+        "result": {
+          "display_name": "Evidence Music",
+          "indexed_files": 576,
+          "partial_reason": null,
+          "removed_files": 0,
+          "root_id": 1,
+          "scan_status": null,
+          "scanned_files": 579,
+          "source_key": null,
+          "source_kind": "local"
+        },
+        "error": null
+      },
+      {
+        "at_ms": 6087.899,
+        "latency_ms": 1.862,
+        "status": "success",
+        "result": {
+          "display_name": "Evidence Music",
+          "indexed_files": 592,
+          "partial_reason": null,
+          "removed_files": 0,
+          "root_id": 1,
+          "scan_status": "completed",
+          "scanned_files": 593,
+          "source_key": null,
+          "source_kind": "local"
+        },
+        "error": null
+      }
+    ]
+  },
+  "library_summary": {
+    "track_count": 592,
+    "total_size_bytes": 23135983213,
+    "by_extension": {
+      "flac": 546,
+      "mp3": 46
+    },
+    "metadata_presence": {
+      "title": 592,
+      "artist": 592,
+      "album": 588,
+      "duration": 592
+    },
+    "cover_presence": {
+      "has_cover_art": 589,
+      "external_artwork_url": 0,
+      "missing": 3
+    }
+  },
+  "expected_score": null,
+  "limitations": [
+    "This report measures the running server's local scan path and database results; it does not inspect private audio content.",
+    "Lyric accuracy is only scoreable when a separate expected manifest or playback lyrics probe is provided."
+  ],
+  "provenance": {
+    "schemaVersion": 1,
+    "generatedAt": "2026-11-11T16:45:31.602Z",
+    "source": {
+      "git_head": "0df00e6876abc547e9f26bd16ac302d01c1373f5",
+      "dirty": true,
+      "dirty_fingerprint": "1ce930463a497b4152d0486bbd4161fa2b24992063c9df2d892712e574dff942",
+      "branch": "master"
+    },
+    "build": {
+      "profile": null,
+      "toolchain": "node 24.22.2",
+      "binary": null
+    },
+    "runtime": {
+      "node": "24.22.2",
+      "electron": null,
+      "chrome": null,
+      "v8": "13.6.233.17-node.63"
+    },
+    "host": {
+      "os": "win32",
+      "arch": "x64",
+      "cpu_class": "12th Gen Intel(R) Core(TM) i5-12500H"
+    },
+    "fixtures": [],
+    "workload": {
+      "script": "lyne-library-scan-evidence"
+    },
+    "attribution": [
+      "lyne-evidence"
+    ]
+  }
+}

@@ -1,0 +1,283 @@
+use super::*;
+use lyne_app::application::{AppOptions, AppRuntime, messages::Event, playback::PlaybackSnapshot};
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
+
+fn snapshot() -> PlaybackSnapshot {
+    static INITIAL: OnceLock<PlaybackSnapshot> = OnceLock::new();
+    INITIAL
+        .get_or_init(|| {
+            let directory =
+                std::env::temp_dir().join(format!("lyne-projection-{}", rand::random::<u64>()));
+            let (owner, services) =
+                AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
+            let snapshot = services
+                .playback()
+                .snapshot()
+                .unwrap()
+                .blocking_result()
+                .unwrap();
+            owner.shutdown().unwrap();
+            std::fs::remove_dir_all(directory).unwrap();
+            snapshot
+        })
+        .clone()
+}
+
+#[test]
+fn snapshot_merge_preserves_newer_transport_and_command_fields() {
+    let now = Instant::now();
+    let state = |position, volume| PlaybackSnapshot {
+        current_time: position,
+        duration: 100.,
+        is_playing: true,
+        volume,
+        file_path: Some("a.wav".into()),
+        media_id: Some("a".into()),
+        title: Some("A".into()),
+        ..snapshot()
+    };
+    let mut p = Playback::default();
+    p.apply_snapshot(&state(1., 0.7), now);
+    let stamp = p.stamp();
+    p.apply_application_event(
+        &Event::Position {
+            position: 3.,
+            timestamp: 0,
+        },
+        now,
+    );
+    assert!(p.apply_snapshot_reply(&state(1., 0.5), &stamp, ReplyScope::Snapshot, now));
+    assert_eq!((p.position, p.volume), (3., 0.5));
+    for event in [
+        Event::Pause {
+            position: 2.9,
+            timestamp: 0,
+        },
+        Event::Seek {
+            position: 2.9,
+            timestamp: 0,
+            revision: 1,
+        },
+    ] {
+        let stamp = p.stamp();
+        p.apply_application_event(&event, now);
+        assert!(!p.apply_snapshot_reply(&state(2., 0.1), &stamp, ReplyScope::Snapshot, now));
+        assert_eq!(p.position, 2.9);
+    }
+    let read = p.stamp();
+    let command = p.stamp();
+    assert!(p.apply_snapshot_reply(&state(2., 0.3), &command, ReplyScope::Volume, now));
+    assert!(!p.apply_snapshot_reply(&state(2., 0.9), &read, ReplyScope::Snapshot, now));
+    assert_eq!(p.volume, f64::from(0.3f32));
+    let old = p.stamp();
+    let next = PlaybackSnapshot {
+        duration: 50.,
+        file_path: Some("b.wav".into()),
+        media_id: Some("b".into()),
+        ..snapshot()
+    };
+    p.apply_application_event(&Event::TrackChanged(Arc::new(next)), now);
+    assert!(!p.apply_snapshot_reply(&state(2., 0.9), &old, ReplyScope::Volume, now));
+    let mut stable = Playback::default();
+    stable.apply_snapshot(&state(1., 0.7), now);
+    let stamp = stable.stamp();
+    assert!(!stable.apply_snapshot_reply(&state(1., 0.7), &stamp, ReplyScope::Snapshot, now));
+}
+
+#[test]
+fn track_change_restores_transport_and_clears_missing_metadata() {
+    let now = Instant::now();
+    let mut p = Playback::default();
+    let old = PlaybackSnapshot {
+        duration: 180.,
+        current_time: 12.,
+        is_playing: true,
+        title: Some("新曲".into()),
+        artist: Some("Artist".into()),
+        album: Some("Album".into()),
+        has_cover_art: true,
+        ncm_song_id: Some(42),
+        ..snapshot()
+    };
+    assert!(p.apply_application_event(&Event::TrackChanged(Arc::new(old)), now));
+    assert_eq!(p.at(now + Duration::from_secs(1)), 13.);
+    assert_eq!(p.title, "新曲");
+    assert_eq!(p.ncm_song_id, Some(42));
+    let next = PlaybackSnapshot {
+        duration: 12.,
+        file_path: Some("new.wav".into()),
+        ..snapshot()
+    };
+    assert!(p.apply_application_event(&Event::TrackChanged(Arc::new(next)), now));
+    assert_eq!(p.title, "new.wav");
+    assert!(p.artist.is_empty() && p.album.is_empty() && !p.has_cover_art);
+    assert_eq!(p.ncm_song_id, None);
+}
+
+#[test]
+fn transport_pause_seek_and_duration_bound_the_interpolated_clock() {
+    let now = Instant::now();
+    let mut p = Playback::default();
+    p.apply_snapshot(
+        &PlaybackSnapshot {
+            duration: 10.,
+            current_time: 4.,
+            is_playing: true,
+            ..snapshot()
+        },
+        now,
+    );
+    assert_eq!(p.at(now + Duration::from_secs(2)), 6.);
+    assert_eq!(p.at(now + Duration::from_secs(30)), 10.);
+    assert!(p.apply_application_event(
+        &Event::Pause {
+            position: 5.,
+            timestamp: 0
+        },
+        now
+    ));
+    assert_eq!(p.at(now + Duration::from_secs(30)), 5.);
+    assert!(p.apply_application_event(
+        &Event::Seek {
+            position: 1.,
+            timestamp: 0,
+            revision: 1
+        },
+        now
+    ));
+    assert_eq!(p.at(now + Duration::from_secs(30)), 1.);
+}
+
+#[test]
+fn explicit_short_seek_is_distinct_from_clock_and_play_state_updates() {
+    let now = Instant::now();
+    let mut p = Playback {
+        duration: 20.,
+        ..Playback::default()
+    };
+    for event in [
+        Event::Position {
+            position: 5.,
+            timestamp: 0,
+        },
+        Event::Play {
+            position: 5.,
+            timestamp: 0,
+        },
+        Event::Pause {
+            position: 5.,
+            timestamp: 0,
+        },
+    ] {
+        assert!(p.apply_application_event(&event, now));
+        assert_eq!(p.seek_revision, 0);
+    }
+    assert!(p.apply_application_event(
+        &Event::Seek {
+            position: 4.9,
+            timestamp: 0,
+            revision: 1
+        },
+        now
+    ));
+    assert_eq!(p.seek_revision, 1);
+    assert!(p.apply_application_event(
+        &Event::Position {
+            position: 4.9,
+            timestamp: 0
+        },
+        now
+    ));
+    assert_eq!(p.seek_revision, 1);
+}
+
+#[test]
+fn invalid_positions_and_unrelated_events_do_not_mutate_state() {
+    let now = Instant::now();
+    let mut p = Playback::default();
+    for event in [
+        Event::QueueUpdated,
+        Event::Position {
+            position: -2.,
+            timestamp: 0,
+        },
+        Event::Seek {
+            position: f64::NAN,
+            timestamp: 0,
+            revision: 9,
+        },
+        Event::Pause {
+            position: f64::INFINITY,
+            timestamp: 0,
+        },
+    ] {
+        assert!(!p.apply_application_event(&event, now));
+    }
+    assert_eq!(p.revision, 0);
+    assert_eq!(p.seek_revision, 0);
+}
+
+#[test]
+fn lyric_lookup_handles_leading_silence_exact_boundary_and_backward_seek() {
+    let lines = [1., 3., 6.].map(|time| LyricLine {
+        time,
+        end_time: None,
+        text: "a".into(),
+        translated: None,
+        roman: None,
+        words: vec![],
+    });
+    assert_eq!(active_line(&lines, 0.), None);
+    assert_eq!(active_line(&lines, 3.), Some(1));
+    assert_eq!(active_line(&lines, 10.), Some(2));
+    assert_eq!(active_line(&lines, 2.), Some(0));
+    assert_eq!(active_line(&[], 2.), None);
+}
+
+#[test]
+fn snapshot_recovers_small_seek_and_events_do_not_double_count_it() {
+    let mut state = PlaybackSnapshot {
+        duration: 100.,
+        current_time: 5.,
+        ..snapshot()
+    };
+    let now = Instant::now();
+    let mut projection = Playback::default();
+    projection.apply_snapshot(&state, now);
+    let before = projection.stamp();
+    state.current_time = 5.01;
+    state.seek_revision = 2;
+    assert!(projection.apply_snapshot_reply(&state, &before, ReplyScope::Snapshot, now));
+    assert_eq!((projection.seek_revision, projection.position), (2, 5.01));
+    assert!(projection.apply_application_event(
+        &Event::Seek {
+            position: 5.01,
+            timestamp: 1,
+            revision: 2
+        },
+        now
+    ));
+    assert_eq!(projection.seek_revision, 2);
+    assert!(!projection.apply_application_event(
+        &Event::Seek {
+            position: 1.,
+            timestamp: 0,
+            revision: 1
+        },
+        now
+    ));
+    assert_eq!(projection.position, 5.01);
+    let transport = projection.transport_revision;
+    projection.apply_application_event(
+        &Event::Position {
+            position: 6.,
+            timestamp: 2,
+        },
+        now,
+    );
+    assert_eq!(projection.seek_revision, 2);
+    assert_eq!(projection.transport_revision, transport);
+}

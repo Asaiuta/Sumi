@@ -1,0 +1,113 @@
+pub use crate::playlists::data::Playlist;
+use crate::selection::TrackId;
+use anyhow::{Context, Result, ensure};
+use lyne_app::application::AppServices;
+
+#[derive(Clone)]
+pub enum Target {
+    Local(Vec<String>),
+    Online { user: u64, ids: Vec<u64> },
+}
+impl Target {
+    pub fn from_selection(ids: Vec<TrackId>, user: Option<u64>) -> Result<Self> {
+        ensure!(!ids.is_empty(), "请选择歌曲");
+        if matches!(ids[0], TrackId::Local(_)) {
+            let mut local = Vec::with_capacity(ids.len());
+            for id in ids {
+                let TrackId::Local(id) = id else {
+                    anyhow::bail!("不能混合本地和在线歌曲");
+                };
+                local.push(id);
+            }
+            Ok(Self::Local(local))
+        } else {
+            let user = user.context("请先登录音乐平台")?;
+            let mut remote = Vec::with_capacity(ids.len());
+            for id in ids {
+                let TrackId::Online(id) = id else {
+                    anyhow::bail!("不能混合本地和在线歌曲");
+                };
+                remote.push(id);
+            }
+            Ok(Self::Online { user, ids: remote })
+        }
+    }
+    pub fn online(&self) -> bool {
+        matches!(self, Self::Online { .. })
+    }
+}
+pub enum Job {
+    Load,
+    Create {
+        name: String,
+        user: Option<u64>,
+        private: bool,
+    },
+    Add(String),
+}
+pub enum Outcome {
+    Listed(Vec<Playlist>),
+    Created { id: String, user: Option<u64> },
+    Added,
+}
+
+pub async fn run(app: &AppServices, target: &Target, job: Job) -> Result<Outcome> {
+    match job {
+        Job::Load => Ok(Outcome::Listed(
+            crate::playlists::data::list(
+                app,
+                match target {
+                    Target::Local(_) => None,
+                    Target::Online { user, .. } => Some(*user),
+                },
+            )
+            .await?
+            .owned,
+        )),
+        Job::Create {
+            name,
+            user,
+            private,
+        } => {
+            let name = name.trim().to_owned();
+            ensure!(!name.is_empty(), "请输入歌单名称");
+            let id = match user {
+                None => {
+                    app.library()
+                        .create_playlist(name, None)?
+                        .result()
+                        .await?
+                        .playlist_id
+                }
+                Some(user) => app
+                    .ncm()
+                    .create_online_playlist(user, name, private)?
+                    .result()
+                    .await?
+                    .to_string(),
+            };
+            Ok(Outcome::Created { id, user })
+        }
+        Job::Add(id) => {
+            match target {
+                Target::Local(ids) => {
+                    app.library()
+                        .add_playlist_items(id, ids.clone())?
+                        .result()
+                        .await?;
+                }
+                Target::Online { user, ids } => {
+                    app.ncm()
+                        .add_online_playlist_tracks(
+                            *user,
+                            id.parse().context("歌单 ID 无效")?,
+                            ids.clone(),
+                        )?
+                        .result()
+                        .await?;
+                }
+            }
+            Ok(Outcome::Added)
+        }
+    }
+}

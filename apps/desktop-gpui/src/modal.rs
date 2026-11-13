@@ -1,0 +1,125 @@
+//! Shared Next modal geometry and presentation; callers own content and decisions.
+use crate::controls::{ActionButton, reveal, tint};
+use gpui_kit::{
+    base::{
+        actions::Cancel,
+        motion::{Easing, Presence, Transition},
+    },
+    *,
+};
+use std::time::Duration;
+
+pub struct Presentation {
+    pub visible: bool,
+    pub opacity: f32,
+    pub backdrop: f32,
+    pub scale: f32,
+}
+
+impl Presentation {
+    pub fn sample(id: &'static str, open: bool, window: &mut Window, cx: &mut App) -> Self {
+        let surface = Presence::new((id, "surface"), open)
+            .transition(reveal(open))
+            .sample(window, cx);
+        let backdrop = Presence::new((id, "backdrop"), open)
+            .transition(if open {
+                Transition::new(Duration::from_millis(200)).easing(Easing::CubicBezier {
+                    x1: 0.,
+                    y1: 0.,
+                    x2: 0.58,
+                    y2: 1.,
+                })
+            } else {
+                reveal(false)
+            })
+            .sample(window, cx);
+        Self {
+            visible: surface.should_render() || backdrop.should_render(),
+            opacity: surface.progress,
+            backdrop: backdrop.progress,
+            // Bound glyph-cache identities while retaining exact settled geometry.
+            scale: if surface.progress == 1. {
+                1.
+            } else {
+                ((0.96 + 0.04 * surface.progress) * 2048.).round() / 2048.
+            },
+        }
+    }
+    pub fn unit(&self, value: f32) -> Pixels {
+        px(value * self.scale)
+    }
+    pub fn backdrop(&self) -> Div {
+        div().size_full().bg(tint(0, 0.4 * self.backdrop))
+    }
+
+    pub fn frame(
+        &self,
+        title: impl Into<SharedString>,
+        width: f32,
+        busy: bool,
+        window: &Window,
+        cx: &App,
+    ) -> Div {
+        let colors = crate::theme::colors(cx);
+        let unit = |v| self.unit(v);
+        div()
+            .font(crate::theme::app_font(cx))
+            .w(unit(width))
+            .max_w(window.viewport_size().width - px(32.))
+            .max_h(window.viewport_size().height * 0.85)
+            .rounded(unit(12.))
+            .border(unit(1.))
+            .border_color(tint(colors.border, 0.3))
+            .bg(rgb(colors.surface))
+            .text_color(rgb(colors.ink))
+            .text_size(unit(14.))
+            .line_height(unit(20.))
+            .shadow_xl()
+            .opacity(self.opacity)
+            .relative()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .occlude()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(unit(20.))
+                    .pr(unit(48.))
+                    .pt(unit(16.))
+                    .pb(unit(12.))
+                    .text_size(unit(18.))
+                    .line_height(unit(28.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(crate::typography::label(title)),
+            )
+            .child(
+                div().absolute().right(unit(12.)).top(unit(12.)).child(
+                    crate::theme::circle("modal-dismiss", "关闭", 32., colors.ink)
+                        .glyph(16.)
+                        .scaled(self.scale)
+                        .disabled(busy)
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx)),
+                ),
+            )
+    }
+    pub fn footer(&self) -> Div {
+        div()
+            .flex_shrink_0()
+            .px(self.unit(20.))
+            .pt(self.unit(12.))
+            .pb(self.unit(16.))
+            .flex()
+            .justify_end()
+            .gap(self.unit(8.))
+    }
+    pub fn cancel(&self, busy: bool) -> ActionButton {
+        ActionButton::labeled("modal-cancel", "取消", "", 36.)
+            .fill(0.05)
+            .hover_fill(0.1)
+            .scaled(self.scale)
+            .disabled(busy)
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx))
+    }
+}

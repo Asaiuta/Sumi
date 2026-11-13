@@ -1,0 +1,280 @@
+mod data;
+mod view;
+
+use crate::{
+    client::{Client, Command},
+    model::Playback,
+    paged_list::PagedList,
+};
+use data::Track;
+use gpui_kit::{
+    component::input::{InputEvent, InputState},
+    *,
+};
+use std::sync::Arc;
+
+pub struct RecentView {
+    client: Arc<Client>,
+    active: bool,
+    tracks: Vec<Track>,
+    visible: Arc<Vec<usize>>,
+    index: Arc<crate::track_filter::SearchIndex>,
+    filter: Entity<crate::track_filter::TrackFilter>,
+    _filter: Subscription,
+    current_row: Option<usize>,
+    playback: Playback,
+    input: Entity<InputState>,
+    query: String,
+    scroll: PagedList,
+    error: Option<String>,
+    loading: bool,
+    reload_pending: bool,
+    clear_pending: bool,
+    request: Option<Task<()>>,
+    prepare: Option<Task<()>>,
+    confirm: bool,
+    confirm_focus: FocusHandle,
+    restore_focus: Option<FocusHandle>,
+    _input: Subscription,
+    _changes: Task<()>,
+    _visuals: Task<()>,
+}
+
+impl RecentView {
+    pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索"));
+        let filter = cx.new(|_| crate::track_filter::TrackFilter::default());
+        let filter_sub = cx.subscribe(
+            &filter,
+            |this, filter, _: &crate::track_filter::Changed, cx| {
+                this.visible = filter.read(cx).visible.clone();
+                this.locate_current();
+                if this.active {
+                    cx.notify();
+                }
+            },
+        );
+        let input_changes = cx.subscribe(&input, |this, input, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.query = input.read(cx).value().trim().to_lowercase();
+                this.filter(cx);
+                this.scroll.reset();
+                cx.notify();
+            }
+        });
+        let changes = client.updates.subscribe(crate::updates::HISTORY);
+        let changes_task = cx.spawn(async move |this, cx| {
+            while changes.recv().await.is_ok() {
+                if this
+                    .update(cx, |this, cx| {
+                        if this.active {
+                            this.reload(cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let visuals = client
+            .updates
+            .subscribe(crate::updates::TRACK | crate::updates::COVERS | crate::updates::LIKES);
+        let visuals_task = cx.spawn(async move |this, cx| {
+            while visuals.recv().await.is_ok() {
+                if this
+                    .update(cx, |this, cx| {
+                        if this.active {
+                            this.read_playback();
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Self {
+            client,
+            active: false,
+            tracks: vec![],
+            visible: Arc::default(),
+            index: Arc::default(),
+            filter,
+            _filter: filter_sub,
+            current_row: None,
+            playback: Playback::default(),
+            input,
+            query: String::new(),
+            scroll: PagedList::default(),
+            error: None,
+            loading: false,
+            reload_pending: false,
+            clear_pending: false,
+            request: None,
+            prepare: None,
+            confirm: false,
+            confirm_focus: cx.focus_handle(),
+            restore_focus: None,
+            _input: input_changes,
+            _changes: changes_task,
+            _visuals: visuals_task,
+        }
+    }
+    pub fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
+        self.active = active;
+        if active {
+            self.read_playback();
+            self.reload(cx);
+        }
+    }
+    fn read_playback(&mut self) {
+        if let Ok(playback) = self.client.playback.lock() {
+            self.playback = playback.clone();
+        }
+        self.locate_current();
+    }
+    fn locate_current(&mut self) {
+        self.current_row = self
+            .visible
+            .iter()
+            .position(|&i| self.tracks[i].current(&self.playback));
+    }
+    fn filter(&mut self, cx: &mut Context<Self>) {
+        self.filter.update(cx, |filter, cx| {
+            filter.configure(self.index.clone(), &self.query, cx)
+        });
+    }
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.reload_pending = true;
+        self.pump(cx);
+    }
+    // Reads and clears share one serial lane. A late read cannot restore cleared
+    // rows, and an event refresh can never replace a pending user mutation.
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        if self.request.is_some() || (!self.clear_pending && !self.reload_pending) {
+            return;
+        }
+        let clear = std::mem::take(&mut self.clear_pending);
+        self.reload_pending = false;
+        self.loading = true;
+        self.error = None;
+        let app = self.client.services.clone();
+        let library = self
+            .client
+            .catalog
+            .lock()
+            .ok()
+            .map(|catalog| (catalog.library.clone(), catalog.collections.clone()));
+        let work = cx.background_executor().spawn(async move {
+            let result: anyhow::Result<Vec<Track>> = async {
+                if clear {
+                    app.library().clear_history()?.result().await?;
+                    return Ok(Vec::new());
+                }
+                let entries = app.library().recent_tracks(1000)?.result().await?;
+                let mut tracks: Vec<Track> = entries.into_iter().map(Into::into).collect();
+                if let Some((library, collections)) = library {
+                    for track in &mut tracks {
+                        track.quality = track
+                            .media_id
+                            .as_ref()
+                            .and_then(|id| collections.media_indices.get(id))
+                            .and_then(|&i| library.tracks[i].quality());
+                    }
+                }
+                Ok(tracks)
+            }
+            .await;
+            result
+                .map(|tracks: Vec<Track>| {
+                    let index = crate::track_filter::SearchIndex::build(
+                        tracks.iter().enumerate().map(|(i, t)| {
+                            (
+                                i,
+                                [
+                                    t.title(),
+                                    t.artist.as_deref().unwrap_or_default(),
+                                    t.album.as_deref().unwrap_or_default(),
+                                ],
+                            )
+                        }),
+                    )
+                    .all_words();
+                    (tracks, Arc::new(index))
+                })
+                .map_err(|error| error.to_string())
+        });
+        self.request = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.request = None;
+                this.loading = false;
+                match result {
+                    Ok((tracks, index)) => {
+                        this.tracks = tracks;
+                        this.index = index;
+                        this.visible = Arc::default();
+                        this.current_row = None;
+                        this.filter(cx);
+                        if clear {
+                            this.scroll.reset();
+                            this.reload_pending = true;
+                            this.client.updates.publish(crate::updates::HISTORY);
+                        }
+                    }
+                    Err(error) => {
+                        this.error = Some(error.clone());
+                        if clear {
+                            crate::feedback::show(format!("清空播放历史失败：{error}"), true, cx);
+                        }
+                    }
+                }
+                this.pump(cx);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+    fn play(&mut self, start: usize, cx: &mut Context<Self>) {
+        if self.prepare.is_some() {
+            return;
+        }
+        let tracks: Vec<_> = self
+            .visible
+            .iter()
+            .filter_map(|&i| self.tracks.get(i).cloned())
+            .collect();
+        if tracks.is_empty() {
+            return;
+        }
+        let client = self.client.clone();
+        let generation = client.begin_online_preparation();
+        let work = cx.background_executor().spawn(async move {
+            data::resolve(&client, &tracks, generation)
+                .await
+                .map_err(|e| e.to_string())
+        });
+        self.prepare = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.prepare = None;
+                if this.client.online_preparation_current(generation) {
+                    match result {
+                        Ok(Some(paths)) => this.client.send(Command::PreparedOnline {
+                            generation,
+                            paths,
+                            start,
+                            append: false,
+                        }),
+                        Ok(None) => {}
+                        Err(error) => crate::feedback::show(error, true, cx),
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+}

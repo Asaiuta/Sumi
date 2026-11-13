@@ -1,0 +1,190 @@
+//! Account-scoped saved collections. One bounded read lane owns pagination.
+mod data;
+mod view;
+use crate::{
+    account::AccountView,
+    client::Client,
+    latest_request::LatestRequest,
+    navigation::Navigate,
+    ncm::{Entry, Kind},
+    paged_list::PagedList,
+};
+use gpui_kit::*;
+use std::{collections::HashSet, sync::Arc};
+
+pub struct FavoritesView {
+    client: Arc<Client>,
+    account: Entity<AccountView>,
+    active: bool,
+    user: Option<u64>,
+    kind: Kind,
+    selected_kind: Kind,
+    items: Vec<Entry>,
+    identities: HashSet<u64>,
+    offset: usize,
+    more: bool,
+    loading: bool,
+    error: Option<String>,
+    scroll: PagedList,
+    lane: LatestRequest<(u64, Kind, usize)>,
+    task: Option<Task<()>>,
+    _account: Subscription,
+    _providers: Task<()>,
+    _covers: Task<()>,
+}
+impl EventEmitter<Navigate> for FavoritesView {}
+impl FavoritesView {
+    pub fn new(client: Arc<Client>, account: Entity<AccountView>, cx: &mut Context<Self>) -> Self {
+        let account_sub = cx.subscribe(&account, |this, _, _: &crate::account::Changed, cx| {
+            this.sync_account(cx);
+        });
+        let updates = client.updates.subscribe(crate::updates::COVERS);
+        let covers = cx.spawn(async move |this, cx| {
+            while updates.recv().await.is_ok() {
+                if this
+                    .update(cx, |this, cx| {
+                        if this.active {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let providers = client.updates.subscribe(crate::updates::PROVIDERS);
+        let _ = providers.try_recv();
+        let providers_task = cx.spawn(async move |this, cx| {
+            while providers.recv().await.is_ok() {
+                if this
+                    .update(cx, |this, cx| {
+                        this.reset();
+                        if this.active {
+                            this.load_more(cx);
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Self {
+            client,
+            account,
+            active: false,
+            user: None,
+            kind: Kind::Playlist,
+            selected_kind: Kind::Playlist,
+            items: vec![],
+            identities: HashSet::new(),
+            offset: 0,
+            more: true,
+            loading: false,
+            error: None,
+            scroll: PagedList::default(),
+            lane: LatestRequest::default(),
+            task: None,
+            _account: account_sub,
+            _providers: providers_task,
+            _covers: covers,
+        }
+    }
+    pub fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
+        self.active = active;
+        if active {
+            self.sync_account(cx);
+            if self.offset == 0 && self.error.is_none() {
+                self.load_more(cx);
+            }
+        }
+    }
+    fn sync_account(&mut self, cx: &mut Context<Self>) {
+        let user = self.account.read(cx).active_user_id();
+        if user != self.user {
+            self.user = user;
+            self.reset();
+            if self.active {
+                self.load_more(cx);
+            }
+            cx.notify();
+        }
+    }
+    fn reset(&mut self) {
+        self.lane.invalidate();
+        self.items.clear();
+        self.identities.clear();
+        self.offset = 0;
+        self.more = true;
+        self.error = None;
+        self.loading = false;
+        self.scroll.reset();
+    }
+    pub fn select(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        if kind != self.selected_kind {
+            self.selected_kind = kind;
+            // An unmounted page has no visible outgoing content to animate.
+            if !self.active || cx.reduce_motion() {
+                self.commit_kind(cx);
+            }
+            cx.notify();
+        }
+    }
+    fn commit_kind(&mut self, cx: &mut Context<Self>) {
+        self.kind = self.selected_kind;
+        self.reset();
+        self.load_more(cx);
+    }
+    fn load_more(&mut self, cx: &mut Context<Self>) {
+        let Some(user) = self.user else {
+            return;
+        };
+        if self.loading || !self.more {
+            return;
+        }
+        self.loading = true;
+        self.error = None;
+        self.lane.replace((user, self.kind, self.offset));
+        self.pump(cx);
+        cx.notify();
+    }
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        let Some((generation, (user, kind, offset))) = self.lane.start() else {
+            return;
+        };
+        let app = self.client.services.clone();
+        let work = cx.background_executor().spawn(async move {
+            data::load(&app, user, kind, offset)
+                .await
+                .map_err(|e| e.to_string())
+        });
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.task = None;
+                if this.lane.finish(generation) {
+                    this.loading = false;
+                    match result {
+                        Ok(page) => {
+                            this.offset += page.consumed;
+                            this.more = page.more;
+                            this.items.extend(
+                                page.items
+                                    .into_iter()
+                                    .filter(|entry| this.identities.insert(entry.id)),
+                            );
+                            if this.active && this.items.is_empty() && this.more {
+                                this.load_more(cx);
+                            }
+                        }
+                        Err(error) => this.error = Some(error),
+                    }
+                    cx.notify();
+                }
+                this.pump(cx);
+            });
+        }));
+    }
+}

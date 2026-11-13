@@ -1,0 +1,700 @@
+use super::*;
+
+/// Responsive rules from the reference ClassicLayout; all geometry stays in logical pixels.
+struct FullLayout {
+    width: f32,
+    panel: f32,
+    edge: f32,
+    center_x: f32,
+    center_y: f32,
+}
+impl FullLayout {
+    fn new(width: f32, height: f32, centered: bool, ratio: f32) -> Self {
+        let panel = width * ratio;
+        let edge = ((panel - 96.) * 0.85).clamp(200., height * 0.5);
+        Self {
+            width,
+            panel,
+            edge,
+            center_x: if centered { width / 2. } else { panel / 2. },
+            center_y: 56. + (height - 136.) / 2. - height * 0.11,
+        }
+    }
+}
+
+impl PlayerView {
+    pub(super) fn full_player(
+        &self,
+        width: f32,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let preferences = cx.global::<crate::preferences::Preferences>();
+        let fullscreen_cover = preferences.fullscreen_cover;
+        let blur = preferences.player_background == crate::preferences::PlayerBackground::Blur;
+        let centered = (self.pure
+            || (self.lyrics.lines.is_empty() && preferences.auto_center_cover))
+            && !self.queue
+            && !fullscreen_cover;
+        let layout = FullLayout::new(
+            width,
+            height,
+            centered,
+            if fullscreen_cover {
+                0.5
+            } else {
+                preferences.cover_ratio
+            },
+        );
+        let lyric_font = preferences.lyrics.sizes(height).0;
+        let ink = self.ink;
+        let lyric_alpha = motion::transition(
+            "lyrics-visible",
+            if centered || self.queue { 0. } else { 1. },
+            crate::controls::standard(600),
+            window,
+            cx,
+        );
+
+        let controls_alpha = motion::transition(
+            "immersive-controls",
+            if self.immersive { 0. } else { 1. },
+            crate::controls::standard(400),
+            window,
+            cx,
+        );
+        let scene_alpha = if self.previous_scene.is_some() && !cx.reduce_motion() {
+            Easing::CubicBezier {
+                x1: 0.42,
+                y1: 0.,
+                x2: 0.58,
+                y2: 1.,
+            }
+            .sample((self.scene_changed.elapsed().as_secs_f32() / 0.5).min(1.))
+        } else {
+            1.
+        };
+        if scene_alpha < 1. {
+            window.request_animation_frame();
+        }
+        let center = motion::transition(
+            "cover-center",
+            layout.center_x,
+            crate::controls::standard(600),
+            window,
+            cx,
+        );
+        let scale = motion::transition(
+            "cover-play-scale",
+            if self.playback.playing { 1. } else { 0.9 },
+            spring_cover(),
+            window,
+            cx,
+        );
+        let edge = layout.edge * scale;
+        let info_size = (14. * height / 1080.).clamp(12., 16.);
+        let info_height = window.use_keyed_state("full-player-info-height", cx, |_, _| px(0.));
+        let lyric_top = if fullscreen_cover {
+            64. + f32::from(*info_height.read(cx)) + 24.
+        } else {
+            56.
+        };
+        let solid = motion::transition(
+            "solid-background",
+            crate::controls::RgbTransition(rgb(self.artwork.color.unwrap_or(0x14141c))),
+            ease(500),
+            window,
+            cx,
+        );
+        self.full_visuals.update(cx, |view, cx| {
+            view.configure(
+                VisualFrame {
+                    key: VisualKey {
+                        geometry: [
+                            width,
+                            height,
+                            center,
+                            layout.center_y,
+                            edge,
+                            32. * scale,
+                            scene_alpha,
+                            controls_alpha,
+                            info_size,
+                            if fullscreen_cover {
+                                width * 0.5 + lyric_font
+                            } else {
+                                center - layout.edge / 2. + 8.
+                            },
+                            if fullscreen_cover {
+                                64.
+                            } else {
+                                layout.center_y + layout.edge / 2. + 24.
+                            },
+                            if fullscreen_cover {
+                                width * 0.5 - 80. - lyric_font - 8.
+                            } else {
+                                layout.edge - 16.
+                            },
+                            if fullscreen_cover { lyric_alpha } else { 1. },
+                        ],
+                        solid: solid.0,
+                        blur,
+                        fullscreen_cover,
+                        ink,
+                        title: self.playback.title.clone(),
+                        artist: self.playback.artist.clone(),
+                        album: self.playback.album.clone(),
+                        quality: self.quality(),
+                        has_lyrics: !self.lyrics.lines.is_empty(),
+                    },
+                    images: [
+                        self.previous_scene
+                            .as_ref()
+                            .map(|scene| scene.background.clone()),
+                        self.scene.as_ref().map(|scene| scene.background.clone()),
+                        self.scene
+                            .as_ref()
+                            .and_then(|scene| scene.fullscreen_cover.clone()),
+                        self.artwork.pixels.clone(),
+                    ],
+                    info_height: info_height.clone(),
+                },
+                cx,
+            )
+        });
+        let mut view = div()
+            .id("full-player-surface")
+            .font(app_font(cx))
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .bg(solid.0)
+            .text_color(rgb(ink))
+            .on_hover(cx.listener(|this, hovered, _, cx| {
+                if !hovered && this.full_hovered {
+                    this.full_hovered = false;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                let hovered = event.position.x >= px(layout.panel)
+                    && event.position.y >= px(56.)
+                    && event.position.y < px(height - 80.);
+                if this.full_hovered != hovered {
+                    this.full_hovered = hovered;
+                    cx.notify();
+                }
+                this.reset_immersive(cx);
+                if this.immersive {
+                    this.immersive = false;
+                    cx.notify();
+                }
+            }))
+            .child(
+                self.full_visuals
+                    .clone()
+                    .cached(StyleRefinement::default().absolute().size_full()),
+            )
+            .child(
+                crate::window_chrome::drag_region()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(56.)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(12.))
+                    .top(px(8.))
+                    .occlude()
+                    .opacity(controls_alpha)
+                    .when(controls_alpha < 0.001, |el| el.invisible())
+                    .child(
+                        circle("lyric-toggle", "进入纯净歌词", 40., ink)
+                            .glyph(20.)
+                            .hover_fill(0.1)
+                            .disabled(fullscreen_cover || self.lyrics.lines.is_empty())
+                            .opacity(if self.pure { 0.4 } else { 1. })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.pure = !this.pure;
+                                this.set_queue(false, window, cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right(px(12.))
+                    .top(px(8.))
+                    .occlude()
+                    .opacity(controls_alpha)
+                    .when(controls_alpha < 0.001, |el| el.invisible())
+                    .flex()
+                    .gap(px(12.))
+                    .child(
+                        circle("full-fullscreen", "进入全屏", 40., ink)
+                            .glyph(20.)
+                            .hover_fill(0.1)
+                            .on_click(|_, window, _| window.toggle_fullscreen()),
+                    )
+                    .child(
+                        circle("full-minimize", "最小化", 40., ink)
+                            .glyph(16.)
+                            .on_click(|_, window, _| window.minimize_window()),
+                    )
+                    .child(
+                        circle("full-maximize", "最大化", 40., ink)
+                            .glyph(16.)
+                            .on_click(|_, window, _| {
+                                crate::window_chrome::toggle_maximize(window);
+                            }),
+                    )
+                    .child(
+                        circle("full-close", "关闭", 40., ink)
+                            .glyph(20.)
+                            .on_click(|_, window, _| window.remove_window()),
+                    ),
+            );
+        if lyric_alpha > 0. {
+            view = view.child(
+                self.lyric_panel(layout.panel, width, height, lyric_top, window, cx)
+                    .opacity(lyric_alpha),
+            );
+        } else {
+            self.lyric_view.update(cx, |view, _| view.deactivate());
+        }
+        view.child(self.lyric_actions(height, window, cx)).child(
+            self.bottom_bar(&layout, window, cx)
+                .id("immersive-bottom-bar")
+                .opacity(controls_alpha)
+                .when(controls_alpha < 0.001, |el| el.invisible())
+                .on_hover(cx.listener(|this, hovered, _, cx| {
+                    this.bar_hovered = *hovered;
+                    this.reset_immersive(cx);
+                    this.immersive = false;
+                    cx.notify();
+                })),
+        )
+    }
+
+    fn quality(&self) -> &'static str {
+        self.quality
+    }
+
+    fn bottom_bar(&self, layout: &FullLayout, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let ink = self.ink;
+        let progress_width = ((layout.width - 32.) * 0.35).clamp(360., 480.) - 88.;
+        let left = (layout.width - progress_width) / 2.;
+        div()
+            .absolute()
+            .left_0()
+            .bottom_0()
+            .w_full()
+            .h(px(80.))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(16.))
+                    .top(px(20.))
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        circle("close-player", "关闭完整播放器", 40., ink)
+                            .on_click(cx.listener(|this, _, _, cx| this.mode(false, cx))),
+                    )
+                    .child(crate::likes::for_track(
+                        "full-like",
+                        &self.client,
+                        crate::likes::playback_id(&self.playback),
+                        40.,
+                        20.,
+                        ink,
+                    ))
+                    .child(circle("full-comment", "评论", 40., ink))
+                    .child(circle("full-add", "添加到歌单", 40., ink)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px((layout.width - 232.) / 2.))
+                    .top(px(8.))
+                    .child(self.transport(TransportLayout::Full, cx)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right(px(16.))
+                    .top(px(20.))
+                    .child(self.utility(true, cx)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(left - 44.))
+                    .bottom(px(8.))
+                    .w(px(progress_width + 88.))
+                    .h(px(20.))
+                    .child(self.time_full.clone()),
+            )
+            .child(
+                self.seek_bar(
+                    &self.full_slider,
+                    SeekRail {
+                        width: progress_width,
+                        height: 20.,
+                        rail: 4.,
+                        thumb: 14.,
+                        ink,
+                    },
+                    window,
+                    cx,
+                )
+                .absolute()
+                .left(px(left))
+                .bottom(px(8.)),
+            )
+    }
+    pub(super) fn seek_bar(
+        &self,
+        slider: &Entity<crate::value_slider::ValueSlider>,
+        rail: SeekRail,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let ratio = if self.playback.duration > 0. {
+            (self.playback.at(Instant::now()) / self.playback.duration) as f32
+        } else {
+            0.
+        };
+        let offset = cx
+            .global::<crate::preferences::Preferences>()
+            .lyric_offsets
+            .get(&self.playback);
+        slider.update(cx, |slider, cx| {
+            slider.set_lyrics(self.lyrics.lines.clone(), offset);
+            slider.configure(
+                ratio,
+                self.playback.duration,
+                crate::value_slider::SliderStyle {
+                    ink: rail.ink,
+                    track: tint(
+                        if self.full {
+                            rail.ink
+                        } else {
+                            crate::theme::colors(cx).ink
+                        },
+                        if self.full { 0.25 } else { 0.12 },
+                    ),
+                    height: rail.height,
+                    rail: rail.rail,
+                    thumb: rail.thumb,
+                    vertical: false,
+                },
+                window,
+                cx,
+            )
+        });
+        div()
+            .w(px(rail.width))
+            .h(px(rail.height))
+            .child(slider.clone())
+    }
+}
+
+/// Snap shared gradient boundaries in device pixels so adjacent segments cannot
+/// leave a fractional-pixel seam at 100%, 125% or 200% scale.
+fn edge_shade(top: bool) -> Div {
+    let height = if top { 80. } else { 192. };
+    div()
+        .absolute()
+        .left_0()
+        .w_full()
+        .h(px(height))
+        .when(top, |el| el.top_0())
+        .when(!top, |el| el.bottom_0())
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let stops = [
+                        (0., 0.5),
+                        (0.12, 0.44),
+                        (0.25, 0.36),
+                        (0.4, 0.27),
+                        (0.55, 0.18),
+                        (0.7, 0.1),
+                        (0.85, 0.04),
+                        (1., 0.),
+                    ];
+                    let scale = window.scale_factor();
+                    let edge = |fraction: f32| {
+                        let y = f32::from(bounds.top()) + f32::from(bounds.size.height) * fraction;
+                        px((y * scale).round() / scale)
+                    };
+                    for pair in stops.windows(2) {
+                        let (start, end, alpha_start, alpha_end) = if top {
+                            (pair[0].0, pair[1].0, pair[0].1, pair[1].1)
+                        } else {
+                            (1. - pair[1].0, 1. - pair[0].0, pair[1].1, pair[0].1)
+                        };
+                        let y = edge(start);
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(bounds.left(), y),
+                                size(bounds.size.width, edge(end) - y),
+                            ),
+                            linear_gradient(
+                                180.,
+                                linear_color_stop(tint(0, alpha_start), 0.),
+                                linear_color_stop(tint(0, alpha_end), 1.),
+                            ),
+                        ));
+                    }
+                },
+            )
+            .size_full(),
+        )
+}
+
+pub(super) struct SeekRail {
+    pub width: f32,
+    pub height: f32,
+    pub rail: f32,
+    pub thumb: f32,
+    pub ink: u32,
+}
+
+// Static artwork/text are siblings of timed lyrics and controls, so a lyric
+// animation cannot invalidate their cached GPUI subtree.
+#[derive(PartialEq)]
+struct VisualKey {
+    geometry: [f32; 13],
+    solid: Rgba,
+    blur: bool,
+    fullscreen_cover: bool,
+    ink: u32,
+    title: String,
+    artist: String,
+    album: String,
+    quality: &'static str,
+    has_lyrics: bool,
+}
+struct VisualFrame {
+    key: VisualKey,
+    images: [Option<Arc<RenderImage>>; 4],
+    info_height: Entity<Pixels>,
+}
+impl VisualFrame {
+    fn same(&self, other: &Self) -> bool {
+        self.key == other.key
+            && self
+                .images
+                .iter()
+                .zip(&other.images)
+                .all(|(a, b)| match (a, b) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    _ => false,
+                })
+    }
+    fn track_info(&self, info_size: f32, window: &Window, cx: &App) -> Div {
+        let ink = self.key.ink;
+        let metadata_height =
+            crate::typography::normal_line_height(&app_font(cx), info_size * 1.2, window);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(info_size * 0.5))
+            .child(
+                div()
+                    .text_size(px(info_size * 2.))
+                    .line_height(px(info_size * 2.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate()
+                    .child(crate::typography::label(self.key.title.clone())),
+            )
+            .child(
+                div().my(px(4.)).flex().gap(px(6.)).children(
+                    [
+                        "LOCAL",
+                        self.key.quality,
+                        if !self.key.has_lyrics {
+                            "NO-LRC"
+                        } else {
+                            "LRC"
+                        },
+                    ]
+                    .map(|label| {
+                        div()
+                            .px(px(6.))
+                            .py(px(4.8))
+                            .border_1()
+                            .border_color(tint(ink, 0.3))
+                            .rounded(px(6.))
+                            .text_color(tint(ink, 0.6))
+                            .text_size(px(info_size))
+                            .line_height(px(info_size))
+                            .child(label)
+                    }),
+                ),
+            )
+            .child(self.metadata("歌手", &self.key.artist, info_size, metadata_height))
+            .child(self.metadata("专辑", &self.key.album, info_size, metadata_height))
+    }
+
+    fn metadata(&self, glyph: &str, text: &str, font: f32, line_height: Pixels) -> Div {
+        div()
+            .h(line_height)
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(px(font * 1.2))
+            .line_height(line_height)
+            .text_color(tint(self.key.ink, 0.6))
+            .child(icon(glyph, font * 1.2, self.key.ink).opacity(0.4))
+            .child(div().truncate().child(text.to_owned()))
+    }
+}
+#[derive(Default)]
+pub(super) struct FullVisuals {
+    frame: Option<VisualFrame>,
+}
+impl FullVisuals {
+    fn configure(&mut self, frame: VisualFrame, cx: &mut Context<Self>) {
+        if self.frame.as_ref().is_none_or(|old| !old.same(&frame)) {
+            self.frame = Some(frame);
+            cx.notify();
+        }
+    }
+    pub(super) fn clear(&mut self, cx: &mut Context<Self>) {
+        if self.frame.take().is_some() {
+            cx.notify();
+        }
+    }
+}
+impl Render for FullVisuals {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(frame) = &self.frame else {
+            return div();
+        };
+        let [
+            width,
+            height,
+            center,
+            center_y,
+            edge,
+            radius,
+            scene_alpha,
+            controls_alpha,
+            info_size,
+            info_x,
+            info_y,
+            info_width,
+            info_alpha,
+        ] = frame.key.geometry;
+        let mut view = div()
+            .size_full()
+            .absolute()
+            .inset_0()
+            .bg(frame.key.solid)
+            .child(div().absolute().inset_0().bg(tint(0, 0.5)));
+        if frame.key.blur {
+            if let Some(image) = frame.images[0].as_ref().filter(|_| scene_alpha < 1.) {
+                view = view.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(1. - scene_alpha)
+                        .child(img(image.clone()).w(px(width)).h(px(height))),
+                );
+            }
+            if let Some(image) = &frame.images[1] {
+                view = view.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(scene_alpha)
+                        .child(img(image.clone()).w(px(width)).h(px(height))),
+                );
+            }
+            view = view.child(div().absolute().inset_0().bg(tint(0, 0.5)));
+        }
+        if frame.key.fullscreen_cover {
+            if let Some(image) = &frame.images[2] {
+                view = view.child(
+                    img(image.clone())
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .w(px(width * 0.6))
+                        .h(px(height)),
+                );
+            }
+            view = view
+                .child(edge_shade(true).opacity(controls_alpha))
+                .child(edge_shade(false).opacity(controls_alpha));
+        } else {
+            let artwork = match &frame.images[3] {
+                Some(image) => div()
+                    .size(px(edge))
+                    .rounded(px(radius))
+                    .overflow_hidden()
+                    .child(
+                        img(image.clone())
+                            .size_full()
+                            .rounded(px(radius))
+                            .object_fit(ObjectFit::Cover),
+                    ),
+                None => cover(edge, radius),
+            };
+            view = view.child(
+                div()
+                    .absolute()
+                    .left(px(center - edge / 2.))
+                    .top(px(center_y - edge / 2.))
+                    .rounded(px(radius))
+                    .shadow(vec![BoxShadow {
+                        inset: false,
+                        color: tint(0, 0.1),
+                        offset: point(px(0.), px(0.)),
+                        blur_radius: px(20.),
+                        spread_radius: px(10.),
+                    }])
+                    .child(artwork),
+            );
+        }
+        let mut info = frame
+            .track_info(info_size, window, cx)
+            .absolute()
+            .left(px(info_x))
+            .top(px(info_y))
+            .w(px(info_width))
+            .opacity(info_alpha);
+        if frame.key.fullscreen_cover {
+            let info_height = frame.info_height.clone();
+            info = info.child(
+                canvas(
+                    move |bounds, _, cx| {
+                        if *info_height.read(cx) != bounds.size.height {
+                            let target = info_height.clone();
+                            cx.defer(move |cx| {
+                                target.update(cx, |value, cx| {
+                                    *value = bounds.size.height;
+                                    cx.notify();
+                                })
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
+        }
+        view.child(info)
+    }
+}

@@ -1,0 +1,204 @@
+//! One controlled root-manager entity; services own accepted scans and mutations.
+mod data;
+#[cfg(test)]
+mod tests;
+mod view;
+
+use crate::client::Client;
+use gpui_kit::*;
+use std::sync::Arc;
+
+pub struct RootManager {
+    client: Arc<Client>,
+    open: bool,
+    generation: u64,
+    snapshot: data::Snapshot,
+    error: Option<String>,
+    work: Option<Task<()>>,
+    picker: Option<Task<()>>,
+    refresh_pending: bool,
+    subscription: Option<Task<()>>,
+    focus: FocusHandle,
+    restore: Option<FocusHandle>,
+    remove: Option<i64>,
+    confirm_focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+}
+impl RootManager {
+    pub fn new(client: Arc<Client>, cx: &mut Context<Self>) -> Self {
+        Self {
+            client,
+            open: false,
+            generation: 0,
+            snapshot: Default::default(),
+            error: None,
+            work: None,
+            picker: None,
+            refresh_pending: false,
+            subscription: None,
+            focus: cx.focus_handle(),
+            restore: None,
+            remove: None,
+            confirm_focus: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+        }
+    }
+    pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            return;
+        }
+        self.open = true;
+        self.generation = self.generation.wrapping_add(1);
+        self.restore = window.focused(cx);
+        window.focus(&self.focus, cx);
+        self.error = None;
+        // Subscribe before the first read. Ignore transport clocks so player ticks
+        // cannot turn this small popup into a full catalog refresh loop.
+        match self.client.services.subscribe() {
+            Ok(mut changes) => {
+                self.subscription = Some(cx.spawn(async move |this, cx| {
+                    let mut revision = changes.initial;
+                    while let Ok(next) = changes.changed().await {
+                        let relevant =
+                            next.catalog != revision.catalog || next.analysis != revision.analysis;
+                        revision = next;
+                        if relevant && this.update(cx, |this, cx| this.refresh(cx)).is_err() {
+                            break;
+                        }
+                    }
+                }));
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+        self.refresh(cx);
+    }
+    fn busy(&self) -> bool {
+        self.work.is_some() || self.picker.is_some()
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss(cx);
+        if let Some(focus) = self.restore.take() {
+            window.focus(&focus, cx);
+        }
+    }
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) {
+        self.open = false;
+        self.generation = self.generation.wrapping_add(1);
+        self.remove = None;
+        self.subscription = None;
+        self.picker = None;
+        self.refresh_pending = false;
+        // Do not drop an admitted mutation's completion just because the dialog
+        // closed. Its reply cannot publish into a later opening generation.
+        cx.notify();
+    }
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.open {
+            return;
+        }
+        if self.busy() {
+            self.refresh_pending = true;
+        } else {
+            self.start(None, cx);
+        }
+    }
+    fn retry(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        self.refresh(cx);
+    }
+    fn change(&mut self, action: data::Action, cx: &mut Context<Self>) {
+        if !self.open || self.busy() {
+            return;
+        }
+        self.error = None;
+        self.start(Some(action), cx);
+    }
+    fn start(&mut self, action: Option<data::Action>, cx: &mut Context<Self>) {
+        self.refresh_pending = false;
+        let generation = self.generation;
+        let app = self.client.services.clone();
+        let work = cx.background_executor().spawn(async move {
+            data::perform(&app, action)
+                .await
+                .map_err(|error| format!("{error:#}"))
+        });
+        self.work = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.work = None;
+                if this.open && this.generation == generation {
+                    match result {
+                        Ok(snapshot) => this.snapshot = snapshot,
+                        Err(error) => this.error = Some(error),
+                    }
+                }
+                if this.open
+                    && (std::mem::take(&mut this.refresh_pending) || generation != this.generation)
+                {
+                    this.refresh(cx);
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+    fn choose(&mut self, cx: &mut Context<Self>) {
+        if !self.open || self.busy() {
+            return;
+        }
+        let generation = self.generation;
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("选择音乐目录".into()),
+        });
+        self.picker = Some(cx.spawn(async move |this, cx| {
+            let result = prompt.await;
+            let _ = this.update(cx, |this, cx| {
+                this.picker = None;
+                if !this.open || this.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            this.change(data::Action::Add(path.to_string_lossy().into_owned()), cx);
+                        }
+                    }
+                    Ok(Err(error)) => this.error = Some(error.to_string()),
+                    _ => {}
+                }
+                if this.refresh_pending && !this.busy() {
+                    this.refresh(cx);
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+    fn ask_remove(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open || self.busy() {
+            return;
+        }
+        if self.snapshot.roots.iter().any(|root| root.root_id == id) {
+            self.remove = Some(id);
+            window.focus(&self.confirm_focus, cx);
+            cx.notify();
+        }
+    }
+    fn decide_remove(&mut self, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open || self.busy() {
+            return;
+        }
+        let Some(id) = self.remove.take() else {
+            return;
+        };
+        if confirmed {
+            self.change(data::Action::Remove(id), cx);
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+}

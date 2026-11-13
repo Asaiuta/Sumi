@@ -1,0 +1,103 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LyricStyle {
+    pub adaptive_size: bool,
+    pub font_size: f32,
+    pub secondary_follows: bool,
+    pub secondary_size: f32,
+    pub weight: f32,
+    pub translation: bool,
+    pub romanization: bool,
+    pub scale: bool,
+    pub word_highlight: bool,
+    pub word_fade_width: f32,
+    pub hide_played: bool,
+    pub alignment: usize,
+    pub align_position: f32,
+    pub inactive_opacity: f32,
+    pub spring_preset: usize,
+    pub mass: f32,
+    pub damping: f32,
+    pub stiffness: f32,
+}
+impl Default for LyricStyle {
+    fn default() -> Self {
+        Self {
+            adaptive_size: true,
+            font_size: 48.,
+            secondary_follows: true,
+            secondary_size: 24.,
+            weight: 700.,
+            translation: true,
+            romanization: true,
+            scale: true,
+            word_highlight: true,
+            word_fade_width: 0.5,
+            hide_played: false,
+            alignment: 0,
+            align_position: 0.35,
+            inactive_opacity: 0.2,
+            spring_preset: 0,
+            mass: 0.9,
+            damping: 15.,
+            stiffness: 90.,
+        }
+    }
+}
+impl LyricStyle {
+    pub fn normalize(&mut self) {
+        let default = Self::default();
+        for (value, min, max, fallback) in [
+            (&mut self.font_size, 12., 80., default.font_size),
+            (&mut self.secondary_size, 12., 48., default.secondary_size),
+            (&mut self.weight, 100., 900., default.weight),
+            (&mut self.align_position, 0.1, 0.9, default.align_position),
+            (&mut self.inactive_opacity, 0., 1., default.inactive_opacity),
+            (&mut self.word_fade_width, 0.1, 1., default.word_fade_width),
+            (&mut self.mass, 0.1, 5., default.mass),
+            (&mut self.damping, 1., 50., default.damping),
+            (&mut self.stiffness, 10., 300., default.stiffness),
+        ] {
+            *value = if value.is_finite() {
+                value.clamp(min, max)
+            } else {
+                fallback
+            };
+        }
+        self.alignment = self.alignment.min(3);
+        self.spring_preset = self.spring_preset.min(6);
+    }
+    pub fn set_spring_preset(&mut self, index: usize) {
+        const PRESETS: [(f32, f32, f32); 6] = [
+            (0.9, 15., 90.),
+            (1.2, 22., 80.),
+            (0.5, 18., 150.),
+            (0.6, 8., 120.),
+            (2., 25., 60.),
+            (1., 30., 100.),
+        ];
+        self.spring_preset = index.min(6);
+        if let Some(&(mass, damping, stiffness)) = PRESETS.get(index) {
+            self.mass = mass;
+            self.damping = damping;
+            self.stiffness = stiffness;
+        }
+    }
+    pub fn sizes(self, height: f32) -> (f32, f32) {
+        let primary = if self.adaptive_size {
+            self.font_size * height / 1080.
+        } else {
+            self.font_size
+        };
+        let secondary = if self.secondary_follows {
+            primary * 0.5
+        } else if self.adaptive_size {
+            self.secondary_size * height / 1080.
+        } else {
+            self.secondary_size
+        };
+        (primary.max(12.), secondary.max(12.))
+    }
+}

@@ -1,0 +1,37 @@
+use super::remote::{Configuration, Remote};
+use anyhow::Result;
+use lyne_app::application::{AppServices, online::OnlineSettings as DomainSettings};
+pub(super) type Values = DomainSettings;
+pub(super) type OnlineSettings = Remote<Values>;
+pub(super) enum Change {
+    Quality(&'static str),
+    Trial(bool),
+    Cache(bool),
+    CacheBudget(u64),
+}
+pub(super) const LEVELS: [&str; 5] = ["standard", "higher", "exhigh", "lossless", "hires"];
+pub(super) const LABELS: [&str; 5] = [
+    "标准 (LQ)",
+    "较高 (SQ)",
+    "极高 (HQ)",
+    "无损 (Lossless)",
+    "高解析度无损 (Hi-Res)",
+];
+
+impl Configuration for Values {
+    type Change = Change;
+    const TOPIC: u16 = crate::updates::PROVIDERS;
+    async fn load(app: &AppServices) -> Result<Self> {
+        Ok(app.online().settings()?.result().await?)
+    }
+    async fn commit(&self, app: &AppServices, change: Change) -> Result<Self> {
+        let mut latest = Self::load(app).await?;
+        match change {
+            Change::Quality(v) => latest.default_level = v.into(),
+            Change::Trial(v) => latest.allow_trial_playback = v,
+            Change::Cache(v) => latest.cache_enabled = v,
+            Change::CacheBudget(v) => latest.cache_max_bytes = v,
+        }
+        Ok(app.online().save_settings(latest)?.result().await?)
+    }
+}

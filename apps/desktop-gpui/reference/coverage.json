@@ -1,0 +1,646 @@
+{
+  "reference_revision": "0df00e6876abc547e9f26bd16ac302d01c1373f5",
+  "routes": [
+    {
+      "route": "recommend",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "implemented_behaviors": [
+        "real local-library hero and recommendation actions",
+        "persistent listening-session statistics",
+        "history and recent-activity refresh"
+      ],
+      "remaining": [
+        "complete recommendation sources",
+        "paired final visual and motion acceptance"
+      ]
+    },
+    {
+      "route": "discover",
+      "implementation": "pending",
+      "visual": "pending",
+      "behavior": "pending"
+    },
+    {
+      "route": "search",
+      "implementation": "partial",
+      "visual": "pending",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/search-qa",
+      "remaining": [
+        "QM/KG services",
+        "complete result menus and feedback states",
+        "paired motion and actual IME acceptance"
+      ],
+      "implemented_behaviors": [
+        "bounded persistent search history",
+        "delete entry and clear with focus restoration",
+        "independent hotword/suggestion/result request lanes"
+      ]
+    },
+    {
+      "route": "album-detail",
+      "implementation": "partial",
+      "visual": "pending",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/online-qa",
+      "remaining": [
+        "complete context menus and row favorites",
+        "atomic account binding and account lifecycle",
+        "paired visual and motion acceptance"
+      ]
+    },
+    {
+      "route": "playlist-detail",
+      "implementation": "partial",
+      "visual": "pending",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/online-qa",
+      "remaining": [
+        "complete context menus and row favorites",
+        "atomic account binding and account lifecycle",
+        "paired visual and motion acceptance"
+      ]
+    },
+    {
+      "route": "daily-songs",
+      "implementation": "pending",
+      "visual": "pending",
+      "behavior": "pending"
+    },
+    {
+      "route": "artist-detail",
+      "implementation": "partial",
+      "visual": "pending",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/online-qa",
+      "remaining": [
+        "complete context menus and row favorites",
+        "atomic account binding and account lifecycle",
+        "paired visual and motion acceptance"
+      ]
+    },
+    {
+      "route": "video-detail",
+      "implementation": "pending",
+      "visual": "pending",
+      "behavior": "pending"
+    },
+    {
+      "route": "personal-fm",
+      "implementation": "pending",
+      "visual": "pending",
+      "behavior": "pending"
+    },
+    {
+      "route": "radio",
+      "implementation": "pending",
+      "visual": "pending",
+      "behavior": "pending"
+    },
+    {
+      "route": "radio-detail",
+      "implementation": "pending",
+      "visual": "pending",
+      "behavior": "pending"
+    },
+    {
+      "route": "liked-songs",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "implemented_behaviors": [
+        "persistent local likes, batch selection and playlist mutations",
+        "shared account-bound online likes; isolated success, failed-unlike retention and removal verified"
+      ],
+      "remaining": [
+        "paired theme and responsive comparisons",
+        "full action menus and motion acceptance"
+      ]
+    },
+    {
+      "route": "liked",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "implemented_behaviors": [
+        "persistent local likes, batch selection and playlist mutations",
+        "shared account-bound online likes; isolated success, failed-unlike retention and removal verified"
+      ],
+      "remaining": [
+        "paired theme and responsive comparisons",
+        "full action menus and motion acceptance"
+      ]
+    },
+    {
+      "route": "cloud",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "implemented_behaviors": [
+        "complete paginated cloud catalogue and local search",
+        "capacity summary, shared song rows and play-all preparation",
+        "native batch selection, playlist picker and confirmed deletion",
+        "isolated fixture deletion cancel, failure and success verified",
+        "account-bound cloud reads and deletion",
+        "retained confirmation exit and shared no-match search state"
+      ],
+      "remaining": [
+        "file upload pipeline and progress dialog",
+        "queue insertion after current track",
+        "paired responsive and motion acceptance",
+        "sorting and complete song context menus"
+      ]
+    },
+    {
+      "route": "song-wiki",
+      "implementation": "pending",
+      "visual": "pending",
+      "behavior": "pending"
+    },
+    {
+      "route": "download",
+      "implementation": "pending",
+      "visual": "pending",
+      "behavior": "pending"
+    },
+    {
+      "route": "streaming",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/continuation-qa/media-sources-behavior.json",
+      "implemented_behaviors": [
+        "native media-source destination and animated tabs",
+        "shared persisted WebDAV configuration, add, default switch and confirmed delete",
+        "authenticated directory browse, empty-folder navigation and failure retry",
+        "source identity preserved through playback command",
+        "enable preference updates sidebar virtual geometry"
+      ],
+      "remaining": [
+        "WebDAV decoder rejects private/loopback destinations in the pinned core. Configured-source request succeeds but actual decoding fails; no playback parity claimed.",
+        "Navidrome/Subsonic/Jellyfin/Emby providers are not implemented. WebDAV uses a real folder browser; artist/album/playlist aggregation remains pending.",
+        "Draft connection test and editing existing credentials remain pending."
+      ]
+    },
+    {
+      "route": "library",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "remaining": [
+        "folder management",
+        "sorting and multi-selection",
+        "context menus and drag/drop",
+        "paired visual acceptance"
+      ],
+      "evidence": "tmp/gpui-rewrite/continuation-qa"
+    },
+    {
+      "route": "recent",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "implemented_behaviors": [
+        "distinct recent tracks after start-event filtering",
+        "stable NCM identity across URL renewal",
+        "serial reads and clear; failed clear preserves records",
+        "filter, virtual rows, locate current and clear confirmation",
+        "full ordered queue prepared with selected start index",
+        "actual 16-track queue retains original order when playing third row",
+        "actual long-list footer and locate-current"
+      ],
+      "remaining": [
+        "sorting and complete context menus",
+        "row favorites and account lifecycle",
+        "paired motion acceptance"
+      ]
+    },
+    {
+      "route": "created-playlists",
+      "implementation": "partial",
+      "visual": "pending",
+      "behavior": "partial",
+      "remaining": [
+        "complete playlist management, sorting and batch menu",
+        "paired visual and motion acceptance"
+      ],
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "implemented_behaviors": [
+        "real sidebar local/online list and identity navigation",
+        "local creation, detail ordering, filtering and play-all",
+        "local edit/delete cancellation, failure retention and successful retry"
+      ]
+    },
+    {
+      "route": "collected-playlists",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "implemented_behaviors": [
+        "account-scoped playlist, album and artist collections",
+        "raw-offset pagination, identity deduplication and retries",
+        "shared animated covers and native virtual scrolling",
+        "paired fixture-populated screenshots at 1200x800 DPR1"
+      ],
+      "remaining": [
+        "final small-window and dark-theme motion comparison",
+        "collection action menus and account lifecycle"
+      ]
+    }
+  ],
+  "surfaces": [
+    {
+      "surface": "shell",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/continuation-qa"
+    },
+    {
+      "surface": "player-bar",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/continuation-qa"
+    },
+    {
+      "surface": "full-player",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "remaining": [
+        "complete metadata/control geometry",
+        "hover tools",
+        "AMLL and motion",
+        "settings and mode matrix",
+        "paired visual acceptance"
+      ],
+      "evidence": "tmp/gpui-rewrite/continuation-qa"
+    },
+    {
+      "surface": "lyrics",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "implemented_behaviors": [
+        "timed native primary lines and spring positioning",
+        "independent translation and line romanization shared by measurement and paint",
+        "actual romanization toggle, layout adaptation and restoration verified",
+        "current-track HTTP and cached-audio lyrics use persisted NCM identity; deterministic exact-ID/cache/precedence regressions added",
+        "shared metadata projection cancels obsolete track/account work and rejects post-shutdown generation replacement; unit regressions added"
+      ],
+      "remaining": [
+        "per-word romanization/ruby",
+        "optional word float, emphasis glow and line blur",
+        "expanded motion, fonts and DPI matrix"
+      ]
+    },
+    {
+      "surface": "background",
+      "implementation": "partial",
+      "visual": "pending",
+      "behavior": "partial",
+      "implemented_behaviors": [
+        "artwork-derived blur",
+        "bounded off-thread rasterization",
+        "coalesced resize and artwork updates"
+      ],
+      "remaining": [
+        "regional color/blur acceptance",
+        "color and animation modes",
+        "artwork transitions",
+        "DPI matrix"
+      ]
+    },
+    {
+      "surface": "desktop-lyrics",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "remaining": [
+        "glyph-shadow rendering fidelity",
+        "full paired hover/line/word/overflow motion matrix",
+        "multi-monitor DPI placement and drag matrix",
+        "dynamic-island and taskbar lyric surfaces"
+      ],
+      "implemented_behaviors": [
+        "persisted RGBA stroke and mask with shared color editor",
+        "default and masked lyric geometry paired at 800x152 DPI96",
+        "physical move and horizontal resize with 400..10000 width bounds",
+        "layout-derived unlock hit target after resize",
+        "coalesced window placement, no-drift close/reopen and screen confinement",
+        "font-dependent fixed height and normal auxiliary-window lifecycle"
+      ]
+    },
+    {
+      "surface": "queue",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "implemented_behaviors": [
+        "virtual scrolling",
+        "play entry",
+        "remove entry",
+        "clear queue",
+        "locate current",
+        "backdrop dismissal",
+        "Escape dismissal"
+      ],
+      "remaining": [
+        "backdrop blur",
+        "drawer motion",
+        "busy/disabled-state parity",
+        "paired visual acceptance",
+        "keyboard/accessibility matrix"
+      ],
+      "evidence": "tmp/gpui-rewrite/continuation-qa"
+    },
+    {
+      "surface": "settings",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "remaining": [
+        "network/services, AI integration, download, plugins and other categories",
+        "complete settings modes and physical shortcut/IME matrix",
+        "expanded motion and DPI acceptance"
+      ],
+      "implemented_behaviors": [
+        "confirmed audio and online snapshots with busy disabling and failure retention",
+        "single-field audio revision commits and exclusive-mode confirmation",
+        "online quality and trial controls preserve unrelated document fields",
+        "actual output devices, normalization and preload apply status",
+        "250ms settings navigation color transitions",
+        "typed remappable application shortcuts and conflict rejection",
+        "bounded versioned presentation backup, restore and reset confirmation",
+        "separate persisted normal/maximized window geometry",
+        "real cache enable/capacity with failure retention",
+        "media source settings and native about page"
+      ]
+    },
+    {
+      "surface": "theme",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "remaining": [
+        "complete settings categories and modes",
+        "paired final visual and motion acceptance"
+      ]
+    },
+    {
+      "surface": "login",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "remaining": [
+        "complete form/overlay motion and input matrix",
+        "paired responsive final acceptance"
+      ]
+    },
+    {
+      "surface": "dialogs",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "remaining": [
+        "complete form/overlay motion and input matrix",
+        "paired responsive final acceptance"
+      ]
+    },
+    {
+      "surface": "ime",
+      "implementation": "pending",
+      "visual": "pending",
+      "behavior": "pending"
+    },
+    {
+      "surface": "accessibility",
+      "implementation": "pending",
+      "visual": "pending",
+      "behavior": "pending"
+    },
+    {
+      "surface": "dpi",
+      "implementation": "pending",
+      "visual": "pending",
+      "behavior": "pending"
+    },
+    {
+      "surface": "tray",
+      "implementation": "pending",
+      "visual": "pending",
+      "behavior": "pending"
+    },
+    {
+      "surface": "packaging",
+      "implementation": "pending",
+      "visual": "pending",
+      "behavior": "pending"
+    }
+  ],
+  "native_package": "apps/desktop-gpui",
+  "cutover": "native_only_user_authorized",
+  "reference_artifacts": "tmp/gpui-rewrite/next-reference; previous SPlayer/Tauri artifacts retained as historical evidence",
+  "visual_status": "Main surfaces ready for first owner visual review; full functional, settings, motion and input/DPI acceptance remain open.",
+  "visual_reference": {
+    "application": "SPlayer-Next",
+    "version": "1.2.0",
+    "binary": "F:/Splayer-Next/SPlayer-Next.exe",
+    "sha256": "9e8168719b533c0a7940ba0e68c15071ec279ee97cf5051ef7750a0a36e1cb17",
+    "asar_sha256": "4366361c6f9a06a7f89395fbd4d7ab5032a0f4c73a9955dd338521eefce19bc6",
+    "selected_by_user": "2026-11-09",
+    "evidence": "tmp/gpui-rewrite/next-reference",
+    "local_source_version": "1.2.1; not verified against installed 1.2.0"
+  },
+  "historical_visual_reference": {
+    "application": "SPlayer",
+    "version": "3.1.1",
+    "binary": "F:/SPlayer/SPlayer.exe",
+    "sha256": "91e0243c3e5164393a6b4dee5bf22bfad670609a845bdc3c34342fd1b64a00e3",
+    "selected_by_user": "2026-11-09",
+    "evidence": "tmp/gpui-rewrite/splayer-reference",
+    "local_source_version": "3.0.0; not verified against installed reference"
+  },
+  "next_local_routes": [
+    {
+      "route": "/",
+      "surface": "home",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "remaining": [
+        "provider recommendations and signed-in states",
+        "paired final visual and motion acceptance"
+      ],
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "implemented_behaviors": [
+        "real local recommendations and ordered playback",
+        "measured listening summary and recent activity",
+        "shared hoverable cards and presentation preferences"
+      ]
+    },
+    {
+      "route": "/library",
+      "surface": "local-library",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/continuation-qa"
+    },
+    {
+      "route": "/artists/local",
+      "surface": "local-artists",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/continuation-qa"
+    },
+    {
+      "route": "/albums/local",
+      "surface": "local-albums",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/continuation-qa"
+    },
+    {
+      "route": "/artist/local/:name",
+      "surface": "local-artist-detail",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/continuation-qa"
+    },
+    {
+      "route": "/collection/local/album/:name",
+      "surface": "local-album-detail",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/continuation-qa"
+    },
+    {
+      "route": "/folders",
+      "surface": "local-folders",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "implemented_behaviors": [
+        "real scan-root tree and descendant membership",
+        "expand and select folder",
+        "virtual rows and shared artwork",
+        "play all and enqueue filtered folder tracks",
+        "keyboard focus, expansion and Enter selection verified in owned windows",
+        "200ms expansion arrow motion"
+      ],
+      "remaining": [
+        "long-tree and unknown-root visual matrix",
+        "complete folder menus",
+        "locale and numeric ordering",
+        "paired visual acceptance"
+      ],
+      "evidence": "tmp/gpui-rewrite/continuation-qa"
+    },
+    {
+      "route": "/stats",
+      "surface": "statistics",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "implemented_behaviors": [
+        "real listening daily/hourly and aggregate album/artist ranks",
+        "native vector heatmap, smoothed hourly chart and rounded donut",
+        "responsive overview and ranked cards with 200ms hover"
+      ],
+      "remaining": [
+        "paired matching listening history and full responsive/theme matrix",
+        "expanded rank input and hover/motion acceptance"
+      ]
+    },
+    {
+      "route": "/history",
+      "surface": "playback-history",
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "remaining": [
+        "sorting and complete context menus",
+        "row favorites and account lifecycle",
+        "paired motion acceptance"
+      ],
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "implemented_behaviors": [
+        "distinct recent tracks after start-event filtering",
+        "stable NCM identity across URL renewal",
+        "serial reads and clear; failed clear preserves records",
+        "filter, virtual rows, locate current and clear confirmation",
+        "full ordered queue prepared with selected start index",
+        "actual 16-track queue retains original order when playing third row",
+        "actual long-list footer and locate-current"
+      ]
+    }
+  ],
+  "native_resource_contracts": {
+    "thumbnail_cache": "128 decoded images, maximum 320x320 BGRA each; evicted textures explicitly released by the active window",
+    "qualification": "Not a total process, GPU allocation, transient decoding or full-player artwork memory bound"
+  },
+  "responsive_evidence": {
+    "artifact": "tmp/gpui-rewrite/native-next-01/responsive-validation.json",
+    "status": "partial",
+    "sizes": [
+      [
+        960,
+        640
+      ],
+      [
+        1100,
+        800
+      ],
+      [
+        1280,
+        640
+      ]
+    ],
+    "remaining": [
+      "full breakpoint and DPI matrix",
+      "theme matrix",
+      "paired motion acceptance"
+    ]
+  },
+  "retirement": {
+    "date": "2026-11-09",
+    "legacy_application": "Tauri/SolidJS removed",
+    "compatibility_required": false,
+    "data_migration_required": false,
+    "acceptance": "Pending behavior and visual gates remain pending; retirement is not parity acceptance."
+  },
+  "overall_visual_review": {
+    "date": "2026-11-10",
+    "status": "ready_for_owner_review",
+    "scope": "main shell, local routes and details, player/lyrics/queue, implemented settings, shared controls",
+    "report": ".trellis/tasks/11-08-gpui-native-rewrite/research/overall-visual-review.md",
+    "comparison": "tmp/gpui-rewrite/continuation-qa/overall-review-comparison.png",
+    "behavior": "tmp/gpui-rewrite/continuation-qa/overall-review-behavior.json",
+    "binary": "tmp/gpui-rewrite/continuation-qa/bin/overall-review.exe",
+    "sha256": "459737881d538cce48d3a074c3073de1061a2af9a94182659f48a05825e54971",
+    "complete_parity": false,
+    "minor_visual_differences": "Retained as TODO per owner priority; functional gaps remain explicitly separate."
+  },
+  "route_inventory_note": "routes retains historical migration inventory, including destinations absent from installed Next. installed-route-inventory.json records authoritative Next 1.2.0 routes; absent historical destinations are not automatically visual gaps."
+}

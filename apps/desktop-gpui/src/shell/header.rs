@@ -1,0 +1,215 @@
+//! Window controls must paint every frame: GPUI 0.3.12 does not replay their
+//! native hitboxes when a cached view is reused. Shell keeps navigation ownership.
+use super::*;
+use crate::menu::{DropdownMenu, MenuItem};
+use gpui_kit::component::Icon;
+
+pub struct WindowHeader {
+    shell: WeakEntity<Shell>,
+}
+impl WindowHeader {
+    pub fn new(shell: WeakEntity<Shell>) -> Self {
+        Self { shell }
+    }
+}
+impl Render for WindowHeader {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::render_probe::record(crate::render_probe::HEADER);
+        self.shell
+            .update(cx, |shell, cx| {
+                let expanded = shell
+                    .sidebar
+                    .update(cx, |sidebar, cx| sidebar.expansion(window, cx));
+                div()
+                    .w_full()
+                    .h(px(64.))
+                    .flex_shrink_0()
+                    .flex()
+                    .child(
+                        crate::window_chrome::drag_region()
+                            .w(px(64. + 176. * expanded))
+                            .h_full()
+                            .flex_shrink_0()
+                            .bg(rgb(crate::theme::colors(cx).panel))
+                            .border_r_1()
+                            .border_color(tint(crate::theme::colors(cx).accent, 0.1))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(8. * expanded))
+                            .child(
+                                svg()
+                                    .path("icons/next/brand.svg")
+                                    .size(px(30.))
+                                    .text_color(rgb(crate::theme::colors(cx).accent)),
+                            )
+                            .child(
+                                div()
+                                    .w(px(90. * expanded))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .opacity(expanded)
+                                    .mt(px(2.))
+                                    .font_family("Poppins")
+                                    .text_size(px(22.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(crate::theme::colors(cx).accent))
+                                    .child("SPlayer"),
+                            ),
+                    )
+                    .child(shell.header_controls(window.viewport_size().width.into(), window, cx))
+            })
+            .unwrap_or_else(|_| div())
+    }
+}
+
+impl Shell {
+    fn header_controls(&self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let colors = crate::theme::colors(cx);
+        let menu_view = cx.entity().downgrade();
+        let button = |id, label, glyph| {
+            circle(id, label, 40., colors.ink)
+                .glyph(glyph)
+                .fill(0.05)
+                .hover_fill(0.1)
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        };
+        crate::window_chrome::drag_region()
+            .h(px(64.))
+            .flex_shrink_0()
+            .flex_1()
+            .min_w_0()
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                button("back", "后退", 20.)
+                    .disabled(!self.history.can_back())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.history.back() {
+                            this.apply_route(window, cx);
+                        }
+                    })),
+            )
+            .child(
+                button("forward", "前进", 20.)
+                    .disabled(!self.history.can_forward())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.history.forward() {
+                            this.apply_route(window, cx);
+                        }
+                    })),
+            )
+            .child(
+                div()
+                    .id("global-search")
+                    .occlude()
+                    .cursor_pointer()
+                    .w(px(if compact_layout(width) { 160. } else { 240. }))
+                    .h(px(40.))
+                    .px(px(16.))
+                    .rounded_full()
+                    .bg(tint(crate::theme::colors(cx).ink, 0.03))
+                    .border_1()
+                    .border_color(tint(crate::theme::colors(cx).ink, 0.15))
+                    .flex()
+                    .items_center()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .gap(px(8.))
+                    .hover(|el| {
+                        el.bg(tint(crate::theme::colors(cx).ink, 0.1))
+                            .border_color(tint(crate::theme::colors(cx).ink, 0.25))
+                    })
+                    .child(icon("搜索", 16., crate::theme::colors(cx).muted).opacity(0.5))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(16.))
+                            .line_height(px(24.))
+                            .text_color(tint(crate::theme::colors(cx).muted, 0.4))
+                            .child(crate::typography::label("搜索歌曲、歌手或专辑")),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.search.update(cx, |search, cx| search.open(window, cx))
+                    })),
+            )
+            .child(button("recognize", "听歌识曲", 20.))
+            .child(div().flex_1().min_w(px(16.)))
+            .child(
+                self.account
+                    .update(cx, |account, cx| account.trigger(window, cx)),
+            )
+            .child(
+                button("settings", "设置", 20.)
+                    .dropdown_menu(move |menu, _, cx| {
+                        use crate::preferences::ColorMode;
+                        let (label, glyph, mode) =
+                            match cx.global::<crate::preferences::Preferences>().color_mode {
+                                ColorMode::Light => {
+                                    ("深色模式", "icons/next/moon.svg", ColorMode::Dark)
+                                }
+                                ColorMode::Dark => {
+                                    ("跟随系统", "icons/next/monitor.svg", ColorMode::System)
+                                }
+                                ColorMode::System => {
+                                    ("浅色模式", "icons/next/sun.svg", ColorMode::Light)
+                                }
+                            };
+                        let reload = menu_view.clone();
+                        let settings = menu_view.clone();
+                        menu.item(
+                            MenuItem::new(label)
+                                .icon(Icon::empty().path(glyph))
+                                .on_click(move |_, _, cx| {
+                                    crate::preferences::change(cx, |p| p.color_mode = mode)
+                                }),
+                        )
+                        .item(
+                            MenuItem::new("界面缩放")
+                                .icon(Icon::empty().path("icons/next/scaling.svg"))
+                                .disabled(true),
+                        )
+                        .separator()
+                        .item(
+                            MenuItem::new("热重载")
+                                .icon(Icon::empty().path("icons/next/refresh.svg"))
+                                .on_click(move |_, window, cx| {
+                                    let _ = reload.update(cx, |this, cx| this.reload(window, cx));
+                                }),
+                        )
+                        .item(
+                            MenuItem::new("开发者工具")
+                                .icon(Icon::empty().path("icons/next/terminal.svg"))
+                                .on_click(|_, window, cx| window.toggle_inspector(cx)),
+                        )
+                        .item(
+                            MenuItem::new("全局设置")
+                                .icon(Icon::empty().path("icons/next/settings.svg"))
+                                .on_click(move |_, window, cx| {
+                                    let _ = settings.update(cx, |this, cx| {
+                                        this.settings.update(cx, |view, cx| view.open(window, cx))
+                                    });
+                                }),
+                        )
+                    })
+                    .anchor(Anchor::TopCenter),
+            )
+            .child(
+                div()
+                    .w(px(1.))
+                    .h(px(16.))
+                    .bg(tint(crate::theme::colors(cx).ink, 0.15)),
+            )
+            .child(
+                button("minimize", "最小化", 16.).on_click(|_, window, _| window.minimize_window()),
+            )
+            .child(button("maximize", "最大化", 16.).on_click(|_, window, _| {
+                crate::window_chrome::toggle_maximize(window);
+            }))
+            .child(button("close", "关闭", 20.).on_click(|_, window, _| window.remove_window()))
+    }
+}

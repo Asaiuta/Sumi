@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = [
+    "apps/desktop-gpui",
+    "apps/audio-server",
+    "crates/lyne-app",
+    "crates/audio-runtime-paths",
+    "crates/windows-runtime-stage",
+]
+default-members = ["apps/desktop-gpui"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+debug = false
+panic = "unwind"
+
+[profile.audio-dev]
+inherits = "dev"
+debug = 1
+incremental = true
+codegen-units = 256
+
+[profile.audio-dev.package.lyne-app]
+opt-level = 1
+
+[profile.release-fast]
+inherits = "release"
+incremental = true
+
+[profile.release.build-override]
+opt-level = 3

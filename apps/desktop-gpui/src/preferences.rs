@@ -1,0 +1,217 @@
+//! Native presentation preferences. Audio settings remain service-owned.
+use crate::json_store::JsonStore;
+use gpui_kit::*;
+use serde::{Deserialize, Serialize};
+pub mod backup;
+mod color;
+mod desktop_lyric;
+pub use color::Color;
+pub mod fonts;
+mod invalidation;
+pub use desktop_lyric::DesktopLyric;
+pub use desktop_lyric::Placement as DesktopLyricPlacement;
+pub use invalidation::{Scope, observe, observe_in};
+mod lyric_offsets;
+mod lyrics;
+pub use lyric_offsets::LyricOffsets;
+pub use lyrics::LyricStyle;
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Preferences {
+    pub color_mode: ColorMode,
+    pub theme_source: ThemeSource,
+    pub custom_color: u32,
+    pub global_tint: bool,
+    pub follow_cover_color: bool,
+    pub reduce_motion: bool,
+    pub route_fade: bool,
+    pub collapsed_sidebar: bool,
+    pub media_sources_enabled: bool,
+    pub online_playlists: bool,
+    pub sidebar_playlist_cover: bool,
+    pub compact_tracks: bool,
+    pub bar_lyrics: bool,
+    pub progress_tooltip: bool,
+    pub progress_lyrics: bool,
+    pub snap_to_lyric: bool,
+    pub time_format: TimeFormat,
+    pub auto_center_cover: bool,
+    pub auto_immersive: bool,
+    pub player_background: PlayerBackground,
+    pub fullscreen_cover: bool,
+    pub cover_ratio: f32,
+    pub lyrics: LyricStyle,
+    pub lyric_offsets: LyricOffsets,
+    pub fonts: fonts::FontPreferences,
+    pub desktop_lyric: DesktopLyric,
+    pub shortcuts: crate::shortcuts::Bindings,
+    pub remember_window_state: bool,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            color_mode: ColorMode::System,
+            theme_source: ThemeSource::Default,
+            custom_color: 0xfe7971,
+            global_tint: false,
+            follow_cover_color: true,
+            reduce_motion: false,
+            route_fade: true,
+            collapsed_sidebar: false,
+            media_sources_enabled: true,
+            online_playlists: false,
+            sidebar_playlist_cover: false,
+            compact_tracks: false,
+            bar_lyrics: false,
+            progress_tooltip: true,
+            progress_lyrics: false,
+            snap_to_lyric: false,
+            time_format: TimeFormat::default(),
+            auto_center_cover: true,
+            auto_immersive: false,
+            player_background: PlayerBackground::default(),
+            fullscreen_cover: false,
+            cover_ratio: 0.45,
+            lyrics: LyricStyle::default(),
+            lyric_offsets: LyricOffsets::default(),
+            fonts: fonts::FontPreferences::default(),
+            desktop_lyric: DesktopLyric::default(),
+            shortcuts: crate::shortcuts::Bindings::default(),
+            remember_window_state: true,
+        }
+    }
+}
+impl Global for Preferences {}
+impl Preferences {
+    pub fn normalize(&mut self) {
+        self.cover_ratio = if self.cover_ratio.is_finite() {
+            self.cover_ratio.clamp(0.3, 0.6)
+        } else {
+            0.45
+        };
+        self.lyrics.normalize();
+        self.lyric_offsets.normalize();
+        self.desktop_lyric.normalize();
+        self.shortcuts.normalize();
+        self.custom_color &= 0xffffff;
+    }
+}
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub enum PlayerBackground {
+    #[default]
+    Blur,
+    Solid,
+}
+impl PlayerBackground {
+    pub const ALL: [Self; 2] = [Self::Blur, Self::Solid];
+    pub const LABELS: [&'static str; 2] = ["模糊", "纯色"];
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|v| *v == self).unwrap_or(0)
+    }
+}
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub enum ThemeSource {
+    #[default]
+    Default,
+    Custom,
+    Cover,
+    Neutral,
+}
+impl ThemeSource {
+    pub const ALL: [Self; 4] = [Self::Default, Self::Custom, Self::Cover, Self::Neutral];
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|v| *v == self).unwrap_or(0)
+    }
+}
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub enum ColorMode {
+    Light,
+    Dark,
+    #[default]
+    System,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub enum TimeFormat {
+    #[default]
+    CurrentTotal,
+    RemainingTotal,
+    CurrentRemaining,
+}
+impl TimeFormat {
+    pub const ALL: [Self; 3] = [
+        Self::CurrentTotal,
+        Self::RemainingTotal,
+        Self::CurrentRemaining,
+    ];
+    pub const LABELS: [&'static str; 3] = [
+        "播放时间 / 总时长",
+        "剩余时间 / 总时长",
+        "播放时间 / 剩余时间",
+    ];
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|v| *v == self).unwrap_or(0)
+    }
+    pub fn next(self) -> Self {
+        Self::ALL[(self.index() + 1) % Self::ALL.len()]
+    }
+    pub fn display(self, position: f64, duration: f64) -> [String; 2] {
+        use crate::model::timestamp;
+        let position = position.clamp(0., duration.max(0.));
+        let remaining = || format!("-{}", timestamp((duration - position).max(0.)));
+        match self {
+            Self::CurrentTotal => [timestamp(position), timestamp(duration)],
+            Self::RemainingTotal => [remaining(), timestamp(duration)],
+            Self::CurrentRemaining => [timestamp(position), remaining()],
+        }
+    }
+}
+pub struct Store(pub JsonStore<Preferences>);
+impl Global for Store {}
+
+pub fn init(store: JsonStore<Preferences>, cx: &mut App) {
+    let mut preferences = store.initial.clone();
+    preferences.normalize();
+    cx.set_global(invalidation::Revisions::default());
+    cx.set_reduce_motion(preferences.reduce_motion);
+    let mode = preferences.color_mode;
+    fonts::apply(&preferences.fonts, cx);
+    cx.set_global(preferences);
+    crate::theme::apply(mode, cx);
+    cx.set_global(Store(store));
+}
+pub fn change(cx: &mut App, edit: impl FnOnce(&mut Preferences)) {
+    preview(cx, edit);
+    // Release must persist even when the last preview already published this value.
+    cx.global::<Store>()
+        .0
+        .save(cx.global::<Preferences>().clone());
+}
+
+pub fn preview(cx: &mut App, edit: impl FnOnce(&mut Preferences)) {
+    let previous = cx.global::<Preferences>().clone();
+    let mut values = previous.clone();
+    edit(&mut values);
+    values.normalize();
+    if previous == values {
+        return;
+    }
+    let changes = invalidation::Changes::between(&previous, &values);
+    cx.set_global(values.clone());
+    if previous.fonts != values.fonts {
+        fonts::apply(&values.fonts, cx);
+    }
+    if previous.reduce_motion != values.reduce_motion {
+        cx.set_reduce_motion(values.reduce_motion);
+    }
+    if changes.theme {
+        crate::theme::apply(values.color_mode, cx);
+    }
+    changes.publish(cx);
+    if changes.refresh {
+        cx.refresh_windows();
+    }
+}

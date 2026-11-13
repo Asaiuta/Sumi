@@ -1,0 +1,300 @@
+use super::*;
+use crate::{
+    controls::{RgbTransition, ease, tint},
+    typography::label,
+};
+use gpui_kit::base::Button;
+
+#[derive(Clone, Copy)]
+enum Action {
+    Main,
+    Previous,
+    Play,
+    Next,
+    Settings,
+    Lock,
+    Close,
+}
+
+impl DesktopLyric {
+    fn button(
+        &self,
+        id: &'static str,
+        glyph: &'static str,
+        action: Action,
+        opacity: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let hovered = window.use_keyed_state((ElementId::from(id), "hover"), cx, |_, _| false);
+        let fill = motion::transition(
+            (id, "fill"),
+            if *hovered.read(cx) { 0.2 } else { 0. },
+            ease(150),
+            window,
+            cx,
+        );
+        let lock = matches!(action, Action::Lock);
+        let logo = matches!(action, Action::Main);
+        let glyph = if logo {
+            let active = *hovered.read(cx);
+            let disc = motion::transition(
+                "desktop-logo-disc",
+                RgbTransition(if active {
+                    rgb(0xf55e55)
+                } else {
+                    tint(0xffffff, 0.3).into()
+                }),
+                ease(250),
+                window,
+                cx,
+            )
+            .0;
+            let note = motion::transition(
+                "desktop-logo-note",
+                RgbTransition(rgb(if active { 0xf9bbb8 } else { 0xffffff })),
+                ease(250),
+                window,
+                cx,
+            )
+            .0;
+            div()
+                .relative()
+                .size(px(24.))
+                .child(
+                    svg()
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .path("icons/next/brand-disc.svg")
+                        .text_color(disc),
+                )
+                .child(
+                    svg()
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .path("icons/next/brand-note.svg")
+                        .text_color(note),
+                )
+                .into_any_element()
+        } else {
+            svg()
+                .path(SharedString::from(format!("icons/next/{glyph}.svg")))
+                .size(px(20.))
+                .text_color(rgb(0xffffff))
+                .into_any_element()
+        };
+        let unlock_bounds = self.unlock_bounds.clone();
+        Button::new(id)
+            .relative()
+            .size(px(if lock { 40. } else { 36. }))
+            .flex_shrink_0()
+            .rounded(px(8.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .bg(tint(0xffffff, fill))
+            .opacity(opacity)
+            .disabled(self.style.locked && !lock)
+            .active(|el| el.bg(tint(0xffffff, 0.3)))
+            .on_hover(move |v, _, cx| {
+                hovered.update(cx, |h, cx| {
+                    *h = *v;
+                    cx.notify();
+                })
+            })
+            .child(glyph)
+            .when(lock, |button| {
+                button.child(
+                    canvas(
+                        move |bounds, _, _| unlock_bounds.set(Some(bounds)),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+            })
+            .on_click(cx.listener(move |this, _, _, cx| match action {
+                Action::Main => focus_main(false, cx),
+                Action::Settings => focus_main(true, cx),
+                Action::Previous => this.client.send(Command::Previous),
+                Action::Next => this.client.send(Command::Next),
+                Action::Play => this.client.send(if this.playback.playing {
+                    Command::Pause
+                } else {
+                    Command::Play
+                }),
+                Action::Lock => {
+                    preferences::change(cx, |p| p.desktop_lyric.locked = !p.desktop_lyric.locked)
+                }
+                Action::Close => {
+                    preferences::change(cx, |p| p.desktop_lyric.enabled = false);
+                    cx.defer(sync);
+                }
+            }))
+    }
+    fn persistent_info(&self, title: &str, opacity: f32) -> Div {
+        let info = div()
+            .min_w_0()
+            .max_w_full()
+            .flex()
+            .flex_col()
+            .when(self.style.background_mask, |el| {
+                el.px(px(self.style.font_size * 0.4))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .bg(tint(self.style.mask.rgb, self.style.mask.alpha))
+            })
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(14.))
+                    .line_height(px(16.8))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(label(title.to_owned())),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(12.))
+                    .line_height(px(14.4))
+                    .text_color(tint(0xffffff, 0.7))
+                    .child(label(self.playback.artist.clone())),
+            );
+        div()
+            .absolute()
+            .inset_0()
+            .px(px(24.))
+            .flex()
+            .items_center()
+            .opacity(1. - opacity)
+            .when(
+                self.style.alignment == 1 || self.style.alignment == 3,
+                |el| el.justify_center(),
+            )
+            .when(self.style.alignment == 2, |el| el.justify_end())
+            .child(info)
+    }
+    pub(super) fn toolbar(&self, opacity: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let title = if self.playback.title.is_empty() {
+            "SPlayer Next Desktop Lyric"
+        } else {
+            &self.playback.title
+        };
+        let lock_opacity = motion::transition(
+            "desktop-unlock",
+            if self.hovered { 1. } else { 0. },
+            ease(200),
+            window,
+            cx,
+        );
+        let left = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(self.button("desktop-main", "brand", Action::Main, opacity, window, cx))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .opacity(opacity)
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(13.))
+                            .line_height(px(16.9))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(label(title.to_owned())),
+                    )
+                    .when(!self.playback.title.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .mt(px(2.))
+                                .truncate()
+                                .text_size(px(11.))
+                                .line_height(px(14.3))
+                                .text_color(tint(0xffffff, 0.7))
+                                .child(label(self.playback.artist.clone())),
+                        )
+                    }),
+            );
+        let center = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(self.button(
+                "desktop-previous",
+                "skip-back",
+                Action::Previous,
+                opacity,
+                window,
+                cx,
+            ))
+            .child(self.button(
+                "desktop-play",
+                if self.playback.playing {
+                    "pause"
+                } else {
+                    "play"
+                },
+                Action::Play,
+                opacity,
+                window,
+                cx,
+            ))
+            .child(self.button(
+                "desktop-next",
+                "skip-forward",
+                Action::Next,
+                opacity,
+                window,
+                cx,
+            ));
+        let right = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(6.))
+            .child(self.button(
+                "desktop-settings",
+                "settings",
+                Action::Settings,
+                opacity,
+                window,
+                cx,
+            ))
+            .child(self.button(
+                "desktop-lock",
+                if self.style.locked { "unlock" } else { "lock" },
+                Action::Lock,
+                if self.style.locked {
+                    lock_opacity
+                } else {
+                    opacity
+                },
+                window,
+                cx,
+            ))
+            .child(self.button("desktop-close", "x", Action::Close, opacity, window, cx));
+        div()
+            .relative()
+            .w_full()
+            .h(px(56.))
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .when(self.style.song_info, |el| {
+                el.child(self.persistent_info(title, opacity))
+            })
+            .child(left)
+            .child(center)
+            .child(right)
+    }
+}

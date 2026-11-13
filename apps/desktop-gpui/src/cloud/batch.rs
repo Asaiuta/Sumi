@@ -1,0 +1,194 @@
+use super::*;
+use crate::{
+    batch_toolbar::{Action, BatchToolbar},
+    selection::TrackId,
+};
+
+impl CloudView {
+    pub(super) fn summarize_selection(&mut self) {
+        let selected = if self.selection.len() == 0 {
+            0
+        } else {
+            self.visible
+                .iter()
+                .filter(|&i| self.selection.contains_online(self.tracks[*i].id))
+                .count()
+        };
+        self.selection.summarize(selected);
+    }
+    fn visible_ids(&self) -> Vec<TrackId> {
+        self.visible
+            .iter()
+            .map(|i| TrackId::Online(self.tracks[*i].id))
+            .collect()
+    }
+    fn selected_ids(&self) -> Vec<u64> {
+        self.visible
+            .iter()
+            .map(|i| self.tracks[*i].id)
+            .filter(|id| self.selection.contains(&TrackId::Online(*id)))
+            .collect()
+    }
+    pub(super) fn toggle_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.selection
+            .toggle_visible(TrackId::Online(self.tracks[self.visible[row]].id));
+        cx.notify();
+    }
+    pub(super) fn batch_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        BatchToolbar {
+            count: self.selection.len(),
+            all: self.selection.all_visible(self.visible.len()),
+            busy: self.mutation.is_some() || self.prepare.is_some(),
+            delete: Some(("从云盘删除", "从云盘删除")),
+        }
+        .render(window, cx, Self::batch_action)
+    }
+    fn batch_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            Action::SelectAll => self.selection.toggle_all(self.visible_ids()),
+            Action::Invert => self.selection.invert(self.visible_ids()),
+            Action::Enqueue => self.enqueue_selected(cx),
+            Action::AddToPlaylist => {
+                let ids = self
+                    .selected_ids()
+                    .into_iter()
+                    .map(TrackId::Online)
+                    .collect();
+                self.picker
+                    .update(cx, |picker, cx| picker.open(ids, self.user, window, cx));
+            }
+            Action::Delete => {
+                self.confirm = self
+                    .visible
+                    .iter()
+                    .map(|i| &self.tracks[*i])
+                    .filter(|track| self.selection.contains(&TrackId::Online(track.id)))
+                    .map(|track| (track.id, track.name.clone()))
+                    .collect();
+                if !self.confirm.is_empty() {
+                    self.restore_focus = window.focused(cx);
+                    window.focus(&self.confirm_focus, cx);
+                }
+            }
+            Action::Exit => self.selection.exit(),
+        }
+        cx.notify();
+    }
+    fn enqueue_selected(&mut self, cx: &mut Context<Self>) {
+        let ids = self.selected_ids();
+        if ids.is_empty() || self.prepare.is_some() {
+            return;
+        }
+        let client = self.client.clone();
+        let generation = client.begin_online_preparation();
+        let epoch = self.selection.epoch;
+        let user = self.user;
+        let work = cx
+            .background_executor()
+            .spawn(async move { crate::online_playback::resolve(&client, &ids, generation).await });
+        self.prepare = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.prepare = None;
+                if this.user == user {
+                    match result {
+                        Ok(Some(paths)) => {
+                            this.client.send(Command::PreparedOnline {
+                                generation,
+                                paths,
+                                start: 0,
+                                append: true,
+                            });
+                            if this.selection.epoch == epoch {
+                                this.selection.exit();
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(error) => crate::feedback::show(error.to_string(), true, cx),
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+    pub(super) fn deletion_dialog(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> crate::confirmation::Confirmation {
+        let message = if self.confirm.len() == 1 {
+            format!("确认从云盘删除「{}」？此操作不可撤销", self.confirm[0].1)
+        } else {
+            format!(
+                "确认从云盘删除选中的 {} 首歌？此操作不可撤销",
+                self.confirm.len()
+            )
+        };
+        let view = cx.entity().downgrade();
+        crate::confirmation::Confirmation::new(
+            "cloud-delete",
+            !self.confirm.is_empty(),
+            "删除云盘歌曲",
+            message,
+            self.confirm_focus.clone(),
+            move |confirmed, window, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    if confirmed && this.mutation.is_none() {
+                        this.delete(this.confirm.clone(), window, cx);
+                    } else if !confirmed {
+                        this.confirm.clear();
+                        if let Some(focus) = this.restore_focus.take() {
+                            window.focus(&focus, cx);
+                        }
+                    }
+                    cx.notify();
+                });
+            },
+        )
+        .busy(self.mutation.is_some())
+    }
+    fn delete(&mut self, targets: Vec<(u64, String)>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(user) = self.user else {
+            return;
+        };
+        if targets.is_empty() {
+            return;
+        }
+        // A response from a read started before this mutation cannot restore deleted rows.
+        self.lane.invalidate();
+        self.loading = false;
+        let app = self.client.services.clone();
+        let work = cx.background_executor().spawn(async move {
+            data::delete(
+                &app,
+                user,
+                &targets.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            )
+            .await
+        });
+        let window = window.window_handle();
+        self.mutation = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    this.mutation = None;
+                    if this.user == Some(user) {
+                        match result {
+                            Ok(()) => {
+                                this.confirm.clear();
+                                if let Some(focus) = this.restore_focus.take() {
+                                    window.focus(&focus, cx);
+                                }
+                                this.refresh(cx);
+                            }
+                            Err(error) => crate::feedback::show(error.to_string(), true, cx),
+                        }
+                    } else if this.active {
+                        this.load_more(cx);
+                    }
+                    this.refresh_providers(cx);
+                    cx.notify();
+                })
+            });
+        }));
+    }
+}

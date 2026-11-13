@@ -1,0 +1,319 @@
+//! Native cloud catalogue; account and read generations bound provider results.
+mod batch;
+mod data;
+mod view;
+use crate::{
+    account::AccountView,
+    client::{Client, Command},
+    latest_request::LatestRequest,
+    navigation::Navigate,
+    ncm::Entry,
+    paged_list::PagedList,
+};
+use gpui_kit::{
+    component::input::{InputEvent, InputState},
+    *,
+};
+use std::{collections::HashSet, sync::Arc};
+pub struct CloudView {
+    client: Arc<Client>,
+    account: Entity<AccountView>,
+    active: bool,
+    user: Option<u64>,
+    tracks: Vec<Entry>,
+    identities: HashSet<u64>,
+    visible: Arc<Vec<usize>>,
+    index: Arc<crate::track_filter::SearchIndex>,
+    filter: Entity<crate::track_filter::TrackFilter>,
+    _filter: Subscription,
+    query: String,
+    input: Entity<InputState>,
+    offset: usize,
+    count: usize,
+    used: u64,
+    capacity: u64,
+    more: bool,
+    loading: bool,
+    error: Option<String>,
+    scroll: PagedList,
+    lane: LatestRequest<(u64, usize)>,
+    task: Option<Task<()>>,
+    prepare: Option<Task<()>>,
+    selection: crate::selection::Selection,
+    picker: Entity<crate::playlist_picker::PlaylistPicker>,
+    confirm: Vec<(u64, String)>,
+    confirm_focus: FocusHandle,
+    restore_focus: Option<FocusHandle>,
+    mutation: Option<Task<()>>,
+    provider_dirty: bool,
+    _account: Subscription,
+    _providers: Task<()>,
+    _input: Subscription,
+    _updates: Task<()>,
+}
+impl EventEmitter<Navigate> for CloudView {}
+impl CloudView {
+    pub fn new(
+        client: Arc<Client>,
+        account: Entity<AccountView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索"));
+        let picker =
+            cx.new(|cx| crate::playlist_picker::PlaylistPicker::new(client.clone(), window, cx));
+        let filter = cx.new(|_| crate::track_filter::TrackFilter::default());
+        let filter_sub = cx.subscribe(
+            &filter,
+            |this, filter, _: &crate::track_filter::Changed, cx| {
+                this.accept_visible(filter.read(cx).visible.clone());
+                if this.active {
+                    cx.notify();
+                }
+            },
+        );
+        let input_sub = cx.subscribe(&input, |this, state, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.query = state.read(cx).value().trim().to_lowercase();
+                this.filter(cx);
+                this.scroll.reset();
+                cx.notify();
+            }
+        });
+        let account_sub = cx.subscribe(&account, |this, _, _: &crate::account::Changed, cx| {
+            this.sync_account(cx)
+        });
+        let updates = client
+            .updates
+            .subscribe(crate::updates::COVERS | crate::updates::TRACK | crate::updates::LIKES);
+        let update_task = cx.spawn(async move |this, cx| {
+            while updates.recv().await.is_ok() {
+                if this
+                    .update(cx, |this, cx| {
+                        if this.active {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let providers = client.updates.subscribe(crate::updates::PROVIDERS);
+        let _ = providers.try_recv();
+        let providers_task = cx.spawn(async move |this, cx| {
+            while providers.recv().await.is_ok() {
+                if this
+                    .update(cx, |this, cx| {
+                        this.provider_dirty = true;
+                        this.refresh_providers(cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Self {
+            client,
+            account,
+            active: false,
+            user: None,
+            tracks: vec![],
+            identities: HashSet::new(),
+            visible: Arc::default(),
+            index: Arc::default(),
+            filter,
+            _filter: filter_sub,
+            query: String::new(),
+            input,
+            offset: 0,
+            count: 0,
+            used: 0,
+            capacity: 0,
+            more: true,
+            loading: false,
+            error: None,
+            scroll: PagedList::default(),
+            lane: LatestRequest::default(),
+            task: None,
+            prepare: None,
+            selection: crate::selection::Selection::default(),
+            picker,
+            confirm: Vec::new(),
+            confirm_focus: cx.focus_handle(),
+            restore_focus: None,
+            mutation: None,
+            provider_dirty: false,
+            _account: account_sub,
+            _providers: providers_task,
+            _input: input_sub,
+            _updates: update_task,
+        }
+    }
+    pub fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
+        self.active = active;
+        if active {
+            self.sync_account(cx);
+            if self.more && self.error.is_none() {
+                self.load_more(cx);
+            }
+        }
+    }
+    fn sync_account(&mut self, cx: &mut Context<Self>) {
+        let user = self.account.read(cx).active_user_id();
+        if self.user != user {
+            self.user = user;
+            self.reset(cx);
+            if self.active {
+                self.load_more(cx);
+            }
+            cx.notify();
+        }
+    }
+    fn reset(&mut self, cx: &mut Context<Self>) {
+        self.lane.invalidate();
+        self.selection.exit();
+        self.confirm.clear();
+        self.tracks.clear();
+        self.identities.clear();
+        self.visible = Arc::default();
+        self.index = Arc::default();
+        self.filter(cx);
+        self.offset = 0;
+        self.count = 0;
+        self.used = 0;
+        self.capacity = 0;
+        self.more = true;
+        self.loading = false;
+        self.error = None;
+        self.scroll.reset();
+    }
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.mutation.is_some() {
+            return;
+        }
+        self.reset(cx);
+        self.load_more(cx);
+        cx.notify();
+    }
+    fn refresh_providers(&mut self, cx: &mut Context<Self>) {
+        if !self.provider_dirty || self.mutation.is_some() {
+            return;
+        }
+        self.provider_dirty = false;
+        self.reset(cx);
+        if self.active {
+            self.load_more(cx);
+        }
+        cx.notify();
+    }
+    fn accept_visible(&mut self, visible: Arc<Vec<usize>>) {
+        if !Arc::ptr_eq(&self.visible, &visible) {
+            self.visible = visible;
+            self.summarize_selection();
+        }
+    }
+    fn filter(&mut self, cx: &mut Context<Self>) {
+        let visible = self.filter.update(cx, |filter, cx| {
+            filter.configure(self.index.clone(), &self.query, cx);
+            filter.visible.clone()
+        });
+        self.accept_visible(visible);
+    }
+    fn load_more(&mut self, cx: &mut Context<Self>) {
+        let Some(user) = self.user else {
+            return;
+        };
+        if self.loading || !self.more || self.mutation.is_some() {
+            return;
+        }
+        self.loading = true;
+        self.error = None;
+        self.lane.replace((user, self.offset));
+        self.pump(cx);
+        cx.notify();
+    }
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        let Some((generation, (user, offset))) = self.lane.start() else {
+            return;
+        };
+        let app = self.client.services.clone();
+        let work = cx.background_executor().spawn(async move {
+            data::load(&app, user, offset)
+                .await
+                .map_err(|e| e.to_string())
+        });
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.task = None;
+                if this.lane.finish(generation) {
+                    this.loading = false;
+                    match result {
+                        Ok(page) => {
+                            this.offset += page.consumed;
+                            this.count = page.count;
+                            this.used = page.used;
+                            this.capacity = page.capacity;
+                            this.more = page.more;
+                            let mut indices = Vec::with_capacity(page.tracks.len());
+                            for entry in page.tracks {
+                                indices.push(if this.identities.insert(entry.id) {
+                                    let index = this.tracks.len();
+                                    this.tracks.push(entry);
+                                    Some(index)
+                                } else {
+                                    None
+                                });
+                            }
+                            Arc::make_mut(&mut this.index).append(page.index.remap(|i| indices[i]));
+                            this.filter(cx);
+                            // Complete the catalogue so filtering and play-all never act
+                            // on a silently truncated cloud collection.
+                            if this.active && this.more {
+                                this.load_more(cx);
+                            }
+                        }
+                        Err(error) => this.error = Some(error),
+                    }
+                    cx.notify();
+                }
+                this.pump(cx);
+            });
+        }));
+    }
+    fn play_all(&mut self, cx: &mut Context<Self>) {
+        if self.prepare.is_some() || self.loading || self.more || self.tracks.is_empty() {
+            return;
+        }
+        let ids = self.tracks.iter().map(|track| track.id).collect::<Vec<_>>();
+        let client = self.client.clone();
+        let generation = client.begin_online_preparation();
+        let user = self.user;
+        let work = cx
+            .background_executor()
+            .spawn(async move { crate::online_playback::resolve(&client, &ids, generation).await });
+        self.prepare = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.prepare = None;
+                if this.user == user {
+                    match result {
+                        Ok(Some(paths)) => this.client.send(Command::PreparedOnline {
+                            generation,
+                            paths,
+                            start: 0,
+                            append: false,
+                        }),
+                        Ok(None) => {}
+                        Err(e) => crate::feedback::show(e.to_string(), true, cx),
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+}

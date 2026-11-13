@@ -1,0 +1,171 @@
+use super::browse::{entry, Entry, Kind};
+use crate::application::AppError;
+use serde_json::Value;
+use std::collections::HashSet;
+type Result<T> = std::result::Result<T, AppError>;
+#[cfg(test)]
+use serde_json::json;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CollectionKind {
+    Album,
+    Artist,
+    Playlist,
+}
+impl CollectionKind {
+    pub fn kind(self) -> Kind {
+        match self {
+            Self::Album => Kind::Album,
+            Self::Artist => Kind::Artist,
+            Self::Playlist => Kind::Playlist,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DetailRoute {
+    pub kind: CollectionKind,
+    pub id: u64,
+    pub albums: bool,
+}
+impl DetailRoute {
+    pub fn new(kind: CollectionKind, id: u64) -> Self {
+        Self {
+            kind,
+            id,
+            albums: false,
+        }
+    }
+    pub fn from_entry(entry: &Entry) -> Option<Self> {
+        let kind = match entry.kind {
+            Kind::Album => CollectionKind::Album,
+            Kind::Artist => CollectionKind::Artist,
+            Kind::Playlist => CollectionKind::Playlist,
+            Kind::Song => return None,
+        };
+        Some(Self::new(kind, entry.id))
+    }
+    pub fn same_collection(self, other: Self) -> bool {
+        self.kind == other.kind && self.id == other.id
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Detail {
+    pub entry: Entry,
+    pub description: String,
+    pub tracks: Vec<Entry>,
+    pub duration: f64,
+    pub albums: Vec<Entry>,
+    pub missing: Vec<u64>,
+    pub next_offset: usize,
+    pub more: bool,
+    pub albums_offset: usize,
+    pub more_albums: bool,
+    pub subscribed: Option<bool>,
+}
+pub fn entries(value: &Value, kind: Kind) -> Vec<Entry> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| entry(v, kind))
+        .collect()
+}
+pub fn parse(route: DetailRoute, value: &Value) -> Result<Detail> {
+    if !(value["code"] == 200) {
+        return Err(AppError::Upstream(
+            "Provider rejected collection request".into(),
+        ));
+    }
+    let (field, songs) = match route.kind {
+        CollectionKind::Album => ("album", &value["songs"]),
+        CollectionKind::Artist => ("artist", &value["hotSongs"]),
+        CollectionKind::Playlist => ("playlist", &value["playlist"]["tracks"]),
+    };
+    let raw = &value[field];
+    if !(songs.is_array()) {
+        return Err(AppError::Upstream(
+            "Collection response missing tracks".into(),
+        ));
+    }
+    let entry = entry(raw, route.kind.kind())
+        .ok_or_else(|| AppError::Upstream("Collection metadata missing".into()))?;
+    if entry.id != route.id {
+        return Err(AppError::Upstream(
+            "Collection identity differs from request".into(),
+        ));
+    }
+    let mut tracks = entries(songs, Kind::Song);
+    let mut have = HashSet::new();
+    tracks.retain(|t| have.insert(t.id));
+    let missing = raw["trackIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v["id"].as_u64().filter(|id| *id > 0))
+        .filter(|id| have.insert(*id))
+        .collect::<Vec<_>>();
+    let next_offset = songs.as_array().map_or(0, Vec::len);
+    let more = if route.kind == CollectionKind::Artist {
+        raw["musicSize"]
+            .as_u64()
+            .is_some_and(|n| n as usize > next_offset)
+            && next_offset > 0
+    } else {
+        !missing.is_empty()
+    };
+    Ok(Detail {
+        entry,
+        description: raw["description"].as_str().unwrap_or_default().to_owned(),
+        duration: tracks.iter().map(|t| t.duration).sum(),
+        tracks,
+        albums: vec![],
+        missing,
+        next_offset,
+        more,
+        albums_offset: 0,
+        more_albums: false,
+        subscribed: raw
+            .get("subscribed")
+            .or_else(|| raw.get("followed"))
+            .and_then(Value::as_bool),
+    })
+}
+
+#[derive(Clone, Debug)]
+pub enum PageRequest {
+    Tracks { offset: usize, ids: Vec<u64> },
+    Albums { offset: usize },
+}
+#[derive(Clone, Debug)]
+pub struct Page {
+    pub items: Vec<Entry>,
+    pub next_offset: usize,
+    pub more: bool,
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn playlists_preserve_missing_ids_without_duplicating_first_page() {
+        let route = DetailRoute::new(CollectionKind::Playlist, 7);
+        let value = json!({"code":200,"playlist":{"id":7,"name":"Night","tracks":[{"id":1,"name":"A"},{"id":1,"name":"A"}],"trackIds":[{"id":1},{"id":2},{"id":2},{"id":3},{"id":0}]}});
+        let data = parse(route, &value).unwrap();
+        assert_eq!(data.tracks.len(), 1);
+        assert_eq!(data.missing, vec![2, 3]);
+        assert!(data.more);
+        assert!(parse(DetailRoute::new(CollectionKind::Playlist, 8), &value).is_err());
+    }
+    #[test]
+    fn artist_offset_counts_invalid_provider_rows() {
+        let value = json!({"code":200,"artist":{"id":3,"name":"A","musicSize":5},"hotSongs":[{"id":1,"name":"A"},{"id":0,"name":"bad"}]});
+        let data = parse(DetailRoute::new(CollectionKind::Artist, 3), &value).unwrap();
+        assert_eq!(data.next_offset, 2);
+        assert_eq!(data.tracks.len(), 1);
+        assert!(data.more);
+        assert!(parse(
+            DetailRoute::new(CollectionKind::Album, 3),
+            &json!({"code":200})
+        )
+        .is_err());
+    }
+}

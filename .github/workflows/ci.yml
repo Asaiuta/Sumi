@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  rust:
+    name: native Rust workspace
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build wrapper regression tests
+        run: pwsh -NoProfile -File scripts/tests/build_all.tests.ps1
+
+      - name: Activate the repository Rust toolchain
+        run: |
+          rustc --version
+          cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+
+      # CI validates the exact audio-engine-core rev pinned in Cargo.toml and
+      # Cargo.lock. Unpushed or unpinned core work is intentionally excluded.
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Build embedded desktop and verify Windows runtime
+        run: ./scripts/build-desktop.ps1
+
+      - name: Build optional HTTP adapter
+        run: cargo build --release --locked -p lyne-audio-server
+
+      # The explicit embedded audio test needs a real output device and runs locally.
+
+  performance-tools:
+    name: optional performance tools
+    runs-on: windows-latest
+    env:
+      # Unit tests need no Electron runtime; comparison runs are opt-in.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    defaults:
+      run:
+        working-directory: tools/performance
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: tools/performance/package-lock.json
+
+      - name: Activate the declared npm version
+        run: npm install --global npm@11.6.0
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test
+        run: npm test
+
+  audit:
+    name: dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: rustsec/audit-check@v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}

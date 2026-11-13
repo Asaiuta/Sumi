@@ -1,0 +1,206 @@
+//! Derived library indexes. Built on the service worker, shared with virtual views.
+use crate::{
+    model::{Library, Track},
+    navigation::Route,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Debug)]
+pub struct Collection {
+    pub name: String,
+    pub artist: String,
+    pub cover_id: String,
+    pub count: usize,
+    pub duration: f64,
+    pub albums: BTreeSet<String>,
+}
+
+#[derive(Default)]
+pub struct Collections {
+    pub search: crate::track_filter::SearchIndex,
+    pub media_indices: std::collections::HashMap<String, usize>,
+    pub artists: Vec<Collection>,
+    pub albums: Vec<Collection>,
+    pub folders: crate::folders::Folders,
+}
+
+pub fn artist(track: &Track) -> &str {
+    track
+        .artist
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("未知艺术家")
+}
+pub fn album(track: &Track) -> &str {
+    track
+        .album
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("未知专辑")
+}
+
+impl Collections {
+    pub fn build(library: &Library) -> Self {
+        fn collect(library: &Library, key: fn(&Track) -> &str) -> Vec<Collection> {
+            let mut groups = BTreeMap::<String, Collection>::new();
+            let mut tracks: Vec<_> = library.tracks.iter().collect();
+            tracks.sort_by_key(|t| t.track_key);
+            for track in tracks {
+                let name = key(track);
+                let group = groups.entry(name.into()).or_insert_with(|| Collection {
+                    name: name.into(),
+                    artist: artist(track).into(),
+                    cover_id: track.media_id.clone(),
+                    count: 0,
+                    duration: 0.,
+                    albums: BTreeSet::new(),
+                });
+                group.count += 1;
+                group.duration += track
+                    .duration_secs
+                    .filter(|n| n.is_finite() && *n > 0.)
+                    .unwrap_or(0.);
+                group.albums.insert(album(track).into());
+            }
+            groups.into_values().collect()
+        }
+        Self {
+            search: crate::track_filter::SearchIndex::build(
+                library
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| (i, [t.label(), artist(t), album(t)])),
+            ),
+            media_indices: library
+                .tracks
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (t.media_id.clone(), i))
+                .collect(),
+            artists: collect(library, artist),
+            albums: collect(library, album),
+            folders: crate::folders::Folders::build(library),
+        }
+    }
+    pub fn detail(&self, route: &Route) -> Option<&Collection> {
+        let (items, name) = match route {
+            Route::Artist(name) | Route::ArtistAlbums(name) => (&self.artists, name),
+            Route::Album(name) => (&self.albums, name),
+            _ => return None,
+        };
+        items.iter().find(|item| &item.name == name)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrackFilter {
+    pub query: String,
+    pub route: Route,
+    pub folder_path: Option<String>,
+}
+impl TrackFilter {
+    #[cfg(test)]
+    pub fn indices(&self, library: &Library) -> Vec<usize> {
+        self.indexed(library, &Collections::build(library).search)
+    }
+    pub fn indexed(
+        &self,
+        library: &Library,
+        index: &crate::track_filter::SearchIndex,
+    ) -> Vec<usize> {
+        let query = self.query.trim().to_lowercase();
+        let matching = index.matching(&query);
+        let roots: Vec<_> = library
+            .roots
+            .iter()
+            .filter(|root| root.source_kind == "local")
+            .map(|root| crate::folders::normalize(&root.source_path))
+            .collect();
+        let folder_keys: BTreeSet<_> = library
+            .folders
+            .iter()
+            .filter(|folder| {
+                self.folder_path.as_ref().is_some_and(|path| {
+                    let folder = crate::folders::normalize(&folder.path);
+                    let root = crate::folders::scan_root(path, &roots);
+                    let in_scope = if root == "/" && path != "/" {
+                        crate::folders::contains(
+                            path.trim_start_matches('/'),
+                            folder.trim_start_matches('/'),
+                        )
+                    } else {
+                        crate::folders::contains(path, &folder)
+                    };
+                    in_scope && root == crate::folders::scan_root(&folder, &roots)
+                })
+            })
+            .map(|folder| folder.key.as_str())
+            .collect();
+        let mut rows: Vec<_> = matching
+            .into_iter()
+            .filter(|&index| {
+                let track = &library.tracks[index];
+                match &self.route {
+                    Route::Artist(name) | Route::ArtistAlbums(name) => artist(track) == name,
+                    Route::Album(name) => album(track) == name,
+                    Route::Folders => folder_keys.contains(track.folder_key.as_str()),
+                    _ => true,
+                }
+            })
+            .collect();
+        rows.sort_by_key(|&i| library.tracks[i].track_key);
+        rows
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn collection_identity_and_filter_survive_title_order_and_missing_tags() {
+        let library: Library = serde_json::from_value(serde_json::json!({
+            "revision":"1", "total_count":3, "total_size_bytes":0,
+            "tracks":[
+                {"track_key":3,"media_id":"c","file_name":"c.wav","artist":" A ","album":"Night","duration_secs":30},
+                {"track_key":1,"media_id":"a","file_name":"a.wav","artist":"A","album":"Night","duration_secs":40},
+                {"track_key":2,"media_id":"b","file_name":"b.wav","artist":" ","album":null}
+            ]})).expect("library");
+        let groups = Collections::build(&library);
+        let detail = groups.detail(&Route::Artist("A".into())).expect("artist");
+        assert_eq!(
+            (detail.count, detail.duration, detail.cover_id.as_str()),
+            (2, 70., "a")
+        );
+        assert_eq!(detail.albums.len(), 1);
+        assert_eq!(
+            TrackFilter {
+                route: Route::Artist("A".into()),
+                query: String::new(),
+                ..Default::default()
+            }
+            .indices(&library),
+            vec![1, 0]
+        );
+        assert_eq!(
+            TrackFilter {
+                route: Route::Album("Night".into()),
+                query: " C.WAV ".into(),
+                ..Default::default()
+            }
+            .indices(&library),
+            vec![0]
+        );
+        assert_eq!(
+            TrackFilter {
+                route: Route::Artist("未知艺术家".into()),
+                query: String::new(),
+                ..Default::default()
+            }
+            .indices(&library),
+            vec![2]
+        );
+    }
+}

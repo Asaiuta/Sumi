@@ -1,0 +1,122 @@
+//! Fixed-height virtual rows and an explicit 44px footer share exact scroll geometry.
+use gpui_kit::{
+    base::{VirtualList, VirtualListScrollHandle, v_virtual_list},
+    *,
+};
+use std::rc::Rc;
+
+pub struct PagedList {
+    pub handle: VirtualListScrollHandle,
+    sizes: Rc<Vec<Size<Pixels>>>,
+    layout: Option<(usize, Pixels, Pixels, Pixels)>,
+}
+impl Default for PagedList {
+    fn default() -> Self {
+        Self {
+            handle: VirtualListScrollHandle::new(),
+            sizes: Rc::new(Vec::new()),
+            layout: None,
+        }
+    }
+}
+impl PagedList {
+    pub fn reset(&mut self) {
+        self.handle.set_offset(point(px(0.), px(0.)));
+        self.handle.scroll_to_item(0, ScrollStrategy::Top);
+    }
+    pub fn sync(&mut self, rows: usize, columns: usize, height: Pixels) {
+        self.sync_padded(rows, columns, height, px(0.), px(0.));
+    }
+    pub fn sync_padded(
+        &mut self,
+        rows: usize,
+        columns: usize,
+        height: Pixels,
+        top: Pixels,
+        bottom: Pixels,
+    ) {
+        let layout = Some((columns, height, top, bottom));
+        let spacers = usize::from(top > px(0.)) + usize::from(bottom > px(0.));
+        if self.layout != layout || self.sizes.len() != rows + 1 + spacers {
+            let mut sizes = Vec::with_capacity(rows + 1 + spacers);
+            if top > px(0.) {
+                sizes.push(size(px(0.), top));
+            }
+            sizes.extend(std::iter::repeat_n(size(px(0.), height), rows));
+            sizes.push(size(px(0.), px(44.)));
+            if bottom > px(0.) {
+                sizes.push(size(px(0.), bottom));
+            }
+            self.sizes = Rc::new(sizes);
+            if self.layout != layout {
+                self.reset();
+            }
+            self.layout = layout;
+        }
+    }
+    pub fn render<T: Render>(
+        &self,
+        id: &'static str,
+        cx: &Context<T>,
+        row: impl Fn(&mut T, usize, &mut Window, &mut Context<T>) -> AnyElement + 'static,
+    ) -> VirtualList {
+        let (_, _, top, bottom) = self.layout.unwrap_or((1, px(0.), px(0.), px(0.)));
+        let prefix = usize::from(top > px(0.));
+        let end = self.sizes.len() - usize::from(bottom > px(0.));
+        v_virtual_list(
+            cx.entity(),
+            id,
+            self.sizes.clone(),
+            move |this, range, window, cx| {
+                range
+                    .map(|i| {
+                        if i < prefix || i >= end {
+                            div()
+                                .h(if i < prefix { top } else { bottom })
+                                .into_any_element()
+                        } else {
+                            row(this, i - prefix, window, cx)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&self.handle)
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .h_full()
+    }
+    /// Sample the actual handle each frame, including scrollbar and keyboard moves.
+    /// The observer belongs to the rendered tree, never to the handle it reads.
+    pub fn observe<T: 'static>(
+        &self,
+        cx: &Context<T>,
+        changed: impl Fn(&mut T, Pixels, &mut Context<T>) + 'static,
+    ) -> AnyElement {
+        let view = cx.entity().downgrade();
+        let handle = self.handle.clone();
+        canvas(
+            move |_, _, cx| {
+                let y = -handle.offset().y;
+                cx.defer(move |cx| {
+                    let _ = view.update(cx, |view, cx| changed(view, y, cx));
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
+    }
+}
+pub fn footer(text: &'static str, cx: &App) -> Stateful<Div> {
+    div()
+        .id("list-footer")
+        .w_full()
+        .h(px(44.))
+        .py(px(12.))
+        .text_size(px(14.))
+        .line_height(px(20.))
+        .text_center()
+        .text_color(crate::controls::tint(crate::theme::colors(cx).muted, 0.4))
+        .child(text)
+}

@@ -1,0 +1,27 @@
+{
+  "name": "lyne-performance-tools",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "npm@11.6.0",
+  "engines": {
+    "node": ">=24 <25",
+    "npm": ">=11 <12"
+  },
+  "scripts": {
+    "test": "node --test ./scripts/provenance-utils.test.cjs ./scripts/lyne-subgates.test.cjs",
+    "perf:electron-webaudio": "electron ./scripts/electron-webaudio-baseline.cjs",
+    "perf:electron-realtime-playback": "node ./scripts/electron-realtime-playback-baseline.cjs",
+    "perf:electron-real-file-playback": "node ./scripts/electron-real-file-playback-baseline.cjs",
+    "perf:generate-pipeline-v2-fixtures": "node ./scripts/generate-pipeline-v2-audio-fixtures.cjs",
+    "perf:pipeline-v2-playback-matrix": "node ./scripts/pipeline-v2-playback-matrix.cjs",
+    "perf:lyne-control-probe": "node ./scripts/lyne-active-playback-control-probe.cjs",
+    "perf:lyne-playback-latency": "node ./scripts/lyne-playback-latency-benchmark.cjs",
+    "perf:lyne-playback-stability": "node ./scripts/lyne-playback-stability-benchmark.cjs",
+    "perf:library-scan-evidence": "node ./scripts/lyne-library-scan-evidence.cjs",
+    "perf:real-library-benchmark": "node ./scripts/lyne-real-library-benchmark.cjs",
+    "perf:splayer-library-benchmark": "node ./scripts/splayer-library-benchmark.cjs"
+  },
+  "devDependencies": {
+    "electron": "39.4.0"
+  }
+}

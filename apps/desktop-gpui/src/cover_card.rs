@@ -1,0 +1,135 @@
+//! Shared cover presentation for local and provider collections.
+use crate::{
+    assets::icon,
+    controls::{ease_out, standard, tint},
+};
+use gpui_kit::{base::motion, prelude::FluentBuilder, *};
+use std::sync::Arc;
+
+pub struct CoverCard {
+    pub id: ElementId,
+    pub title: String,
+    pub subtitle: String,
+    pub image: Option<Arc<RenderImage>>,
+    pub artist: bool,
+    pub edge: f32,
+}
+impl CoverCard {
+    pub fn render(self, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+        let Self {
+            id,
+            title,
+            subtitle,
+            image,
+            artist,
+            edge,
+        } = self;
+        let radius = if artist { edge / 2. } else { 12. };
+        let hover = window.use_keyed_state((id.clone(), "hover"), cx, |_, _| false);
+        let amount = motion::transition(
+            (id.clone(), "motion"),
+            if *hover.read(cx) { 1. } else { 0. },
+            standard(300),
+            window,
+            cx,
+        );
+        let image_amount = motion::transition(
+            (id.clone(), "image-motion"),
+            if *hover.read(cx) { 1. } else { 0. },
+            ease_out(300),
+            window,
+            cx,
+        );
+        div()
+            .id(id)
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .rounded(px(12.))
+            .cursor_pointer()
+            .bg(tint(
+                crate::theme::colors(cx).accent,
+                if artist { 0. } else { amount * 0.1 },
+            ))
+            .child(
+                div()
+                    .size(px(edge))
+                    .relative()
+                    .rounded(px(radius))
+                    .overflow_hidden()
+                    .child(crate::cover_image::zoomed(
+                        image,
+                        artist,
+                        edge,
+                        radius,
+                        1. + 0.08 * image_amount,
+                    ))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(radius))
+                            .bg(tint(0, image_amount * 0.2)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .size(px(36.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .opacity(amount)
+                            .when(artist, |el| {
+                                el.left(px((edge - 36.) / 2.)).top(px((edge - 36.) / 2.))
+                            })
+                            .when(!artist, |el| {
+                                el.right(px(8.))
+                                    .bottom(px(8. - 6. * (1. - amount)))
+                                    .bg(tint(0xffffff, 0.5))
+                            })
+                            .child(icon(
+                                if artist {
+                                    "当前账号：未登录"
+                                } else {
+                                    "播放"
+                                },
+                                if artist { 32. } else { 18. },
+                                0xffffff,
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .px(px(10.))
+                    .py(px(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .when(artist, |el| el.text_center())
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(38.5))
+                            .text_size(px(14.))
+                            .line_height(px(19.25))
+                            .line_clamp(2)
+                            .child(crate::typography::label(title)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(tint(crate::theme::colors(cx).muted, 0.5))
+                            .truncate()
+                            .child(subtitle),
+                    ),
+            )
+            .on_hover(move |value, _, cx| {
+                hover.update(cx, |hover, cx| {
+                    *hover = *value;
+                    cx.notify();
+                })
+            })
+    }
+}

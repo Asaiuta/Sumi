@@ -1,0 +1,631 @@
+//! Sole engine-event reader and playback side effects, independent of subscribers.
+use super::state_view::{enrich_player_state, get_player_state};
+use super::{changes::Domain, messages::Event};
+use super::{state::AppState, AppError};
+use crate::player::{
+    EVENT_LOAD_COMPLETE, EVENT_LOAD_ERROR, EVENT_NEEDS_PRELOAD_RESET, EVENT_PLAYBACK_ENDED,
+    EVENT_PLAYBACK_HISTORY_UPDATED, EVENT_PLAYBACK_PAUSED, EVENT_PLAYBACK_SEEKED,
+    EVENT_PLAYBACK_STARTED, EVENT_PLAYBACK_STOPPED, EVENT_QUEUE_UPDATED, EVENT_TRACK_CHANGED,
+};
+use std::{
+    sync::{atomic::Ordering, Arc},
+    time::Duration,
+};
+use tokio::time::interval;
+const ENGINE_TICK_INTERVAL_MS: u64 = 50;
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub(crate) fn spawn_engine_event_bridge(state: &Arc<AppState>) -> tokio::task::JoinHandle<()> {
+    let weak_state = Arc::downgrade(state);
+    let cancel = state.closing.clone();
+    let shared_state = state.player.lock().shared_state();
+    let mut settings_rx = state.audio_settings.subscribe();
+    tokio::spawn(async move {
+        let mut timer = interval(Duration::from_millis(ENGINE_TICK_INTERVAL_MS));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut position_ticks = 0_u32;
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break,
+                changed = settings_rx.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    let Some(state) = weak_state.upgrade() else { break };
+                    let snapshot = settings_rx.borrow_and_update().clone();
+                    publish(&state, Event::SettingsChanged(Arc::new(snapshot)));
+                    continue;
+                }
+                _ = timer.tick() => {}
+            }
+            let Some(state) = weak_state.upgrade() else {
+                break;
+            };
+            let data = state;
+            let events = shared_state.event_flags.swap(0, Ordering::AcqRel);
+            if events != 0 {
+                handle_control_events(&data, &shared_state, events).await;
+            }
+            if matches!(
+                shared_state.state.load(),
+                crate::player::PlayerState::Playing
+            ) {
+                position_ticks += 1;
+                if position_ticks >= 20 {
+                    position_ticks = 0;
+                    publish(
+                        &data,
+                        Event::Position {
+                            position: shared_state.current_time_secs(),
+                            timestamp: now_millis(),
+                        },
+                    );
+                }
+            } else {
+                position_ticks = 0;
+            }
+        }
+    })
+}
+
+async fn handle_control_events(
+    data: &Arc<AppState>,
+    shared_state: &Arc<crate::player::SharedState>,
+    events: u32,
+) {
+    let mut payloads = Vec::new();
+    let timestamp = now_millis();
+
+    if events & EVENT_LOAD_COMPLETE != 0 {
+        payloads.push(handle_load_complete_event(data, shared_state).await);
+    }
+
+    if events & EVENT_LOAD_ERROR != 0 {
+        payloads.push(handle_load_error_event(shared_state));
+    }
+
+    if events & EVENT_TRACK_CHANGED != 0 {
+        payloads.push(handle_track_changed_event(data, shared_state).await);
+    }
+
+    if events & EVENT_QUEUE_UPDATED != 0 {
+        payloads.push(Event::QueueUpdated);
+    }
+
+    let transport_flags = EVENT_PLAYBACK_STARTED
+        | EVENT_PLAYBACK_PAUSED
+        | EVENT_PLAYBACK_STOPPED
+        | EVENT_PLAYBACK_ENDED;
+    if events & transport_flags != 0 {
+        // Flags coalesce and carry no ordering. A pause followed by play within
+        // one bridge tick must publish the final state, not a fabricated history
+        // whose fixed flag order can leave subscribers paused indefinitely.
+        let position = shared_state.current_time_secs();
+        payloads.push(match shared_state.state.load() {
+            crate::player::PlayerState::Playing => Event::Play {
+                position,
+                timestamp,
+            },
+            crate::player::PlayerState::Paused => Event::Pause {
+                position,
+                timestamp,
+            },
+            crate::player::PlayerState::Stopped if events & EVENT_PLAYBACK_ENDED != 0 => {
+                Event::PlaybackEnded(position)
+            }
+            crate::player::PlayerState::Stopped => Event::Stop {
+                position,
+                timestamp,
+            },
+        });
+    }
+
+    if events & EVENT_PLAYBACK_SEEKED != 0 {
+        payloads.push(Event::Seek {
+            position: shared_state.current_time_secs(),
+            timestamp,
+            revision: shared_state.seek_revision.load(Ordering::Acquire),
+        });
+    }
+
+    if events & EVENT_PLAYBACK_HISTORY_UPDATED != 0 {
+        payloads.push(Event::HistoryUpdated(timestamp));
+    }
+
+    if events & EVENT_NEEDS_PRELOAD_RESET != 0 {
+        payloads.push(Event::PreloadReset);
+    }
+
+    for payload in payloads {
+        publish(data.as_ref(), payload);
+    }
+}
+
+fn handle_load_error_event(shared_state: &Arc<crate::player::SharedState>) -> Event {
+    Event::LoadError(
+        shared_state
+            .load_error
+            .read()
+            .clone()
+            .unwrap_or_else(|| "Load failed".to_string()),
+    )
+}
+
+async fn handle_load_complete_event(
+    data: &Arc<AppState>,
+    shared_state: &Arc<crate::player::SharedState>,
+) -> Event {
+    let error = shared_state.load_error.read().clone();
+    let file_path = shared_state.file_path.read().clone();
+    if error.is_none() {
+        persist_current_runtime_metadata(data, shared_state, file_path.as_deref(), true).await;
+    }
+
+    if let Some(error) = error {
+        Event::LoadError(error)
+    } else {
+        Event::LoadComplete {
+            file_path,
+            duration: shared_state.duration_secs(),
+        }
+    }
+}
+
+async fn handle_track_changed_event(
+    data: &Arc<AppState>,
+    shared_state: &Arc<crate::player::SharedState>,
+) -> Event {
+    let gapless = apply_gapless_swap_side_effects(data, shared_state).await;
+
+    let file_path = shared_state.current_track_path.read().clone();
+    persist_current_runtime_metadata(data, shared_state, file_path.as_deref(), gapless).await;
+    let raw_state = {
+        let player = data.player.lock();
+        get_player_state(&player)
+    };
+    let state = enrich_player_state(&data.app_db, raw_state);
+    Event::TrackChanged(Arc::new(state))
+}
+
+async fn apply_gapless_swap_side_effects(
+    data: &Arc<AppState>,
+    shared_state: &Arc<crate::player::SharedState>,
+) -> bool {
+    let generation = shared_state.load_generation.load(Ordering::Acquire);
+    let preload_generation = shared_state.preload_generation.load(Ordering::Acquire);
+    let owned = data.clone();
+    let shared = shared_state.clone();
+    let work = data
+        .control
+        .submit_wait(move || {
+            let _publication = shared.preload_publication.lock();
+            if shared.load_generation.load(Ordering::Acquire) != generation
+                || shared.preload_generation.load(Ordering::Acquire) != preload_generation
+            {
+                return Ok(false);
+            }
+            // Clear only while owning publication. Otherwise a new preload can
+            // overwrite the just-promoted track's path and metadata while this
+            // event waits for the ordered control lane.
+            if !shared.gapless_swap_pending.swap(false, Ordering::AcqRel) {
+                return Ok(false);
+            }
+            owned.playback.intent.fetch_add(1, Ordering::AcqRel);
+            let previous_queue_entry_id = shared.current_queue_entry_id();
+            let next_queue_entry_id = shared.take_pending_queue_entry_id();
+            let next_path = shared.pending_file_path.write().take();
+            let next_metadata = shared.pending_metadata.write().take();
+            let next_cached_loudness = shared.pending_cached_loudness.write().take();
+            if let Some(ref path) = next_path {
+                *shared.file_path.write() = Some(path.clone());
+            }
+            if let Some(metadata) = next_metadata {
+                *shared.track_metadata.write() = metadata;
+            }
+            *shared.current_cached_loudness.write() = next_cached_loudness;
+            *shared.current_track_path.write() = next_path.clone();
+            shared.set_current_queue_entry_id(next_queue_entry_id);
+            if next_path.is_some() {
+                if let Some(entry_id) = previous_queue_entry_id {
+                    owned
+                        .app_db
+                        .mark_queue_entry_status("active", entry_id, "played")
+                        .map_err(AppError::Failed)?;
+                    shared
+                        .event_flags
+                        .fetch_or(EVENT_QUEUE_UPDATED, Ordering::Release);
+                }
+                if let Some(entry_id) = next_queue_entry_id {
+                    owned
+                        .app_db
+                        .mark_queue_entry_playing("active", entry_id)
+                        .map_err(AppError::Failed)?;
+                }
+            }
+            Ok(true)
+        })
+        .await;
+    let result = match work {
+        Ok(ticket) => ticket.result().await,
+        Err(error) => Err(error),
+    };
+    match result {
+        Ok(applied) => applied,
+        Err(error) => {
+            // Shutdown closes control admission after draining accepted effects.
+            data.event_failure.lock().get_or_insert(error);
+            false
+        }
+    }
+}
+
+/// The sole event reader dispatches metadata and persistence in order. Work is
+/// tracked until its blocking closure exits; shutdown waits for accepted effects.
+async fn persist_current_runtime_metadata(
+    data: &Arc<AppState>,
+    shared_state: &Arc<crate::player::SharedState>,
+    path: Option<&str>,
+    enrich_lofty: bool,
+) {
+    let Some(path) = path else {
+        return;
+    };
+    // Owned, `Send` snapshot taken on the tick thread (no lock crosses await).
+    let path = path.to_string();
+    let metadata = shared_state.track_metadata.read().clone();
+    let duration_secs = shared_state.duration_secs();
+    let sample_rate = shared_state.sample_rate.load(Ordering::Relaxed) as u32;
+    let channels = shared_state.channels.load(Ordering::Relaxed) as usize;
+    let owned = data.clone();
+    let shared = shared_state.clone();
+    let generation = shared.load_generation.load(Ordering::Acquire);
+    let entry_id = shared.current_queue_entry_id();
+    run_event_job(data, move || {
+        let mut metadata = metadata;
+        if enrich_lofty {
+            if let Some(lofty) = crate::metadata::extract_lofty_metadata(&path) {
+                crate::metadata::merge_lofty_into(&mut metadata, &lofty);
+                // Explicit load, repeated queue occurrence, and same-path replay
+                // each have identity guards. Commit while holding the player
+                // control lock so a concurrent load cannot pass the old check.
+                let _player = owned.player.lock();
+                if shared.load_generation.load(Ordering::Acquire) == generation
+                    && shared.current_queue_entry_id() == entry_id
+                    && shared.current_track_path.read().as_deref() == Some(&path)
+                {
+                    *shared.track_metadata.write() = metadata.clone();
+                }
+            }
+        }
+        owned
+            .app_db
+            .record_media_metadata(
+                &path,
+                &metadata,
+                Some(duration_secs),
+                Some(sample_rate),
+                Some(channels),
+            )
+            .map_err(AppError::Failed)
+    })
+    .await;
+}
+
+async fn run_event_job<T: Send + 'static>(
+    data: &Arc<AppState>,
+    work: impl FnOnce() -> Result<T, AppError> + Send + 'static,
+) {
+    let result = match data.event_jobs.submit_wait(work).await {
+        Ok(ticket) => ticket.result().await,
+        Err(error) => Err(error),
+    };
+    if let Err(error) = result {
+        log::error!("Engine event persistence failed: {error}");
+        data.event_failure.lock().get_or_insert(error);
+    }
+}
+
+pub(crate) fn publish(data: &AppState, event: Event) {
+    let domains: &[Domain] = match &event {
+        Event::LoadComplete { .. } | Event::TrackChanged(_) => {
+            &[Domain::Transport, Domain::Clock, Domain::Catalog]
+        }
+        Event::LoadError(_) => &[Domain::Transport],
+        Event::Play { .. } | Event::Pause { .. } | Event::Stop { .. } | Event::PlaybackEnded(_) => {
+            &[Domain::Transport, Domain::Clock]
+        }
+        Event::Position { .. } => &[Domain::Clock],
+        Event::Seek { .. } => &[Domain::Transport, Domain::Clock],
+        Event::QueueUpdated | Event::PreloadReset => &[Domain::Queue],
+        Event::HistoryUpdated(_) => &[Domain::History, Domain::Listening],
+        Event::LikesUpdated => &[Domain::Likes],
+        Event::SettingsChanged(_) => &[Domain::Settings],
+    };
+    data.changes.publish(domains);
+    let _ = data.playback.events.send(event);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn progress_clock_advances_without_receivers_and_late_subscriber_gets_positions() {
+        let root =
+            std::env::temp_dir().join(format!("lyne-position-bridge-{}", rand::random::<u64>()));
+        let state = crate::application::test_support::test_app_state_for_analysis(&root, 1, 1);
+        let shared = state.player.lock().shared_state();
+        shared.sample_rate.store(48_000, Ordering::Relaxed);
+        shared.total_frames.store(480_000, Ordering::Relaxed);
+        shared.state.store(crate::player::PlayerState::Playing);
+        let mut revisions = state.changes.subscribe();
+        assert_eq!(state.playback.events.receiver_count(), 0);
+        let bridge = spawn_engine_event_bridge(&state);
+        let next = tokio::time::timeout(Duration::from_secs(3), revisions.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(next.clock > revisions.initial.clock);
+        assert_eq!(next.transport, revisions.initial.transport);
+        let mut events = state.playback.events.subscribe();
+        let event = tokio::time::timeout(Duration::from_secs(3), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(event, Event::Position { position, .. } if position.is_finite()));
+        state.closing.cancel();
+        bridge.await.unwrap();
+        drop(events);
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn queued_gapless_publication_retains_metadata_and_rejects_replaced_load() {
+        let root =
+            std::env::temp_dir().join(format!("lyne-gapless-publish-{}", rand::random::<u64>()));
+        let state = crate::application::test_support::test_app_state_for_analysis(&root, 1, 1);
+        let shared = state.player.lock().shared_state();
+        shared
+            .begin_preload("promoted.wav".into(), Some(7))
+            .unwrap();
+        shared.gapless_swap_pending.store(true, Ordering::Release);
+        let (release, wait) = std::sync::mpsc::channel();
+        let blocker = state
+            .control
+            .submit(move || {
+                wait.recv().unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let mut publication = Box::pin(apply_gapless_swap_side_effects(&state, &shared));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut publication)
+                .await
+                .is_err()
+        );
+        assert!(shared.gapless_swap_pending.load(Ordering::Acquire));
+        assert!(shared
+            .begin_preload("following.wav".into(), Some(8))
+            .is_err());
+        // A replacement load invalidates the queued completion before control resumes.
+        shared.load_generation.fetch_add(1, Ordering::AcqRel);
+        state.player.lock().cancel_preload();
+        *shared.current_track_path.write() = Some("replacement.wav".into());
+        release.send(()).unwrap();
+        blocker.result().await.unwrap();
+        assert!(!publication.as_mut().await);
+        drop(publication);
+        assert_eq!(
+            shared.current_track_path.read().as_deref(),
+            Some("replacement.wav")
+        );
+        assert!(state.event_failure.lock().is_none());
+        drop(shared);
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn gapless_commit_uses_queue_occurrence_and_is_consumed_once_without_subscribers() {
+        let root =
+            std::env::temp_dir().join(format!("lyne-gapless-identity-{}", rand::random::<u64>()));
+        let state = crate::application::test_support::test_app_state_for_analysis(&root, 1, 1);
+        let path = root.join("same.wav").to_string_lossy().into_owned();
+        state
+            .app_db
+            .replace_queue_entries("active", &[path.clone(), path.clone()])
+            .unwrap();
+        let entries = state.app_db.list_queue_entries("active").unwrap();
+        let shared = state.player.lock().shared_state();
+        shared.set_current_queue_entry_id(Some(entries[0].entry_id));
+        shared
+            .begin_preload(path.clone(), Some(entries[1].entry_id))
+            .unwrap();
+        shared
+            .pending_metadata
+            .write()
+            .replace(crate::decoder::TrackMetadata {
+                title: Some("Second occurrence".into()),
+                ..Default::default()
+            });
+        shared.gapless_swap_pending.store(true, Ordering::Release);
+        assert_eq!(state.playback.events.receiver_count(), 0);
+        assert!(apply_gapless_swap_side_effects(&state, &shared).await);
+        assert!(!apply_gapless_swap_side_effects(&state, &shared).await);
+        assert_eq!(shared.current_queue_entry_id(), Some(entries[1].entry_id));
+        assert_eq!(
+            shared.current_track_path.read().as_deref(),
+            Some(path.as_str())
+        );
+        assert_eq!(
+            shared.track_metadata.read().title.as_deref(),
+            Some("Second occurrence")
+        );
+        let saved = state.app_db.list_queue_entries("active").unwrap();
+        assert_eq!(saved[0].status, "played");
+        assert_eq!(saved[1].status, "playing");
+        assert!(shared
+            .begin_preload("following.wav".into(), Some(8))
+            .is_ok());
+        drop(shared);
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn coalesced_transport_flags_publish_only_the_final_state_to_every_subscriber() {
+        use crate::player::PlayerState;
+        let root = std::env::temp_dir().join(format!("lyne-event-order-{}", rand::random::<u64>()));
+        let data = crate::application::test_support::test_app_state_for_analysis(&root, 30, 1);
+        let shared = data.player.lock().shared_state();
+        let mut first = data.playback.events.subscribe();
+        let mut second = data.playback.events.subscribe();
+        let flags = EVENT_QUEUE_UPDATED
+            | EVENT_PLAYBACK_STARTED
+            | EVENT_PLAYBACK_PAUSED
+            | EVENT_PLAYBACK_STOPPED;
+        for final_state in [
+            PlayerState::Playing,
+            PlayerState::Paused,
+            PlayerState::Stopped,
+        ] {
+            shared.state.store(final_state);
+            handle_control_events(&data, &shared, flags).await;
+            for receiver in [&mut first, &mut second] {
+                assert!(matches!(receiver.try_recv().unwrap(), Event::QueueUpdated));
+                let event = receiver.try_recv().unwrap();
+                assert!(matches!(
+                    (final_state, event),
+                    (PlayerState::Playing, Event::Play { .. })
+                        | (PlayerState::Paused, Event::Pause { .. })
+                        | (PlayerState::Stopped, Event::Stop { .. })
+                ));
+                assert!(receiver.try_recv().is_err());
+            }
+        }
+        // Natural end followed by a newer play cannot publish an obsolete end.
+        shared.state.store(PlayerState::Playing);
+        handle_control_events(
+            &data,
+            &shared,
+            EVENT_PLAYBACK_ENDED | EVENT_PLAYBACK_STARTED,
+        )
+        .await;
+        assert!(matches!(first.try_recv().unwrap(), Event::Play { .. }));
+        assert!(first.try_recv().is_err());
+        shared.state.store(PlayerState::Stopped);
+        handle_control_events(&data, &shared, EVENT_PLAYBACK_ENDED).await;
+        assert!(matches!(first.try_recv().unwrap(), Event::PlaybackEnded(_)));
+        drop(shared);
+        drop(data);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn coordinator_broadcasts_settings_to_every_subscriber() {
+        let root =
+            std::env::temp_dir().join(format!("lyne-settings-fanout-{}", rand::random::<u64>()));
+        let state = crate::application::test_support::test_app_state_for_analysis(&root, 1, 1);
+        let mut first = state.playback.events.subscribe();
+        let mut second = state.playback.events.subscribe();
+        let coordinator = spawn_engine_event_bridge(&state);
+        {
+            let mut player = state.player.lock();
+            state
+                .audio_settings
+                .preview_volume(&mut player, "ws-preview", 1, 0.2)
+                .unwrap();
+        }
+        let preview = tokio::time::timeout(Duration::from_secs(2), first.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let Event::SettingsChanged(preview) = preview else {
+            panic!("expected settings snapshot");
+        };
+        assert_eq!(
+            preview.active_preview.as_ref().unwrap().session_id,
+            "ws-preview"
+        );
+        let Event::SettingsChanged(other) = second.recv().await.unwrap() else {
+            panic!("expected fanout");
+        };
+        assert!(Arc::ptr_eq(&preview, &other));
+        {
+            let mut player = state.player.lock();
+            state
+                .audio_settings
+                .cancel_preview(&mut player, "ws-preview")
+                .unwrap();
+        }
+        let cancelled = tokio::time::timeout(Duration::from_secs(2), first.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let Event::SettingsChanged(cancelled) = cancelled else {
+            panic!("expected settings snapshot");
+        };
+        assert!(cancelled.active_preview.is_none());
+        assert!(cancelled.state_revision > preview.state_revision);
+        let Event::SettingsChanged(other) = second.recv().await.unwrap() else {
+            panic!("expected fanout");
+        };
+        assert!(Arc::ptr_eq(&cancelled, &other));
+        coordinator.abort();
+        let _ = coordinator.await;
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn engine_metadata_persists_without_subscribers_before_bridge_close() {
+        let root = std::env::temp_dir().join(format!(
+            "lyne-events-no-subscriber-{}",
+            rand::random::<u64>()
+        ));
+        let state = crate::application::test_support::test_app_state_for_analysis(&root, 1, 1);
+        let shared = state.player.lock().shared_state();
+        let path = root
+            .join("local-fixture.wav")
+            .to_string_lossy()
+            .into_owned();
+        *shared.file_path.write() = Some(path.clone());
+        *shared.current_track_path.write() = Some(path.clone());
+        shared.track_metadata.write().title = Some("Owned event fixture".into());
+        shared.total_frames.store(48_000, Ordering::Release);
+        shared.sample_rate.store(48_000, Ordering::Release);
+        assert_eq!(state.playback.events.receiver_count(), 0);
+        let bridge = spawn_engine_event_bridge(&state);
+        shared
+            .event_flags
+            .fetch_or(EVENT_LOAD_COMPLETE, Ordering::Release);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if state
+                    .app_db
+                    .media_metadata_for_path(&path)
+                    .unwrap()
+                    .is_some()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        state.closing.cancel();
+        bridge.await.unwrap();
+        assert!(state.event_failure.lock().is_none());
+        assert_eq!(state.playback.events.receiver_count(), 0);
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

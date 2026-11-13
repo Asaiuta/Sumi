@@ -1,0 +1,91 @@
+# Rust
+/target/
+**/*.rs.bk
+*.pdb
+
+# Node
+node_modules/
+dist/
+
+# Native desktop
+apps/desktop-gpui/target/
+apps/desktop-gpui/output/
+
+# Build artifacts
+*.dll
+*.lib
+*.so
+*.dylib
+
+# Python tooling
+__pycache__/
+*.pyc
+*.pyo
+/.ruff_cache/
+
+# Cache
+resample_cache/
+*.cache
+loudness_cache.db
+app_state.db
+
+# Environment
+.env
+.env.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Logs
+*.log
+
+# Diagnostics
+.diagnostics-run/
+/NVIDIA Corporation/
+
+# QA
+qa-screenshots/
+output/playwright/
+output/build-measurement/
+tools/performance/output/
+test-results/
+
+# Local agent config / migration backups
+/.workbuddy/
+/.codex-test-out/
+.claude/
+.codex/
+.claude/settings.local.json
+.claude/**/*.backup
+
+# Trellis task-management workspace (internal dev process, not for public repo)
+.trellis/
+
+# Temp files
+/*.backup
+/*.zip
+.tmp-*
+.tmp/
+tmp/
+.sidebar-*.out
+.playwright-cli/
+
+# Agent / benchmark runtime artifacts
+.aec_*
+.aec_vendor/
+.pi/
+.pi-subagents/
+.trellis_legacy_prds.txt
+/nul
+/output/
+
+# Local experiments / vendored sources
+libebur128/

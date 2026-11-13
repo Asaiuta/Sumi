@@ -1,0 +1,6 @@
+# Keep text deterministic across Windows development and CI.
+* text=auto eol=lf
+
+# Windows command scripts require CRLF checkout.
+*.cmd text eol=crlf
+*.bat text eol=crlf

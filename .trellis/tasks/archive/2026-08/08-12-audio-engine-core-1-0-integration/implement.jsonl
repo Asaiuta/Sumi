@@ -1,0 +1,8 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Callback-path forbidden patterns (no alloc/lock/log/IO) must survive the DspChain, resampler, noise-shaper, and convolver migration."}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "New core APIs are fallible (DspChain::new, LoudnessMeter, NoiseShaper, PlaybackParameters setters); errors must map to the project's error contract, not unwrap."}
+{"file": ".trellis/spec/backend/remote-fetch-boundaries.md", "reason": "open_with_http_policy / HttpAddressPolicy are removed from core; SSRF, redirect, and credential policy must stay in AudioPlayer's MediaSourceAccess boundary."}
+{"file": ".trellis/spec/backend/audio-settings-control-plane.md", "reason": "Config/parameter migration must preserve the single-writer settings path and app-owned settings ownership."}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "TrackLoudness/LoudnessSourceIdentity migration changes loudness cache keys and persisted identity semantics."}
+{"file": ".trellis/spec/backend/directory-structure.md", "reason": "Keeps new adapter code (MediaLocation conversion helpers) in the correct module layer."}
+{"file": ".trellis/tasks/archive/2026-08/08-12-audio-engine-core-1-0-integration/research/01-current-baseline.md", "reason": "Baseline revision, lock-hash restoration procedure, and the 97-lib/156-test error inventory that scopes this migration."}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Prevents duplicated MediaLocation/identity conversion helpers across decoder, loudness, scan, and bench call sites."}

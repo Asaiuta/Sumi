@@ -1,0 +1,200 @@
+//! Shared online track presentation for search and provider detail views.
+use crate::{
+    client::{Client, Command},
+    controls::tint,
+    navigation::{Navigate, Route},
+    ncm::Entry,
+    online::data::{CollectionKind, DetailRoute},
+    theme::*,
+    track_row::{TrackRow, quality_tag as tag},
+};
+use gpui_kit::{prelude::FluentBuilder, *};
+use std::sync::Arc;
+pub struct PresentationOptions {
+    pub show_album: bool,
+    pub metadata_links: bool,
+}
+
+pub fn row<T: EventEmitter<Navigate> + 'static>(
+    entry: &Entry,
+    index: usize,
+    show_album: bool,
+    current_song: Option<u64>,
+    client: &Arc<Client>,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) -> AnyElement {
+    let id = entry.id;
+    let play_client = client.clone();
+    let double_client = client.clone();
+    presentation(
+        entry,
+        index,
+        current_song,
+        client,
+        PresentationOptions {
+            show_album,
+            metadata_links: true,
+        },
+        window,
+        cx,
+    )
+    .render(window, cx, move |_, _, _| {
+        play_client.send(Command::PlayOnline(id))
+    })
+    .on_click(move |event: &ClickEvent, _, _| {
+        if event.click_count() == 2 {
+            double_client.send(Command::PlayOnline(id));
+        }
+    })
+    .into_any_element()
+}
+
+pub fn presentation<T: EventEmitter<Navigate> + 'static>(
+    entry: &Entry,
+    index: usize,
+    current_song: Option<u64>,
+    client: &Arc<Client>,
+    options: PresentationOptions,
+    window: &Window,
+    cx: &mut Context<T>,
+) -> TrackRow {
+    let PresentationOptions {
+        show_album,
+        metadata_links,
+    } = options;
+    let id = entry.id;
+    let artwork = entry
+        .cover
+        .as_ref()
+        .and_then(|url| {
+            client
+                .covers
+                .get(url, crate::track_row::cover_edge(cx), window)
+        })
+        .map(|image| {
+            img(image)
+                .size(px(crate::track_row::cover_edge(cx)))
+                .rounded(px(8.))
+                .into_any_element()
+        })
+        .unwrap_or_else(|| cover(crate::track_row::cover_edge(cx), 8.).into_any_element());
+    TrackRow {
+        like: crate::online_likes::button(
+            ("online-like", id),
+            client,
+            id,
+            28.,
+            20.,
+            crate::theme::colors(cx).accent,
+        )
+        .into_any_element(),
+        id: ElementId::from(("online-song", id)),
+        number: index + 1,
+        current: current_song == Some(id),
+        title: div()
+            .flex()
+            .items_baseline()
+            .gap(px(6.))
+            .min_w_0()
+            .child(
+                div()
+                    .truncate()
+                    .child(crate::typography::label(entry.name.clone())),
+            )
+            .when(entry.cloud, |el| {
+                el.child(
+                    crate::assets::icon("我的云盘", 14., crate::theme::colors(cx).muted)
+                        .opacity(0.6)
+                        .flex_shrink_0()
+                        .self_center(),
+                )
+            })
+            .when(!entry.alias.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(16.))
+                        .text_color(tint(crate::theme::colors(cx).muted, 0.6))
+                        .child(crate::typography::label(format!("({})", entry.alias))),
+                )
+            })
+            .into_any_element(),
+        subtitle: div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .gap(px(4.))
+            .when_some(entry.quality, |el, quality| {
+                el.child(tag(
+                    quality,
+                    if quality == "HQ" {
+                        crate::theme::colors(cx).muted
+                    } else {
+                        0xf59e0b
+                    },
+                ))
+            })
+            .when(entry.vip, |el| el.child(tag("VIP", 0xef4444)))
+            .when(entry.artists.is_empty(), |el| {
+                el.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(crate::typography::label(entry.artist.clone())),
+                )
+            })
+            .children(entry.artists.iter().enumerate().map(|(i, (id, name))| {
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .when(i > 0, |el| el.child(" / "))
+                    .child(link(
+                        ("track-artist", *id).into(),
+                        name.clone(),
+                        metadata_links.then(|| DetailRoute::new(CollectionKind::Artist, *id)),
+                        cx,
+                    ))
+            }))
+            .into_any_element(),
+        album: show_album.then(|| {
+            link(
+                ("track-album", id).into(),
+                entry.album.clone(),
+                entry
+                    .album_id
+                    .filter(|_| metadata_links)
+                    .map(|id| DetailRoute::new(CollectionKind::Album, id)),
+                cx,
+            )
+            .into_any_element()
+        }),
+        artwork,
+        duration: crate::model::timestamp(entry.duration),
+        size: None,
+    }
+}
+
+fn link<T: EventEmitter<Navigate> + 'static>(
+    id: ElementId,
+    text: String,
+    route: Option<DetailRoute>,
+    cx: &mut Context<T>,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .min_w_0()
+        .truncate()
+        .child(crate::typography::label(text))
+        .when_some(route, |el, route| {
+            el.cursor_pointer()
+                .hover(|s| s.opacity(0.7))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(Navigate(Route::Online(route)));
+                }))
+        })
+}

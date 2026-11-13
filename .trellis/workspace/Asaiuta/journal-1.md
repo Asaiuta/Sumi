@@ -1,0 +1,1054 @@
+# Journal - Asaiuta (Part 1)
+
+> AI development session journal
+> Started: 2026-06-03
+
+---
+
+
+
+## Session 1: Streaming first-buffer playback kernel
+
+**Date**: 2026-06-03
+**Task**: Streaming first-buffer playback kernel
+**Branch**: `master`
+
+### Summary
+
+Implemented memory-bounded streaming playback, seek/recovery diagnostics, and stable CPAL recovery parking; validated with cargo check/tests and real FLAC stress evidence.
+
+### Main Changes
+
+- Added `crates/audio-engine-core` as the internal package boundary for decoder, DSP processor, pipeline, and shared core helpers.
+- Kept playback control, server routes, app database, WebDAV/NetEase, settings persistence, and runtime path ownership in the root `audio_engine` crate.
+- Updated backend directory structure docs and archived the Trellis task after the code commits landed.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `1f9f04d` | (see git log) |
+
+### Testing
+
+- [OK] `cargo test -p audio-engine-core --lib`
+- [OK] `cargo check --bin audio_server`
+- [OK] `cargo test player::callback --lib`
+- [OK] focused rustfmt checks
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 2: Extract audio engine core crate
+
+**Date**: 2026-06-10
+**Task**: Extract audio engine core crate
+**Branch**: `master`
+
+### Summary
+
+Extracted reusable decoder, DSP, pipeline and core helpers into crates/audio-engine-core; kept app/server concerns in the root crate; validated core tests and audio_server checks.
+
+### Main Changes
+
+- Removed root runtime dependencies that are now owned by `crates/audio-engine-core`: `symphonia`, `soxr`, `rayon`, and `atomic_float`.
+- Moved root bench-only direct dependencies `rustfft` and `ebur128` to `[dev-dependencies]`.
+- Removed root SoXR build metadata, root build dependencies, and the delegating root `build.rs`.
+- Updated backend directory-structure guidance so build-script ownership matches the package boundary.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `91a4707` | (see git log) |
+| `aa5b846` | (see git log) |
+
+### Testing
+
+- [OK] `cargo check --bin audio_server`
+- [OK] `cargo test -p audio-engine-core --lib` (152 passed)
+- [OK] `cargo check --bench audio_convolver_perf --bench audio_quality_measurements`
+- [OK] `F:\Python\python.exe .\.trellis\scripts\task.py validate 06-10-audio-engine-core-dependency-ownership`
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 3: Tighten audio engine core dependency ownership
+
+**Date**: 2026-06-10
+**Task**: Tighten audio engine core dependency ownership
+**Branch**: `master`
+
+### Summary
+
+Removed root runtime/build dependencies now owned by audio-engine-core, kept bench-only deps as dev-dependencies, and synced the Trellis boundary docs.
+
+### Main Changes
+
+- Added `audio-engine-core` Cargo publication metadata: AGPL-3.0-only license, repository/homepage/docs links, README, keywords, and categories.
+- Added a crate-specific README covering scope, non-scope, SoXR setup, a small decode/loudness example, realtime notes, and license.
+- Replaced rustdoc links to private processor modules with links to public exported processor types.
+- Recorded and archived the Trellis release-prep task.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `75058c3` | (see git log) |
+| `a84936e` | (see git log) |
+
+### Testing
+
+- [OK] `cargo check -p audio-engine-core`
+- [OK] `cargo fmt -p audio-engine-core --check`
+- [OK] `cargo doc -p audio-engine-core --no-deps`
+- [OK] `cargo test -p audio-engine-core --lib` (152 passed)
+- [OK] `cargo package -p audio-engine-core --allow-dirty --list`
+- [OK] `cargo package -p audio-engine-core --allow-dirty`
+- [OK] `cargo publish -p audio-engine-core --dry-run --allow-dirty`
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 4: Prepare audio-engine-core packaging
+
+**Date**: 2026-06-11
+**Task**: Prepare audio-engine-core packaging
+**Branch**: `master`
+
+### Summary
+
+Added audio-engine-core publication metadata and crate README, fixed rustdoc links, and verified package/publish dry-run.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `388cdde` | (see git log) |
+| `3e559e3` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 5: frontend-security
+
+**Date**: 2026-07-02
+**Task**: frontend-security
+**Branch**: `feat/desktop-lyric`
+
+### Summary
+
+CSP+sidecar-media-file-delete
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `9b242c8` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+## Session 6: desktop-lyric joint commit
+
+**Date**: 2026-07-04
+**Task**: 06-30-system-lyrics-smtc (phase 2) + 07-02-frontend-lyric-fixes
+**Branch**: `feat/desktop-lyric`
+
+### Summary
+
+Landed the parked desktop-lyric overlay work as the planned joint commit and closed 07-02-frontend-lyric-fixes.
+
+### Main Changes
+
+- Joint commit `9ba3dcf`: 22 files (+1878/-33) — overlay window (desktop_lyric.rs, capabilities), standalone DesktopLyricApp, useDesktopLyricBridge, settings/i18n, plus all five review fixes (zombie-overlay Destroyed hook, per-frame tick on()+untrack, marquee hoist + rAF idle, monitor clamp, is_open seeding)
+- File split audit: excluded parked online/MV work (useNavigationController, HistoryPage, features/online/*), backend src/*, Trellis tooling, junk (docs/test.md, src.zip.backup)
+- Spec update: on()+untrack event-emission pattern, Tauri overlay lifecycle contracts, anti-pattern row -> .trellis/spec/frontend/index.md
+- 07-02-frontend-lyric-fixes -> completed (commit 9ba3dcf); smtc implement.md warning replaced with committed note
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `9ba3dcf` | feat(desktop-lyric): SPlayer-style lyric overlay + lifecycle/perf fixes |
+
+### Testing
+
+- [OK] frontend typecheck green
+- [OK] 265/265 unit tests pass
+- [OK] src-tauri cargo check clean
+
+### Status
+
+[OK] **Joint commit landed; frontend-lyric-fixes complete; smtc stays in_progress**
+
+### Next Steps
+
+- smtc phase 1: SMTC M1.0 souvlaki spike (data source = bridge push per design.md §3), then M1.1-M1.4
+- M3.0 taskbar feasibility research remains
+
+## Session 7: SMTC phase 1 + taskbar feasibility research
+
+**Date**: 2026-07-04
+**Task**: 06-30-system-lyrics-smtc (phase 1 + M3.0)
+**Branch**: `feat/desktop-lyric`
+
+### Summary
+
+Implemented, checked, and committed Windows SMTC integration (souvlaki, bridge-push model); completed the M3.0 taskbar-lyric feasibility study with a conditional-GO verdict.
+
+### Main Changes
+
+- Commit `93a56c8`: 16 files (+1127/-37) — src-tauri/src/smtc.rs (worker-thread-owned MediaControls, mpsc-driven, shutdown() join; 6 cargo tests), useSmtcBridge.ts (4 effects: registration-follows-setting, metadata on(identity-memo,{defer}), play/pause transition, 5s gated timeline), smtcPolicy.ts pure helpers (15 node tests), smtcEnabled setting (GeneralSection + search catalog), removed stale smtcOpen WIP placeholder from NetworkSection
+- Cover contract: SMTC fetches thumbnails headerless -> local URLs keep getCoverArtUrl's ?token= query; normalizeSmtcCoverUrl drops webview-relative fallbacks
+- Media keys: souvlaki callback -> emit_to("main","smtc:control",{action,positionSec?}) -> existing playback handlers (seek = absolute seconds)
+- Spec update: "System media integration (SMTC)" section (5 contracts) -> .trellis/spec/frontend/index.md
+- M3.0 research (retry after a 429-killed first dispatch, empty research/ confirmed): research/m3.0-taskbar-lyric-feasibility.md (249 lines) — SPlayer SetParents its lyric window INTO Shell_TrayWnd (not an overlay); its native layer is already windows-rs Rust (~1693 LOC behind NAPI) so porting into src-tauri deletes the NAPI layer; verdict conditional GO, 9-13 person-days full / 2-3 floating fallback, gated on a 1-day WebView2+SetParent PoC
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `93a56c8` | feat(smtc): Windows system media controls via souvlaki |
+
+### Testing
+
+- [OK] frontend typecheck green
+- [OK] 280/280 unit tests pass (incl. 15 new smtcPolicy)
+- [OK] src-tauri cargo check zero warnings; cargo test smtc 6/6
+- [PENDING] Windows media flyout visual smoke test (needs interactive app run — user gate)
+
+### Status
+
+[OK] **Phase 1 committed; M3.0 research complete; task stays in_progress pending manual e2e (phase 4)**
+
+### Next Steps
+
+- User: run the app, verify Windows media flyout (track+cover shown, media keys work)
+- Phase 4 wrap: full build + manual e2e (SMTC + overlay) + cross-platform compile check, then finish-work/archive
+- M3.1 taskbar implementation: separate task after approval, first gate = 1-day SetParent PoC
+
+
+
+## Session 6: Remaining online detail route independence
+
+**Date**: 2026-07-05
+**Task**: Remaining online detail route independence
+**Branch**: `feat/desktop-lyric`
+
+### Summary
+
+Isolated daily songs, artist, video/MV, and radio detail pages as standalone online routes; validated typecheck, tests, build, and screenshot probe.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `f8c3b91` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 7: Content page cleanup
+
+**Date**: 2026-07-05
+**Task**: Content page cleanup
+**Branch**: `feat/desktop-lyric`
+
+### Summary
+
+Removed content-page account/debug surfaces, hid Discover MV tab, normalized legacy Discover tab state, and verified with typecheck/tests/build/Playwright.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `671d050` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 8: SPlayer UI parity Trellis progress correction
+
+**Date**: 2026-07-09
+**Task**: `07-04-splayer-ui-parity`
+**Branch**: `feat/desktop-lyric`
+
+### Summary
+
+Updated Trellis to match actual UI parity progress. The parent task is now `in_progress` instead of stale `planning`; visual audit remains `in_progress` because S1 detail/player/streaming gaps and motion evidence are still open.
+
+### Evidence
+
+- `output/playwright/discover-neutral-hover/results.json`
+- `output/playwright/discover-neutral-hover/01-playlists-hover.png`
+- `output/playwright/discover-neutral-hover/02-category-modal-hover.png`
+- `output/playwright/discover-neutral-hover/03-new-filter-active-hover.png`
+- `output/playwright/discover-neutral-hover/04-toplist-hover.png`
+
+### Status
+
+[OK] **Trellis markers caught up to current discover control evidence; task not complete**
+
+### Next Steps
+
+- Continue S1 detail pages
+- Capture active player/queue/full-player evidence
+- Capture route/card/full-player motion evidence
+
+
+## Session 9: Complete streaming playback pipeline v2
+
+**Date**: 2026-07-12
+**Task**: `07-02-streaming-playback-pipeline-v2`
+**Branch**: `feat/desktop-lyric`
+
+### Summary
+
+Replaced the legacy streaming transport with a persistent preallocated PCM window, completed resident and source seek behavior, finalized Ready/EOF and duration publication, and archived the task with environment-specific residual gates documented.
+
+### Main Changes
+
+- Added the absolute-frame PCM window, exact decoded-memory ledger, persistent producer/decoder/source session, and nested v2 diagnostics.
+- Added O(1) forward/backward resident seek and persistent out-of-window source seek with latest-wins control.
+- Removed the old chunk queue, retention ring, replay prefix, queue renderer, memory promotion, deferred seek path, and legacy diagnostics/tests.
+- Corrected task acceptance markers and recorded the Windows benchmark/runtime and output-device limitations without weakening the single-transport design.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `6dc2e9b` | feat(player): replace streaming transport with pcm window |
+| `f5336db` | test(player): cover streaming session duration |
+
+### Testing
+
+- [OK] `cargo fmt --all -- --check`, `cargo check --lib --benches`, `cargo test --lib`, and `cargo test`
+- [OK] `cargo clippy --workspace --all-targets` (warnings remain; strict `-D warnings` is repository-wide residual work)
+- [OK] PCM-window and resident-seek enforcement benchmarks, including zero post-warmup v2 allocations
+- [OK] Native 48 kHz CPAL and Electron real-file playback latency gates
+
+### Status
+
+[OK] **Completed and archived**
+
+### Next Steps
+
+- Track the strict workspace warning cleanup, isolated Cargo benchmark DLL launch, and repeated 44.1 -> 48 kHz device fallback stall outside this completed task.
+
+
+## Session 10: Discover route performance root-cause follow-up
+
+**Date**: 2026-07-23
+**Task**: `07-12-frontend-tauri-performance-trace`
+**Branch**: `feat/desktop-lyric`
+
+### Summary
+
+Removed the false playlists branch when Discover restores the persisted
+toplists tab, then reused the existing session cache for public Discover
+categories and toplists across route remounts. No visual or motion parameters
+changed.
+
+### Evidence
+
+- Wrong initial playlists request removed; renderer bytes fell from 80,141 to
+  38,248 in the directional trace comparison.
+- Controlled remount requests fell from four to two: only the first load
+  fetched categories and toplists; two later remounts added no requests.
+- Cache-hit trace contained no Discover backend Fetch and only 144 bytes of
+  renderer-visible SMTC IPC.
+- Residual `66.971 ms` renderer task remains attributable to keyed content
+  mount plus style/layout/paint, not the eliminated network work.
+- Full record: `research/tauri-perf/discover-route-optimization-20260723.md`.
+
+### Testing
+
+- [OK] Frontend focused tests: 501 passed
+- [OK] `npm run typecheck`
+- [OK] `npm run build`
+- [OK] Probe unit tests: 18 passed
+- [OK] Probe syntax: 8 Node modules and 2 PowerShell scripts passed
+- [OK] Discover artifact audit: 53 files, 0 sensitive hits, 0 read errors
+- [OK] Real Tauri cache-hit route screenshot and endpoint audit
+
+### Status
+
+[OK] **Network/remount lifetime hotspot fixed; residual visual mount cost kept open**
+
+### Next Steps
+
+- Do not trade card count, motion, or layout fidelity for the residual mount
+  task without a repeatable, pixel-equivalent candidate.
+- Run the full task quality gate before proposing a commit.
+
+
+## Session 10: Bench gate contract implemented and archived
+
+**Date**: 2026-08-08
+**Task**: Bench gate contract implemented and archived
+**Branch**: `feat/desktop-lyric`
+
+### Summary
+
+Completed 08-07-realtime-benchmark-gate-contract (PERF-001+PERF-004): shared src/bench_gate.rs with report/--check/--gate + --gate-self-test, machine-readable gate-specs for 4 canonical benches, Lyne summary.pass folding stability/control sub-gates with failure_reasons + pipeline matrix guard, docs/spec updated. Verified: cargo test 387, frontend 520, lyne-subgates 5/5, all bench gates green. Archived realtime-benchmark-gate-contract, 07-15-audio-settings-single-writer, 07-18-fix-orphaned-local-library-media.
+
+### Main Changes
+
+- Detailed change bullets were not supplied; see the summary above.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `60d1f34` | (see git log) |
+
+### Testing
+
+- Validation was not recorded for this session.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 11: Performance artifact provenance implemented and archived
+
+**Date**: 2026-08-08
+**Task**: Performance artifact provenance implemented and archived
+**Branch**: `feat/desktop-lyric`
+
+### Summary
+
+PERF-005: shared provenance blocks. Rust src/bench_provenance.rs (collect + compare, 9 tests) wired into audio_callback_output_path_perf + pcm_window_perf JSON (additive, schema stable). Node provenance-utils.cjs mirror with attachReportProvenance (idempotent) + CRLF-normalized porcelain matching Rust cross-family fingerprints; 8 tests incl. redaction + temp-repo clean/dirty. All 10 report writers attach provenance; restart-tauri-cdp.ps1 merges --emit-git-fields into launch-meta. Spec PERF-005 contract + docs artifact identity. Suites: cargo 396, npm 539, typecheck, clippy clean for new code.
+
+### Main Changes
+
+- Detailed change bullets were not supplied; see the summary above.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `c0c64a8` | (see git log) |
+
+### Testing
+
+- Validation was not recorded for this session.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 12: Source-seek benchmark hardened with gate contract (PERF-002)
+
+**Date**: 2026-08-08
+**Task**: Source-seek benchmark hardened with gate contract (PERF-002)
+**Branch**: `feat/desktop-lyric`
+
+### Summary
+
+Session summary was not supplied.
+
+### Main Changes
+
+- Detailed change bullets were not supplied; see the summary above.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `18beb4d` | (see git log) |
+
+### Testing
+
+- Validation was not recorded for this session.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+---
+
+## 2026-08-08 — Task metadata archive-integrity repair (08-08-task-metadata-archive-integrity)
+
+### Problem
+
+- Three archived performance tasks (08-07-performance-artifact-provenance, 08-07-realtime-benchmark-gate-contract, 08-07-source-seek-benchmark-hardening) archived with all PRD acceptance boxes unchecked despite completed validation evidence.
+- `task.py validate` failed on `08-07-performance-artifact-provenance/implement.jsonl:4`: it referenced `.trellis/tasks/08-07-realtime-benchmark-gate-contract/design.md`, which moved to archive when the sibling task was archived.
+- Full-repo scan found 17 dangling JSONL references across 6 archived tasks (self- and sibling-references), all caused by `task.py archive` moving directories without rewriting manifests; 19 more legacy archived tasks had no per-criterion acceptance evidence at all.
+
+### Fix
+
+- Checked PRD boxes with evidence: 3 performance tasks (all criteria, mapping to validation-evidence.md), 07-18-fix-orphaned-local-library-media (9/10; the frontend-empty-state criterion left unchecked with an explicit note — no archived evidence).
+- Rewrote all 17 dangling JSONL references to their archive locations (lossless; all targets verified to exist).
+- Added honest "归档一致性注记 (2026-08-08)" notes to 19 legacy archived PRDs whose boxes remain unchecked (no evidence → no fabricated acceptance).
+- Hardened `task.py`:
+  - `validate` (common/task_context.py): archive-aware resolution — `.trellis/tasks/<name>/...` missing → resolves through `archive/<YYYY-MM>/<name>/...`, prints "resolved via archive".
+  - `archive` (common/task_store.py): after the move, rewrites all JSONL entries pointing at the old active-task path to the archive path (staged in the same archive commit), and warns on unchecked PRD acceptance boxes.
+  - workflow.md: documented the new archive/validate behavior.
+
+### Verification
+
+- `task.py validate` across all 134 task dirs (active + archive): 0 failures.
+- Archive-fallback path exercised: reverted one reference to the stale active path → validate passes with "resolved via archive".
+- End-to-end regression: created a throwaway task with self-reference context, archived it → reference auto-rewritten, unchecked-box warning emitted, validate passed; probe removed afterwards.
+- No product code, bench, or runtime behavior touched; metadata + tooling only.
+
+### Notes
+
+- `.trellis/` is gitignored; only a subset is force-tracked. Commit stages the affected tracked files plus force-adds the scripts and repaired task metadata (same practice as prior archive commits). workflow.md remains untracked (Trellis-managed).
+- Legacy 2026-06/07-era tasks keep unchecked boxes + note; reconstructing evidence for them is a separate decision.
+
+## 2026-08-08 — Archive acceptance evidence reconstruction (08-08-legacy-archive-evidence-reconstruction)
+
+**问题**：上一轮给 19 个 2026-06/07 归档任务写入模板式"归档一致性注记"，未判定验收点。
+**处理**：S1（任务内记录）→ S2（git 提交）→ S3（现行代码/测试/产物）三级证据重建。
+实测基准：typecheck、npm test 520+6+8+5、cargo test --lib 401、clippy（66 既有无新增）、npm build PASS、src-tauri cargo check。
+
+**结果（119 条未勾选 → 102 达成 / 11 部分 / 6 未达成）**：
+- 达成 102：逐条附【证据：S1/S2 hash/S3 复核】；未勾选 17 条附【判定：理由】。
+- 关键 S1：07-05-pass2 (result.md + 31 张截图)、seek-race bench 后测；S2：0f55d47/f51e9c5/e03103b/adfbb29/628dfabe/8003f62/43d143a/22d48de/9ba3dcf/9b242c8/b962568/eda3c20/2bd2de8/283807e/b8e60db/4f3147e/f8c3b91/05d589c 等。
+- 不可重建/未达成 6：madge 脚本缺失、SSRF resolved-IP（移交 07-02-server-fetch-hardening）、detail-routes 截图、color 截图、07-13 TBD 占位、07-18 前端空状态。
+- 部分 11：运行时验证缺失类（返回路径 6 条、overlay 运行时 2 条、no_alloc 断言、peer color 静态复核、06-03 单测）。
+
+**预防复发**：今后归档任务必须逐条记录验证证据（测试输出/commit/截图）后再 archive；`task.py archive` 的未勾选框警告即为此服务。
+
+**附带**：git 跟踪面回滚（aca5240，26 个旧归档文件移出 git，磁盘元数据保留）。
+
+## 2026-08-08 — Memory footprint & leak audit (08-08-memory-footprint-audit)
+
+**实测**：release 重建后启动真实应用，31 分钟进程树采样（WMI + 内建 /diagnostics/runtime）。
+- 整树空闲 ≈ 495–505 MB WS / ~298 MB private（WebView 树 ~420 MB 占 85%，壳 36 MB，sidecar 40 MB）。
+- 31 min 无泄漏：WS 斜率 −0.29 MB/min、PB −2.04 MB/min，净变化 −16.3/−24.8 MB；WebView 进程数恒定 6。
+- 播放场景（独立实例）：10×切歌循环账本 22–29 MB 交替、峰值 51 MB、释放路径完善；240s 曲目整曲缓冲 176 MB PCM → sidecar 单进程 221 MB WS。
+- 关键上限：DECODE_MAX_MEMORY_MB 默认 2048 MiB（仅兜底），PCM 窗口 streaming_pcm_window_limit_mib 默认 256 MiB（84% 大头）。
+- 优化空间合计 ~300–400 MB（最坏场景），全部为上限/策略裁剪（前工程项 library_track_view SQL 下推已在 backlog），无泄漏。
+**产物**：research/report.md + data/（tree-residence.csv、playback-cycle.json、tone-long-diagnostics.json）+ scripts/sample-memory.ps1。
+
+## 2026-08-09 — Browse-scenario memory audit (08-09-memory-browse-scenarios)
+
+**自动化**：WebView2 CDP（--remote-debugging-port=9222）+ 零依赖 Node CDP 客户端（cdp-drive.mjs，全局 WebSocket/fetch），
+WMI 5s 进程树采样并行。真实 UI 驱动：本地库滚动 4 轮、在线搜索往返 8 轮、混合播放。
+- 纯浏览：sidecar 恒定 31-35 MB（浏览零影响）；DOM 恒 1149 nodes、JS heap 无累积（虚拟列表合格）。
+- 搜索结果误触播放（长歌）：sidecar 31→222 MB（整曲缓冲）、整树 520→868 MB 峰值；20 分钟静置后 TOT WS −0.48 MB/min
+  回落，DOM 20059→19462、JS heap 41.6→31.0 MB；sidecar 保持 222 MB（设计保留）。
+- **判定：浏览路径无泄漏**；大头仍是播放整曲缓冲（256 MiB 窗口默认）与 WebView 基线（~545-605 MB）。
+- 产物：report-browse.md + browse-mem.csv/settle-mem.csv/scene-log + 可复跑脚本组；归档 08-08 报告 §5/§6 增补。
+
+## 2026-08-09 — Memory trim delivery (08-09-memory-trim-delivery)
+
+**落地**：DEFAULT_STREAMING_PCM_WINDOW_LIMIT_MIB 256→128（config.rs），401 测试全绿；默认路径零行为影响。
+**解码路径实测**（240s 曲目，sidecar）：legacy 全曲缓冲 208.8 WS/175.8 账本 → v2@128MiB 161.1/128.1 → v2@64MiB 96.9/64.1（省 48–112 MB）。v2 需 AUDIO_STREAMING_FIRST_BUFFER=true（env_flag 只认 "true" 字符串！"1" 无效——调试耗时点）。v2 默认化属行为变更，建议独立任务做全量播放回归。
+**WebView2 参数**：baseline 463.4 WS/307.4 PB @6 procs；--renderer-process-limit=1 负收益（492.6）弃用；--disable-gpu 446.1 WS/199.7 PB（PB 省 ~108 MB），像素差 0.7/255 不可感知，但合成走软件路径有性能风险 → 记录不默认。
+**结论**：当前默认路径下内存已无可无损裁剪项；真实大头（190 MB）为 legacy 全曲缓冲设计，切换 v2 窗口化才有质变。
+
+## 2026-08-09 — UI 架构决策报告 (08-09-ui-framework-migration-report)
+
+产出 architecture-comparison.md：4 方案矩阵 + 迁移成本估算（Avalonia 50–80 人日、egui/iced 65–120 人日，基于 106.4K 行/196 组件实测数），
+结论**保持 Tauri 为主**（WebView 基线为 Chromium 固有、播放缓冲与架构无关、前端为 Solid 全量重写成本高、CDP 自动化资产专属），
+混合方案为渐进路径；触发器：<300 MB 硬指标 / 完全原生视觉转向 / 技术栈偏好变化。已并入父任务结论。
+（journal 已含上一轮 entry：架构决策——本次为报告产出记录）
+
+## 2026-08-09 — WebView2 进程级优化：反证结论 (08-09-webview2-process-memory)
+
+- 验证 --disable-gpu / --disable-breakpad / --disable-crash-reporter：参数注入成功（命令行动员），但 gpu-process 与 crashpad-handler 均**未消失** → WebView2 忽略这些开关，6 进程树（browser+gpu+crashpad+2×utility+renderer）为不可削减基线。
+- 修正 trim 报告错误归因：−108 MB PB 乃采样时机/页面状态差异，非 disable-gpu 效果（勘误写入 trim 报告 §6）。
+- rAF 帧间隔三组 6.05→6.06ms 无差异；procs 恒定 6。
+- 结论：无可落地启动参数；剩余可变项仅歌词窗 renderer（已归 SMTC 路线）。无产品代码变更（不引入误导配置）。
+
+## 2026-08-09 — 图片位图内存审计 (08-09-frontend-image-bitmap-audit)
+
+- 方法：真实鼠标事件（Input.dispatchMouseEvent，.click() 不触发 Solid 事件委托 → 反直觉调试点）驱动导航 + WMI renderer 采样 + 图元统计。
+- 关键发现：本地库歌曲列表为**全量渲染**（19,353 nodes / 598 imgs 全解码）而发现页虚拟化（1,155/63）；但 renderer PB 仅差 22–43 MB → renderer ~150 MB 为平台成本（V8/Blink/合成器），内容增量 ~25%。
+- 结论：优化上限 30–45 MB（切片列表虚拟化，已列入 07-16 任务）；图片专用优化 ≤20 MB 不单独立项。更新架构报告口径（renderer 产品本）。
+
+## 2026-08-09 — streaming-v2 窗口化默认化落地（含 gapless v2 换轨）
+
+**背景**：用户指出"可能没用最新构建" → 时间戳验证确认二进制确实最新，真正根因是 **serde `#[serde(default)]` 对 bool 得 false**：audio_settings.json 无 `streaming_first_buffer` 字段 → 反序列化静默回 legacy 全曲缓冲。
+
+**修复**：
+1. config.rs：`default_streaming_first_buffer()` + `load_from_file` env 显式覆盖（env=false 对已有配置文件也成立——此前 env 只影响文件缺失路径，回滚失效）。
+2. gapless v2：pending 会话槽（InstallPending/Cancel/abandon）+ callback EOF 换轨（Ready|EndOfStream 均可）+ supervisor `streaming_pending_ready` 节流 + pending metadata 交接。
+3. 记账：`PcmWindow::create(owner)` + `reown()` —— preload 窗口挂 pending playback，换轨时转 active window；EOF 队列尾 abandon 回收死窗口。
+
+**踩坑**：EOF 时 pending rt 状态是 EndOfStream(3) 而非 Ready(2)（短曲全量 < 窗口）→ 首批 swap 失败；debug 日志定位。
+
+**实测**：gapless PASS（30s→10s 无缝，无重 load）；480s tone legacy 399MB vs v2 175MB WS（ledger 351.6 vs 128.1 MiB）；seek 120s/5s ±0.2s；403 tests；clippy 无新增；npm build PASS。
+**决策**：窗口保 128 MiB（64 MiB 对超长曲有重复解码风险）。
+
+commit 106e417 · 任务 08-09-streaming-v2-window-default 待归档。
+## 2026-08-09 — 64 MiB 窗口对照实测 + v2 seek 排障
+
+- A/B：128 vs 64 MiB（env AUDIO_STREAMING_PCM_WINDOW_LIMIT_MIB），480s 曲 20 次跨窗 seek + gapless。
+  64 MiB 零 rejection/零欠载，seek 误差与 128 完全一致（settle 1.6s 后 ~1.62s，实际位置偏差 ~0.02s），
+  WorkingSet 174.4→110.3 MB（−64 MB，−37%）。结论入 verification-report.md §3.1；§4 补 swap 后
+  ledger 记账滞留实测（64 轮 active=128.1 = 旧 64.1+新 64.1）。
+- 排障插曲：20 次 seek 全失效 -> 加 6 处埋点 -> 发现端点错误：`/domain/queue/seek` 未注册路由，
+  命中 cors_preflight（default_service）返回空体 200；真实端点是 legacy `/seek`。v2 跨窗 seek 本身
+  一直正常（apply_source_seek 链路完整）。保留 info 级 seek telemetry（entry/command/publish/apply/warn）。
+- 顺带修复：load_from_file 缺 AUDIO_STREAMING_PCM_WINDOW_LIMIT_MIB env 显式覆盖（与 first_buffer 对齐），
+  低内存档位切换对已存在配置文件生效。
+## 2026-08-10 — swap 旧窗口释放修复（gapless 假象揭穿）
+
+- 目标：换轨时释放旧窗口。排查发现更深缺陷：preload 与 active 共用 load_generation，
+  CallbackWindowCache 只按 generation 换 reader → 换轨后 callback 仍读旧曲目窗口
+  （tone 素材掩盖，之前"无缝"验证全部无效）；旧窗口被 cache reader 钉死，
+  PcmWindow 永不 drop → ledger 128.1 与物理页永久滞留（此前误判为 owner-transfer API 缺失）。
+- 修复：refresh 支持 reader 缺失重绑 + retire_reader()；try_activate_pending_v2 swap 时
+  显式 retire 旧 reader（Arc 进 retire 队列，audio 线程 drop）。
+- 实测（64MiB）：PcmWindow drop 首次出现（origin=440s 帧）；swap 后 ledger active=64.1
+  （原 128.1）；WS 118.7→54.9 MB（=基线 47.4+10s 实际页）；三曲连放两次 swap 全绿；
+  20× 跨窗 seek 无回归。跨窗 seek 不受影响（重置同一窗口）。
+- 注意：gapless 声音真实性首次被验证（rebind 到新窗口）；880Hz/440Hz tone 对照是
+  这次发现假象的关键手段。
+
+## 2026-08-10 WebView2 托盘隐藏销毁主窗口（destroy-on-hide）
+
+- 背景：实测确认 Lyne 自身 WebView2 单环境单树（browser+renderer+gpu+utils ≈ 202-444 MB）；歌词窗口已按 label 分流轻量化（main.tsx）；最小化对 WebView2 内存无影响（804→818 MB）；微软三项中"环境共享"已满足。
+- 决策（用户拍板）：点 X 进托盘时销毁主窗口 webview，托盘点击重建。
+- 实现（apps/desktop/src-tauri/src/main.rs，commit 2f2f3261）：
+  - CloseRequested(main) → prevent_close + 存 outer_position/inner_size（MainWindowGeometry state）→ destroy；
+  - ExitRequested 在 MAIN_HIDDEN_IN_TRAY 时 prevent_exit（sidecar 继续播放）；
+  - 托盘新增"退出 Lyne"菜单（清除标志后 app.exit 走 RunEvent::Exit → shutdown_backends）；
+  - restore_main_window：窗口不存在时 WebviewWindowBuilder 重建（1220x780/min 980x640/无装饰）+ 几何恢复 + debug 下 open_devtools；
+  - main Destroyed 仍连带关闭 desktop-lyric。
+- 实测：WM_CLOSE 后 Lyne WebView2 树 360 MB → 0 MB，app 与 audio_server 存活（端口 5582 持续监听），日志无 panic。
+- 遗留：托盘点击恢复路径自动化受 Win11 托盘结构限制（UIA 不可见/ToolbarWindow32 缺失/Win+B 遍历未命中），待用户手动验证。
+- 任务：08-10-desktop-tray-destroy-webview（子任务，挂 memory-optimize-execution 父任务）；验收 5/6，恢复项待手动验证。
+
+
+## Session 13: Songs list virtualization closeout
+
+**Date**: 2026-08-10
+**Task**: Songs list virtualization closeout
+**Branch**: `feat/desktop-lyric`
+
+### Summary
+
+Bounded the library viewport, verified 592-to-16-row virtualization and about 30 MiB renderer savings, and recorded runtime evidence.
+
+### Main Changes
+
+- Detailed change bullets were not supplied; see the summary above.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `59e13d0b` | (see git log) |
+| `68de3d1a` | (see git log) |
+
+### Testing
+
+- Validation was not recorded for this session.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 14: Streaming v2 window default closeout
+
+**Date**: 2026-08-10
+**Task**: Streaming v2 window default closeout
+**Branch**: `feat/desktop-lyric`
+
+### Summary
+
+Aligned the frontend streaming PCM window fallback to 128 MiB, synchronized model coverage and verification evidence, formatted the task-scoped Rust paths, and passed the full frontend and Rust validation gates.
+
+### Main Changes
+
+- Detailed change bullets were not supplied; see the summary above.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d6752ce5` | (see git log) |
+| `f898ac8f` | (see git log) |
+
+### Testing
+
+- Validation was not recorded for this session.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 15: WebDAV credential-origin binding closeout
+
+**Date**: 2026-08-11
+**Task**: WebDAV credential-origin binding closeout
+**Branch**: `feat/desktop-lyric`
+
+### Summary
+
+Bound WebDAV Basic Auth to persisted source identity, enforced same-origin href/redirect policy, persisted queue source ownership, and validated 428 tests.
+
+### Main Changes
+
+- Added typed `MediaSourceAccess` and persisted queue source identity so
+  credentials and destination policy cannot be separated.
+- Enforced configured WebDAV origin/collection boundaries for hrefs and
+  redirects, including multi-source and public playlist handling.
+- Pinned `audio-engine-core` revision
+  `5389c32f66c52c2d0b870acdeae4b20cf9c9de47`.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `a275babb` | (see git log) |
+
+### Testing
+
+- `cargo check --locked --tests` passed.
+- `cargo test --locked`: 428/428 passed.
+- `cargo clippy --locked --lib --tests --message-format=short` exited 0.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Resume `07-02-server-fetch-hardening` after removing WebDAV boundaries
+  already closed by this task from its residual scope.
+
+## Session 16: audio-engine-core 1.0.1 integration closeout
+
+### Scope
+
+Task `08-12-audio-engine-core-1-0-integration`. Migrate AudioPlayer from
+`5389c32f` to `af589988` (`1.0.1`) and move every call site to the stable 1.0
+API. This was a source migration, not a version bump: the target exposed ~93
+library and ~121 test/bench errors.
+
+### What Changed
+
+- Typed `MediaLocation` decoder/loudness inputs through `MediaSourceAccess`;
+  `LoudnessSourceIdentity` for cache and persistence keys.
+- New `src/player/resample_stream.rs` as the single driver over the core's
+  caller-owned `StreamingProcessor` resampler contract. The realtime callback
+  reuses its preallocated reserve and stays allocation-free.
+- Fallible `DspChain` / limiter / dynamic loudness / noise shaper construction,
+  propagated at all five build sites.
+- `ConvolverControl` replaces the `ArcSwapOption` kernel slot, with disposal
+  kept on the control thread.
+- Removed HTTP-policy APIs replaced by the app-owned remote-fetch boundary.
+
+### Two Real Bugs Found During Verification
+
+The migration compiled, passed 442 tests, and passed every bench gate while
+still containing an inaudible-convolution bug. Both were found by review, not
+by the suite.
+
+1. `build_dsp_chain` never published the chain rate to its stages.
+   `DspChain::add` validates the rate but does not propagate it, and
+   `ConvolverProcessor` defaults to 44_100 Hz and silently passes audio through
+   on a kernel-rate mismatch. IR/FIR convolution was inaudible at 48/96 kHz —
+   the common Windows shared-mode default — on every chain, including the
+   rebuild that fires on each track load. Core's own
+   `OutputChainBuilder::build_callback_chain` closes this with
+   `chain.set_sample_rate(...)`; the app's builder omitted it.
+2. The convolver registry pruned by `ConvolverControl::is_quiescent()`. That is
+   core's teardown check for a *stopped* publisher set and is also true for a
+   live-but-idle chain with no kernel yet. Registering a second chain evicted
+   the playing one, so a later IR load published into nothing. Registration
+   lifetime now follows the owning chain through an app-owned liveness flag on
+   a `TrackedConvolverProcessor` wrapper.
+
+Also fixed: `dsp_stage_error_count` was write-only while its doc comments
+claimed it was surfaced; it is now a `PlaybackDiagnostics` field.
+
+### Lesson: a passing realtime test can be tautological
+
+My first regression test for bug 2 asserted only non-silence after publishing a
+**unit** impulse. Two independent reasons it could never fail:
+
+- a convolver with no kernel is a **passthrough**, not silence;
+- a single-frame unit impulse is the identity filter.
+
+`no_kernel`, `unit_ir`, and `quarter_ir` all produced byte-identical output. The
+test passed while the convolver did nothing, which is exactly how bug 1 survived
+the whole migration. Realtime DSP tests must baseline against the no-kernel
+passthrough output and use a non-identity kernel. I now verify a new regression
+test by removing the fix and watching it fail before trusting it.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `16221794` | feat(deps): integrate audio-engine-core 1.0.1 |
+
+### Testing
+
+- `cargo check --lib` and `--all-targets`: 0 errors.
+- `cargo fmt --all -- --check` pass; `cargo clippy --workspace --all-targets
+  --locked` 0 errors.
+- `cargo test --workspace --locked`: 445 passed, 0 failed, 1 ignored.
+- `audio_callback_chain_perf`, `audio_callback_output_path_perf`,
+  `audio_resampler_streaming_perf`: all `verdict=passed mode=check`;
+  output-path reports zero deadline misses. Check-mode proves measurement
+  integrity, not device or end-to-end latency.
+- Tauri crate: `cargo check --all-targets` 0 errors, `cargo test` 19 passed.
+
+### Spec Updates
+
+- New DSP chain construction contract and shared resample driver contract in
+  `backend/quality-guidelines.md`.
+- `backend/remote-fetch-boundaries.md`: removed `HttpAddressPolicy`, corrected
+  the owning revision, and recorded that core 1.0.1 policy is unconditional, so
+  a LAN/private WebDAV source can no longer be opened.
+- `backend/directory-structure.md`: `audio-engine-core` is an external pinned
+  git dependency, not a workspace member; `AudioProcessor` is now
+  `StreamingProcessor` + `FixedInPlaceProcessor`.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- `07-02-build-ci-hygiene` still owns removing the dead `pyo3`/`numpy`
+  dependencies and the `python` feature. A sub-agent deleted them here; I
+  restored them to keep this diff to the one revision line.
+- Accepted residual: convolver drop ordering is safe by current call sites, not
+  by construction. The liveness flag clears before the inner processor's drop
+  completes, so a future chain drop from the audio thread or a worker needs a
+  re-check.
+
+
+## Session 16: Cross-layer HTTP, WS, and settings contract fixes
+
+**Date**: 2026-09-06
+**Task**: Cross-layer HTTP, WS, and settings contract fixes
+**Branch**: `master`
+
+### Summary
+
+Completed authenticated readiness, generated route inventory, atomic online settings, versioned runtime receipts, ordered WS snapshots, and isolated smoke coverage. Rust: 467 passed and 1 ignored; desktop: 527 focused tests plus 19 script tests, typecheck, and build passed. Final compile has no warnings. Current task archived locally; ignored backend specs and task records remain local. No push.
+
+### Main Changes
+
+- HTTP registration and inventory share 137 route declarations; settings persist before publication; revision receipts and WS snapshots keep desired/effective state ordered. The first two commits were compiled in an isolated worktree to verify their dependencies.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b9801d8` | fix(server): centralize HTTP route and runtime contracts |
+| `4897a79` | fix(player): version audio settings lifecycle acknowledgements |
+| `9f7b37f` | fix(ws): publish ordered audio settings snapshots |
+| `b0ab1d8` | test(contract): add cross-layer smoke coverage |
+| `5989ee8` | chore(frontend): align NCM bundle budget naming |
+
+### Testing
+
+- Passed formatting, Rust library tests/build/check, desktop tests/typecheck/build, inventory export, and smoke coverage. Evidence: `.tmp/contract-smoke-cL0xyF/report.json`; full record: `.trellis/tasks/archive/2026-09/09-06-cross-layer-contract-fixes/validation.md`. Real output smoke covered shared mode, without NCM upstream traffic.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Broader naming, large-file, and plugin-broker concerns remain outside this completed task.
+
+## Session 17: Four-way comparison learning (Lyne / SPlayer / SPlayer-Next / Folia)
+
+**Date**: 2026-09-10
+**Task**: `.trellis/tasks/09-10-four-way-comparison-learning`(created this session, in_progress)
+**Branch**: `master`
+
+### Summary
+
+Per user request, added Folia as a learning target alongside SPlayer, then produced an independent four-way architecture/engineering comparison document. Created task 09-10 (prd/design/implement reviewed by user via questionnaire: four-way scope, standalone document form). Sub-agents were blocked by pi external-directory permission + relay rate limits, so evidence collection was done in-session: 4 architecture fact cards + comparison.md under `research/`.
+
+### Artifacts (task-local, .trellis ignored by git)
+
+- `09-10-four-way-comparison-learning/prd.md` — scope: 7-chapter standalone comparison doc (R1), learning-goal checkables (R2)
+- `.../design.md` — doc information architecture, 事实/推断 separation, snapshot semantics
+- `.../implement.md` — evidence-card → comparison.md → review gates G0–G2
+- `.../research/cards/{lyne,splayer,splayer-next,folia}.md` — architecture fact cards
+- `.../research/comparison.md` — 7 chapters, evidence-anchored
+
+### Key Findings (extracted for journal)
+
+- **Scale snapshot (2026-09-10)**: Lyne src ≈31K TS + ≈58K Rust; SPlayer src ≈67K + electron 11K + native 6.6K; SPlayer-Next src ≈47K + electron 23K + native 9.8K; Folia src ≈115K + main.cjs 6.7K single file.
+- **Memory (from 09-07 baseline)**: Lyne idle 522MB WS (WebView2 442MB = 85%); playing 701MB; tray 722MB. WebView2 constant cost is the Qt PoC driver.
+- **Folia**: strongest lyrics pipeline (50+ files: cjkSemanticLayout/graphemeTiming/chorusResolver/awlrcContainer) + strongest runtime memory engineering (pixiTextureBudget PoT bucket analysis: 640→700px window = GEM 628→822MiB +31%; visualizer-memory-probe by Chromium --type=). Proves GPU render memory is platform-independent — supports qt-poc gate argument.
+- **SPlayer**: mpv subprocess + TCP IPC; AMLL integration via @applemusic-like-lyrics; taskbar lyric dual-window (Rust napi); Automix complete (reference for 07-31-automix).
+- **SPlayer-Next**: main/services split (20+ files) best-in-class; hono+WS local server closest to Lyne's audio_server shape; MCP bounded sessions (reference for 07-31 plugin-ecosystem-mcp); lyricTtmlCache DB layer; three external lyric surfaces + dynamic island.
+- **Learning routes**: F1–F5 (Folia) → amll-lyrics-render / qt-poc / dynamic-cover-theme / external-media-surfaces; S1–S5 → amll-lyrics-render, external-media-surfaces, automix; N1–N5 → online-download, plugin-ecosystem-mcp, external-media-surfaces, amll cache design.
+- **Conclusion**: Lyne + Folia share "loopback service + protocol client" shape (validates Qt PoC UI-replaceability premise); lyrics is the common gap battlefield (Folia self-built vs SPlayer AMLL-integrated vs SPlayer-Next cache-first).
+
+### Testing
+
+- No production code changes; nothing to test. Folia clone remains in /tmp only.
+
+### Status
+
+[WIP] Comparison doc complete (G0/G1 passed); awaiting user review of research/comparison.md + learning-goal list; then close task (G2) and archive routinely.
+
+
+## Session 18: Four-way comparison closeout (G2 review + archive)
+
+**Date**: 2026-09-12
+**Task**: Four-way comparison closeout (G2 review + archive)
+**Branch**: `master`
+
+### Summary
+
+G2 复核通过(修正 58K→59K 口径),学习目标清单登记,09-10 任务归档
+
+### Main Changes
+
+### Summary
+
+Closed task 09-10 (four-way comparison learning) at gate G2. User approved proceeding ("继续"); performed the Phase 3 review pass, registered the learning-goal list, and archived to `.trellis/tasks/archive/2026-09/09-10-four-way-comparison-learning/`. No production code changes.
+
+### Review pass (G2 复核)
+
+- Evidence anchors spot-checked across all 4 fact cards vs comparison.md: scale numbers, commit snapshots, key file paths (main.cjs 6721 lines, Lyric API 32109, pixiTextureBudget PoT buckets 640→700px → GEM +31%) all consistent.
+- fact/inference labeling consistent: 推断 markers present on every non-verifiable claim (Folia routing, SPlayer-Next WebGL absence, SPlayer memory engineering, native engine precision).
+- 口径 consistent with gap-matrix (完成/部分/WIP/缺失/独有 reused, no duplicate tables).
+- Fixed one drift: comparison.md §4 Rust/native row said ~58K; measured `src/ + crates/` = 59,045 lines → corrected to ~59K(src+crates), matching card lyne.md.
+- Referenced assets verified on disk: `06-30-content-experience-parity/research/gap-matrix.md`, `tmp/qt-poc/memory-baseline.md`.
+- Folia /tmp clone already cleaned; card snapshots (commit e51454c, 2026-09-10) are the durable record, as designed.
+
+### Learning-goal list (registered; routes bound to Trellis tasks)
+
+- **Folia**: F1 lyrics pipeline → 06-30-amll-lyrics-render; F2 runtime memory probe method (--type= sampling) → 09-07 qt-quick-poc R2/R4 + 08-09; F3 texture budget/render downscale → 06-30-dynamic-cover-theme, 07-14; F4 external control surface (Stage API with quota) → 07-31-external-media-surfaces, MCP; F5 AI theme pipeline → observation only.
+- **SPlayer**: S1 AMLL integration vs self-build cost → 06-30-amll-lyrics-render; S2 taskbar lyric dual-window (Rust napi) → 07-31-external-media-surfaces; S3 IPlaybackEngine multi-backend → candidate (low); S4 Automix → 07-31-automix-product-loop; S5 visual parity baseline → 07-04-splayer-ui-parity.
+- **SPlayer-Next**: N1 main-process service split → candidate (architecture hygiene); N2 download loop + DB layering → 06-30-online-download; N3 MCP bounded sessions → 07-31-plugin-ecosystem-mcp; N4 native media control matrix + dynamic island → 07-31-external-media-surfaces; N5 TTML lyric DB cache → 06-30-amll-lyrics-render (cache-first design).
+- **Lyne keep-items** (no chasing): 64-bit/SoX VHQ/WASAPI chain with bench_gate; WS bearer + dynamic-port service model; no-URL-router SolidJS architecture.
+
+### Key conclusions (for future sessions)
+
+1. Lyne's "Rust in-process engine + protocol-client UI" is the lowest-coupling shape of the four; closest to Folia's loopback-service form → validates Qt PoC UI-replaceability premise.
+2. Lyrics is the biggest shared gap; 06-30-amll-lyrics-render should decide with F1 (self-build reference) + S1 (integration cost) + N5 (cache-first) on the table.
+3. Memory accounting has three layers: WebView2 resident (440MB idle WS, Lyne-only), GPU render memory (stack-independent, Folia-proven), playback memory in separate process (mpv/native).
+4. Next actions: cite F2/F3 evidence in 09-07 R4; reference S2+N4 when planning 07-31-external-media-surfaces.
+
+### Testing
+
+- No production code changes; review-only. Line-count claim re-measured and corrected (59,045).
+
+### Status
+
+[OK] **Completed** — task archived to `.trellis/tasks/archive/2026-09/09-10-four-way-comparison-learning/`
+
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- Validation was not recorded for this session.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete

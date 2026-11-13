@@ -1,0 +1,95 @@
+use super::*;
+use crate::{
+    assets::icon,
+    controls::{standard, tint},
+    typography::label,
+};
+use gpui_kit::{
+    base::{Button, motion},
+    prelude::FluentBuilder,
+};
+
+impl AccountView {
+    pub fn trigger(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let colors = crate::theme::colors(cx);
+        let Some(account) = self.accounts.active() else {
+            return crate::theme::circle("account", &self.label(), 40., colors.ink)
+                .icon("当前账号：未登录")
+                .glyph(20.)
+                .fill(0.05)
+                .hover_fill(0.1)
+                .occlude()
+                .on_click(cx.listener(|this, _, window, cx| this.open(window, cx)))
+                .into_any_element();
+        };
+        let compact = crate::theme::narrow_sidebar(window.viewport_size().width.into());
+        let hover = window.use_keyed_state("account-hover", cx, |_, _| false);
+        let fill = motion::transition(
+            "account-fill",
+            if *hover.read(cx) { 0.10 } else { 0.06 },
+            standard(150),
+            window,
+            cx,
+        );
+        let avatar = account
+            .avatar_url
+            .as_ref()
+            .and_then(|url| self.client.covers.get(url, 32., window));
+        let trigger = Button::new("account")
+            .accessibility_label(self.label())
+            .h(px(40.))
+            .pl(px(4.))
+            .pr(px(if compact { 4. } else { 12. }))
+            .flex_shrink_0()
+            .rounded_full()
+            .bg(tint(colors.ink, fill))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .cursor_pointer()
+            .occlude()
+            .on_hover(move |value, _, cx| {
+                hover.update(cx, |hover, cx| {
+                    *hover = *value;
+                    cx.notify();
+                })
+            })
+            .child(
+                div()
+                    .size(px(32.))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .bg(tint(colors.ink, 0.1))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(match avatar {
+                        Some(image) => img(image).size_full().rounded_full().into_any_element(),
+                        None => icon("当前账号：未登录", 16., colors.muted).into_any_element(),
+                    }),
+            )
+            .when(!compact, |el| {
+                el.child(
+                    div()
+                        .max_w(px(112.))
+                        .text_size(px(14.))
+                        .line_height(px(20.))
+                        .truncate()
+                        .child(label(
+                            account
+                                .nickname
+                                .clone()
+                                .unwrap_or_else(|| account.user_id.to_string()),
+                        )),
+                )
+                .child(
+                    svg()
+                        .path("icons/next/chevron-down.svg")
+                        .size(px(12.))
+                        .text_color(rgb(colors.muted)),
+                )
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_popup(window, cx)));
+        self.popup(trigger, window, cx)
+    }
+}

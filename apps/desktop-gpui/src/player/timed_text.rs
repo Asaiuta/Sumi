@@ -1,0 +1,248 @@
+//! Text clocks wake at displayed second/lyric boundaries, independently of player chrome.
+use super::*;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Kind {
+    BarTime,
+    FullTime,
+    Subtitle,
+}
+
+pub(super) struct TimedText {
+    playback: Playback,
+    lyrics: Arc<Vec<crate::model::LyricLine>>,
+    kind: Kind,
+    active: bool,
+    visible: bool,
+    compact: bool,
+    ink: u32,
+    text: [String; 2],
+    wake: Option<(Instant, Task<()>)>,
+    _updates: Task<()>,
+    _visibility: Subscription,
+    _preferences: Subscription,
+}
+
+impl TimedText {
+    pub fn new(
+        client: Arc<Client>,
+        kind: Kind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let updates = client
+            .updates
+            .subscribe(crate::updates::PLAYBACK | crate::updates::LYRICS);
+        let task = cx.spawn(async move |this, cx| {
+            while updates.recv().await.is_ok() {
+                let playback = client.playback.lock().unwrap().clone();
+                let lyrics = client.lyrics.lock().unwrap().lines.clone();
+                if this
+                    .update(cx, |this, cx| {
+                        this.playback = playback;
+                        this.lyrics = lyrics;
+                        this.refresh(cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Self {
+            playback: Playback::default(),
+            lyrics: Arc::default(),
+            kind,
+            active: false,
+            visible: window.is_visible(),
+            compact: false,
+            ink: 0,
+            text: Default::default(),
+            wake: None,
+            _updates: task,
+            _visibility: cx.observe_window_visibility(window, |this, state, _, cx| {
+                this.visible = state.is_visible();
+                this.refresh(cx);
+            }),
+            _preferences: crate::preferences::observe(
+                crate::preferences::Scope::Player,
+                cx,
+                |this, cx| this.refresh(cx),
+            ),
+        }
+    }
+
+    pub fn configure(&mut self, active: bool, compact: bool, ink: u32, cx: &mut Context<Self>) {
+        let changed = self.active != active || self.compact != compact || self.ink != ink;
+        self.active = active;
+        self.compact = compact;
+        self.ink = ink;
+        if changed {
+            self.refresh(cx);
+            cx.notify();
+        }
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let preferences = cx.global::<crate::preferences::Preferences>();
+        let position = self.playback.at(now);
+        let (text, next) = if self.kind == Kind::Subtitle {
+            if self.playback.playing && preferences.bar_lyrics {
+                let offset = preferences.lyric_offsets.get(&self.playback);
+                let clock = crate::lyric_clock::LyricClock::new(&self.playback, offset);
+                let lyric_position = clock.at(now);
+                let index = active_line(&self.lyrics, lyric_position);
+                let text = index
+                    .and_then(|i| self.lyrics.get(i))
+                    .map_or_else(|| self.playback.artist.clone(), |line| line.text.clone());
+                let next = self
+                    .lyrics
+                    .get(index.map_or(0, |i| i + 1))
+                    .filter(|line| line.time < clock.end())
+                    .and_then(|line| clock.deadline(line.time));
+                ([text, String::new()], next)
+            } else {
+                ([self.playback.artist.clone(), String::new()], None)
+            }
+        } else {
+            let format = preferences.time_format;
+            (
+                format.display(position, self.playback.duration),
+                next_second(&self.playback, format, now),
+            )
+        };
+        if text != self.text {
+            self.text = text;
+            if self.active && self.visible {
+                cx.notify();
+            }
+        }
+        let next = next.filter(|_| self.active && self.visible && self.playback.playing);
+        if self.wake.as_ref().map(|(deadline, _)| *deadline) == next {
+            return;
+        }
+        self.wake = next.map(|deadline| {
+            (
+                deadline,
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(deadline.saturating_duration_since(Instant::now()))
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.wake = None;
+                        this.refresh(cx);
+                    });
+                }),
+            )
+        });
+    }
+}
+
+impl Render for TimedText {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let cycle = |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            crate::preferences::change(cx, |p| p.time_format = p.time_format.next());
+        };
+        match self.kind {
+            Kind::Subtitle => div()
+                .text_size(px(if self.compact { 12. } else { 14. }))
+                .line_height(px(if self.compact { 15. } else { 20. }))
+                .text_color(rgb(self.ink))
+                .truncate()
+                .child(self.text[0].clone())
+                .into_any_element(),
+            Kind::BarTime => div()
+                .id("bar-time-format")
+                .flex_shrink_0()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(rgb(self.ink))
+                .cursor_pointer()
+                .child(format!("{} / {}", self.text[0], self.text[1]))
+                .on_click(cycle)
+                .into_any_element(),
+            Kind::FullTime => div()
+                .size_full()
+                .relative()
+                .children([0, 1].map(|index| {
+                    div()
+                        .id(if index == 0 {
+                            "full-time-start"
+                        } else {
+                            "full-time-end"
+                        })
+                        .absolute()
+                        .when(index == 0, |el| el.left_0())
+                        .when(index == 1, |el| el.right_0())
+                        .w(px(36.))
+                        .text_center()
+                        .text_size(px(12.))
+                        .line_height(px(20.))
+                        .text_color(tint(self.ink, 0.5))
+                        .cursor_pointer()
+                        .on_click(cycle)
+                        .child(self.text[index].clone())
+                }))
+                .into_any_element(),
+        }
+    }
+}
+
+fn next_second(
+    playback: &Playback,
+    format: crate::preferences::TimeFormat,
+    now: Instant,
+) -> Option<Instant> {
+    if !playback.playing || playback.at(now) >= playback.duration {
+        return None;
+    }
+    let position = playback.at(now);
+    let current = (position.floor() + 1. - position).min(playback.duration - position);
+    let remaining = playback.duration - position;
+    let descending = (remaining - remaining.floor() + 0.001).min(remaining);
+    let delay = match format {
+        crate::preferences::TimeFormat::CurrentTotal => current,
+        crate::preferences::TimeFormat::RemainingTotal => descending,
+        crate::preferences::TimeFormat::CurrentRemaining => current.min(descending),
+    };
+    playback
+        .anchor
+        .checked_add(Duration::from_secs_f64(
+            (position + delay - playback.position).max(0.),
+        ))
+        .map(|deadline| deadline.max(now + Duration::from_millis(1)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_second;
+    use crate::model::Playback;
+    use crate::preferences::TimeFormat;
+    use std::time::Duration;
+    #[test]
+    fn fractional_remaining_and_seek_use_the_displayed_boundary() {
+        let p = Playback {
+            playing: true,
+            position: 6.2,
+            duration: 10.7,
+            ..Default::default()
+        };
+        let now = p.anchor;
+        let delay = |format| {
+            next_second(&p, format, now)
+                .unwrap()
+                .duration_since(now)
+                .as_secs_f64()
+        };
+        assert!((delay(TimeFormat::CurrentTotal) - 0.8).abs() < 1e-6);
+        assert!((delay(TimeFormat::RemainingTotal) - 0.501).abs() < 1e-6);
+        assert!((delay(TimeFormat::CurrentRemaining) - 0.501).abs() < 1e-6);
+        let paused = Playback {
+            playing: false,
+            ..p.clone()
+        };
+        assert!(next_second(&paused, TimeFormat::CurrentTotal, now).is_none());
+        assert!(next_second(&p, TimeFormat::CurrentTotal, now + Duration::from_secs(10)).is_none());
+    }
+}

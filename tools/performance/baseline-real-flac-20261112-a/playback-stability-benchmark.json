@@ -1,0 +1,4120 @@
+{
+  "probe": "lyne-playback-stability-benchmark",
+  "generated_at": "2026-11-11T16:47:58.446Z",
+  "base_url": "http://127.0.0.1:63905",
+  "track": "D:\\移动云盘挂载\\15869685321\\Music\\aethoro - Arielle's Wish.flac",
+  "parameters": {
+    "duration_ms": 180000,
+    "warmup_ms": 1500,
+    "sample_ms": 1000,
+    "enable_dsp": true,
+    "loop_track": true
+  },
+  "summary": {
+    "pass": true,
+    "total_elapsed_ms": 190210.377,
+    "diagnostics": {
+      "sample_count": 177,
+      "diagnostics_latency_ms": {
+        "count": 177,
+        "min": 11.772,
+        "p50": 21.501,
+        "p95": 30.002,
+        "max": 94.844,
+        "average": 22.559
+      },
+      "underrun_delta": 0,
+      "underrun_silence_frames_delta": 0,
+      "load_error_delta": 0,
+      "playback_false_samples": 0,
+      "current_time_monotonic_resets": 0,
+      "spectrum_events_delta": 0,
+      "position_events_delta": 0
+    }
+  },
+  "server": {
+    "mode": "isolated",
+    "pid": 33492,
+    "server_path": "D:\\AI\\AudioPlayer\\target\\release\\audio_server.exe",
+    "runtime": {
+      "runtimeDir": "D:\\AI\\AudioPlayer\\.tmp-lyne-evidence\\runtime-playback-63905-1794415678449",
+      "dataDir": "D:\\AI\\AudioPlayer\\.tmp-lyne-evidence\\runtime-playback-63905-1794415678449\\data",
+      "cacheDir": "D:\\AI\\AudioPlayer\\.tmp-lyne-evidence\\runtime-playback-63905-1794415678449\\cache",
+      "logsDir": "D:\\AI\\AudioPlayer\\.tmp-lyne-evidence\\runtime-playback-63905-1794415678449\\logs"
+    },
+    "ready_ms": 1730.483,
+    "exit_code": 0,
+    "kept_running": false,
+    "stdout_tail": "RUST_AUDIO_ENGINE_READY\n",
+    "stderr_tail": "[2026-11-11T16:47:58.890Z INFO  lyne_app::migration] Applied app database migration 1\n[2026-11-11T16:47:58.890Z INFO  lyne_app::migration] Applied app database migration 2\n[2026-11-11T16:47:58.898Z INFO  lyne_app::migration] Applied app database migration 3\n[2026-11-11T16:47:58.899Z INFO  lyne_app::migration] Applied app database migration 4\n[2026-11-11T16:47:58.901Z INFO  lyne_app::migration] Applied app database migration 5\n[2026-11-11T16:47:58.901Z INFO  lyne_app::migration] Applied app database migration 6\n[2026-11-11T16:47:58.902Z INFO  lyne_app::migration] Applied app database migration 7\n[2026-11-11T16:47:58.902Z INFO  lyne_app::migration] Applied app database migration 8\n[2026-11-11T16:47:58.903Z INFO  lyne_app::migration] Applied app database migration 9\n[2026-11-11T16:47:58.904Z INFO  lyne_app::migration] Applied app database migration 10\n[2026-11-11T16:47:58.904Z INFO  lyne_app::migration] Applied app database migration 11\n[2026-11-11T16:47:58.905Z INFO  lyne_app::migration] Library membership migration removed media=0, analysis_tasks=0, history=0, sessions=0, queue_entries=0, playlist_items=0, cover_art=0\n[2026-11-11T16:47:58.905Z INFO  lyne_app::migration] Applied app database migration 12\n[2026-11-11T16:47:58.905Z INFO  lyne_app::migration] Applied app database migration 13\n[2026-11-11T16:47:58.906Z INFO  lyne_app::migration] Applied app database migration 14\n[2026-11-11T16:47:58.907Z INFO  lyne_app::migration] Applied app database migration 15\n[2026-11-11T16:47:58.908Z INFO  lyne_app::migration] Applied app database migration 16\n[2026-11-11T16:47:58.910Z INFO  lyne_app::migration] Applied app database migration 17\n[2026-11-11T16:47:58.922Z INFO  lyne_app::application::bootstrap] Loudness database opened: D:\\AI\\AudioPlayer\\.tmp-lyne-evidence\\runtime-playback-63905-1794415678449\\loudness_cache.db\n[2026-11-11T16:47:58.922Z INFO  lyne_app::player] Initializing AudioPlayer (lock-free mode)...\n[2026-11-11T16:47:58.923Z INFO  lyne_app::player] Device selected: None\n[2026-11-11T16:47:58.924Z INFO  lyne_app::player::playback_config] Output bit depth set to 24 bits\n[2026-11-11T16:47:58.924Z INFO  lyne_app::player::effects_api] set_loudness_enabled called with enabled=true\n[2026-11-11T16:47:58.924Z INFO  lyne_app::player::effects_api] Crossfeed disabled\n[2026-11-11T16:47:58.924Z INFO  lyne_app::player::effects_api] Crossfeed mix set to: 0.2\n[2026-11-11T16:47:58.924Z INFO  lyne_app::player::effects_api] Dynamic Loudness enabled\n[2026-11-11T16:47:58.924Z INFO  lyne_app::player::effects_api] Dynamic Loudness strength: 100%\n[2026-11-11T16:47:58.924Z INFO  lyne_app::player::playback_config] Resample quality set to: High\n[2026-11-11T16:47:58.924Z INFO  lyne_app::player::playback_config] Resample cache disabled\n[2026-11-11T16:47:58.924Z INFO  lyne_app::player::playback_config] Preemptive resample enabled\n[2026-11-11T16:47:58.924Z INFO  lyne_app::player::gapless] Gapless preload cancelled\n[2026-11-11T16:47:58.977Z INFO  lyne_app::player::audio_thread] Audio thread started, initializing cpal host...\n[2026-11-11T16:47:58.982Z INFO  lyne_app::player::command_handlers] Noise shaper curve set to Lipshitz5 (lock-free path)\n[2026-11-11T16:47:58.982Z INFO  lyne_app::player::command_handlers] Loudness target set to -12.00 LUFS (lock-free path)\n[2026-11-11T16:47:58.982Z INFO  lyne_app::application::bootstrap] Analysis worker pool initialized: concurrency_limit=1, max_blocking_threads=2\n[2026-11-11T16:47:58.982Z INFO  lyne_app::application::bootstrap] Runtime paths active: data='D:\\AI\\AudioPlayer\\.tmp-lyne-evidence\\runtime-playback-63905-1794415678449\\data', cache='D:\\AI\\AudioPlayer\\.tmp-lyne-evidence\\runtime-playback-63905-1794415678449\\cache', logs='D:\\AI\\AudioPlayer\\.tmp-lyne-evidence\\runtime-playback-63905-1794415678449\\logs', app_db='D:\\AI\\AudioPlayer\\.tmp-lyne-evidence\\runtime-playback-63905-1794415678449\\app_state.db'\n[2026-11-11T16:47:59.005Z INFO  lyne_audio_server::server] Starting Audio Engine on http://127.0.0.1:63905\n[2026-11-11T16:47:59.045Z INFO  lyne_audio_server::server] Allowed UI origins: *\n[2026-11-11T16:47:59.045Z WARN  lyne_audio_server::server] Allowed origins contain \"*\" (match-any); disabling CORS credential support to avoid credentialed responses for arbitrary origins\n[2026-11-11T16:47:59.046Z INFO  lyne_audio_server::server] Bearer auth enabled (token length=37, env=AUDIO_API_TOKEN)\n[2026-11-11T16:47:59.050Z INFO  actix_server::builder] starting 16 workers\n[2026-11-11T16:47:59.050Z INFO  actix_server::server] Actix runtime found; starting in Actix runtime\n[2026-11-11T16:47:59.050Z INFO  actix_server::server] starting service: \"actix-web-service-127.0.0.1:63905\", workers: 16, listening on: 127.0.0.1:63905\n[2026-11-11T16:48:00.209Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1075 \"-\" \"node\" 0.019070\n[2026-11-11T16:48:00.328Z INFO  lyne_app::player] Loading track async (credentials=false): \\\\?\\D:\\移动云盘挂载\\15869685321\\Music\\aethoro - Arielle's Wish.flac\n[2026-11-11T16:48:00.328Z INFO  lyne_app::player::gapless] Gapless preload cancelled\n[2026-11-11T16:48:00.333Z INFO  actix_web::middleware::logger] 127.0.0.1 \"POST /domain/playback/load HTTP/1.1\" 200 1240 \"-\" \"node\" 0.057913\n[2026-11-11T16:48:00.343Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.006680\n[2026-11-11T16:48:00.410Z INFO  audio_engine_core::decoder::streaming] Opened audio source: 44100 Hz, 2 ch, Some(707.093741496)s\n[2026-11-11T16:48:00.493Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.010905\n[2026-11-11T16:48:00.608Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000385\n[2026-11-11T16:48:00.651Z INFO  lyne_app::player::loading] Streaming resampling 44100 -> 48000 Hz\n[2026-11-11T16:48:00.717Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000497\n[2026-11-11T16:48:00.825Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000390\n[2026-11-11T16:48:00.954Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.021387\n[2026-11-11T16:48:01.072Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000447\n[2026-11-11T16:48:01.180Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000535\n[2026-11-11T16:48:01.308Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000476\n[2026-11-11T16:48:01.433Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.008293\n[2026-11-11T16:48:01.547Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000386\n[2026-11-11T16:48:01.681Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.023931\n[2026-11-11T16:48:01.794Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000371\n[2026-11-11T16:48:01.924Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.021292\n[2026-11-11T16:48:02.028Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.001429\n[2026-11-11T16:48:02.135Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000372\n[2026-11-11T16:48:02.251Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.007429\n[2026-11-11T16:48:02.395Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000497\n[2026-11-11T16:48:02.509Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000354\n[2026-11-11T16:48:02.633Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.016313\n[2026-11-11T16:48:02.767Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.023991\n[2026-11-11T16:48:02.876Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.006071\n[2026-11-11T16:48:02.980Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000548\n[2026-11-11T16:48:03.127Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000426\n[2026-11-11T16:48:03.262Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000388\n[2026-11-11T16:48:03.404Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000361\n[2026-11-11T16:48:03.512Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.001718\n[2026-11-11T16:48:03.621Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.002582\n[2026-11-11T16:48:03.729Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000372\n[2026-11-11T16:48:03.845Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.009855\n[2026-11-11T16:48:03.961Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000683\n[2026-11-11T16:48:04.069Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000359\n[2026-11-11T16:48:04.200Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.021320\n[2026-11-11T16:48:04.334Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000541\n[2026-11-11T16:48:04.458Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.014181\n[2026-11-11T16:48:04.576Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.007154\n[2026-11-11T16:48:04.693Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000618\n[2026-11-11T16:48:04.809Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.007995\n[2026-11-11T16:48:04.925Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000368\n[2026-11-11T16:48:05.035Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000423\n[2026-11-11T16:48:05.152Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.005761\n[2026-11-11T16:48:05.268Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.012639\n[2026-11-11T16:48:05.392Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000424\n[2026-11-11T16:48:05.522Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000386\n[2026-11-11T16:48:05.672Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.033513\n[2026-11-11T16:48:05.780Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000379\n[2026-11-11T16:48:05.903Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.014019\n[2026-11-11T16:48:06.014Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1218 \"-\" \"node\" 0.000391\n[2026-11-11T16:48:06.021Z INFO  lyne_app::player::loading] Streaming decode complete: 6768 chunks, 67881000 output samples (44100→48000 Hz)\n[2026-11-11T16:48:06.023Z INFO  lyne_app::player::command_handlers] Async load complete: 33940500 frames @ 48000 Hz\n[2026-11-11T16:48:06.027Z INFO  lyne_app::player::audio_thread] Received Play command\n[2026-11-11T16:48:06.037Z INFO  lyne_app::player::output_stream] Using audio device: Headphone (Realtek(R) Audio)\n[2026-11-11T16:48:06.043Z INFO  lyne_app::player::output_stream] Using device default output config directly: 48000 Hz, 2 channels\n[2026-11-11T16:48:06.043Z INFO  lyne_app::player::output_stream] Opening stream: 48000 Hz (requested 48000), 2 channels, exclusive=false\n[2026-11-11T16:48:06.044Z INFO  lyne_app::player::output_stream] Building output stream...\n[2026-11-11T16:48:06.130Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1247 \"-\" \"node\" 0.009088\n[2026-11-11T16:48:06.247Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1247 \"-\" \"node\" 0.000393\n[2026-11-11T16:48:06.295Z INFO  lyne_app::player::audio_thread] Stream started successfully at 48000 Hz, 24-bit output\n[2026-11-11T16:48:06.356Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1249 \"-\" \"node\" 0.000515\n[2026-11-11T16:48:06.458Z INFO  lyne_app::audio_settings] Audio settings committed: revision=1, fields=eq_bands\n[2026-11-11T16:48:06.470Z INFO  actix_web::middleware::logger] 127.0.0.1 \"POST /domain/dsp/eq HTTP/1.1\" 200 43 \"-\" \"node\" 0.097233\n[2026-11-11T16:48:06.497Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1249 \"-\" \"node\" 0.025913\n[2026-11-11T16:48:06.574Z INFO  lyne_app::player::effects_api] Crossfeed enabled\n[2026-11-11T16:48:06.574Z INFO  lyne_app::player::effects_api] Crossfeed mix set to: 0.35\n[2026-11-11T16:48:06.590Z INFO  lyne_app::audio_settings] Audio settings committed: revision=2, fields=crossfeed_enabled,crossfeed_mix\n[2026-11-11T16:48:06.590Z INFO  actix_web::middleware::logger] 127.0.0.1 \"POST /domain/dsp/crossfeed HTTP/1.1\" 200 50 \"-\" \"node\" 0.091257\n[2026-11-11T16:48:06.628Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1249 \"-\" \"node\" 0.019532\n[2026-11-11T16:48:06.685Z INFO  lyne_app::player::effects_api] Saturation enabled\n[2026-11-11T16:48:06.685Z INFO  lyne_app::player::effects_api] Saturation drive set to: 0.42\n[2026-11-11T16:48:06.685Z INFO  lyne_app::player::effects_api] Saturation mix set to: 0.27\n[2026-11-11T16:48:06.685Z INFO  lyne_app::audio_settings] Audio settings committed: revision=3, fields=saturation_enabled,saturation_drive,saturation_mix\n[2026-11-11T16:48:06.685Z INFO  actix_web::middleware::logger] 127.0.0.1 \"POST /domain/dsp/saturation HTTP/1.1\" 200 51 \"-\" \"node\" 0.055575\n[2026-11-11T16:48:06.713Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1250 \"-\" \"node\" 0.026313\n[2026-11-11T16:48:06.764Z INFO  lyne_app::player::effects_api] Dynamic Loudness enabled\n[2026-11-11T16:48:06.764Z INFO  lyne_app::player::effects_api] Dynamic Loudness strength: 66%\n[2026-11-11T16:48:06.764Z INFO  lyne_app::audio_settings] Audio settings committed: revision=4, fields=dynamic_loudness_strength,dynamic_loudness_enabled\n[2026-11-11T16:48:06.772Z INFO  actix_web::middleware::logger] 127.0.0.1 \"POST /domain/dsp/dynamic_loudness HTTP/1.1\" 200 57 \"-\" \"node\" 0.043159\n[2026-11-11T16:48:06.779Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1251 \"-\" \"node\" 0.004190\n[2026-11-11T16:48:06.819Z INFO  lyne_app::audio_settings] Audio settings committed: revision=5, fields=dither_enabled\n[2026-11-11T16:48:06.819Z INFO  actix_web::middleware::logger] 127.0.0.1 \"POST /domain/output/optimizations HTTP/1.1\" 200 54 \"-\" \"node\" 0.038594\n[2026-11-11T16:48:06.858Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1250 \"-\" \"node\" 0.036947\n[2026-11-11T16:48:06.896Z INFO  lyne_app::player::command_handlers] Noise shaper curve set to FWeighted9 (lock-free path)\n[2026-11-11T16:48:06.896Z INFO  lyne_app::audio_settings] Audio settings committed: revision=6, fields=noise_shaper_curve\n[2026-11-11T16:48:06.923Z INFO  actix_web::middleware::logger] 127.0.0.1 \"POST /domain/dsp/noise_shaper_curve HTTP/1.1\" 200 132 \"-\" \"node\" 0.062370\n[2026-11-11T16:48:06.936Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1251 \"-\" \"node\" 0.011747\n[2026-11-11T16:48:06.975Z INFO  lyne_app::player::playback_config] Output bit depth set to 24 bits\n[2026-11-11T16:48:06.975Z INFO  lyne_app::audio_settings] Audio settings committed: revision=7, fields=output_bits\n[2026-11-11T16:48:06.975Z INFO  actix_web::middleware::logger] 127.0.0.1 \"POST /domain/output/bits HTTP/1.1\" 200 64 \"-\" \"node\" 0.037094\n[2026-11-11T16:48:06.990Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1251 \"-\" \"node\" 0.013901\n[2026-11-11T16:48:07.027Z INFO  lyne_app::player::playback_config] Resample quality set to: UltraHigh\n[2026-11-11T16:48:07.027Z INFO  lyne_app::player::playback_config] Resample cache enabled\n[2026-11-11T16:48:07.027Z INFO  lyne_app::player::playback_config] Preemptive resample enabled\n[2026-11-11T16:48:07.027Z INFO  lyne_app::player::gapless] Gapless preload cancelled\n[2026-11-11T16:48:07.027Z INFO  lyne_app::audio_settings] Audio settings committed: revision=8, fields=use_cache,preemptive_resample,resample_quality\n[2026-11-11T16:48:07.049Z INFO  actix_web::middleware::logger] 127.0.0.1 \"POST /domain/output/resampling HTTP/1.1\" 200 1276 \"-\" \"node\" 0.056097\n[2026-11-11T16:48:07.064Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1251 \"-\" \"node\" 0.014027\n[2026-11-11T16:48:07.096Z INFO  lyne_app::player::effects_api] set_loudness_enabled called with enabled=true\n[2026-11-11T16:48:07.096Z INFO  lyne_app::audio_settings] Audio settings committed: revision=9, fields=loudness_mode,preamp_db,loudness_enabled,target_lufs\n[2026-11-11T16:48:07.096Z INFO  lyne_app::player::command_handlers] Loudness target set to -14.00 LUFS (lock-free path)\n[2026-11-11T16:48:07.097Z WARN  lyne_app::player::track_loudness] Background loudness analysis unavailable: Player Loudness workers are busy\n[2026-11-11T16:48:07.097Z WARN  lyne_app::player::track_loudness] Background loudness analysis unavailable: Player Loudness workers are busy\n[2026-11-11T16:48:07.107Z INFO  actix_web::middleware::logger] 127.0.0.1 \"POST /domain/output/normalization HTTP/1.1\" 200 1273 \"-\" \"node\" 0.040328\n[2026-11-11T16:48:07.109Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /domain/playback/state HTTP/1.1\" 200 1251 \"-\" \"node\" 0.000431\n[2026-11-11T16:48:08.716Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7661 \"-\" \"node\" 0.084887\n[2026-11-11T16:48:09.656Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7661 \"-\" \"node\" 0.020474\n[2026-11-11T16:48:10.658Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7661 \"-\" \"node\" 0.018652\n[2026-11-11T16:48:11.660Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7661 \"-\" \"node\" 0.018872\n[2026-11-11T16:48:12.674Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7661 \"-\" \"node\" 0.018661\n[2026-11-11T16:48:13.684Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7661 \"-\" \"node\" 0.020019\n[2026-11-11T16:48:14.689Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7661 \"-\" \"node\" 0.019161\n[2026-11-11T16:48:15.704Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7661 \"-\" \"node\" 0.019305\n[2026-11-11T16:48:16.741Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7663 \"-\" \"node\" 0.019583\n[2026-11-11T16:48:17.745Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7663 \"-\" \"node\" 0.019802\n[2026-11-11T16:48:18.768Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7663 \"-\" \"node\" 0.018864\n[2026-11-11T16:48:19.779Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7663 \"-\" \"node\" 0.017763\n[2026-11-11T16:48:20.792Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7663 \"-\" \"node\" 0.017944\n[2026-11-11T16:48:21.805Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7663 \"-\" \"node\" 0.018906\n[2026-11-11T16:48:22.824Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7663 \"-\" \"node\" 0.020213\n[2026-11-11T16:48:23.837Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7663 \"-\" \"node\" 0.019025\n[2026-11-11T16:48:24.839Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7664 \"-\" \"node\" 0.018109\n[2026-11-11T16:48:25.846Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7664 \"-\" \"node\" 0.018961\n[2026-11-11T16:48:26.859Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7664 \"-\" \"node\" 0.018896\n[2026-11-11T16:48:27.865Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.015054\n[2026-11-11T16:48:28.875Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.016076\n[2026-11-11T16:48:29.884Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.016003\n[2026-11-11T16:48:30.882Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.013170\n[2026-11-11T16:48:31.891Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.013718\n[2026-11-11T16:48:32.893Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.014405\n[2026-11-11T16:48:33.904Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.016921\n[2026-11-11T16:48:34.902Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.014316\n[2026-11-11T16:48:35.913Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.013600\n[2026-11-11T16:48:36.912Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.013249\n[2026-11-11T16:48:37.916Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.016209\n[2026-11-11T16:48:38.925Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.016355\n[2026-11-11T16:48:39.923Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.014183\n[2026-11-11T16:48:40.932Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.013068\n[2026-11-11T16:48:41.935Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.013552\n[2026-11-11T16:48:42.952Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.017456\n[2026-11-11T16:48:43.963Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.015171\n[2026-11-11T16:48:44.970Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.018439\n[2026-11-11T16:48:45.982Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.018061\n[2026-11-11T16:48:47.005Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.019328\n[2026-11-11T16:48:48.003Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.018479\n[2026-11-11T16:48:49.023Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.019453\n[2026-11-11T16:48:50.041Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.020065\n[2026-11-11T16:48:51.050Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.017828\n[2026-11-11T16:48:52.084Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.019156\n[2026-11-11T16:48:53.096Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.019296\n[2026-11-11T16:48:54.104Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.020845\n[2026-11-11T16:48:55.122Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.028632\n[2026-11-11T16:48:56.126Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.018703\n[2026-11-11T16:48:57.132Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.019751\n[2026-11-11T16:48:58.140Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.016801\n[2026-11-11T16:48:59.141Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.012981\n[2026-11-11T16:49:00.143Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.015446\n[2026-11-11T16:49:01.143Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.012399\n[2026-11-11T16:49:02.159Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.013747\n[2026-11-11T16:49:03.166Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.011590\n[2026-11-11T16:49:04.181Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.015838\n[2026-11-11T16:49:05.188Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.013158\n[2026-11-11T16:49:06.195Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.015399\n[2026-11-11T16:49:07.203Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.012275\n[2026-11-11T16:49:08.216Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.015920\n[2026-11-11T16:49:09.224Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.010717\n[2026-11-11T16:49:10.234Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.011421\n[2026-11-11T16:49:11.242Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.010616\n[2026-11-11T16:49:12.254Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.014710\n[2026-11-11T16:49:13.257Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.011655\n[2026-11-11T16:49:14.273Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.013237\n[2026-11-11T16:49:15.287Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.013971\n[2026-11-11T16:49:16.292Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.012154\n[2026-11-11T16:49:17.303Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.010782\n[2026-11-11T16:49:18.307Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.012102\n[2026-11-11T16:49:19.316Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.014104\n[2026-11-11T16:49:20.316Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.013492\n[2026-11-11T16:49:21.323Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.013499\n[2026-11-11T16:49:22.334Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.018271\n[2026-11-11T16:49:23.346Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.017606\n[2026-11-11T16:49:24.361Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.020333\n[2026-11-11T16:49:25.381Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.020492\n[2026-11-11T16:49:26.407Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.022374\n[2026-11-11T16:49:27.410Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.021586\n[2026-11-11T16:49:28.436Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.019998\n[2026-11-11T16:49:29.532Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.024827\n[2026-11-11T16:49:30.552Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.020236\n[2026-11-11T16:49:31.571Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.020925\n[2026-11-11T16:49:32.594Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.020086\n[2026-11-11T16:49:33.604Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.024393\n[2026-11-11T16:49:34.629Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.035108\n[2026-11-11T16:49:35.614Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.021409\n[2026-11-11T16:49:36.624Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.025399\n[2026-11-11T16:49:37.626Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.019269\n[2026-11-11T16:49:38.631Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.015081\n[2026-11-11T16:49:39.645Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.017913\n[2026-11-11T16:49:40.646Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.017050\n[2026-11-11T16:49:41.726Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.051799\n[2026-11-11T16:49:42.684Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.021017\n[2026-11-11T16:49:43.684Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.021166\n[2026-11-11T16:49:44.708Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.019738\n[2026-11-11T16:49:45.786Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7665 \"-\" \"node\" 0.020556\n[2026-11-11T16:49:46.816Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.019102\n[2026-11-11T16:49:47.862Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.020731\n[2026-11-11T16:49:48.884Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.018391\n[2026-11-11T16:49:49.925Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.020950\n[2026-11-11T16:49:50.955Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.021053\n[2026-11-11T16:49:51.996Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.020765\n[2026-11-11T16:49:53.024Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.019535\n[2026-11-11T16:49:54.060Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.020646\n[2026-11-11T16:49:55.079Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.020808\n[2026-11-11T16:49:56.115Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.019887\n[2026-11-11T16:49:57.192Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.043337\n[2026-11-11T16:49:58.195Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.020050\n[2026-11-11T16:49:59.216Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.019537\n[2026-11-11T16:50:00.251Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.019514\n[2026-11-11T16:50:01.283Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.019761\n[2026-11-11T16:50:02.320Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.018878\n[2026-11-11T16:50:03.336Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.019108\n[2026-11-11T16:50:04.354Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.018482\n[2026-11-11T16:50:05.371Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.020309\n[2026-11-11T16:50:06.396Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.019900\n[2026-11-11T16:50:07.432Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.020034\n[2026-11-11T16:50:08.442Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.019108\n[2026-11-11T16:50:09.474Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.019900\n[2026-11-11T16:50:10.495Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.019855\n[2026-11-11T16:50:11.536Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.019652\n[2026-11-11T16:50:12.561Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.019323\n[2026-11-11T16:50:13.598Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.029833\n[2026-11-11T16:50:14.613Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.019747\n[2026-11-11T16:50:15.637Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.020456\n[2026-11-11T16:50:16.683Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.021202\n[2026-11-11T16:50:17.700Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7667 \"-\" \"node\" 0.022402\n[2026-11-11T16:50:18.728Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.019194\n[2026-11-11T16:50:19.754Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.020677\n[2026-11-11T16:50:20.776Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.019881\n[2026-11-11T16:50:21.810Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.020613\n[2026-11-11T16:50:22.834Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.020555\n[2026-11-11T16:50:23.852Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.021042\n[2026-11-11T16:50:24.873Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.020578\n[2026-11-11T16:50:25.905Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.021288\n[2026-11-11T16:50:26.957Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.023090\n[2026-11-11T16:50:27.991Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.023467\n[2026-11-11T16:50:29.012Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.021800\n[2026-11-11T16:50:30.024Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.021879\n[2026-11-11T16:50:31.037Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.020492\n[2026-11-11T16:50:32.063Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.021892\n[2026-11-11T16:50:33.069Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.022157\n[2026-11-11T16:50:34.087Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.024046\n[2026-11-11T16:50:35.104Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.024435\n[2026-11-11T16:50:36.104Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.023053\n[2026-11-11T16:50:37.115Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.025728\n[2026-11-11T16:50:38.139Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.020842\n[2026-11-11T16:50:39.175Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.030233\n[2026-11-11T16:50:40.205Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.054638\n[2026-11-11T16:50:41.201Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.023954\n[2026-11-11T16:50:42.325Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.020298\n[2026-11-11T16:50:43.344Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.023554\n[2026-11-11T16:50:44.345Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.020905\n[2026-11-11T16:50:45.361Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.022416\n[2026-11-11T16:50:46.385Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.029499\n[2026-11-11T16:50:47.398Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.022136\n[2026-11-11T16:50:48.405Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.021464\n[2026-11-11T16:50:49.413Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.021284\n[2026-11-11T16:50:50.434Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.024160\n[2026-11-11T16:50:51.448Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.023738\n[2026-11-11T16:50:52.480Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.020977\n[2026-11-11T16:50:53.489Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.022036\n[2026-11-11T16:50:54.490Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.023405\n[2026-11-11T16:50:55.506Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.025956\n[2026-11-11T16:50:56.521Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.023726\n[2026-11-11T16:50:57.537Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.021867\n[2026-11-11T16:50:58.559Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.021020\n[2026-11-11T16:50:59.575Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.023626\n[2026-11-11T16:51:00.587Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.021259\n[2026-11-11T16:51:01.590Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.020155\n[2026-11-11T16:51:02.604Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.020811\n[2026-11-11T16:51:03.619Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.026993\n[2026-11-11T16:51:04.619Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.020085\n[2026-11-11T16:51:05.659Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.033006\n[2026-11-11T16:51:06.659Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.020343\n[2026-11-11T16:51:07.672Z INFO  actix_web::middleware::logger] 127.0.0.1 \"GET /diagnostics/runtime HTTP/1.1\" 200 7670 \"-\" \"node\" 0.024664\n[2026-11-11T16:51:21.030Z INFO  actix_web::middleware::logger] 127.0.0.1 \"POST /shutdown HTTP/1.1\" 200 26 \"-\" \"node\" 0.057152\n[2026-11-11T16:51:21.057Z INFO  actix_server::accept] accept thread stopped\n[2026-11-11T16:51:21.057Z INFO  actix_server::worker] shutting down idle worker\n[2026-11-11T16:51:21.058Z INFO  actix_server::worker] shutting down idle worker\n[2026-11-11T16:51:21.058Z INFO  actix_server::worker] shutting down idle worker\n[2026-11-11T16:51:21.058Z INFO  actix_server::worker] shutting down idle worker\n[2026-11-11T16:51:21.060Z INFO  actix_server::worker] shutting down idle worker\n[2026-11-11T16:51:21.061Z INFO  actix_server::worker] shutting down idle worker\n[2026-11-11T16:51:21.061Z INFO  actix_server::worker] shutting down idle worker\n[2026-11-11T16:51:21.061Z INFO  actix_server::worker] shutting down idle worker\n[2026-11-11T16:51:21.061Z INFO  actix_server::worker] graceful worker shutdown; finishing 1 connections\n[2026-11-11T16:51:21.061Z INFO  actix_server::worker] shutting down idle worker\n[2026-11-11T16:51:21.061Z INFO  actix_server::worker] shutting down idle worker\n[2026-11-11T16:51:21.061Z INFO  actix_server::worker] shutting down idle worker\n[2026-11-11T16:51:21.061Z INFO  actix_server::worker] shutting down idle worker\n[2026-11-11T16:51:21.061Z INFO  actix_server::worker] shutting down idle worker\n[2026-11-11T16:51:21.062Z INFO  actix_server::worker] shutting down idle worker\n[2026-11-11T16:51:21.062Z INFO  actix_server::worker] shutting down idle worker\n[2026-11-11T16:51:25.198Z INFO  lyne_app::player::gapless] Gapless preload cancelled\n[2026-11-11T16:51:25.199Z INFO  lyne_app::player::gapless] Gapless preload cancelled\n[2026-11-11T16:51:25.270Z INFO  lyne_app::player::gapless] Gapless preload cancelled\n"
+  },
+  "setup": {
+    "load_latency_ms": 78.64,
+    "time_to_initial_progress_ms": 6022.57,
+    "initial_state": {
+      "current_time": 0.052,
+      "duration": 707.09375,
+      "file_path": "\\\\?\\D:\\移动云盘挂载\\15869685321\\Music\\aethoro - Arielle's Wish.flac",
+      "is_playing": true
+    },
+    "dsp_profile": [
+      {
+        "name": "iir_eq",
+        "route": "/domain/dsp/eq",
+        "request_latency_ms": 112.914,
+        "status": "success",
+        "state_sample": {
+          "eq_type": "IIR",
+          "crossfeed_enabled": false,
+          "saturation_enabled": true,
+          "dynamic_loudness_enabled": true,
+          "dither_enabled": false,
+          "output_bits": 24,
+          "noise_shaper_curve": "Lipshitz5",
+          "resample_quality": "hq",
+          "loudness_enabled": true
+        }
+      },
+      {
+        "name": "crossfeed",
+        "route": "/domain/dsp/crossfeed",
+        "request_latency_ms": 93.246,
+        "status": "success",
+        "state_sample": {
+          "eq_type": "IIR",
+          "crossfeed_enabled": true,
+          "saturation_enabled": true,
+          "dynamic_loudness_enabled": true,
+          "dither_enabled": false,
+          "output_bits": 24,
+          "noise_shaper_curve": "Lipshitz5",
+          "resample_quality": "hq",
+          "loudness_enabled": true
+        }
+      },
+      {
+        "name": "saturation",
+        "route": "/domain/dsp/saturation",
+        "request_latency_ms": 57.284,
+        "status": "success",
+        "state_sample": {
+          "eq_type": "IIR",
+          "crossfeed_enabled": true,
+          "saturation_enabled": true,
+          "dynamic_loudness_enabled": true,
+          "dither_enabled": false,
+          "output_bits": 24,
+          "noise_shaper_curve": "Lipshitz5",
+          "resample_quality": "hq",
+          "loudness_enabled": true
+        }
+      },
+      {
+        "name": "dynamic_loudness",
+        "route": "/domain/dsp/dynamic_loudness",
+        "request_latency_ms": 59.214,
+        "status": "success",
+        "state_sample": {
+          "eq_type": "IIR",
+          "crossfeed_enabled": true,
+          "saturation_enabled": true,
+          "dynamic_loudness_enabled": true,
+          "dither_enabled": false,
+          "output_bits": 24,
+          "noise_shaper_curve": "Lipshitz5",
+          "resample_quality": "hq",
+          "loudness_enabled": true
+        }
+      },
+      {
+        "name": "noise_shaping",
+        "route": "/domain/output/optimizations",
+        "request_latency_ms": 40.367,
+        "status": "success",
+        "state_sample": {
+          "eq_type": "IIR",
+          "crossfeed_enabled": true,
+          "saturation_enabled": true,
+          "dynamic_loudness_enabled": true,
+          "dither_enabled": true,
+          "output_bits": 24,
+          "noise_shaper_curve": "Lipshitz5",
+          "resample_quality": "hq",
+          "loudness_enabled": true
+        }
+      },
+      {
+        "name": "noise_shaper_curve",
+        "route": "/domain/dsp/noise_shaper_curve",
+        "request_latency_ms": 64.192,
+        "status": "success",
+        "state_sample": {
+          "eq_type": "IIR",
+          "crossfeed_enabled": true,
+          "saturation_enabled": true,
+          "dynamic_loudness_enabled": true,
+          "dither_enabled": true,
+          "output_bits": 24,
+          "noise_shaper_curve": "FWeighted9",
+          "resample_quality": "hq",
+          "loudness_enabled": true
+        }
+      },
+      {
+        "name": "output_bits",
+        "route": "/domain/output/bits",
+        "request_latency_ms": 38.621,
+        "status": "success",
+        "state_sample": {
+          "eq_type": "IIR",
+          "crossfeed_enabled": true,
+          "saturation_enabled": true,
+          "dynamic_loudness_enabled": true,
+          "dither_enabled": true,
+          "output_bits": 24,
+          "noise_shaper_curve": "FWeighted9",
+          "resample_quality": "hq",
+          "loudness_enabled": true
+        }
+      },
+      {
+        "name": "resampling",
+        "route": "/domain/output/resampling",
+        "request_latency_ms": 57.94,
+        "status": "success",
+        "state_sample": {
+          "eq_type": "IIR",
+          "crossfeed_enabled": true,
+          "saturation_enabled": true,
+          "dynamic_loudness_enabled": true,
+          "dither_enabled": true,
+          "output_bits": 24,
+          "noise_shaper_curve": "FWeighted9",
+          "resample_quality": "uhq",
+          "loudness_enabled": true
+        }
+      },
+      {
+        "name": "normalization",
+        "route": "/domain/output/normalization",
+        "request_latency_ms": 42.356,
+        "status": "success",
+        "state_sample": {
+          "eq_type": "IIR",
+          "crossfeed_enabled": true,
+          "saturation_enabled": true,
+          "dynamic_loudness_enabled": true,
+          "dither_enabled": true,
+          "output_bits": 24,
+          "noise_shaper_curve": "FWeighted9",
+          "resample_quality": "uhq",
+          "loudness_enabled": true
+        }
+      }
+    ]
+  },
+  "stability": {
+    "diagnostics_samples": [
+      {
+        "at_ms": 87.215,
+        "latency_ms": 86.403,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 2.412,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 1026.68,
+        "latency_ms": 21.762,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 3.352,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 2028.907,
+        "latency_ms": 19.907,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 4.352,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 3030.822,
+        "latency_ms": 20.548,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 5.352,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 4044.612,
+        "latency_ms": 20.143,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 6.372,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 5054.604,
+        "latency_ms": 21.396,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 7.382,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 6060.062,
+        "latency_ms": 25.871,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 8.382,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 7074.639,
+        "latency_ms": 20.715,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 9.402,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 8112.113,
+        "latency_ms": 21.331,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 10.442,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 9115.896,
+        "latency_ms": 21.809,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 11.442,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 10138.849,
+        "latency_ms": 20.334,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 12.462,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 11150.414,
+        "latency_ms": 19.323,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 13.472,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 12163.097,
+        "latency_ms": 19.999,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 14.492,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 13175.869,
+        "latency_ms": 20.304,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 15.502,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 14195.33,
+        "latency_ms": 21.671,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 16.522,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 15208.364,
+        "latency_ms": 20.772,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 17.532,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 16210.562,
+        "latency_ms": 20.293,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 18.532,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 17216.497,
+        "latency_ms": 20.362,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 19.542,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 18229.331,
+        "latency_ms": 20.172,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 20.552,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 19235.531,
+        "latency_ms": 16.522,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 21.562,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 20246.158,
+        "latency_ms": 17.941,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 22.572,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 21255.172,
+        "latency_ms": 17.733,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 23.582,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 22252.503,
+        "latency_ms": 15.013,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 24.582,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 23261.415,
+        "latency_ms": 15.029,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 25.592,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 24263.247,
+        "latency_ms": 15.739,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 26.592,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 25274.613,
+        "latency_ms": 18.033,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 27.602,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 26272.728,
+        "latency_ms": 15.619,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 28.602,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 27283.559,
+        "latency_ms": 14.924,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 29.612,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 28283.111,
+        "latency_ms": 14.545,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 30.612,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 29286.129,
+        "latency_ms": 17.494,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 31.612,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 30295.565,
+        "latency_ms": 17.661,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 32.622,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 31293.767,
+        "latency_ms": 15.844,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 33.622,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 32302.411,
+        "latency_ms": 14.335,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 34.632,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 33305.339,
+        "latency_ms": 14.806,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 35.632,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 34322.963,
+        "latency_ms": 19.872,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 36.652,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 35333.342,
+        "latency_ms": 16.501,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 37.662,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 36340.802,
+        "latency_ms": 19.808,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 38.662,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 37352.769,
+        "latency_ms": 19.917,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 39.682,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 38375.614,
+        "latency_ms": 20.79,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 40.702,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 39373.27,
+        "latency_ms": 19.701,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 41.702,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 40393.692,
+        "latency_ms": 23.173,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 42.722,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 41412.123,
+        "latency_ms": 21.666,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 43.742,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 42420.478,
+        "latency_ms": 19.134,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 44.742,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 43454.788,
+        "latency_ms": 20.696,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 45.782,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 44466.848,
+        "latency_ms": 20.772,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 46.792,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 45474.944,
+        "latency_ms": 22.246,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 47.802,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 46492.426,
+        "latency_ms": 30.002,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 48.822,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 47496.641,
+        "latency_ms": 20.069,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 49.822,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 48502.659,
+        "latency_ms": 21.111,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 50.832,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 49510.8,
+        "latency_ms": 18.437,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 51.832,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 50511.165,
+        "latency_ms": 14.173,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 52.842,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 51514.01,
+        "latency_ms": 16.723,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 53.842,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 52513.66,
+        "latency_ms": 13.422,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 54.842,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 53530.205,
+        "latency_ms": 15.279,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 55.852,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 54537.567,
+        "latency_ms": 13.096,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 56.862,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 55551.664,
+        "latency_ms": 17.233,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 57.882,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 56558.325,
+        "latency_ms": 14.542,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 58.882,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 57565.119,
+        "latency_ms": 16.549,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 59.892,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 58573.744,
+        "latency_ms": 13.21,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 60.902,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 59586.624,
+        "latency_ms": 17.038,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 61.912,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 60594.271,
+        "latency_ms": 11.774,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 62.922,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 61604.753,
+        "latency_ms": 12.558,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 63.932,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 62612.479,
+        "latency_ms": 11.772,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 64.942,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 63625.063,
+        "latency_ms": 16.043,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 65.952,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 64627.759,
+        "latency_ms": 12.492,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 66.952,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 65643.78,
+        "latency_ms": 14.446,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 67.972,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 66657.739,
+        "latency_ms": 15.04,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 68.982,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 67662.454,
+        "latency_ms": 13.236,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 69.992,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 68673.637,
+        "latency_ms": 12.14,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 71.002,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 69677.265,
+        "latency_ms": 13.355,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 72.002,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 70686.384,
+        "latency_ms": 15.47,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 73.012,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 71686.536,
+        "latency_ms": 14.63,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 74.012,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 72693.576,
+        "latency_ms": 14.93,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 75.022,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 73704.791,
+        "latency_ms": 19.499,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 76.032,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 74716.372,
+        "latency_ms": 20.173,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 77.042,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 75731.586,
+        "latency_ms": 21.679,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 78.052,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 76751.343,
+        "latency_ms": 21.823,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 79.072,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 77778.097,
+        "latency_ms": 23.922,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 80.102,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 78781.158,
+        "latency_ms": 23.057,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 81.102,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 79807.148,
+        "latency_ms": 24,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 82.132,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 80902.56,
+        "latency_ms": 26.095,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 83.232,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 81922.727,
+        "latency_ms": 21.561,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 84.252,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 82948.77,
+        "latency_ms": 29.431,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 85.262,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 83964.574,
+        "latency_ms": 21.459,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 86.292,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 84975.22,
+        "latency_ms": 28.093,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 87.302,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 85999.549,
+        "latency_ms": 36.936,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 88.312,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 86985.197,
+        "latency_ms": 23.397,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 89.312,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 87995.005,
+        "latency_ms": 26.72,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 90.322,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 88996.648,
+        "latency_ms": 20.921,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 91.322,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 90001.347,
+        "latency_ms": 16.09,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 92.332,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 91015.45,
+        "latency_ms": 19.579,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 93.342,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 92016.73,
+        "latency_ms": 18.404,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 94.342,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 93096.956,
+        "latency_ms": 94.844,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 95.392,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 94054.598,
+        "latency_ms": 22.432,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 96.382,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 95055.048,
+        "latency_ms": 23.084,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 97.382,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 96078.355,
+        "latency_ms": 21.358,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 98.402,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 97156.725,
+        "latency_ms": 21.875,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 99.482,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 98187.174,
+        "latency_ms": 20.571,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 100.512,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 99233.158,
+        "latency_ms": 23.961,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 101.562,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 100254.991,
+        "latency_ms": 19.898,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 102.582,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 101296.025,
+        "latency_ms": 24.672,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 103.622,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 102325.936,
+        "latency_ms": 22.349,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 104.652,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 103367.525,
+        "latency_ms": 22.193,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 105.692,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 104394.753,
+        "latency_ms": 20.808,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 106.722,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 105430.619,
+        "latency_ms": 25.802,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 107.752,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 106450.069,
+        "latency_ms": 22.137,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 108.772,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 107486.137,
+        "latency_ms": 21.134,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 109.812,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 108565.195,
+        "latency_ms": 48.976,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 110.862,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 109565.479,
+        "latency_ms": 21.421,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 111.892,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 110587.129,
+        "latency_ms": 20.974,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 112.912,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 111622.203,
+        "latency_ms": 29.249,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 113.952,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 112653.797,
+        "latency_ms": 21.342,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 114.982,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 113690.857,
+        "latency_ms": 20.305,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 116.012,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 114707.073,
+        "latency_ms": 20.482,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 117.032,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 115724.79,
+        "latency_ms": 19.84,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 118.052,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 116741.568,
+        "latency_ms": 21.752,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 119.072,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 117766.743,
+        "latency_ms": 21.837,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 120.092,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 118802.651,
+        "latency_ms": 21.406,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 121.132,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 119813.09,
+        "latency_ms": 20.592,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 122.142,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 120844.534,
+        "latency_ms": 24.92,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 123.172,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 121865.395,
+        "latency_ms": 21.254,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 124.192,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 122906.81,
+        "latency_ms": 21.988,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 125.232,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 123932.099,
+        "latency_ms": 23.658,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 126.262,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 124969.155,
+        "latency_ms": 34.896,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 127.282,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 125983.462,
+        "latency_ms": 21.052,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 128.312,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 127007.534,
+        "latency_ms": 21.719,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 129.332,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 128053.727,
+        "latency_ms": 22.487,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 130.382,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 129070.837,
+        "latency_ms": 23.999,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 131.392,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 130106.801,
+        "latency_ms": 29.26,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 132.422,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 131124.663,
+        "latency_ms": 22.245,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 133.452,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 132147.193,
+        "latency_ms": 21.397,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 134.472,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 133181.102,
+        "latency_ms": 21.906,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 135.502,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 134204.705,
+        "latency_ms": 21.832,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 136.532,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 135222.852,
+        "latency_ms": 23.291,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 137.552,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 136244.323,
+        "latency_ms": 22.159,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 138.572,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 137276.177,
+        "latency_ms": 22.977,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 139.602,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 138327.369,
+        "latency_ms": 24.749,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 140.652,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 139361.887,
+        "latency_ms": 24.891,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 141.692,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 140382.887,
+        "latency_ms": 24.683,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 142.712,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 141395.01,
+        "latency_ms": 23.494,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 143.722,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 142409.65,
+        "latency_ms": 23.357,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 144.732,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 143434.227,
+        "latency_ms": 23.31,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 145.762,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 144440.014,
+        "latency_ms": 25.059,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 146.762,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 145457.588,
+        "latency_ms": 26.818,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 147.782,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 146476.56,
+        "latency_ms": 29.613,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 148.802,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 147474.76,
+        "latency_ms": 26.44,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 149.802,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 148485.913,
+        "latency_ms": 27.187,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 150.812,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 149510.101,
+        "latency_ms": 22.345,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 151.832,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 150545.511,
+        "latency_ms": 46.489,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 152.862,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 151578.118,
+        "latency_ms": 61.432,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 153.872,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 152572.287,
+        "latency_ms": 25.388,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 154.902,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 153696.8,
+        "latency_ms": 22.113,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 156.022,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 154715.027,
+        "latency_ms": 27.473,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 157.042,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 155716.261,
+        "latency_ms": 23.378,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 158.042,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 156731.805,
+        "latency_ms": 23.916,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 159.062,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 157755.486,
+        "latency_ms": 32.334,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 160.082,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 158768.772,
+        "latency_ms": 23.483,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 161.092,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 159775.942,
+        "latency_ms": 22.921,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 162.102,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 160784.223,
+        "latency_ms": 24.103,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 163.112,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 161804.525,
+        "latency_ms": 25.776,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 164.132,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 162818.477,
+        "latency_ms": 25.106,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 165.142,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 163851.042,
+        "latency_ms": 22.565,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 166.172,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 164860.495,
+        "latency_ms": 23.927,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 167.182,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 165860.786,
+        "latency_ms": 25.124,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 168.182,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 166877.175,
+        "latency_ms": 27.4,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 169.202,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 167891.753,
+        "latency_ms": 25.402,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 170.212,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 168907.832,
+        "latency_ms": 27.094,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 171.232,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 169929.778,
+        "latency_ms": 23.085,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 172.252,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 170945.826,
+        "latency_ms": 25.149,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 173.272,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 171957.716,
+        "latency_ms": 23.296,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 174.282,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 172960.982,
+        "latency_ms": 21.501,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 175.282,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 173974.897,
+        "latency_ms": 22.128,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 176.302,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 174989.856,
+        "latency_ms": 28.464,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 177.312,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 175990.919,
+        "latency_ms": 21.476,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 178.312,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 177030.488,
+        "latency_ms": 35.417,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 179.342,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 178029.868,
+        "latency_ms": 21.913,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 180.352,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      },
+      {
+        "at_ms": 179042.719,
+        "latency_ms": 26.501,
+        "playback": {
+          "is_playing": true,
+          "is_loading": false,
+          "current_time_secs": 181.372,
+          "duration_secs": 707.09375,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "load_error_count": 0,
+          "sample_rate": 48000,
+          "channels": 2
+        },
+        "websocket": {
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        }
+      }
+    ],
+    "seek_back_count": 0
+  },
+  "process_metrics": {
+    "summary": {
+      "sample_count": 48,
+      "valid_sample_count": 48,
+      "logical_cores": 16,
+      "cpu_seconds_consumed": 9.719,
+      "peak_cpu_percent": 0.956,
+      "peak_working_set_bytes": 582238208,
+      "peak_private_memory_bytes": 570994688,
+      "peak_reported_working_set_bytes": 582836224,
+      "peak_handles": 275,
+      "peak_threads": 36
+    },
+    "samples": [
+      {
+        "at_ms": 6880.444,
+        "id": 33492,
+        "cpu_seconds": 3.171875,
+        "working_set_bytes": 582238208,
+        "private_memory_bytes": 570994688,
+        "peak_working_set_bytes": 582238208,
+        "handles": 265,
+        "threads": 33
+      },
+      {
+        "at_ms": 11068.735,
+        "id": 33492,
+        "cpu_seconds": 3.8125,
+        "working_set_bytes": 580730880,
+        "private_memory_bytes": 568741888,
+        "peak_working_set_bytes": 582836224,
+        "handles": 275,
+        "threads": 34
+      },
+      {
+        "at_ms": 14724.912,
+        "id": 33492,
+        "cpu_seconds": 4.015625,
+        "working_set_bytes": 580730880,
+        "private_memory_bytes": 568741888,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 20807.013,
+        "id": 33492,
+        "cpu_seconds": 4.421875,
+        "working_set_bytes": 580730880,
+        "private_memory_bytes": 568741888,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 24719.083,
+        "id": 33492,
+        "cpu_seconds": 4.671875,
+        "working_set_bytes": 580730880,
+        "private_memory_bytes": 568741888,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 27687.677,
+        "id": 33492,
+        "cpu_seconds": 4.78125,
+        "working_set_bytes": 580730880,
+        "private_memory_bytes": 568741888,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 30167.141,
+        "id": 33492,
+        "cpu_seconds": 4.859375,
+        "working_set_bytes": 580730880,
+        "private_memory_bytes": 568741888,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 32199.208,
+        "id": 33492,
+        "cpu_seconds": 4.921875,
+        "working_set_bytes": 580771840,
+        "private_memory_bytes": 568799232,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 36
+      },
+      {
+        "at_ms": 34307.434,
+        "id": 33492,
+        "cpu_seconds": 5.03125,
+        "working_set_bytes": 580771840,
+        "private_memory_bytes": 568799232,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 36
+      },
+      {
+        "at_ms": 36217.19,
+        "id": 33492,
+        "cpu_seconds": 5.109375,
+        "working_set_bytes": 580771840,
+        "private_memory_bytes": 568799232,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 36
+      },
+      {
+        "at_ms": 38241.757,
+        "id": 33492,
+        "cpu_seconds": 5.15625,
+        "working_set_bytes": 580771840,
+        "private_memory_bytes": 568799232,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 36
+      },
+      {
+        "at_ms": 40124.587,
+        "id": 33492,
+        "cpu_seconds": 5.203125,
+        "working_set_bytes": 580771840,
+        "private_memory_bytes": 568799232,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 36
+      },
+      {
+        "at_ms": 42199.333,
+        "id": 33492,
+        "cpu_seconds": 5.234375,
+        "working_set_bytes": 580771840,
+        "private_memory_bytes": 568799232,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 36
+      },
+      {
+        "at_ms": 44775.604,
+        "id": 33492,
+        "cpu_seconds": 5.328125,
+        "working_set_bytes": 580771840,
+        "private_memory_bytes": 568799232,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 36
+      },
+      {
+        "at_ms": 49446.518,
+        "id": 33492,
+        "cpu_seconds": 5.625,
+        "working_set_bytes": 580771840,
+        "private_memory_bytes": 568799232,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 36
+      },
+      {
+        "at_ms": 54547.087,
+        "id": 33492,
+        "cpu_seconds": 5.9375,
+        "working_set_bytes": 580771840,
+        "private_memory_bytes": 568799232,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 36
+      },
+      {
+        "at_ms": 58102.919,
+        "id": 33492,
+        "cpu_seconds": 6.203125,
+        "working_set_bytes": 580771840,
+        "private_memory_bytes": 568799232,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 36
+      },
+      {
+        "at_ms": 60602.865,
+        "id": 33492,
+        "cpu_seconds": 6.296875,
+        "working_set_bytes": 580743168,
+        "private_memory_bytes": 568745984,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 62661.554,
+        "id": 33492,
+        "cpu_seconds": 6.359375,
+        "working_set_bytes": 580743168,
+        "private_memory_bytes": 568745984,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 64596.25,
+        "id": 33492,
+        "cpu_seconds": 6.390625,
+        "working_set_bytes": 580743168,
+        "private_memory_bytes": 568745984,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 66583.621,
+        "id": 33492,
+        "cpu_seconds": 6.484375,
+        "working_set_bytes": 580743168,
+        "private_memory_bytes": 568745984,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 68652.379,
+        "id": 33492,
+        "cpu_seconds": 6.5625,
+        "working_set_bytes": 580743168,
+        "private_memory_bytes": 568745984,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 70520.201,
+        "id": 33492,
+        "cpu_seconds": 6.625,
+        "working_set_bytes": 580743168,
+        "private_memory_bytes": 568745984,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 72534.492,
+        "id": 33492,
+        "cpu_seconds": 6.671875,
+        "working_set_bytes": 580743168,
+        "private_memory_bytes": 568745984,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 74583.084,
+        "id": 33492,
+        "cpu_seconds": 6.703125,
+        "working_set_bytes": 580743168,
+        "private_memory_bytes": 568745984,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 76590.634,
+        "id": 33492,
+        "cpu_seconds": 6.734375,
+        "working_set_bytes": 580743168,
+        "private_memory_bytes": 568745984,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 78694.081,
+        "id": 33492,
+        "cpu_seconds": 6.78125,
+        "working_set_bytes": 580743168,
+        "private_memory_bytes": 568745984,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 80597.227,
+        "id": 33492,
+        "cpu_seconds": 6.859375,
+        "working_set_bytes": 580743168,
+        "private_memory_bytes": 568745984,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 83492.841,
+        "id": 33492,
+        "cpu_seconds": 6.953125,
+        "working_set_bytes": 581488640,
+        "private_memory_bytes": 569491456,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 88986.335,
+        "id": 33492,
+        "cpu_seconds": 7.21875,
+        "working_set_bytes": 580743168,
+        "private_memory_bytes": 568745984,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 94869.769,
+        "id": 33492,
+        "cpu_seconds": 7.609375,
+        "working_set_bytes": 580743168,
+        "private_memory_bytes": 568745984,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 97928.55,
+        "id": 33492,
+        "cpu_seconds": 7.859375,
+        "working_set_bytes": 580743168,
+        "private_memory_bytes": 568745984,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 100155.276,
+        "id": 33492,
+        "cpu_seconds": 7.9375,
+        "working_set_bytes": 580743168,
+        "private_memory_bytes": 568745984,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 104992.721,
+        "id": 33492,
+        "cpu_seconds": 8.140625,
+        "working_set_bytes": 580743168,
+        "private_memory_bytes": 568745984,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 111181.121,
+        "id": 33492,
+        "cpu_seconds": 8.578125,
+        "working_set_bytes": 580743168,
+        "private_memory_bytes": 568745984,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 117665.443,
+        "id": 33492,
+        "cpu_seconds": 8.921875,
+        "working_set_bytes": 580743168,
+        "private_memory_bytes": 568745984,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 125155.234,
+        "id": 33492,
+        "cpu_seconds": 9.25,
+        "working_set_bytes": 580743168,
+        "private_memory_bytes": 568745984,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 132462.307,
+        "id": 33492,
+        "cpu_seconds": 9.671875,
+        "working_set_bytes": 580743168,
+        "private_memory_bytes": 568745984,
+        "peak_working_set_bytes": 582836224,
+        "handles": 273,
+        "threads": 34
+      },
+      {
+        "at_ms": 140271.776,
+        "id": 33492,
+        "cpu_seconds": 10.03125,
+        "working_set_bytes": 580710400,
+        "private_memory_bytes": 568680448,
+        "peak_working_set_bytes": 582836224,
+        "handles": 271,
+        "threads": 32
+      },
+      {
+        "at_ms": 146961.678,
+        "id": 33492,
+        "cpu_seconds": 10.34375,
+        "working_set_bytes": 580710400,
+        "private_memory_bytes": 568680448,
+        "peak_working_set_bytes": 582836224,
+        "handles": 271,
+        "threads": 32
+      },
+      {
+        "at_ms": 154499.355,
+        "id": 33492,
+        "cpu_seconds": 10.796875,
+        "working_set_bytes": 580710400,
+        "private_memory_bytes": 568680448,
+        "peak_working_set_bytes": 582836224,
+        "handles": 271,
+        "threads": 32
+      },
+      {
+        "at_ms": 161694.661,
+        "id": 33492,
+        "cpu_seconds": 11.0625,
+        "working_set_bytes": 580710400,
+        "private_memory_bytes": 568680448,
+        "peak_working_set_bytes": 582836224,
+        "handles": 271,
+        "threads": 32
+      },
+      {
+        "at_ms": 167998.626,
+        "id": 33492,
+        "cpu_seconds": 11.453125,
+        "working_set_bytes": 580710400,
+        "private_memory_bytes": 568680448,
+        "peak_working_set_bytes": 582836224,
+        "handles": 271,
+        "threads": 32
+      },
+      {
+        "at_ms": 174260.221,
+        "id": 33492,
+        "cpu_seconds": 11.734375,
+        "working_set_bytes": 580710400,
+        "private_memory_bytes": 568680448,
+        "peak_working_set_bytes": 582836224,
+        "handles": 271,
+        "threads": 32
+      },
+      {
+        "at_ms": 180745.672,
+        "id": 33492,
+        "cpu_seconds": 12.09375,
+        "working_set_bytes": 580710400,
+        "private_memory_bytes": 568680448,
+        "peak_working_set_bytes": 582836224,
+        "handles": 271,
+        "threads": 32
+      },
+      {
+        "at_ms": 187408.649,
+        "id": 33492,
+        "cpu_seconds": 12.453125,
+        "working_set_bytes": 580710400,
+        "private_memory_bytes": 568680448,
+        "peak_working_set_bytes": 582836224,
+        "handles": 271,
+        "threads": 32
+      },
+      {
+        "at_ms": 194915.059,
+        "id": 33492,
+        "cpu_seconds": 12.6875,
+        "working_set_bytes": 580710400,
+        "private_memory_bytes": 568680448,
+        "peak_working_set_bytes": 582836224,
+        "handles": 269,
+        "threads": 32
+      },
+      {
+        "at_ms": 200738.127,
+        "id": 33492,
+        "cpu_seconds": 12.890625,
+        "working_set_bytes": 580677632,
+        "private_memory_bytes": 568619008,
+        "peak_working_set_bytes": 582836224,
+        "handles": 269,
+        "threads": 31
+      }
+    ]
+  },
+  "limitations": [
+    "This benchmark measures runtime stability from diagnostics and state, not analog output capture.",
+    "Underrun counters are native callback diagnostics; CPU/RSS samples are coarse process snapshots.",
+    "A short run is useful for smoke evidence; use 30-60 minutes for release-grade stability proof."
+  ],
+  "provenance": {
+    "schemaVersion": 1,
+    "generatedAt": "2026-11-11T16:51:28.982Z",
+    "source": {
+      "git_head": "0df00e6876abc547e9f26bd16ac302d01c1373f5",
+      "dirty": true,
+      "dirty_fingerprint": "47d52c3899886b1e3869e6989663be0fed76c3fe13ce1708141f4b6862bf8257",
+      "branch": "master"
+    },
+    "build": {
+      "profile": null,
+      "toolchain": "node 24.22.2",
+      "binary": null
+    },
+    "runtime": {
+      "node": "24.22.2",
+      "electron": null,
+      "chrome": null,
+      "v8": "13.6.233.17-node.63"
+    },
+    "host": {
+      "os": "win32",
+      "arch": "x64",
+      "cpu_class": "12th Gen Intel(R) Core(TM) i5-12500H"
+    },
+    "fixtures": [],
+    "workload": {
+      "script": "lyne-playback-stability-benchmark"
+    },
+    "attribution": [
+      "lyne",
+      "real-playback-stability",
+      "underrun-evidence"
+    ]
+  }
+}

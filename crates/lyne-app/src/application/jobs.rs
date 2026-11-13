@@ -1,0 +1,373 @@
+//! Bounded work admission with cancellation, terminal replies and joined tasks.
+//! Blocking closures retain their permit and join handle until the closure exits.
+
+use std::{future::Future, sync::Arc};
+
+use parking_lot::Mutex;
+use tokio::{
+    runtime::Handle,
+    sync::{oneshot, watch, Semaphore},
+    task::JoinSet,
+};
+
+use super::AppError;
+
+#[derive(Clone)]
+pub struct Cancellation(watch::Sender<bool>);
+
+impl Default for Cancellation {
+    fn default() -> Self {
+        Self(watch::channel(false).0)
+    }
+}
+
+impl Cancellation {
+    pub fn cancel(&self) {
+        self.0.send_replace(true);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    pub fn check(&self) -> Result<(), AppError> {
+        if self.is_cancelled() {
+            Err(AppError::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub async fn cancelled(&self) {
+        let mut receiver = self.0.subscribe();
+        let _ = receiver.wait_for(|cancelled| *cancelled).await;
+    }
+}
+
+/// A reply for one accepted operation, independent of lossy state notifications.
+pub struct Ticket<T> {
+    pub id: u64,
+    pub(crate) result: oneshot::Receiver<Result<T, AppError>>,
+}
+
+impl<T> Ticket<T> {
+    pub async fn result(self) -> Result<T, AppError> {
+        self.result
+            .await
+            .map_err(|_| AppError::Failed("Application worker terminated before replying".into()))?
+    }
+
+    /// For ordinary background threads only; never call on GPUI or an executor.
+    pub fn blocking_result(self) -> Result<T, AppError> {
+        self.result
+            .blocking_recv()
+            .map_err(|_| AppError::Failed("Application worker terminated before replying".into()))?
+    }
+}
+
+struct State {
+    closing: bool,
+    next_id: u64,
+    tasks: JoinSet<()>,
+    failure: Option<String>,
+}
+
+/// The runtime owns this group. Handles may submit work, but cannot reopen it.
+pub struct Jobs {
+    runtime: Handle,
+    permits: Arc<Semaphore>,
+    cancel: Cancellation,
+    state: Mutex<State>,
+}
+
+impl Jobs {
+    pub fn new(runtime: Handle, capacity: usize) -> Self {
+        Self {
+            runtime,
+            permits: Arc::new(Semaphore::new(capacity)),
+            cancel: Cancellation::default(),
+            state: Mutex::new(State {
+                closing: false,
+                next_id: 1,
+                tasks: JoinSet::new(),
+                failure: None,
+            }),
+        }
+    }
+
+    pub fn cancellation(&self) -> Cancellation {
+        self.cancel.clone()
+    }
+
+    fn admission(
+        &self,
+    ) -> Result<
+        (
+            parking_lot::MutexGuard<'_, State>,
+            tokio::sync::OwnedSemaphorePermit,
+        ),
+        AppError,
+    > {
+        let mut state = self.state.lock();
+        while let Some(result) = state.tasks.try_join_next() {
+            if let Err(error) = result {
+                state.failure.get_or_insert_with(|| error.to_string());
+                // A failed read/decode job must not close every service lane.
+                // Keep the failure for shutdown; Tokio has isolated this task.
+            }
+        }
+        if state.closing {
+            return Err(AppError::Closing);
+        }
+        let permit = self
+            .permits
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| AppError::Busy)?;
+        Ok((state, permit))
+    }
+
+    pub fn spawn<T, F>(&self, operation: F) -> Result<Ticket<T>, AppError>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T, AppError>> + Send + 'static,
+    {
+        self.spawn_async(operation, true)
+    }
+
+    /// Accepted supervisors finish their terminal persistence after cooperative
+    /// cancellation of their underlying work. They must not be dropped on close.
+    pub(crate) fn spawn_drain<T, F>(&self, operation: F) -> Result<Ticket<T>, AppError>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T, AppError>> + Send + 'static,
+    {
+        self.spawn_async(operation, false)
+    }
+
+    fn spawn_async<T, F>(&self, operation: F, cancel_on_close: bool) -> Result<Ticket<T>, AppError>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T, AppError>> + Send + 'static,
+    {
+        let (mut state, permit) = self.admission()?;
+        let id = state.next_id;
+        state.next_id += 1;
+        let (sender, result) = oneshot::channel();
+        let cancel = self.cancel.clone();
+        state.tasks.spawn_on(
+            async move {
+                let _permit = permit;
+                let outcome = if cancel_on_close {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => Err(AppError::Cancelled),
+                        outcome = operation => outcome,
+                    }
+                } else {
+                    operation.await
+                };
+                let _ = sender.send(outcome);
+            },
+            &self.runtime,
+        );
+        Ok(Ticket { id, result })
+    }
+
+    /// Cancellation is cooperative. A cancelled caller never detaches this
+    /// closure, and drain waits for the actual blocking worker to finish.
+    pub fn spawn_blocking<T, F>(&self, operation: F) -> Result<Ticket<T>, AppError>
+    where
+        T: Send + 'static,
+        F: FnOnce(Cancellation) -> Result<T, AppError> + Send + 'static,
+    {
+        let (mut state, permit) = self.admission()?;
+        let id = state.next_id;
+        state.next_id += 1;
+        let (sender, result) = oneshot::channel();
+        let cancel = self.cancel.clone();
+        state.tasks.spawn_blocking_on(
+            move || {
+                let _permit = permit;
+                // Accepted persistence work must still execute during drain.
+                // Read-only/decode closures opt into cancellation via the token.
+                let outcome = operation(cancel);
+                let _ = sender.send(outcome);
+            },
+            &self.runtime,
+        );
+        Ok(Ticket { id, result })
+    }
+
+    pub fn close(&self) {
+        self.state.lock().closing = true;
+        self.cancel.cancel();
+    }
+
+    /// Called once by the runtime owner after stopping every submission source.
+    /// Does not abort blocking work or mistake a dropped waiter for completion.
+    pub async fn drain(&self) -> Result<(), AppError> {
+        self.close();
+        let (mut tasks, mut failure) = {
+            let mut state = self.state.lock();
+            (std::mem::take(&mut state.tasks), state.failure.take())
+        };
+        while let Some(result) = tasks.join_next().await {
+            if let Err(error) = result {
+                failure.get_or_insert_with(|| error.to_string());
+            }
+        }
+        failure.map_or(Ok(()), |error| {
+            Err(AppError::Failed(format!(
+                "Application worker failed: {error}"
+            )))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[tokio::test]
+    async fn accepted_supervisor_persists_terminal_state_during_close_without_a_waiter() {
+        let jobs = Jobs::new(Handle::current(), 1);
+        let cancel = jobs.cancellation();
+        let persisted = Arc::new(AtomicBool::new(false));
+        let written = persisted.clone();
+        drop(
+            jobs.spawn_drain(async move {
+                cancel.cancelled().await;
+                tokio::task::yield_now().await;
+                written.store(true, Ordering::Release);
+                Ok(())
+            })
+            .unwrap(),
+        );
+        jobs.close();
+        jobs.drain().await.unwrap();
+        assert!(persisted.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn admission_is_bounded_and_every_accepted_async_job_gets_a_terminal_reply() {
+        let jobs = Jobs::new(Handle::current(), 1);
+        let pending = jobs
+            .spawn(std::future::pending::<Result<(), AppError>>())
+            .unwrap();
+        assert!(matches!(jobs.spawn(async { Ok(()) }), Err(AppError::Busy)));
+        jobs.close();
+        assert!(matches!(
+            jobs.spawn(async { Ok(()) }),
+            Err(AppError::Closing)
+        ));
+        assert_eq!(pending.result().await, Err(AppError::Cancelled));
+        jobs.drain().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn drain_waits_for_actual_blocking_completion() {
+        let jobs = Jobs::new(Handle::current(), 1);
+        let (started, start) = oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let finished = Arc::new(AtomicBool::new(false));
+        let completed = finished.clone();
+        let ticket = jobs
+            .spawn_blocking(move |cancel| {
+                started.send(()).unwrap();
+                wait.recv().unwrap();
+                assert!(cancel.is_cancelled());
+                completed.store(true, Ordering::Release);
+                Ok(42)
+            })
+            .unwrap();
+        start.await.unwrap();
+        jobs.close();
+        assert!(!finished.load(Ordering::Acquire));
+        release.send(()).unwrap();
+        jobs.drain().await.unwrap();
+        assert!(finished.load(Ordering::Acquire));
+        assert_eq!(ticket.result().await, Ok(42));
+    }
+
+    #[tokio::test]
+    async fn cancellation_drops_async_io_before_late_publication() {
+        let jobs = Jobs::new(Handle::current(), 1);
+        let (started, start) = oneshot::channel();
+        let (_release, wait) = oneshot::channel::<()>();
+        let published = Arc::new(AtomicBool::new(false));
+        let publication = published.clone();
+        let ticket = jobs
+            .spawn(async move {
+                started.send(()).unwrap();
+                wait.await.unwrap();
+                publication.store(true, Ordering::Release);
+                Ok(())
+            })
+            .unwrap();
+        start.await.unwrap();
+        jobs.drain().await.unwrap();
+        assert_eq!(ticket.result().await, Err(AppError::Cancelled));
+        assert!(!published.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn worker_panic_is_reported_to_ticket_and_shutdown() {
+        let jobs = Jobs::new(Handle::current(), 1);
+        let ticket = jobs
+            .spawn_blocking::<(), _>(|_| panic!("fixture panic"))
+            .unwrap();
+        assert!(matches!(ticket.result().await, Err(AppError::Failed(_))));
+        assert!(matches!(jobs.drain().await, Err(AppError::Failed(_))));
+    }
+
+    #[tokio::test]
+    async fn async_worker_panic_does_not_close_admission() {
+        let jobs = Jobs::new(Handle::current(), 1);
+        let failed = jobs
+            .spawn::<(), _>(async { panic!("fixture panic") })
+            .unwrap();
+        assert!(matches!(failed.result().await, Err(AppError::Failed(_))));
+        // The next admission reaps the failed task, then accepts fresh work.
+        let next = jobs.spawn(async { Ok(42) }).unwrap();
+        assert_eq!(next.result().await, Ok(42));
+        assert!(!jobs.cancellation().is_cancelled());
+        assert!(matches!(jobs.drain().await, Err(AppError::Failed(_))));
+    }
+
+    #[test]
+    fn accepted_blocking_persistence_is_not_discarded_before_worker_start() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let jobs = Jobs::new(runtime.handle().clone(), 2);
+        let (release, wait) = std::sync::mpsc::channel();
+        let (started, start) = std::sync::mpsc::channel();
+        let first = jobs
+            .spawn_blocking(move |_| {
+                started.send(()).unwrap();
+                wait.recv().unwrap();
+                Ok(())
+            })
+            .unwrap();
+        start.recv().unwrap();
+        let committed = Arc::new(AtomicBool::new(false));
+        let published = Arc::clone(&committed);
+        let second = jobs
+            .spawn_blocking(move |cancel| {
+                assert!(cancel.is_cancelled());
+                published.store(true, Ordering::Release);
+                Ok(())
+            })
+            .unwrap();
+        jobs.close();
+        release.send(()).unwrap();
+        runtime.block_on(jobs.drain()).unwrap();
+        first.blocking_result().unwrap();
+        second.blocking_result().unwrap();
+        assert!(committed.load(Ordering::Acquire));
+    }
+}

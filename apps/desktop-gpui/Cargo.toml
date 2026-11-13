@@ -1,0 +1,36 @@
+[package]
+name = "lyne-desktop-gpui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+rust-version = "1.99"
+
+[dependencies]
+lyne-app = { path = "../../crates/lyne-app" }
+futures-lite = "2"
+tokio = { version = "1", features = ["sync", "macros"] }
+gpui-kit = { version = "=0.9.1", default-features = false, features = ["component"] }
+# Enable the inspector renderer without the facade's optional fast-platform packages.
+gpui-component = { version = "=0.9.1", default-features = false, features = ["inspector"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }
+anyhow = "1"
+log = "0.4"
+async-channel = "2"
+raw-window-handle = "0.6"
+audio-runtime-paths = { path = "../../crates/audio-runtime-paths" }
+rand = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+base64 = "0.22"
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+material-colors = "=0.4.2"
+qrcode = { version = "0.14", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_IO"] }
+
+[features]
+default = []
+native-probe = ["windows-sys/Win32_System_Threading", "windows-sys/Win32_Security"]
+

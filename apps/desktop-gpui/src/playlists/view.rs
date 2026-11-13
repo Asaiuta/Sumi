@@ -1,0 +1,249 @@
+use super::*;
+use crate::{
+    controls::{ActionButton, standard, tint},
+    navigation::Route,
+};
+use gpui_kit::{
+    base::{Button, Placement, motion},
+    prelude::FluentBuilder,
+};
+
+impl PlaylistSidebar {
+    pub fn sidebar_sizes(&mut self, expansion: f32, cx: &App) -> std::rc::Rc<Vec<Size<Pixels>>> {
+        self.layout.sync(
+            &self.groups,
+            self.online,
+            self.error.is_some(),
+            expansion,
+            cx.global::<crate::preferences::Preferences>()
+                .sidebar_playlist_cover,
+            cx.global::<crate::preferences::Preferences>()
+                .media_sources_enabled,
+        );
+        self.layout.sizes.clone()
+    }
+    pub fn sidebar_row(
+        &self,
+        index: usize,
+        route: &Route,
+        expanded: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use super::layout::Row;
+        match self.layout.rows[index] {
+            Row::Navigation => div().into_any_element(),
+            Row::Heading => self.heading(expanded, cx).into_any_element(),
+            Row::Owned(i) => self.row(&self.groups.owned[i], route, expanded, window, cx),
+            Row::Saved(i) => self.row(&self.groups.saved[i], route, expanded, window, cx),
+            Row::SavedHeading => self.saved_heading(expanded, cx).into_any_element(),
+            Row::Retry => {
+                ActionButton::labeled("playlist-retry", "加载失败，点击重试", "刷新", 32.)
+                    .mx(px(12.))
+                    .disabled(self.task.is_some())
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+                    .into_any_element()
+            }
+            Row::Footer => div().h(px(12.)).into_any_element(),
+        }
+    }
+    fn heading(&self, expanded: f32, cx: &mut Context<Self>) -> Div {
+        let colors = crate::theme::colors(cx);
+        let view = cx.entity().downgrade();
+        let online = self.online;
+        div()
+            .h(px(48. * expanded))
+            .overflow_hidden()
+            .flex_shrink_0()
+            .opacity(expanded)
+            .pl(px(24.))
+            .pr(px(23.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                crate::select_field::SelectField::new(
+                    "playlist-source",
+                    "歌单来源",
+                    &["本地歌单", "在线歌单"],
+                    usize::from(online),
+                )
+                .inline("我的歌单")
+                .on_change(move |index, _, cx| {
+                    let _ = view.update(cx, |this, cx| this.source(index == 1, cx));
+                }),
+            )
+            .child(
+                ActionButton::new("sidebar-create", "创建歌单", 26., colors.ink)
+                    .glyph(14.)
+                    .fill(0.05)
+                    .hover_fill(0.1)
+                    .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
+            )
+    }
+    fn saved_heading(&self, expanded: f32, cx: &App) -> Div {
+        let colors = crate::theme::colors(cx);
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .mx(px(12. + 4. * expanded))
+                    .my(px(4.))
+                    .h(px(1.))
+                    .bg(rgb(colors.border)),
+            )
+            .child(
+                div()
+                    .h(px(44. * expanded))
+                    .overflow_hidden()
+                    .opacity(expanded)
+                    .pl(px(24.))
+                    .flex()
+                    .items_center()
+                    .text_size(px(14.))
+                    .text_color(tint(colors.muted, 0.7))
+                    .child("收藏的歌单"),
+            )
+    }
+    fn row(
+        &self,
+        playlist: &data::Playlist,
+        current: &Route,
+        expanded: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let route = if self.online {
+            Route::Online(crate::online::data::DetailRoute::new(
+                crate::online::data::CollectionKind::Playlist,
+                playlist
+                    .playlist_id
+                    .parse()
+                    .expect("normalized provider playlist identity"),
+            ))
+        } else {
+            Route::Playlist(playlist.playlist_id.clone())
+        };
+        let selected = &route == current;
+        let show_cover = cx
+            .global::<crate::preferences::Preferences>()
+            .sidebar_playlist_cover;
+        let id = ElementId::Name(
+            format!("sidebar-playlist-{}-{}", self.online, playlist.playlist_id).into(),
+        );
+        let hover = window.use_keyed_state((id.clone(), "hover"), cx, |_, _| false);
+        let colors = crate::theme::colors(cx);
+        let alpha = motion::transition(
+            (id.clone(), "fill"),
+            if selected {
+                0.1
+            } else if *hover.read(cx) {
+                0.05
+            } else {
+                0.
+            },
+            standard(250),
+            window,
+            cx,
+        );
+        let cover = show_cover
+            .then(|| {
+                playlist
+                    .cover_media_id
+                    .as_ref()
+                    .or(playlist.cover_url.as_ref())
+                    .and_then(|id| {
+                        let cover = self.client.covers.get(id, 28. + expanded * 8., window);
+                        if cover.is_none() {
+                            self.awaiting_cover.set(true);
+                        }
+                        cover
+                    })
+            })
+            .flatten();
+        let row = Button::new(id.clone())
+            .ml(px(8. + 4. * expanded))
+            .mr(px(8. + 10. * expanded))
+            .mb(px(4.))
+            .h(px(if show_cover { 52. } else { 42. }))
+            .flex_shrink_0()
+            .px(px(if show_cover { 10. + 2. * expanded } else { 12. }))
+            .rounded(px(8.))
+            .overflow_hidden()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_start()
+            .gap(px(12. * expanded))
+            .cursor_pointer()
+            .bg(tint(
+                if selected { colors.accent } else { colors.ink },
+                alpha,
+            ))
+            .text_size(px(14.))
+            .text_color(tint(
+                if selected { colors.accent } else { colors.ink },
+                if selected { 1. } else { 0.8 },
+            ))
+            .when(selected, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(8.))
+                        .bottom(px(8.))
+                        .w(px(3.))
+                        .rounded_full()
+                        .bg(rgb(colors.accent)),
+                )
+            })
+            .when(show_cover, |el| {
+                el.child(crate::cover_image::zoomed(
+                    cover,
+                    false,
+                    28. + 8. * expanded,
+                    6.,
+                    1.,
+                ))
+            })
+            .when(!show_cover, |el| {
+                el.child(
+                    crate::assets::icon(
+                        "播放队列",
+                        22. - 2. * expanded,
+                        if selected { colors.accent } else { colors.ink },
+                    )
+                    .opacity(if selected { 1. } else { 0.8 }),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .opacity(expanded)
+                    .child(crate::typography::label(playlist.name.clone())),
+            )
+            .on_hover(move |value, _, cx| {
+                hover.update(cx, |state, cx| {
+                    *state = *value;
+                    cx.notify();
+                })
+            })
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(Navigate(route.clone()))));
+        if expanded < 0.5 {
+            crate::tooltip::hint(
+                (id.clone(), "hint"),
+                div().id((id.clone(), "hint-region")).child(row),
+                playlist.name.clone(),
+                Placement::Right,
+                window,
+                cx,
+            )
+            .into_any_element()
+        } else {
+            row.into_any_element()
+        }
+    }
+}

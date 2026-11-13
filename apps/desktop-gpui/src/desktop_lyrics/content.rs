@@ -1,0 +1,423 @@
+//! The overlay projects the shared lyric snapshot without changing service data.
+use crate::{
+    client::Lyrics,
+    model::{LyricLine, Playback, Word},
+    preferences::DesktopLyric,
+};
+use std::{rc::Rc, sync::Arc};
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Key {
+    Title,
+    Artist,
+    Line(usize),
+    Translation(usize),
+}
+
+#[derive(Clone)]
+pub(super) struct Item {
+    pub key: Key,
+    pub line: Rc<LyricLine>,
+    pub next: bool,
+    pub placeholder: bool,
+    pub alignment: usize,
+}
+
+impl Item {
+    pub fn same_line(&self, other: &Self) -> bool {
+        self.key == other.key && Rc::ptr_eq(&self.line, &other.line)
+    }
+    pub fn same_presentation(&self, other: &Self) -> bool {
+        self.same_line(other) && self.next == other.next && self.alignment == other.alignment
+    }
+    pub fn timed(&self, style: &DesktopLyric) -> bool {
+        style.word_by_word && !self.placeholder && (style.auto_timing || self.line.words.len() > 1)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Layout {
+    translation: bool,
+    double_line: bool,
+    alignment: usize,
+    auto_timing: bool,
+}
+impl From<&DesktopLyric> for Layout {
+    fn from(style: &DesktopLyric) -> Self {
+        Self {
+            translation: style.translation,
+            double_line: style.double_line,
+            alignment: style.alignment,
+            auto_timing: style.auto_timing,
+        }
+    }
+}
+
+/// Own only the current/next projection. Ordinary frames borrow it unchanged;
+/// promotion shares the previous next line with its existing shaped geometry.
+#[derive(Default)]
+pub(super) struct Projection {
+    source: Arc<Vec<LyricLine>>,
+    track: Option<String>,
+    matched: bool,
+    title: String,
+    artist: String,
+    duration: f64,
+    layout: Option<Layout>,
+    index: Option<usize>,
+    items: Vec<Item>,
+}
+impl Projection {
+    pub fn sync(
+        &mut self,
+        playback: &Playback,
+        lyrics: &Lyrics,
+        position: f64,
+        style: &DesktopLyric,
+    ) -> &[Item] {
+        let matched = lyrics.track == playback.file_path;
+        let lines = if matched {
+            lyrics.lines.as_slice()
+        } else {
+            &[]
+        };
+        let index = primary_index(lines, position);
+        let layout = Layout::from(style);
+        let replaced = !Arc::ptr_eq(&self.source, &lyrics.lines)
+            || self.track != playback.file_path
+            || self.matched != matched
+            || self.title != playback.title
+            || self.artist != playback.artist
+            || self.duration != playback.duration
+            || self.layout != Some(layout);
+        if replaced || self.index != index {
+            let previous = if replaced {
+                &[][..]
+            } else {
+                self.items.as_slice()
+            };
+            self.items = items(playback, lines, index, style, previous);
+            self.index = index;
+            if replaced {
+                self.source = lyrics.lines.clone();
+                self.track.clone_from(&playback.file_path);
+                self.matched = matched;
+                self.title.clone_from(&playback.title);
+                self.artist.clone_from(&playback.artist);
+                self.duration = playback.duration;
+                self.layout = Some(layout);
+            }
+        }
+        &self.items
+    }
+    pub fn next_change(&self, position: f64) -> Option<f64> {
+        let index = self.index?;
+        let next = self.source.get(index + 1)?;
+        [self.source[index].end_time, Some(next.time)]
+            .into_iter()
+            .flatten()
+            .filter(|time| time.is_finite() && *time > position)
+            .min_by(f64::total_cmp)
+    }
+}
+
+fn placeholder(key: Key, text: &str, next: bool, alignment: usize) -> Item {
+    Item {
+        key,
+        line: Rc::new(LyricLine {
+            time: 0.,
+            end_time: None,
+            text: text.into(),
+            translated: None,
+            roman: None,
+            words: vec![],
+        }),
+        next,
+        placeholder: true,
+        alignment: alignment.min(2),
+    }
+}
+
+fn items(
+    playback: &Playback,
+    lines: &[LyricLine],
+    index: Option<usize>,
+    style: &DesktopLyric,
+    previous: &[Item],
+) -> Vec<Item> {
+    let Some(index) = index else {
+        let title = if playback.title.is_empty() {
+            "SPlayer Next Desktop Lyric"
+        } else {
+            &playback.title
+        };
+        let mut items = vec![placeholder(Key::Title, title, false, style.alignment)];
+        if style.double_line && !playback.title.is_empty() {
+            items.push(placeholder(
+                Key::Artist,
+                if playback.artist.is_empty() {
+                    "未知艺术家"
+                } else {
+                    &playback.artist
+                },
+                true,
+                style.alignment,
+            ));
+        }
+        return items;
+    };
+    let align = |i| {
+        if style.alignment == 3 {
+            if i % 2 == 0 { 0 } else { 2 }
+        } else {
+            style.alignment
+        }
+    };
+    let item = |i: usize, next| {
+        if let Some(old) = previous.iter().find(|item| item.key == Key::Line(i)) {
+            return Item {
+                next,
+                alignment: align(i),
+                ..old.clone()
+            };
+        }
+        let mut line = lines[i].clone();
+        line.end_time = Some(
+            line.end_time
+                .or_else(|| lines.get(i + 1).map(|l| l.time))
+                .unwrap_or(playback.duration)
+                .max(line.time),
+        );
+        if line.words.is_empty() && style.auto_timing {
+            line.words.push(Word {
+                text: line.text.clone(),
+                start_time: line.time,
+                end_time: line.end_time.unwrap_or(line.time),
+            });
+        }
+        Item {
+            key: Key::Line(i),
+            line: Rc::new(line),
+            next,
+            placeholder: false,
+            alignment: align(i),
+        }
+    };
+    let mut result = vec![item(index, false)];
+    if style.translation
+        && let Some(text) = lines[index].translated.as_deref().filter(|t| !t.is_empty())
+    {
+        result.push(placeholder(
+            Key::Translation(index),
+            text,
+            true,
+            align(index),
+        ));
+    } else if style.double_line && index + 1 < lines.len() {
+        result.push(item(index + 1, true));
+    }
+    result
+}
+
+fn primary_index(lines: &[LyricLine], position: f64) -> Option<usize> {
+    if lines.is_empty() {
+        return None;
+    }
+    let index = lines
+        .partition_point(|line| line.time <= position)
+        .saturating_sub(1);
+    if lines[index].end_time.is_some_and(|end| position >= end) && index + 1 < lines.len() {
+        Some(index + 1)
+    } else {
+        Some(index)
+    }
+}
+
+pub(super) fn sweep(word: &Word, line_start: f64, position: f64) -> f32 {
+    let range = sweep_range(word, line_start);
+    ((position - range.start) / (range.end - range.start)).clamp(0., 1.) as f32
+}
+
+pub(super) fn sweep_range(word: &Word, line_start: f64) -> std::ops::Range<f64> {
+    let start = line_start
+        .max(word.start_time - 0.08_f64.min((word.end_time - word.start_time).abs() * 0.3));
+    start..start + (word.end_time - start).max(0.001)
+}
+
+pub(super) fn scroll_progress(position: f64, activated: f64, start: f64, end: f64) -> f32 {
+    let range = scroll_range(activated, start, end);
+    ((position - range.start) / (range.end - range.start)).clamp(0., 1.) as f32
+}
+
+pub(super) fn scroll_range(activated: f64, start: f64, end: f64) -> std::ops::Range<f64> {
+    let start = activated.max(start);
+    let duration = (end - start).max(1.2);
+    let motion = (duration - 2_f64.min(duration * 0.2)).max(0.001);
+    start + motion * 0.3..start + motion
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn line(time: f64, text: &str, translation: Option<&str>) -> LyricLine {
+        LyricLine {
+            time,
+            text: text.into(),
+            translated: translation.map(str::to_owned),
+            end_time: None,
+            roman: None,
+            words: vec![],
+        }
+    }
+    #[test]
+    fn translation_takes_precedence_even_with_double_line_disabled() {
+        let playback = Playback {
+            title: "Track".into(),
+            artist: "Artist".into(),
+            duration: 20.,
+            ..Playback::default()
+        };
+        let lyrics = Lyrics {
+            lines: Arc::new(vec![
+                line(2., "first", Some("translation")),
+                line(7., "second", None),
+            ]),
+            ..Lyrics::default()
+        };
+        let mut projection = Projection::default();
+        let mut style = DesktopLyric {
+            double_line: false,
+            ..DesktopLyric::default()
+        };
+        assert_eq!(
+            projection
+                .sync(&playback, &Lyrics::default(), 1., &style)
+                .len(),
+            1
+        );
+        assert!(matches!(
+            projection.sync(&playback, &lyrics, 1., &style)[0].key,
+            Key::Line(0)
+        ));
+        let shown = projection.sync(&playback, &lyrics, 3., &style);
+        assert_eq!(shown.len(), 2);
+        assert!(shown[1].placeholder);
+        assert_eq!(shown[0].line.words[0].end_time, 7.);
+        style.translation = false;
+        style.double_line = true;
+        let shown = projection.sync(&playback, &lyrics, 3., &style);
+        assert!(matches!(shown[1].key, Key::Line(1)));
+        assert!(shown[1].next);
+        assert!(lyrics.lines[0].words.is_empty());
+    }
+    #[test]
+    fn projection_reuses_rows_and_promotes_next_without_copying_words() {
+        let playback = Playback {
+            duration: 30.,
+            ..Playback::default()
+        };
+        let mut lyrics = Lyrics {
+            lines: Arc::new(vec![
+                line(0., "first", None),
+                line(10., "second", None),
+                line(20., "third", None),
+            ]),
+            ..Lyrics::default()
+        };
+        let mut style = DesktopLyric::default();
+        let mut projection = Projection::default();
+        let first = projection.sync(&playback, &lyrics, 1., &style)[0]
+            .line
+            .clone();
+        let second = projection.items[1].line.clone();
+        let rows = projection.items.as_ptr();
+        for position in [2., 3., 4., 9.] {
+            let items = projection.sync(&playback, &lyrics, position, &style);
+            assert_eq!(items.as_ptr(), rows);
+            assert!(Rc::ptr_eq(&first, &items[0].line));
+        }
+        // Paint-only preferences do not invalidate content or shaped geometry.
+        style.played = 0xff0000;
+        style.word_by_word = false;
+        assert!(Rc::ptr_eq(
+            &first,
+            &projection.sync(&playback, &lyrics, 9., &style)[0].line
+        ));
+        let items = projection.sync(&playback, &lyrics, 10., &style);
+        assert!(Rc::ptr_eq(&second, &items[0].line));
+        assert!(!items[0].next);
+        assert_eq!(items[1].line.text, "third");
+        assert_eq!(projection.next_change(10.), Some(20.));
+        assert_eq!(
+            projection.sync(&playback, &lyrics, 1., &style)[0].line.text,
+            "first"
+        );
+        // New snapshots cannot reuse an old row just because the index is equal.
+        Arc::make_mut(&mut lyrics.lines)[0].text = "replacement".into();
+        assert_eq!(
+            projection.sync(&playback, &lyrics, 1., &style)[0].line.text,
+            "replacement"
+        );
+        style.auto_timing = false;
+        assert!(
+            projection.sync(&playback, &lyrics, 1., &style)[0]
+                .line
+                .words
+                .is_empty()
+        );
+    }
+    #[test]
+    fn quiet_line_boundaries_and_track_mismatch_do_not_leave_stale_lyrics() {
+        let mut playback = Playback {
+            file_path: Some("a".into()),
+            title: "Title A".into(),
+            duration: 30.,
+            ..Playback::default()
+        };
+        let mut first = line(2., "first", None);
+        first.end_time = Some(5.);
+        let lyrics = Lyrics {
+            track: Some("a".into()),
+            lines: Arc::new(vec![
+                first,
+                line(10., "second", None),
+                line(20., "third", None),
+            ]),
+            ..Lyrics::default()
+        };
+        let style = DesktopLyric {
+            word_by_word: false,
+            ..DesktopLyric::default()
+        };
+        let mut projection = Projection::default();
+        projection.sync(&playback, &lyrics, 0., &style);
+        assert_eq!(projection.next_change(0.), Some(5.));
+        assert_eq!(
+            projection.sync(&playback, &lyrics, 5., &style)[0].line.text,
+            "second"
+        );
+        assert_eq!(projection.next_change(5.), Some(20.));
+        projection.sync(&playback, &lyrics, 20., &style);
+        assert_eq!(projection.next_change(20.), None);
+        playback.file_path = Some("b".into());
+        playback.title = "Title B".into();
+        assert_eq!(
+            projection.sync(&playback, &lyrics, 0., &style)[0].line.text,
+            "Title B"
+        );
+        assert_eq!(projection.next_change(0.), None);
+    }
+    #[test]
+    fn word_preroll_and_long_line_holds_match_reference() {
+        let word = Word {
+            text: "a".into(),
+            start_time: 2.,
+            end_time: 3.,
+        };
+        assert_eq!(sweep(&word, 2., 1.99), 0.);
+        assert!((sweep(&word, 0., 2.) - 0.08 / 1.08).abs() < 0.0001);
+        assert_eq!(scroll_progress(2.4, 0., 0., 10.), 0.);
+        assert_eq!(scroll_progress(8., 0., 0., 10.), 1.);
+        assert_eq!(scroll_progress(7., 7., 0., 10.), 0.);
+    }
+}
