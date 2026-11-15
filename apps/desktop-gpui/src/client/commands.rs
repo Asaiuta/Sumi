@@ -28,25 +28,21 @@ impl CommandWorker {
             }
             let queue_changed = !matches!(
                 command,
-                Command::Play
-                    | Command::Pause
+                Command::TogglePlay
                     | Command::Seek(_)
                     | Command::Volume(_)
-                    | Command::Repeat(_)
-                    | Command::Shuffle(_)
+                    | Command::CycleRepeat
+                    | Command::ToggleShuffle
             );
             let stamp = state.lock().expect("playback state poisoned").stamp();
             let scope = match command {
                 Command::Volume(_) => crate::model::ReplyScope::Volume,
-                Command::Repeat(_) => crate::model::ReplyScope::Repeat,
-                Command::Shuffle(_) => crate::model::ReplyScope::Shuffle,
+                Command::CycleRepeat => crate::model::ReplyScope::Repeat,
+                Command::ToggleShuffle => crate::model::ReplyScope::Shuffle,
                 _ => crate::model::ReplyScope::Snapshot,
             };
             let result = (|| -> Result<()> {
-                use lyne_app::{
-                    application::{playback::LoadTrack, queue::QueueSource},
-                    player::{RepeatMode, ShuffleMode},
-                };
+                use lyne_app::application::{playback::LoadTrack, queue::QueueSource};
                 let value = match command {
                     Command::PreparedOnline {
                         generation,
@@ -88,7 +84,7 @@ impl CommandWorker {
                             })?
                             .blocking_result()?,
                     ),
-                    Command::Play => Some(app.playback().play()?.blocking_result()?),
+                    Command::TogglePlay => Some(app.playback().toggle_play()?.blocking_result()?),
                     Command::ResolvedOnline { intent, result } => {
                         if preparation_generation.load(Ordering::Acquire) != intent.generation {
                             return Ok(());
@@ -120,7 +116,6 @@ impl CommandWorker {
                             Err(error) => return Err(error.into()),
                         }
                     }
-                    Command::Pause => Some(app.playback().pause()?.blocking_result()?),
                     Command::Seek(position) => {
                         Some(app.playback().seek(position)?.blocking_result()?)
                     }
@@ -142,24 +137,10 @@ impl CommandWorker {
                             .map_err(|e| anyhow::anyhow!(e.to_string()))?;
                         Some(app.playback().snapshot()?.blocking_result()?)
                     }
-                    Command::Repeat(mode) => Some(
-                        app.playback()
-                            .repeat(match mode.as_str() {
-                                "all" => RepeatMode::All,
-                                "one" => RepeatMode::One,
-                                _ => RepeatMode::Off,
-                            })?
-                            .blocking_result()?,
-                    ),
-                    Command::Shuffle(mode) => Some(
-                        app.playback()
-                            .shuffle(match mode.as_str() {
-                                "on" => ShuffleMode::On,
-                                "heartbeat" => ShuffleMode::Heartbeat,
-                                _ => ShuffleMode::Off,
-                            })?
-                            .blocking_result()?,
-                    ),
+                    Command::CycleRepeat => Some(app.playback().cycle_repeat()?.blocking_result()?),
+                    Command::ToggleShuffle => {
+                        Some(app.playback().toggle_shuffle()?.blocking_result()?)
+                    }
                     Command::EnqueueMedia(ids) => {
                         app.queue().enqueue_media(ids)?.blocking_result()?;
                         None

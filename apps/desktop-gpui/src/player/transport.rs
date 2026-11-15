@@ -1,6 +1,7 @@
 //! Stable transport controls have their own cache and input/motion owner.
 use super::*;
 use crate::model::{RepeatMode, ShuffleMode};
+use crate::{actions, shortcuts::Action};
 use gpui_kit::base::Selectable;
 
 #[derive(Clone, PartialEq)]
@@ -11,15 +12,13 @@ struct State {
 }
 
 pub(super) struct Transport {
-    client: Arc<Client>,
     layout: TransportLayout,
     state: State,
     color: u32,
 }
 impl Transport {
-    pub fn new(client: Arc<Client>, layout: TransportLayout) -> Self {
+    pub fn new(layout: TransportLayout) -> Self {
         Self {
-            client,
             layout,
             state: State {
                 playing: false,
@@ -63,13 +62,12 @@ impl Transport {
         let skip_edge = if compact { 34. } else { edge };
         let play_edge = if full || compact { 40. } else { 44. };
         let prefix = if full { "full" } else { "bar" };
-        let command = |id: &'static str, label: &str, size: f32, cmd: Command| {
-            let client = self.client.clone();
+        let command = |id: &'static str, label: &str, size: f32, action: Action| {
             circle((ElementId::from(prefix), id), label, size, color)
                 .glyph(size / 2.)
                 .ripple(!full)
                 .hover_fill(0.1)
-                .on_click(move |_, _, _| client.send(cmd.clone()))
+                .on_click(move |_, _, cx| actions::dispatch(actions::Action::Shortcut(action), cx))
         };
         div()
             .flex()
@@ -82,15 +80,10 @@ impl Transport {
                 10.
             }))
             .child(
-                command(
-                    "shuffle",
-                    self.state.shuffle.label(),
-                    edge,
-                    Command::Shuffle(self.state.shuffle.next_wire().into()),
-                )
-                .selected(self.state.shuffle.active()),
+                command("shuffle", self.state.shuffle.label(), edge, Action::Shuffle)
+                    .selected(self.state.shuffle.active()),
             )
-            .child(command("previous", "上一首", skip_edge, Command::Previous))
+            .child(command("previous", "上一首", skip_edge, Action::Previous))
             .child(
                 command(
                     "play",
@@ -100,11 +93,7 @@ impl Transport {
                         "播放"
                     },
                     play_edge,
-                    if self.state.playing {
-                        Command::Pause
-                    } else {
-                        Command::Play
-                    },
+                    Action::TogglePlay,
                 )
                 .mx(px(if full {
                     0.
@@ -116,15 +105,10 @@ impl Transport {
                 .fill(0.16)
                 .hover_fill(0.22),
             )
-            .child(command("next", "下一首", skip_edge, Command::Next))
+            .child(command("next", "下一首", skip_edge, Action::Next))
             .child(
-                command(
-                    "repeat",
-                    self.state.repeat.label(),
-                    edge,
-                    Command::Repeat(self.state.repeat.next_wire().into()),
-                )
-                .selected(self.state.repeat.active()),
+                command("repeat", self.state.repeat.label(), edge, Action::Repeat)
+                    .selected(self.state.repeat.active()),
             )
     }
 }

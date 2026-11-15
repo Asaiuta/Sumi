@@ -441,6 +441,26 @@
       "behavior": "pending"
     },
     {
+      "surface": "system-integration",
+      "implementation": "partial",
+      "visual": "pending",
+      "behavior": "partial",
+      "evidence": ".trellis/tasks/11-12-desktop-system-integration/research/p1-validation.md",
+      "implemented_behaviors": [
+        "shared typed dispatcher for all 15 application shortcut actions",
+        "player and desktop lyric transport buttons use the same dispatcher",
+        "relative play/repeat/shuffle resolve on the ordered application service lane",
+        "queued relative-control regression and real-output burst integration",
+        "15 of 15 application actions verified through the owned native message pump, including five reviewed view outcomes"
+      ],
+      "remaining": [
+        "physical Ctrl+comma, Ctrl+Escape system interception and focus-loss matrix",
+        "tray, close policy, hidden-window lifecycle and single-instance wakeup",
+        "Windows media controls, global shortcuts and taskbar integration",
+        "non-Windows media control build and hardware validation"
+      ]
+    },
+    {
       "surface": "tray",
       "implementation": "pending",
       "visual": "pending",

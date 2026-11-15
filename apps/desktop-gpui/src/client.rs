@@ -25,7 +25,7 @@ pub enum Command {
         path: String,
         source_key: Option<String>,
     },
-    Play,
+    TogglePlay,
     PlayOnline(lyne_app::TrackId),
     ResolvedOnline {
         intent: online::Intent,
@@ -37,11 +37,10 @@ pub enum Command {
         start: usize,
         append: bool,
     },
-    Pause,
     Seek(f64),
     Volume(f64),
-    Repeat(String),
-    Shuffle(String),
+    CycleRepeat,
+    ToggleShuffle,
     Next,
     Previous,
     Refresh,
@@ -287,8 +286,7 @@ impl Client {
         if matches!(
             command,
             Command::Load { .. }
-                | Command::Play
-                | Command::Pause
+                | Command::TogglePlay
                 | Command::PlayOnline(_)
                 | Command::PlayLibrary { .. }
                 | Command::PlayQueue(_)

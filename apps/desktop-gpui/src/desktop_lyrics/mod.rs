@@ -8,7 +8,7 @@ pub(crate) mod timing;
 mod toolbar;
 
 use crate::{
-    client::{Client, Command, Lyrics},
+    client::{Client, Lyrics},
     model::Playback,
     preferences::{self, Preferences},
 };
@@ -21,25 +21,13 @@ use std::{
 };
 
 pub struct Controller {
-    client: Arc<Client>,
-    main: AnyWindowHandle,
-    shell: WeakEntity<crate::shell::Shell>,
     overlay: Option<WindowHandle<DesktopLyric>>,
 }
 impl Global for Controller {}
 
-pub fn init(
-    client: Arc<Client>,
-    main: AnyWindowHandle,
-    shell: WeakEntity<crate::shell::Shell>,
-    cx: &mut App,
-) {
-    cx.set_global(Controller {
-        client,
-        main,
-        shell,
-        overlay: None,
-    });
+pub fn init(cx: &mut App) {
+    cx.set_global(Controller { overlay: None });
+    let main = cx.global::<crate::actions::Controller>().main;
     let main_id = main.window_id();
     cx.on_window_closed(move |cx, id| {
         if id == main_id {
@@ -68,7 +56,7 @@ pub fn sync(cx: &mut App) {
         let _ = overlay.update(cx, |_, window, _| window.remove_window());
         return;
     }
-    let client = cx.global::<Controller>().client.clone();
+    let client = cx.global::<crate::actions::Controller>().client.clone();
     let mut bounds = Bounds::centered(None, size(px(800.), px(style.height())), cx);
     if let Some(display) = cx.primary_display() {
         bounds.origin.y = display.bounds().bottom() - px(style.height() + 80.);
@@ -103,17 +91,6 @@ pub fn sync(cx: &mut App) {
 pub fn toggle(cx: &mut App) {
     preferences::change(cx, |p| p.desktop_lyric.enabled = !p.desktop_lyric.enabled);
     sync(cx);
-}
-
-pub(super) fn focus_main(settings: bool, cx: &mut App) {
-    let main = cx.global::<Controller>().main;
-    let shell = cx.global::<Controller>().shell.clone();
-    let _ = main.update(cx, |_, window, cx| {
-        window.activate_window();
-        if settings {
-            let _ = shell.update(cx, |shell, cx| shell.open_external_lyrics(window, cx));
-        }
-    });
 }
 
 pub struct DesktopLyric {

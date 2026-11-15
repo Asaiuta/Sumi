@@ -1,5 +1,5 @@
-//! Service values are parsed once. Presentation and keyboard/click transitions
-//! share these modes; an unknown value explicitly resets to off on activation.
+//! Service values are parsed once for presentation. Relative transitions belong
+//! to the application's ordered control lane.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RepeatMode {
     #[default]
@@ -23,13 +23,6 @@ impl RepeatMode {
             Self::All => "列表循环",
             Self::One => "单曲循环",
             Self::Unknown => "未知循环模式",
-        }
-    }
-    pub fn next_wire(self) -> &'static str {
-        match self {
-            Self::Off => "all",
-            Self::All => "one",
-            Self::One | Self::Unknown => "off",
         }
     }
     pub fn active(self) -> bool {
@@ -62,12 +55,6 @@ impl ShuffleMode {
             Self::Unknown => "未知随机模式",
         }
     }
-    pub fn next_wire(self) -> &'static str {
-        match self {
-            Self::Off => "on",
-            Self::On | Self::Heartbeat | Self::Unknown => "off",
-        }
-    }
     pub fn active(self) -> bool {
         matches!(self, Self::On | Self::Heartbeat)
     }
@@ -77,31 +64,29 @@ impl ShuffleMode {
 mod tests {
     use super::*;
     #[test]
-    fn repeat_cycle_and_unknown_recovery_preserve_service_values() {
-        let mut mode = RepeatMode::parse("off");
-        for (label, next) in [("不循环", "all"), ("列表循环", "one"), ("单曲循环", "off")]
-        {
+    fn repeat_presentation_preserves_service_values() {
+        for (wire, label, active) in [
+            ("off", "不循环", false),
+            ("all", "列表循环", true),
+            ("one", "单曲循环", true),
+        ] {
+            let mode = RepeatMode::parse(wire);
             assert_eq!(mode.label(), label);
-            assert_eq!(mode.next_wire(), next);
-            mode = RepeatMode::parse(mode.next_wire());
+            assert_eq!(mode.active(), active);
         }
-        assert_eq!(mode, RepeatMode::Off);
         let unknown = RepeatMode::parse("future-mode");
         assert_eq!(unknown, RepeatMode::Unknown);
         assert!(!unknown.active());
-        assert_eq!(unknown.next_wire(), "off");
     }
     #[test]
     fn shuffle_handles_heartbeat_and_unknown_without_treating_them_as_on() {
-        assert_eq!(ShuffleMode::parse("off").next_wire(), "on");
-        assert_eq!(ShuffleMode::parse("on").next_wire(), "off");
+        assert!(!ShuffleMode::parse("off").active());
+        assert!(ShuffleMode::parse("on").active());
         let heartbeat = ShuffleMode::parse("heartbeat");
         assert!(heartbeat.active());
         assert_eq!(heartbeat.label(), "心动模式");
-        assert_eq!(heartbeat.next_wire(), "off");
         let unknown = ShuffleMode::parse("invalid");
         assert_eq!(unknown, ShuffleMode::Unknown);
         assert!(!unknown.active());
-        assert_eq!(unknown.next_wire(), "off");
     }
 }

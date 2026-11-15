@@ -195,7 +195,7 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
         },
         "seek applied",
     );
-    client.send(Command::Pause);
+    client.send(Command::TogglePlay);
     eventually(
         || client.playback.lock().is_ok_and(|p| !p.playing),
         "pause applied",
@@ -219,7 +219,33 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
         assert!(!playback.playing);
         assert!((playback.at(Instant::now()) - position).abs() < 0.1);
     }
-    client.send(Command::Play);
+    // A burst is interpreted by the ordered service, even while all native
+    // controls still show the same paused/off projection.
+    client.send(Command::TogglePlay);
+    client.send(Command::TogglePlay);
+    client.send(Command::ToggleShuffle);
+    client.send(Command::ToggleShuffle);
+    client.send(Command::CycleRepeat);
+    client.send(Command::CycleRepeat);
+    eventually(
+        || {
+            client.playback.lock().is_ok_and(|p| {
+                !p.playing
+                    && p.repeat == crate::model::RepeatMode::One
+                    && p.shuffle == crate::model::ShuffleMode::Off
+            })
+        },
+        "rapid relative controls execute once each against current service state",
+    );
+    services
+        .playback()
+        .repeat(lyne_app::player::RepeatMode::Off)
+        .unwrap()
+        .blocking_result()
+        .unwrap();
+    thread::sleep(Duration::from_millis(150));
+    assert!(!client.playback.lock().unwrap().playing);
+    client.send(Command::TogglePlay);
     eventually(
         || {
             client
@@ -229,7 +255,7 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
         },
         "resume advances from the paused seek",
     );
-    client.send(Command::Pause);
+    client.send(Command::TogglePlay);
     client.send(Command::Filter(crate::local_catalog::TrackFilter {
         query: "does not match".into(),
         ..Default::default()
@@ -304,7 +330,8 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
     // it can replace the queue. Seek is a barrier on the same command lane;
     // local filters intentionally run independently.
     let stale = client.begin_online_preparation();
-    client.send(Command::Pause);
+    // Even an idempotent seek is a newer native transport intent.
+    client.send(Command::Seek(3.));
     client.send(Command::PreparedOnline {
         generation: stale,
         start: 0,
@@ -356,7 +383,7 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
         || client.catalog.lock().is_ok_and(|c| c.queue.len() == 3),
         "prepared append preserves existing queue",
     );
-    client.send(Command::Pause);
+    client.send(Command::TogglePlay);
     client.send(Command::ClearQueue);
     eventually(
         || client.catalog.lock().is_ok_and(|c| c.queue.is_empty()),

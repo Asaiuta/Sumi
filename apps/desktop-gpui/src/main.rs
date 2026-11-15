@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod account;
+mod actions;
 mod assets;
 mod background;
 mod batch_toolbar;
@@ -97,12 +98,15 @@ impl Desktop {
         let header = cx.new(|_| shell::WindowHeader::new(shell.downgrade()));
         let player =
             cx.new(|cx| player::PlayerView::new(client.clone(), settings.clone(), window, cx));
-        desktop_lyrics::init(
+        actions::init(
             client.clone(),
             window.window_handle(),
             shell.downgrade(),
+            player.downgrade(),
+            settings.downgrade(),
             cx,
         );
+        desktop_lyrics::init(cx);
         let appearance = cx.observe_window_appearance(window, |_, _, cx| {
             if cx.global::<preferences::Preferences>().color_mode == preferences::ColorMode::System
             {
@@ -160,7 +164,7 @@ impl Render for Desktop {
             .id("desktop-shortcuts")
             .track_focus(&self.focus)
             .key_context("Desktop")
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
                 if window.context_stack().iter().any(|context| {
                     context.primary().is_some_and(|entry| {
                         matches!(
@@ -188,17 +192,7 @@ impl Render for Desktop {
                         cx.stop_propagation();
                         return;
                     }
-                    match action {
-                        shortcuts::Action::Settings => this
-                            .settings
-                            .update(cx, |settings, cx| settings.open(window, cx)),
-                        shortcuts::Action::Search => this
-                            .shell
-                            .update(cx, |shell, cx| shell.open_search(window, cx)),
-                        _ => this
-                            .player
-                            .update(cx, |player, cx| player.shortcut(action, window, cx)),
-                    }
+                    cx.defer(move |cx| actions::dispatch(actions::Action::Shortcut(action), cx));
                     cx.stop_propagation();
                 }
             }))

@@ -116,16 +116,21 @@ impl DesktopLyric {
                     .size_full(),
                 )
             })
-            .on_click(cx.listener(move |this, _, _, cx| match action {
-                Action::Main => focus_main(false, cx),
-                Action::Settings => focus_main(true, cx),
-                Action::Previous => this.client.send(Command::Previous),
-                Action::Next => this.client.send(Command::Next),
-                Action::Play => this.client.send(if this.playback.playing {
-                    Command::Pause
-                } else {
-                    Command::Play
+            .on_click(cx.listener(move |_, _, _, cx| match action {
+                Action::Main => {
+                    cx.defer(|cx| crate::actions::dispatch(crate::actions::Action::ShowWindow, cx))
+                }
+                Action::Settings => cx.defer(|cx| {
+                    crate::actions::dispatch(crate::actions::Action::DesktopLyricsSettings, cx)
                 }),
+                Action::Previous | Action::Next | Action::Play => crate::actions::dispatch(
+                    crate::actions::Action::Shortcut(match action {
+                        Action::Previous => crate::shortcuts::Action::Previous,
+                        Action::Next => crate::shortcuts::Action::Next,
+                        _ => crate::shortcuts::Action::TogglePlay,
+                    }),
+                    cx,
+                ),
                 Action::Lock => {
                     preferences::change(cx, |p| p.desktop_lyric.locked = !p.desktop_lyric.locked)
                 }

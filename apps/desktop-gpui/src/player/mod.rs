@@ -14,7 +14,6 @@ mod lyric_motion;
 mod lyric_text;
 mod lyrics;
 mod offset;
-mod shortcuts;
 mod timed_text;
 mod transport;
 mod volume;
@@ -157,10 +156,8 @@ impl PlayerView {
                 }
             }
         });
-        let bar_transport =
-            cx.new(|_| transport::Transport::new(client.clone(), TransportLayout::Bar));
-        let full_transport =
-            cx.new(|_| transport::Transport::new(client.clone(), TransportLayout::Full));
+        let bar_transport = cx.new(|_| transport::Transport::new(TransportLayout::Bar));
+        let full_transport = cx.new(|_| transport::Transport::new(TransportLayout::Full));
         let heading = cx.new(|_| heading::Heading::new(client.clone()));
         let mut view = Self {
             client,
@@ -368,6 +365,15 @@ impl PlayerView {
                 cx.notify();
             });
         }));
+    }
+    pub(crate) fn show_player(&mut self, full: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.playback.file_path.is_some() {
+            self.mode(full, cx);
+            self.focus.focus(window, cx);
+        }
+    }
+    pub(crate) fn toggle_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_queue(!self.queue, window, cx);
     }
     fn mode(&mut self, full: bool, cx: &mut Context<Self>) {
         if self.full == full {

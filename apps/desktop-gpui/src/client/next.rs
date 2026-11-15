@@ -106,7 +106,7 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn held_next_is_bounded_and_does_not_block_pause_or_shutdown() {
+    fn held_next_is_bounded_and_does_not_block_transport_or_shutdown() {
         let directory =
             std::env::temp_dir().join(format!("lyne-next-lane-{}", rand::random::<u64>()));
         let (mut owner, services) =
@@ -145,9 +145,10 @@ mod tests {
             .is_err()
         );
 
-        // Observe completion through the same projection used by the window.
-        client.send(Command::Pause);
+        // Exercise the actual client transport lane without requiring output
+        // hardware or faking a Playing engine in this unloaded fixture.
         let updates = client.updates.subscribe(crate::updates::PLAYBACK);
+        client.send(Command::CycleRepeat);
         runtime.block_on(async {
             tokio::time::timeout(Duration::from_secs(2), async {
                 loop {
@@ -159,7 +160,8 @@ mod tests {
                         .result()
                         .await
                         .unwrap()
-                        .is_paused
+                        .repeat_mode
+                        == "all"
                     {
                         break;
                     }
@@ -170,7 +172,7 @@ mod tests {
         });
         assert!(
             next.busy.load(Ordering::Acquire),
-            "next is still held while pause completes"
+            "next is still held while a client transport command completes"
         );
         // Closing must wake both an idle lane and an accepted held completion.
         workers.request_shutdown();

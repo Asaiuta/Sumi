@@ -88,6 +88,22 @@ impl PlaybackService {
         self.transport(Transport::Pause)
     }
 
+    /// Resolve relative input on the ordered control lane, never from a UI snapshot.
+    pub fn toggle_play(&self) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        self.submit(|state| {
+            let playing = state.player.lock().shared_state().state.load()
+                == crate::player::PlayerState::Playing;
+            apply_transport(
+                state,
+                if playing {
+                    Transport::Pause
+                } else {
+                    Transport::Play
+                },
+            )
+        })
+    }
+
     pub fn stop(&self) -> Result<Ticket<PlaybackSnapshot>, AppError> {
         self.transport(Transport::Stop)
     }
@@ -102,39 +118,31 @@ impl PlaybackService {
     }
 
     pub fn repeat(&self, mode: RepeatMode) -> Result<Ticket<PlaybackSnapshot>, AppError> {
-        self.submit(move |state| {
-            let snapshot = {
-                let player = state.player.lock();
-                let changed = player.shared_state().repeat_mode() != mode;
-                player.set_repeat_mode(mode);
-                if changed {
-                    state.changes.publish(&[super::changes::Domain::Transport]);
-                }
-                state_view::get_player_state(&player)
+        self.submit(move |state| apply_repeat(state, mode))
+    }
+
+    pub fn cycle_repeat(&self) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        self.submit(|state| {
+            let mode = match state.player.lock().shared_state().repeat_mode() {
+                RepeatMode::Off => RepeatMode::All,
+                RepeatMode::All => RepeatMode::One,
+                RepeatMode::One => RepeatMode::Off,
             };
-            Ok(state_view::enrich_player_state(&state.app_db, snapshot))
+            apply_repeat(state, mode)
         })
     }
 
     pub fn shuffle(&self, mode: ShuffleMode) -> Result<Ticket<PlaybackSnapshot>, AppError> {
-        self.submit(move |state| {
-            match mode {
-                ShuffleMode::Off => state.app_db.unshuffle_entries("active"),
-                ShuffleMode::On => state.app_db.shuffle_entries("active"),
-                ShuffleMode::Heartbeat => Ok(()),
-            }
-            .map_err(AppError::Failed)?;
-            queue_state::queue_order_changed(state);
-            let snapshot = {
-                let player = state.player.lock();
-                player.set_shuffle_mode(mode);
-                state_view::get_player_state(&player)
+        self.submit(move |state| apply_shuffle(state, mode))
+    }
+
+    pub fn toggle_shuffle(&self) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        self.submit(|state| {
+            let mode = match state.player.lock().shared_state().shuffle_mode() {
+                ShuffleMode::Off => ShuffleMode::On,
+                ShuffleMode::On | ShuffleMode::Heartbeat => ShuffleMode::Off,
             };
-            state.changes.publish(&[
-                super::changes::Domain::Transport,
-                super::changes::Domain::Queue,
-            ]);
-            Ok(state_view::enrich_player_state(&state.app_db, snapshot))
+            apply_shuffle(state, mode)
         })
     }
 
@@ -165,6 +173,39 @@ impl PlaybackService {
         let owned = state.clone();
         state.control.submit(move || operation(&owned))
     }
+}
+
+fn apply_repeat(state: &Arc<AppState>, mode: RepeatMode) -> Result<PlaybackSnapshot, AppError> {
+    let snapshot = {
+        let player = state.player.lock();
+        let changed = player.shared_state().repeat_mode() != mode;
+        player.set_repeat_mode(mode);
+        if changed {
+            state.changes.publish(&[super::changes::Domain::Transport]);
+        }
+        state_view::get_player_state(&player)
+    };
+    Ok(state_view::enrich_player_state(&state.app_db, snapshot))
+}
+
+fn apply_shuffle(state: &Arc<AppState>, mode: ShuffleMode) -> Result<PlaybackSnapshot, AppError> {
+    match mode {
+        ShuffleMode::Off => state.app_db.unshuffle_entries("active"),
+        ShuffleMode::On => state.app_db.shuffle_entries("active"),
+        ShuffleMode::Heartbeat => Ok(()),
+    }
+    .map_err(AppError::Failed)?;
+    queue_state::queue_order_changed(state);
+    let snapshot = {
+        let player = state.player.lock();
+        player.set_shuffle_mode(mode);
+        state_view::get_player_state(&player)
+    };
+    state.changes.publish(&[
+        super::changes::Domain::Transport,
+        super::changes::Domain::Queue,
+    ]);
+    Ok(state_view::enrich_player_state(&state.app_db, snapshot))
 }
 
 fn apply_transport(
@@ -435,6 +476,65 @@ mod tests {
 mod revision_tests {
     use super::*;
     use crate::application::test_support::test_app_state_for_analysis;
+
+    #[test]
+    fn relative_controls_resolve_after_prior_queued_mutations() {
+        let dir =
+            std::env::temp_dir().join(format!("lyne-relative-controls-{}", rand::random::<u64>()));
+        let state = test_app_state_for_analysis(&dir, 30, 1);
+        state
+            .player
+            .lock()
+            .shared_state()
+            .state
+            .store(crate::player::PlayerState::Playing);
+        let services = AppServices::from_state(&state);
+        let playback = services.playback();
+        let stale = playback.snapshot().unwrap().blocking_result().unwrap();
+        assert!(stale.is_playing);
+        assert_eq!(stale.repeat_mode, "off");
+        assert_eq!(stale.shuffle_mode, "off");
+
+        // Every activation is admitted while execution is held. The mode setters
+        // represent another consumer; relative commands must observe those too.
+        let (release, wait) = std::sync::mpsc::channel();
+        let held = state
+            .control
+            .submit(move || {
+                wait.recv().unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let repeat = playback.repeat(RepeatMode::All).unwrap();
+        let repeat_one = playback.cycle_repeat().unwrap();
+        let repeat_off = playback.cycle_repeat().unwrap();
+        let repeat_all = playback.cycle_repeat().unwrap();
+        let heartbeat = playback.shuffle(ShuffleMode::Heartbeat).unwrap();
+        let shuffle_off = playback.toggle_shuffle().unwrap();
+        let shuffle_on = playback.toggle_shuffle().unwrap();
+        let pause = playback.toggle_play().unwrap();
+        let play = playback.toggle_play().unwrap();
+        release.send(()).unwrap();
+        held.blocking_result().unwrap();
+        assert_eq!(repeat.blocking_result().unwrap().repeat_mode, "all");
+        assert_eq!(repeat_one.blocking_result().unwrap().repeat_mode, "one");
+        assert_eq!(repeat_off.blocking_result().unwrap().repeat_mode, "off");
+        assert_eq!(repeat_all.blocking_result().unwrap().repeat_mode, "all");
+        assert_eq!(
+            heartbeat.blocking_result().unwrap().shuffle_mode,
+            "heartbeat"
+        );
+        assert_eq!(shuffle_off.blocking_result().unwrap().shuffle_mode, "off");
+        assert_eq!(shuffle_on.blocking_result().unwrap().shuffle_mode, "on");
+        assert!(pause.blocking_result().unwrap().is_paused);
+        assert!(play.blocking_result().unwrap().is_playing);
+        let final_state = playback.snapshot().unwrap().blocking_result().unwrap();
+        assert!(final_state.is_playing);
+        assert_eq!(final_state.repeat_mode, "all");
+        assert_eq!(final_state.shuffle_mode, "on");
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn mode_changes_publish_without_engine_events_and_repeat_noop_is_quiet() {
