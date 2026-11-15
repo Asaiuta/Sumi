@@ -1052,3 +1052,38 @@ Closed task 09-10 (four-way comparison learning) at gate G2. User approved proce
 ### Next Steps
 
 - None - task complete
+
+
+## Session 19: P2托盘生命周期与原生输入验收交付
+
+**Date**: 2026-11-15
+**Task**: 11-12-desktop-system-integration（P2阶段）
+**Branch**: `master`
+
+### Summary
+
+P1动作分发与P2托盘/关闭策略/单实例/可见性分别独立提交。Cookie实测暴露同层Dialog的确定性无障碍ID冲突，最小两行layer修复后主动激活native a11y，完整真实输入复验通过。
+
+### Main Changes
+
+- 托盘popup、关闭偏好、单实例唤醒、有界退出，以及隐藏时UI时钟/输入拖动取消；完整发布来源228文件，仅四份vendor源码差分。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `31637bb` | refactor(desktop): unify native action dispatch and relative controls |
+| `d43fcab` | feat(desktop): add tray lifecycle and single-instance integration |
+
+### Testing
+
+- 输入249项、滑块21项、滑块集成后串行应用686项通过；最终两行Dialog修复fmt/严格Clippy/build通过，原生a11y主动激活的Cookie实测5/5、12帧SHA绑定复核、主/辅助/second均exit0。
+- 首轮产品abort、第二轮fixture前台失败、满盘链接失败及并行压力49/50失败均保留；不伪装为无失败。
+
+### Status
+
+P1/P2有界阶段已独立交付。系统集成及引擎整任务保持open；物理输入、Explorer重启、DPI深色、release性能、真实设备听感不归档。
+
+### Next Steps
+
+- 按既定路线评审并激活播放工具箱：菜单、输出信息、EQ，然后AB/定时停播。

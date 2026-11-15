@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 17
-- **Last Active**: 2026-09-12
+- **Total Sessions**: 19
+- **Last Active**: 2026-11-15
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1054 | Active |
+| `journal-1.md` | ~1088 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 19 | 2026-11-15 | P2托盘生命周期与原生输入验收交付 | `31637bb`, `d43fcab` | `master` |
 | 18 | 2026-09-12 | Four-way comparison closeout (G2 review + archive) | - | `master` |
 | 16 | 2026-09-06 | Cross-layer HTTP, WS, and settings contract fixes | `b9801d8`, `4897a79`, `9f7b37f`, `b0ab1d8`, `5989ee8` | `master` |
 | 15 | 2026-08-11 | WebDAV credential-origin binding closeout | `a275babb` | `feat/desktop-lyric` |
