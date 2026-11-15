@@ -1,0 +1,30 @@
+{
+  "status": "waiting",
+  "review_file": "D:\\AI\\AudioPlayer\\.trellis\\tasks\\11-12-desktop-system-integration\\research\\p2-cookie-01\\02-input.review.json",
+  "timeout_seconds": 600.0,
+  "required_fields": [
+    "reviewed",
+    "captures",
+    "reviewed_empty_manual_input",
+    "points"
+  ],
+  "required_true_fields": [
+    "reviewed",
+    "reviewed_empty_manual_input"
+  ],
+  "required_points": [
+    "input"
+  ],
+  "required_rectangles": [],
+  "required_per_capture": [
+    "sha256",
+    "matches_expectation"
+  ],
+  "captures": {
+    "02-manual": {
+      "file": "02-manual.png",
+      "sha256": "a12f3c411291e66cb333cd5697be93ea499c982b54ae2e8d45c9bdea32cbf376",
+      "expectation": "Actual empty Cookie Textarea; reviewed point is inside text input, not Login."
+    }
+  }
+}

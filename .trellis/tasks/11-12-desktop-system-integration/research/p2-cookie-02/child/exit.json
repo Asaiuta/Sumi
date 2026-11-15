@@ -1,0 +1,6 @@
+{
+  "pid": 32672,
+  "code": 1,
+  "terminated_by_harness": true,
+  "graceful_error": "IndexError: list index out of range"
+}

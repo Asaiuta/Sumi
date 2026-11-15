@@ -1,0 +1,2567 @@
+{
+  "scope": "Actual Lyne close-dialog input, cancel persistence, hide/second-instance restore and remembered choice",
+  "status": "passed_close_ui_checks",
+  "checks": [
+    {
+      "name": "default_dialog_cancel_without_persistence",
+      "passed": true,
+      "started_qpc_ns": 25809548713500,
+      "ended_qpc_ns": 25874650555600,
+      "evidence": {
+        "dismissed": {
+          "capture": "02-default-cancelled",
+          "dialog_region_difference": 16.237779517747693
+        },
+        "preferences": {
+          "timestamp_ns": 25874648929400,
+          "file_sha256": "3b02396395b1666e3dc50b6963d71466886ac3515d1a1e97702e6e4708b14c22",
+          "close_action": "hide",
+          "remember_close_choice": false,
+          "explicit_close_action": false,
+          "explicit_remember_close_choice": false
+        }
+      }
+    },
+    {
+      "name": "quit_and_remember_cancel_rolls_back",
+      "passed": true,
+      "started_qpc_ns": 25874656210900,
+      "ended_qpc_ns": 25877564607800,
+      "evidence": {
+        "quit_selection_pixels": {
+          "quit": 123.38666666666666,
+          "hide": 123.38666666666666,
+          "remember": 0.0
+        },
+        "remember_pixels": {
+          "quit": 123.38666666666666,
+          "hide": 123.38666666666666,
+          "remember": 187.38666666666666
+        },
+        "preferences_before_cancel": {
+          "timestamp_ns": 25876409043300,
+          "file_sha256": "3b02396395b1666e3dc50b6963d71466886ac3515d1a1e97702e6e4708b14c22",
+          "close_action": "hide",
+          "remember_close_choice": false,
+          "explicit_close_action": false,
+          "explicit_remember_close_choice": false
+        },
+        "dismissed": {
+          "capture": "06-mutated-cancelled",
+          "dialog_region_difference": 16.237779517747693
+        },
+        "preferences_after_cancel": {
+          "timestamp_ns": 25876987077800,
+          "file_sha256": "3b02396395b1666e3dc50b6963d71466886ac3515d1a1e97702e6e4708b14c22",
+          "close_action": "hide",
+          "remember_close_choice": false,
+          "explicit_close_action": false,
+          "explicit_remember_close_choice": false
+        },
+        "reopened_default_verified": true
+      }
+    },
+    {
+      "name": "unremembered_hide_restore_prompts_again",
+      "passed": true,
+      "started_qpc_ns": 25877566017600,
+      "ended_qpc_ns": 25879351476700,
+      "evidence": {
+        "hide": {
+          "samples": [
+            {
+              "elapsed_ms": 0.020200001017656177,
+              "visible": false
+            }
+          ],
+          "final_window": {
+            "hwnd": 104467460,
+            "title": "SPlayer",
+            "client": [
+              0,
+              0,
+              1280,
+              800
+            ],
+            "dpi": 96,
+            "monitor": {
+              "Monitor": [
+                0,
+                0,
+                2560,
+                1440
+              ],
+              "Work": [
+                0,
+                0,
+                2560,
+                1392
+              ],
+              "Flags": 1,
+              "Device": "\\\\.\\DISPLAY5"
+            },
+            "nominal_refresh_hz": 165,
+            "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+            "window_rect": [
+              80,
+              80,
+              1376,
+              888
+            ],
+            "foreground": false,
+            "minimized": false,
+            "cursor": [
+              889,
+              560
+            ]
+          },
+          "icon": {
+            "hresult": "0x00000000",
+            "present": true,
+            "rect": [
+              2218,
+              1392,
+              2250,
+              1440
+            ]
+          }
+        },
+        "preferences": {
+          "timestamp_ns": 25878467715700,
+          "file_sha256": "3b02396395b1666e3dc50b6963d71466886ac3515d1a1e97702e6e4708b14c22",
+          "close_action": "hide",
+          "remember_close_choice": false,
+          "explicit_close_action": false,
+          "explicit_remember_close_choice": false
+        },
+        "second_pid": 38736,
+        "second_arguments": [],
+        "second_exit": {
+          "pid": 38736,
+          "code": 0,
+          "terminated_by_harness": false
+        },
+        "restored": {
+          "hwnd": 104467460,
+          "title": "SPlayer",
+          "client": [
+            0,
+            0,
+            1280,
+            800
+          ],
+          "dpi": 96,
+          "monitor": {
+            "Monitor": [
+              0,
+              0,
+              2560,
+              1440
+            ],
+            "Work": [
+              0,
+              0,
+              2560,
+              1392
+            ],
+            "Flags": 1,
+            "Device": "\\\\.\\DISPLAY5"
+          },
+          "nominal_refresh_hz": 165,
+          "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+          "window_rect": [
+            80,
+            80,
+            1376,
+            888
+          ],
+          "foreground": true,
+          "minimized": false,
+          "cursor": [
+            889,
+            560
+          ]
+        },
+        "owned_windows": [
+          104467460,
+          3738638,
+          2953072,
+          6294492
+        ],
+        "dialog_reappeared_default": true
+      }
+    },
+    {
+      "name": "remembered_hide_persists_and_skips_dialog",
+      "passed": true,
+      "started_qpc_ns": 25879353983900,
+      "ended_qpc_ns": 25881712970000,
+      "evidence": {
+        "remember_pixels": {
+          "quit": 0.0,
+          "hide": 0.0,
+          "remember": 187.38666666666666
+        },
+        "hide": {
+          "samples": [
+            {
+              "elapsed_ms": 0.05369999780668877,
+              "visible": false
+            }
+          ],
+          "final_window": {
+            "hwnd": 104467460,
+            "title": "SPlayer",
+            "client": [
+              0,
+              0,
+              1280,
+              800
+            ],
+            "dpi": 96,
+            "monitor": {
+              "Monitor": [
+                0,
+                0,
+                2560,
+                1440
+              ],
+              "Work": [
+                0,
+                0,
+                2560,
+                1392
+              ],
+              "Flags": 1,
+              "Device": "\\\\.\\DISPLAY5"
+            },
+            "nominal_refresh_hz": 165,
+            "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+            "window_rect": [
+              80,
+              80,
+              1376,
+              888
+            ],
+            "foreground": false,
+            "minimized": false,
+            "cursor": [
+              889,
+              560
+            ]
+          },
+          "icon": {
+            "hresult": "0x00000000",
+            "present": true,
+            "rect": [
+              2218,
+              1392,
+              2250,
+              1440
+            ]
+          }
+        },
+        "preferences": {
+          "timestamp_ns": 25880672563500,
+          "file_sha256": "78ce9ca6f51888b33395562031870d8d07dd1bf29874595bfeb15f4ced7305b3",
+          "close_action": "hide",
+          "remember_close_choice": true,
+          "explicit_close_action": true,
+          "explicit_remember_close_choice": true
+        },
+        "second_pid": 38200,
+        "second_arguments": [],
+        "second_exit": {
+          "pid": 38200,
+          "code": 0,
+          "terminated_by_harness": false
+        },
+        "restored": {
+          "hwnd": 104467460,
+          "title": "SPlayer",
+          "client": [
+            0,
+            0,
+            1280,
+            800
+          ],
+          "dpi": 96,
+          "monitor": {
+            "Monitor": [
+              0,
+              0,
+              2560,
+              1440
+            ],
+            "Work": [
+              0,
+              0,
+              2560,
+              1392
+            ],
+            "Flags": 1,
+            "Device": "\\\\.\\DISPLAY5"
+          },
+          "nominal_refresh_hz": 165,
+          "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+          "window_rect": [
+            80,
+            80,
+            1376,
+            888
+          ],
+          "foreground": true,
+          "minimized": false,
+          "cursor": [
+            889,
+            560
+          ]
+        },
+        "owned_windows": [
+          104467460,
+          3738638,
+          2953072,
+          6294492
+        ],
+        "direct_hide": {
+          "samples": [
+            {
+              "elapsed_ms": 0.019600000086938962,
+              "visible": false
+            }
+          ],
+          "final_window": {
+            "hwnd": 104467460,
+            "title": "SPlayer",
+            "client": [
+              0,
+              0,
+              1280,
+              800
+            ],
+            "dpi": 96,
+            "monitor": {
+              "Monitor": [
+                0,
+                0,
+                2560,
+                1440
+              ],
+              "Work": [
+                0,
+                0,
+                2560,
+                1392
+              ],
+              "Flags": 1,
+              "Device": "\\\\.\\DISPLAY5"
+            },
+            "nominal_refresh_hz": 165,
+            "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+            "window_rect": [
+              80,
+              80,
+              1376,
+              888
+            ],
+            "foreground": false,
+            "minimized": false,
+            "cursor": [
+              1336,
+              112
+            ]
+          },
+          "icon": {
+            "hresult": "0x00000000",
+            "present": true,
+            "rect": [
+              2218,
+              1392,
+              2250,
+              1440
+            ]
+          }
+        },
+        "preferences_after_direct_hide": {
+          "timestamp_ns": 25881711731700,
+          "file_sha256": "78ce9ca6f51888b33395562031870d8d07dd1bf29874595bfeb15f4ced7305b3",
+          "close_action": "hide",
+          "remember_close_choice": true,
+          "explicit_close_action": true,
+          "explicit_remember_close_choice": true
+        },
+        "bounded_result": "The same custom-close click hid the window without further Confirm input; no full-process restart was performed."
+      }
+    },
+    {
+      "name": "real_tray_quit_and_owned_cleanup",
+      "passed": true,
+      "started_qpc_ns": 25881713992900,
+      "ended_qpc_ns": 25883233556800,
+      "evidence": {
+        "second_pid": 13632,
+        "second_arguments": [],
+        "second_exit": {
+          "pid": 13632,
+          "code": 0,
+          "terminated_by_harness": false
+        },
+        "restored": {
+          "hwnd": 104467460,
+          "title": "SPlayer",
+          "client": [
+            0,
+            0,
+            1280,
+            800
+          ],
+          "dpi": 96,
+          "monitor": {
+            "Monitor": [
+              0,
+              0,
+              2560,
+              1440
+            ],
+            "Work": [
+              0,
+              0,
+              2560,
+              1392
+            ],
+            "Flags": 1,
+            "Device": "\\\\.\\DISPLAY5"
+          },
+          "nominal_refresh_hz": 165,
+          "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+          "window_rect": [
+            80,
+            80,
+            1376,
+            888
+          ],
+          "foreground": true,
+          "minimized": false,
+          "cursor": [
+            1336,
+            112
+          ]
+        },
+        "owned_windows": [
+          104467460,
+          3738638,
+          2953072,
+          6294492
+        ],
+        "menu": {
+          "menu_hwnd": 855576,
+          "owner_hwnd": 104467460,
+          "hmenu": 564793041,
+          "items": [
+            {
+              "index": 0,
+              "text": "silence",
+              "id": 1,
+              "flags": 0,
+              "enabled": true,
+              "checked": false,
+              "separator": false,
+              "children": []
+            },
+            {
+              "index": 1,
+              "text": "添加到我喜欢",
+              "id": 2,
+              "flags": 0,
+              "enabled": true,
+              "checked": false,
+              "separator": false,
+              "children": []
+            },
+            {
+              "index": 2,
+              "text": "",
+              "id": 0,
+              "flags": 2051,
+              "enabled": false,
+              "checked": false,
+              "separator": true,
+              "children": []
+            },
+            {
+              "index": 3,
+              "text": "上一曲",
+              "id": 3,
+              "flags": 0,
+              "enabled": true,
+              "checked": false,
+              "separator": false,
+              "children": []
+            },
+            {
+              "index": 4,
+              "text": "暂停",
+              "id": 4,
+              "flags": 0,
+              "enabled": true,
+              "checked": false,
+              "separator": false,
+              "children": []
+            },
+            {
+              "index": 5,
+              "text": "下一曲",
+              "id": 5,
+              "flags": 0,
+              "enabled": true,
+              "checked": false,
+              "separator": false,
+              "children": []
+            },
+            {
+              "index": 6,
+              "text": "",
+              "id": 0,
+              "flags": 2051,
+              "enabled": false,
+              "checked": false,
+              "separator": true,
+              "children": []
+            },
+            {
+              "index": 7,
+              "text": "顺序播放",
+              "id": 4294967295,
+              "flags": 784,
+              "enabled": true,
+              "checked": false,
+              "separator": false,
+              "children": [
+                {
+                  "index": 0,
+                  "text": "随机播放",
+                  "id": 6,
+                  "flags": 512,
+                  "enabled": true,
+                  "checked": false,
+                  "separator": false,
+                  "children": []
+                },
+                {
+                  "index": 1,
+                  "text": "顺序播放",
+                  "id": 7,
+                  "flags": 520,
+                  "enabled": true,
+                  "checked": true,
+                  "separator": false,
+                  "children": []
+                },
+                {
+                  "index": 2,
+                  "text": "心动模式",
+                  "id": 8,
+                  "flags": 512,
+                  "enabled": true,
+                  "checked": false,
+                  "separator": false,
+                  "children": []
+                }
+              ]
+            },
+            {
+              "index": 8,
+              "text": "不循环",
+              "id": 4294967295,
+              "flags": 784,
+              "enabled": true,
+              "checked": false,
+              "separator": false,
+              "children": [
+                {
+                  "index": 0,
+                  "text": "列表循环",
+                  "id": 9,
+                  "flags": 512,
+                  "enabled": true,
+                  "checked": false,
+                  "separator": false,
+                  "children": []
+                },
+                {
+                  "index": 1,
+                  "text": "单曲循环",
+                  "id": 10,
+                  "flags": 512,
+                  "enabled": true,
+                  "checked": false,
+                  "separator": false,
+                  "children": []
+                },
+                {
+                  "index": 2,
+                  "text": "不循环",
+                  "id": 11,
+                  "flags": 520,
+                  "enabled": true,
+                  "checked": true,
+                  "separator": false,
+                  "children": []
+                }
+              ]
+            },
+            {
+              "index": 9,
+              "text": "",
+              "id": 0,
+              "flags": 2051,
+              "enabled": false,
+              "checked": false,
+              "separator": true,
+              "children": []
+            },
+            {
+              "index": 10,
+              "text": "开启桌面歌词",
+              "id": 12,
+              "flags": 0,
+              "enabled": true,
+              "checked": false,
+              "separator": false,
+              "children": []
+            },
+            {
+              "index": 11,
+              "text": "",
+              "id": 0,
+              "flags": 2051,
+              "enabled": false,
+              "checked": false,
+              "separator": true,
+              "children": []
+            },
+            {
+              "index": 12,
+              "text": "退出",
+              "id": 13,
+              "flags": 0,
+              "enabled": true,
+              "checked": false,
+              "separator": false,
+              "children": []
+            }
+          ],
+          "requested_label": "退出",
+          "capture": {
+            "file": "menu-1.png",
+            "sha256": "4473f8532f57c4342eb740b065b8ccbdd6887b652179e30212f4e44c6cef6120"
+          },
+          "selected_index": 12,
+          "selected_id": 13,
+          "highlight_verified": true
+        },
+        "windows_after_quit": []
+      }
+    }
+  ],
+  "menus": [
+    {
+      "menu_hwnd": 855576,
+      "owner_hwnd": 104467460,
+      "hmenu": 564793041,
+      "items": [
+        {
+          "index": 0,
+          "text": "silence",
+          "id": 1,
+          "flags": 0,
+          "enabled": true,
+          "checked": false,
+          "separator": false,
+          "children": []
+        },
+        {
+          "index": 1,
+          "text": "添加到我喜欢",
+          "id": 2,
+          "flags": 0,
+          "enabled": true,
+          "checked": false,
+          "separator": false,
+          "children": []
+        },
+        {
+          "index": 2,
+          "text": "",
+          "id": 0,
+          "flags": 2051,
+          "enabled": false,
+          "checked": false,
+          "separator": true,
+          "children": []
+        },
+        {
+          "index": 3,
+          "text": "上一曲",
+          "id": 3,
+          "flags": 0,
+          "enabled": true,
+          "checked": false,
+          "separator": false,
+          "children": []
+        },
+        {
+          "index": 4,
+          "text": "暂停",
+          "id": 4,
+          "flags": 0,
+          "enabled": true,
+          "checked": false,
+          "separator": false,
+          "children": []
+        },
+        {
+          "index": 5,
+          "text": "下一曲",
+          "id": 5,
+          "flags": 0,
+          "enabled": true,
+          "checked": false,
+          "separator": false,
+          "children": []
+        },
+        {
+          "index": 6,
+          "text": "",
+          "id": 0,
+          "flags": 2051,
+          "enabled": false,
+          "checked": false,
+          "separator": true,
+          "children": []
+        },
+        {
+          "index": 7,
+          "text": "顺序播放",
+          "id": 4294967295,
+          "flags": 784,
+          "enabled": true,
+          "checked": false,
+          "separator": false,
+          "children": [
+            {
+              "index": 0,
+              "text": "随机播放",
+              "id": 6,
+              "flags": 512,
+              "enabled": true,
+              "checked": false,
+              "separator": false,
+              "children": []
+            },
+            {
+              "index": 1,
+              "text": "顺序播放",
+              "id": 7,
+              "flags": 520,
+              "enabled": true,
+              "checked": true,
+              "separator": false,
+              "children": []
+            },
+            {
+              "index": 2,
+              "text": "心动模式",
+              "id": 8,
+              "flags": 512,
+              "enabled": true,
+              "checked": false,
+              "separator": false,
+              "children": []
+            }
+          ]
+        },
+        {
+          "index": 8,
+          "text": "不循环",
+          "id": 4294967295,
+          "flags": 784,
+          "enabled": true,
+          "checked": false,
+          "separator": false,
+          "children": [
+            {
+              "index": 0,
+              "text": "列表循环",
+              "id": 9,
+              "flags": 512,
+              "enabled": true,
+              "checked": false,
+              "separator": false,
+              "children": []
+            },
+            {
+              "index": 1,
+              "text": "单曲循环",
+              "id": 10,
+              "flags": 512,
+              "enabled": true,
+              "checked": false,
+              "separator": false,
+              "children": []
+            },
+            {
+              "index": 2,
+              "text": "不循环",
+              "id": 11,
+              "flags": 520,
+              "enabled": true,
+              "checked": true,
+              "separator": false,
+              "children": []
+            }
+          ]
+        },
+        {
+          "index": 9,
+          "text": "",
+          "id": 0,
+          "flags": 2051,
+          "enabled": false,
+          "checked": false,
+          "separator": true,
+          "children": []
+        },
+        {
+          "index": 10,
+          "text": "开启桌面歌词",
+          "id": 12,
+          "flags": 0,
+          "enabled": true,
+          "checked": false,
+          "separator": false,
+          "children": []
+        },
+        {
+          "index": 11,
+          "text": "",
+          "id": 0,
+          "flags": 2051,
+          "enabled": false,
+          "checked": false,
+          "separator": true,
+          "children": []
+        },
+        {
+          "index": 12,
+          "text": "退出",
+          "id": 13,
+          "flags": 0,
+          "enabled": true,
+          "checked": false,
+          "separator": false,
+          "children": []
+        }
+      ],
+      "requested_label": "退出",
+      "capture": {
+        "file": "menu-1.png",
+        "sha256": "4473f8532f57c4342eb740b065b8ccbdd6887b652179e30212f4e44c6cef6120"
+      },
+      "selected_index": 12,
+      "selected_id": 13,
+      "highlight_verified": true
+    }
+  ],
+  "captures": {
+    "initial": {
+      "retry_budget_seconds": 0,
+      "attempts": [
+        {
+          "started_ms": 0.03860000288113952,
+          "ended_ms": 28.79190000021481,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "initial.png",
+      "sha256": "0e663e8dffcacd6411986c8a0faa551f2e8e8999b32f4bc15d3566cd83267abf",
+      "ready_after_ms": 28.79190000021481,
+      "window": {
+        "hwnd": 104467460,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          138,
+          386
+        ]
+      }
+    },
+    "full-player-setup": {
+      "retry_budget_seconds": 0,
+      "attempts": [
+        {
+          "started_ms": 0.03220000144210644,
+          "ended_ms": 22.089099998993333,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "full-player-setup.png",
+      "sha256": "7e41f23029d725a97d4c85e3e0780bc9cc8484ba054ab359a68e3743ce68a359",
+      "ready_after_ms": 22.089099998993333,
+      "window": {
+        "hwnd": 104467460,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          138,
+          386
+        ]
+      }
+    },
+    "00-main-before-close": {
+      "retry_budget_seconds": 3,
+      "attempts": [
+        {
+          "started_ms": 0.02840000161086209,
+          "ended_ms": 25.838599998678546,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "00-main-before-close.png",
+      "sha256": "82b9d7891c42ee02f48108a95cf3569fcb7841d153c2d363e3344aeaba054982",
+      "ready_after_ms": 25.838599998678546,
+      "window": {
+        "hwnd": 104467460,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          138,
+          386
+        ]
+      }
+    },
+    "01-close-default": {
+      "retry_budget_seconds": 3,
+      "attempts": [
+        {
+          "started_ms": 0.06910000229254365,
+          "ended_ms": 27.309700002660975,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "01-close-default.png",
+      "sha256": "661fd2f48c496aa1826d3ba4ef7114b36a603df9251019865ef6312fe448ec66",
+      "ready_after_ms": 27.309700002660975,
+      "window": {
+        "hwnd": 104467460,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          988,
+          150
+        ]
+      }
+    },
+    "02-default-cancelled": {
+      "retry_budget_seconds": 3,
+      "attempts": [
+        {
+          "started_ms": 0.04459999763639644,
+          "ended_ms": 28.46309999949881,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "02-default-cancelled.png",
+      "sha256": "b6c98224a5da92a9e01174955fa490d4a5b91fac501066c09a04c507af0ee4e5",
+      "ready_after_ms": 28.46309999949881,
+      "window": {
+        "hwnd": 104467460,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          988,
+          150
+        ]
+      }
+    },
+    "03-close-before-cancel-mutation": {
+      "retry_budget_seconds": 3,
+      "attempts": [
+        {
+          "started_ms": 0.02640000093379058,
+          "ended_ms": 23.69650000036927,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "03-close-before-cancel-mutation.png",
+      "sha256": "7a33bfa1b6f7bb83bae6c438f51cf2150c3a7b5a68a51d570de0f416bb070ac9",
+      "ready_after_ms": 23.69650000036927,
+      "window": {
+        "hwnd": 104467460,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          988,
+          150
+        ]
+      }
+    },
+    "04-quit-selected": {
+      "retry_budget_seconds": 3,
+      "attempts": [
+        {
+          "started_ms": 0.024900000425986946,
+          "ended_ms": 18.954799998027738,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "04-quit-selected.png",
+      "sha256": "8e9c0992d2ab7edb2f3dd5d2cbb0faa15aeb51b1bef9890a9504bffa05e6dc38",
+      "ready_after_ms": 18.954799998027738,
+      "window": {
+        "hwnd": 104467460,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          988,
+          150
+        ]
+      }
+    },
+    "05-quit-and-remember-selected": {
+      "retry_budget_seconds": 3,
+      "attempts": [
+        {
+          "started_ms": 0.034500000765547156,
+          "ended_ms": 21.098499997606268,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "05-quit-and-remember-selected.png",
+      "sha256": "8e5944dbabb8c689de1828b0526ff5f6d8af39241da0b88bbe28b54174393d1c",
+      "ready_after_ms": 21.098499997606268,
+      "window": {
+        "hwnd": 104467460,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          988,
+          150
+        ]
+      }
+    },
+    "06-mutated-cancelled": {
+      "retry_budget_seconds": 3,
+      "attempts": [
+        {
+          "started_ms": 0.02609999864944257,
+          "ended_ms": 21.87690000209841,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "06-mutated-cancelled.png",
+      "sha256": "8c555c4d794cbc928586cdc640d6ed8cd67225650b101edb807d898d3fe02a51",
+      "ready_after_ms": 21.87690000209841,
+      "window": {
+        "hwnd": 104467460,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          988,
+          150
+        ]
+      }
+    },
+    "07-reopened-after-mutated-cancel": {
+      "retry_budget_seconds": 3,
+      "attempts": [
+        {
+          "started_ms": 0.04310000076657161,
+          "ended_ms": 24.19539999755216,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "07-reopened-after-mutated-cancel.png",
+      "sha256": "80a7f382e04186dab001b3d05191087ff26a28af68f67ee12dee04c83dcee28e",
+      "ready_after_ms": 24.19539999755216,
+      "window": {
+        "hwnd": 104467460,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          988,
+          150
+        ]
+      }
+    },
+    "08-before-unremembered-hide": {
+      "retry_budget_seconds": 3,
+      "attempts": [
+        {
+          "started_ms": 0.03260000084992498,
+          "ended_ms": 35.37309999956051,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "08-before-unremembered-hide.png",
+      "sha256": "c97500505adec751f01f1066c7f0d87b3e518ae09a8ab0082bf58222868b598a",
+      "ready_after_ms": 35.37309999956051,
+      "window": {
+        "hwnd": 104467460,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          988,
+          150
+        ]
+      }
+    },
+    "09-restored-after-unremembered-hide": {
+      "retry_budget_seconds": 3,
+      "attempts": [
+        {
+          "started_ms": 0.032899999496294186,
+          "ended_ms": 39.131699999416014,
+          "error": "PrintWindow failed or returned an empty image"
+        },
+        {
+          "started_ms": 140.47239999854355,
+          "ended_ms": 170.81899999902816,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "09-restored-after-unremembered-hide.png",
+      "sha256": "7e85d4731dfa3505da07ddd21be56b722c820d53d89e1ff0fb88e23442e78da5",
+      "ready_after_ms": 170.81899999902816,
+      "window": {
+        "hwnd": 104467460,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          889,
+          560
+        ]
+      }
+    },
+    "10-unremembered-restore-prompts-again": {
+      "retry_budget_seconds": 3,
+      "attempts": [
+        {
+          "started_ms": 0.02559999848017469,
+          "ended_ms": 21.63279999876977,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "10-unremembered-restore-prompts-again.png",
+      "sha256": "48f7a26768aa686f8c368d0ba93cdcc403d33ad71bed809b5836f2a8c7f01f9b",
+      "ready_after_ms": 21.63279999876977,
+      "window": {
+        "hwnd": 104467460,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          988,
+          150
+        ]
+      }
+    },
+    "11-hide-and-remember-selected": {
+      "retry_budget_seconds": 3,
+      "attempts": [
+        {
+          "started_ms": 0.022100000933278352,
+          "ended_ms": 21.24779999940074,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "11-hide-and-remember-selected.png",
+      "sha256": "8c7f7cb03b1b14cfd6102518dad19f9d69c7301726d8cf8985ae61793337920b",
+      "ready_after_ms": 21.24779999940074,
+      "window": {
+        "hwnd": 104467460,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          988,
+          150
+        ]
+      }
+    },
+    "12-restored-after-remembered-hide": {
+      "retry_budget_seconds": 3,
+      "attempts": [
+        {
+          "started_ms": 0.02269999822601676,
+          "ended_ms": 36.83209999871906,
+          "error": "PrintWindow failed or returned an empty image"
+        },
+        {
+          "started_ms": 137.57649999752175,
+          "ended_ms": 163.5766999970656,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "12-restored-after-remembered-hide.png",
+      "sha256": "2e75ffb7be1e903a9357cf536a49951ab8412eb11ce0ab43124315fbe1ee8371",
+      "ready_after_ms": 163.5766999970656,
+      "window": {
+        "hwnd": 104467460,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          889,
+          560
+        ]
+      }
+    },
+    "13-before-normal-tray-quit": {
+      "retry_budget_seconds": 3,
+      "attempts": [
+        {
+          "started_ms": 0.016999998479150236,
+          "ended_ms": 35.789999998087296,
+          "error": "PrintWindow failed or returned an empty image"
+        },
+        {
+          "started_ms": 136.50069999857806,
+          "ended_ms": 165.32789999837405,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "13-before-normal-tray-quit.png",
+      "sha256": "6a87484add3c7e97d28e98c2eba2bca91f583a70e597d698bd88ffc03ad6f391",
+      "ready_after_ms": 165.32789999837405,
+      "window": {
+        "hwnd": 104467460,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          1336,
+          112
+        ]
+      }
+    }
+  },
+  "known_open_issues": [
+    {
+      "issue": "Overlay close logs invalid HWND; P1 had a related unresolved symptom.",
+      "status": "open",
+      "source": "p2-native-01/child/stderr.log",
+      "observed": "2026-11-15T08:39:04.745Z: 无效的窗口句柄。 (0x80070578)",
+      "note": "Window toggle assertions do not establish that this logged error is fixed."
+    }
+  ],
+  "limitations": [
+    "First dialog coordinates and default radio/checkbox states require screenshot-bound visual review.",
+    "Subsequent state checks compare actual control pixels; this is not a screen-reader or OCR test.",
+    "The imported Harness uses generated silent audio and a native-probe build for fixture setup only.",
+    "Tray Quit reuses the production notification callback plus actual native menu keyboard input; physical tray hit testing is not claimed.",
+    "Remember persistence is verified in the serialized isolated preference file and across hide/restore, not a full primary-process restart.",
+    "Automatic Hide timing observations cannot prove that no transient frame was ever presented."
+  ],
+  "expected_checks": [
+    "default_dialog_cancel_without_persistence",
+    "quit_and_remember_cancel_rolls_back",
+    "unremembered_hide_restore_prompts_again",
+    "remembered_hide_persists_and_skips_dialog",
+    "real_tray_quit_and_owned_cleanup"
+  ],
+  "preference_contract": {
+    "path": "data/preferences.json",
+    "close_action": [
+      "hide",
+      "quit"
+    ],
+    "remember_close_choice": "bool",
+    "missing_defaults": {
+      "close_action": "hide",
+      "remember_close_choice": false
+    },
+    "source": "apps/desktop-gpui/src/preferences.rs; #[serde(default)] and CloseAction snake_case"
+  },
+  "runner_sha256": "7043d7d42160a56dbfb8a30bcf70842d702b4324d333061994be46ab84940693",
+  "base_sha256_at_import": "af64f3361dd9337899a8e014f74c6585f315c14e349d5afbca6c269293594338",
+  "binary_identity": [
+    {
+      "source": "D:\\AI\\AudioPlayer\\target\\debug\\lyne-desktop-gpui.exe",
+      "executed": "D:\\AI\\AudioPlayer\\.trellis\\tasks\\11-12-desktop-system-integration\\research\\p2-close-ui-01\\bin\\lyne-desktop-gpui.exe",
+      "sha256": "e55f4a7b6ff918f7ce6f9fd761d8cc75f72087a059aa0efb0fd4c18085c54f06"
+    }
+  ],
+  "source_identity": "Executable hashes frozen; checkout/source match is not inferred.",
+  "fixture": {
+    "path": "D:\\AI\\AudioPlayer\\.trellis\\tasks\\11-12-desktop-system-integration\\research\\p2-close-ui-01\\music\\silence.wav",
+    "sha256": "adcbfecdc4412c5079fa704d09ee0cf6839a25f0ec653f55021bb46846908de3",
+    "seconds": 300,
+    "audible": false
+  },
+  "initial": {
+    "window": {
+      "hwnd": 104467460,
+      "title": "SPlayer",
+      "client": [
+        0,
+        0,
+        1280,
+        800
+      ],
+      "dpi": 96,
+      "monitor": {
+        "Monitor": [
+          0,
+          0,
+          2560,
+          1440
+        ],
+        "Work": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "Flags": 1,
+        "Device": "\\\\.\\DISPLAY5"
+      },
+      "nominal_refresh_hz": 165,
+      "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+      "window_rect": [
+        80,
+        80,
+        1376,
+        888
+      ],
+      "foreground": true,
+      "minimized": false,
+      "cursor": [
+        138,
+        386
+      ]
+    },
+    "diagnostics": {
+      "snapshot": {
+        "process": {
+          "memory": {
+            "available": true,
+            "working_set_bytes": 129769472,
+            "private_bytes": 149467136,
+            "source": "windows_process_status",
+            "error": null
+          },
+          "cpu": {
+            "available": true,
+            "kernel_time_ms": 359,
+            "user_time_ms": 1156,
+            "total_time_ms": 1515,
+            "source": "windows_process_times",
+            "error": null
+          },
+          "process_tree": {
+            "available": true,
+            "root_pid": 40128,
+            "self_pid": 40128,
+            "root_source": "current_process",
+            "source": "windows_toolhelp",
+            "process_count": 2,
+            "skipped_process_count": 0,
+            "total_working_set_bytes": 137154560,
+            "total_private_bytes": 150700032,
+            "total_cpu_time_ms": 1545,
+            "processes": [
+              {
+                "pid": 40128,
+                "parent_pid": 27184,
+                "name": "lyne-desktop-gpui.exe",
+                "working_set_bytes": 129904640,
+                "private_bytes": 149471232,
+                "cpu_total_time_ms": 1530
+              },
+              {
+                "pid": 30976,
+                "parent_pid": 40128,
+                "name": "conhost.exe",
+                "working_set_bytes": 7249920,
+                "private_bytes": 1228800,
+                "cpu_total_time_ms": 15
+              }
+            ],
+            "error": null
+          },
+          "startup_ready_ms": 54
+        },
+        "analysis": {
+          "concurrency_limit": 2,
+          "available_permits": 2,
+          "in_use_permits": 0,
+          "task_timeout_secs": 180,
+          "library_scan_concurrency_limit": 1,
+          "library_scan_available_permits": 1,
+          "library_scan_in_use_permits": 0,
+          "library_scan_max_workers": 2,
+          "library_scan_cover_max_bytes": 8388608,
+          "scan_task_records": 1,
+          "scan_task_record_limit": 512,
+          "scan_task_ttl_secs": 600
+        },
+        "webdav": {
+          "configured": false,
+          "request_count": 0,
+          "error_count": 0,
+          "last_latency_ms": null,
+          "max_latency_ms": null
+        },
+        "storage": {
+          "cache_dir": {
+            "available": true,
+            "bytes": 0,
+            "mib": 0,
+            "error": null
+          },
+          "cache_max_bytes": 10737418240,
+          "app_database": {
+            "available": true,
+            "bytes": 4096,
+            "mib": 0,
+            "error": null
+          },
+          "loudness_database": {
+            "available": true,
+            "bytes": 20480,
+            "mib": 0,
+            "error": null
+          },
+          "library_track_count": 1,
+          "library_total_size_bytes": 28800044,
+          "library_stats_error": null
+        },
+        "decode": {
+          "memory_budget": {
+            "limit_mb": 2048,
+            "limit_bytes": 2147483648,
+            "source": "default"
+          },
+          "memory_ledger": {
+            "limit_bytes": 2147483648,
+            "reserved_bytes": 2110527,
+            "peak_reserved_bytes": 2110527,
+            "rejection_count": 0,
+            "reserved_by_owner": [
+              {
+                "owner": "active window",
+                "reserved_bytes": 2101311
+              },
+              {
+                "owner": "pending playback",
+                "reserved_bytes": 0
+              },
+              {
+                "owner": "producer scratch",
+                "reserved_bytes": 9216
+              },
+              {
+                "owner": "resampler carry",
+                "reserved_bytes": 0
+              },
+              {
+                "owner": "legacy current buffer",
+                "reserved_bytes": 0
+              },
+              {
+                "owner": "legacy pending buffer",
+                "reserved_bytes": 0
+              },
+              {
+                "owner": "loaded resample cache",
+                "reserved_bytes": 0
+              }
+            ]
+          },
+          "last_duration_ms": null,
+          "last_input_frames": null,
+          "last_output_samples": null,
+          "last_chunk_count": null,
+          "last_throughput_frames_per_sec": null,
+          "budget_rejection_count": 0
+        },
+        "playback_phases": {
+          "timestamps_ms": {
+            "load_request_started": 1027,
+            "load_request_returned": 1027,
+            "seek_request_started": null,
+            "seek_request_returned": null,
+            "seek_generation_applied": null,
+            "seek_decoder_open_started": null,
+            "seek_decoder_open_finished": null,
+            "seek_decoder_seek_started": null,
+            "seek_decoder_seek_finished": null,
+            "seek_first_chunk": null,
+            "seek_ready_sent": null,
+            "seek_ready": null,
+            "seek_first_position_advanced": null,
+            "decode_started": null,
+            "decode_finished": null,
+            "loudness_started": 1029,
+            "loudness_finished": 1029,
+            "background_loudness_started": null,
+            "background_loudness_finished": null,
+            "background_loudness_applied": null,
+            "load_complete_applied": 1043,
+            "output_prepare_started": 1043,
+            "output_prepare_finished": 1336,
+            "stream_build_started": 1336,
+            "stream_build_finished": 1361,
+            "stream_play_returned": 1361,
+            "output_callback_after_play": 1368,
+            "streaming_ready_play_requested": null,
+            "streaming_ready_play_completed": null,
+            "streaming_ready_play_start_playback": null,
+            "streaming_ready_play_skipped": null,
+            "first_callback_after_play": 1368,
+            "first_position_advanced": 1368,
+            "streaming_first_chunk": null,
+            "streaming_ready_sent": 1043,
+            "streaming_ready": 1043,
+            "streaming_finished": null,
+            "audio_command_stop_received": null,
+            "audio_command_stop_completed": null,
+            "audio_command_stop_for_load_received": 1027,
+            "audio_command_stop_for_load_completed": 1027,
+            "audio_command_streaming_ready_received": null,
+            "audio_command_streaming_ready_completed": null,
+            "audio_command_ensure_progress_received": null,
+            "audio_command_ensure_progress_completed": null,
+            "playback_recovery_requested": null
+          },
+          "durations_ms": {
+            "load_request_ms": 0,
+            "seek_request_ms": null,
+            "seek_request_returned_to_generation_applied_ms": null,
+            "seek_generation_applied_to_decoder_open_start_ms": null,
+            "seek_decoder_open_ms": null,
+            "seek_decoder_open_finished_to_decoder_seek_start_ms": null,
+            "seek_decoder_seek_ms": null,
+            "seek_decoder_seek_finished_to_first_chunk_ms": null,
+            "seek_first_chunk_to_ready_sent_ms": null,
+            "seek_ready_sent_to_ready_ms": null,
+            "seek_ready_to_first_position_advanced_ms": null,
+            "seek_request_started_to_first_position_advanced_ms": null,
+            "seek_request_returned_to_first_position_advanced_ms": null,
+            "seek_generation_applied_to_first_position_advanced_ms": null,
+            "seek_request_returned_to_streaming_ready_ms": null,
+            "request_returned_to_decode_start_ms": null,
+            "decode_ms": null,
+            "decode_finished_to_loudness_start_ms": null,
+            "loudness_ms": 0,
+            "background_loudness_ms": null,
+            "background_loudness_finish_to_apply_ms": null,
+            "loudness_finished_to_load_complete_applied_ms": 14,
+            "load_complete_applied_to_output_prepare_start_ms": 0,
+            "output_prepare_ms": 293,
+            "output_prepare_finished_to_stream_build_start_ms": 0,
+            "load_complete_applied_to_stream_build_start_ms": 293,
+            "stream_build_ms": 25,
+            "stream_play_to_output_callback_ms": 7,
+            "stream_play_to_first_callback_ms": 7,
+            "stream_play_to_first_position_advanced_ms": 7,
+            "request_started_to_first_position_advanced_ms": 341,
+            "request_returned_to_first_position_advanced_ms": 341,
+            "decode_finished_to_first_position_advanced_ms": null,
+            "request_returned_to_streaming_ready_ms": 16,
+            "streaming_ready_to_first_position_advanced_ms": 325,
+            "streaming_ready_to_decode_finished_ms": null
+          }
+        },
+        "playback": {
+          "is_playing": true,
+          "is_paused": false,
+          "is_loading": false,
+          "load_progress": 100,
+          "has_load_error": false,
+          "load_error_count": 0,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "dsp_stage_error_count": 0,
+          "audio_buffer_output_shortfall_count": 0,
+          "audio_buffer_output_shortfall_frames": 0,
+          "streaming_output_shortfall_count": 0,
+          "streaming_output_shortfall_frames": 0,
+          "duration_secs": 300.0,
+          "current_time_secs": 0.752,
+          "sample_rate": 48000,
+          "channels": 1,
+          "total_frames": 14400000,
+          "position_frames": 36096,
+          "streaming_active": true,
+          "streaming_decode_finished": false,
+          "streaming_v2": {
+            "generation": 1,
+            "epoch": 1,
+            "active": true,
+            "decode_state": "Ready",
+            "origin_frame": 0,
+            "retained_start_frame": 0,
+            "produced_end_frame": 262144,
+            "render_cursor_frame": 36096,
+            "resident_frames": 262144,
+            "ahead_frames": 226048,
+            "retained_frames": 36096,
+            "channels": 1,
+            "slot_frames": 4096,
+            "slot_count": 64,
+            "capacity_frames": 262144,
+            "payload_bytes": 2097152,
+            "latest_seek_serial": null,
+            "latest_seek_target_frame": null,
+            "latest_seek_kind": null,
+            "applied_seek_serial": null,
+            "applied_seek_result": null,
+            "applied_seek_audible_frame": null,
+            "seek_requests": 0,
+            "seek_applied": 0,
+            "seek_misses": 0,
+            "seek_superseded": 0,
+            "seek_latency_buckets_ms": [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "source_seek_requests": 0,
+            "source_seek_applied": 0,
+            "workers_spawned": 1,
+            "workers_live": 1,
+            "workers_cancelled": 0,
+            "workers_failed": 0
+          },
+          "active_stream_source_sample_rate": 48000,
+          "active_stream_output_sample_rate": 48000,
+          "active_stream_source_channels": 1,
+          "active_stream_channels": 1,
+          "active_stream_device_id": -1,
+          "active_stream_exclusive_mode": false,
+          "active_stream_prefer_default_output_config": false,
+          "active_stream_running": true,
+          "active_stream_matches_current": true,
+          "parked_output_stream_count": 0,
+          "parked_output_stream_release_count": 0,
+          "output_negotiation_cache_hit_count": 0,
+          "output_negotiation_cache_miss_count": 1,
+          "manual_next_ready_count": 0,
+          "manual_next_unavailable_count": 0,
+          "manual_next_promote_requested_count": 0,
+          "manual_next_promote_activated_count": 0,
+          "manual_next_promote_abandoned_count": 0,
+          "manual_next_promote_seen_count": 0,
+          "manual_next_promote_waiting_count": 0,
+          "legacy_decode_disabled_count": 0,
+          "legacy_decode_scheme_fallback_count": 0,
+          "streaming_pending_ready": false,
+          "streaming_promote_requested": false,
+          "playback_recovery_count": 0,
+          "audio_command_received_count": 1,
+          "audio_command_completed_count": 1,
+          "audio_command_last_received_code": 2,
+          "audio_command_last_completed_code": 2,
+          "stream_play_generation": 1,
+          "playback_progress_generation": 1,
+          "output_callback_activity_count": 74,
+          "output_callback_silenced_inactive_count": 0,
+          "output_callback_silenced_loading_count": 0,
+          "output_callback_silenced_stream_mismatch_count": 0
+        },
+        "websocket": {
+          "tick_interval_ms": 50,
+          "idle_after_ticks": 40,
+          "idle_sleep_ms": 200,
+          "position_event_every_ticks": 20,
+          "spectrum_suppresses_unchanged_when_idle": true,
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        },
+        "policies": {
+          "sensitive_paths_redacted": true,
+          "cache_cleanup_policy": "resample cache writes prune oldest .bin files above AUDIO_CACHE_MAX_BYTES",
+          "database_cleanup_policy": "startup GC removes terminal analysis tasks/history and orphan cover art",
+          "webdav_degradation_policy": "WebDAV browse runs behind analysis concurrency and timeout limits",
+          "scan_degradation_policy": "scan task records are bounded by max entries and terminal-record TTL",
+          "spectrum_degradation_policy": "idle WebSocket loop sleeps and suppresses unchanged idle spectrum frames"
+        }
+      }
+    },
+    "icon": {
+      "hresult": "0x00000000",
+      "present": true,
+      "rect": [
+        2218,
+        1392,
+        2250,
+        1440
+      ]
+    }
+  },
+  "blocked_outbound_requests": [],
+  "preference_observations": {
+    "before-first-close": {
+      "timestamp_ns": 25809549217700,
+      "file_sha256": "3b02396395b1666e3dc50b6963d71466886ac3515d1a1e97702e6e4708b14c22",
+      "close_action": "hide",
+      "remember_close_choice": false,
+      "explicit_close_action": false,
+      "explicit_remember_close_choice": false
+    },
+    "after-default-cancel": {
+      "timestamp_ns": 25874648929400,
+      "file_sha256": "3b02396395b1666e3dc50b6963d71466886ac3515d1a1e97702e6e4708b14c22",
+      "close_action": "hide",
+      "remember_close_choice": false,
+      "explicit_close_action": false,
+      "explicit_remember_close_choice": false
+    },
+    "unconfirmed-quit-and-remember": {
+      "timestamp_ns": 25876409043300,
+      "file_sha256": "3b02396395b1666e3dc50b6963d71466886ac3515d1a1e97702e6e4708b14c22",
+      "close_action": "hide",
+      "remember_close_choice": false,
+      "explicit_close_action": false,
+      "explicit_remember_close_choice": false
+    },
+    "after-mutated-cancel": {
+      "timestamp_ns": 25876987077800,
+      "file_sha256": "3b02396395b1666e3dc50b6963d71466886ac3515d1a1e97702e6e4708b14c22",
+      "close_action": "hide",
+      "remember_close_choice": false,
+      "explicit_close_action": false,
+      "explicit_remember_close_choice": false
+    },
+    "after-unremembered-hide": {
+      "timestamp_ns": 25878467715700,
+      "file_sha256": "3b02396395b1666e3dc50b6963d71466886ac3515d1a1e97702e6e4708b14c22",
+      "close_action": "hide",
+      "remember_close_choice": false,
+      "explicit_close_action": false,
+      "explicit_remember_close_choice": false
+    },
+    "before-remember-confirm": {
+      "timestamp_ns": 25879920798600,
+      "file_sha256": "3b02396395b1666e3dc50b6963d71466886ac3515d1a1e97702e6e4708b14c22",
+      "close_action": "hide",
+      "remember_close_choice": false,
+      "explicit_close_action": false,
+      "explicit_remember_close_choice": false
+    },
+    "remember-write-observation": {
+      "timestamp_ns": 25880671316600,
+      "file_sha256": "78ce9ca6f51888b33395562031870d8d07dd1bf29874595bfeb15f4ced7305b3",
+      "close_action": "hide",
+      "remember_close_choice": true,
+      "explicit_close_action": true,
+      "explicit_remember_close_choice": true
+    },
+    "remembered-hide-persisted": {
+      "timestamp_ns": 25880672563500,
+      "file_sha256": "78ce9ca6f51888b33395562031870d8d07dd1bf29874595bfeb15f4ced7305b3",
+      "close_action": "hide",
+      "remember_close_choice": true,
+      "explicit_close_action": true,
+      "explicit_remember_close_choice": true
+    },
+    "after-remembered-direct-hide": {
+      "timestamp_ns": 25881711731700,
+      "file_sha256": "78ce9ca6f51888b33395562031870d8d07dd1bf29874595bfeb15f4ced7305b3",
+      "close_action": "hide",
+      "remember_close_choice": true,
+      "explicit_close_action": true,
+      "explicit_remember_close_choice": true
+    }
+  },
+  "native_inputs": [
+    {
+      "label": "custom-titlebar-close",
+      "client": [
+        1248,
+        32
+      ],
+      "screen": [
+        1336,
+        112
+      ],
+      "hwnd": 104467460,
+      "pid": 40128,
+      "started_qpc_ns": 25809550948600,
+      "ended_qpc_ns": 25809598224200
+    },
+    {
+      "label": "cancel",
+      "client": [
+        737,
+        480
+      ],
+      "screen": [
+        825,
+        560
+      ],
+      "hwnd": 104467460,
+      "pid": 40128,
+      "started_qpc_ns": 25874053151500,
+      "ended_qpc_ns": 25874101566200
+    },
+    {
+      "label": "custom-titlebar-close",
+      "client": [
+        1248,
+        32
+      ],
+      "screen": [
+        1336,
+        112
+      ],
+      "hwnd": 104467460,
+      "pid": 40128,
+      "started_qpc_ns": 25874656371400,
+      "ended_qpc_ns": 25874709663400
+    },
+    {
+      "label": "quit",
+      "client": [
+        460,
+        372
+      ],
+      "screen": [
+        548,
+        452
+      ],
+      "hwnd": 104467460,
+      "pid": 40128,
+      "started_qpc_ns": 25875256237900,
+      "ended_qpc_ns": 25875299998300
+    },
+    {
+      "label": "remember",
+      "client": [
+        459,
+        440
+      ],
+      "screen": [
+        547,
+        520
+      ],
+      "hwnd": 104467460,
+      "pid": 40128,
+      "started_qpc_ns": 25875836758500,
+      "ended_qpc_ns": 25875882064400
+    },
+    {
+      "label": "cancel",
+      "client": [
+        737,
+        480
+      ],
+      "screen": [
+        825,
+        560
+      ],
+      "hwnd": 104467460,
+      "pid": 40128,
+      "started_qpc_ns": 25876412098600,
+      "ended_qpc_ns": 25876465047100
+    },
+    {
+      "label": "custom-titlebar-close",
+      "client": [
+        1248,
+        32
+      ],
+      "screen": [
+        1336,
+        112
+      ],
+      "hwnd": 104467460,
+      "pid": 40128,
+      "started_qpc_ns": 25876988909800,
+      "ended_qpc_ns": 25877033558700
+    },
+    {
+      "label": "confirm",
+      "client": [
+        801,
+        480
+      ],
+      "screen": [
+        889,
+        560
+      ],
+      "hwnd": 104467460,
+      "pid": 40128,
+      "started_qpc_ns": 25877714382400,
+      "ended_qpc_ns": 25877762989700
+    },
+    {
+      "label": "custom-titlebar-close",
+      "client": [
+        1248,
+        32
+      ],
+      "screen": [
+        1336,
+        112
+      ],
+      "hwnd": 104467460,
+      "pid": 40128,
+      "started_qpc_ns": 25878771267000,
+      "ended_qpc_ns": 25878817192700
+    },
+    {
+      "label": "remember",
+      "client": [
+        459,
+        440
+      ],
+      "screen": [
+        547,
+        520
+      ],
+      "hwnd": 104467460,
+      "pid": 40128,
+      "started_qpc_ns": 25879354166300,
+      "ended_qpc_ns": 25879401448900
+    },
+    {
+      "label": "confirm",
+      "client": [
+        801,
+        480
+      ],
+      "screen": [
+        889,
+        560
+      ],
+      "hwnd": 104467460,
+      "pid": 40128,
+      "started_qpc_ns": 25879923022900,
+      "ended_qpc_ns": 25879967737100
+    },
+    {
+      "label": "custom-close-with-remembered-hide",
+      "client": [
+        1248,
+        32
+      ],
+      "screen": [
+        1336,
+        112
+      ],
+      "hwnd": 104467460,
+      "pid": 40128,
+      "started_qpc_ns": 25880955514000,
+      "ended_qpc_ns": 25881008262600
+    }
+  ],
+  "visual_checkpoint": {
+    "status": "reviewed",
+    "screenshot": "01-close-default.png",
+    "screenshot_sha256": "661fd2f48c496aa1826d3ba4ef7114b36a603df9251019865ef6312fe448ec66",
+    "review_file": "D:\\AI\\AudioPlayer\\.trellis\\tasks\\11-12-desktop-system-integration\\research\\p2-close-ui-01\\layout-review.json",
+    "timeout_seconds": 180.0,
+    "required_fields": [
+      "screenshot_sha256",
+      "reviewed_default_hide_selected",
+      "reviewed_remember_unchecked",
+      "dialog_bounds",
+      "points"
+    ],
+    "review": {
+      "screenshot_sha256": "661fd2f48c496aa1826d3ba4ef7114b36a603df9251019865ef6312fe448ec66",
+      "reviewed_default_hide_selected": true,
+      "reviewed_remember_unchecked": true,
+      "dialog_bounds": [
+        430,
+        285,
+        420,
+        230
+      ],
+      "points": {
+        "quit": [
+          460,
+          372
+        ],
+        "hide": [
+          460,
+          404
+        ],
+        "remember": [
+          459,
+          440
+        ],
+        "cancel": [
+          737,
+          480
+        ],
+        "confirm": [
+          801,
+          480
+        ]
+      },
+      "reviewer": "lead actual image inspection",
+      "observation": "实际420x230关闭框，Hide圆点选中，记忆框为空，按钮与两行单选均清晰可见。"
+    },
+    "review_sha256": "0143f0c0dbfe085f1de8abcf41f0d47ace8e0b612d296f61deddde016ce6432f"
+  },
+  "exit": {
+    "pid": 40128,
+    "code": 0,
+    "terminated_by_harness": false
+  },
+  "secondary_exits": [
+    {
+      "pid": 38736,
+      "code": 0,
+      "terminated_by_harness": false
+    },
+    {
+      "pid": 38200,
+      "code": 0,
+      "terminated_by_harness": false
+    },
+    {
+      "pid": 13632,
+      "code": 0,
+      "terminated_by_harness": false
+    }
+  ],
+  "icon_after_cleanup": {
+    "hresult": "0x80004005",
+    "present": false,
+    "rect": null
+  },
+  "cleanup_errors": [],
+  "completed_check_count": 5,
+  "expected_check_count": 5
+}

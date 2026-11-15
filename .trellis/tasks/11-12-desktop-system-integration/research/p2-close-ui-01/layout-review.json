@@ -1,0 +1,15 @@
+{
+  "screenshot_sha256": "661fd2f48c496aa1826d3ba4ef7114b36a603df9251019865ef6312fe448ec66",
+  "reviewed_default_hide_selected": true,
+  "reviewed_remember_unchecked": true,
+  "dialog_bounds": [430, 285, 420, 230],
+  "points": {
+    "quit": [460, 372],
+    "hide": [460, 404],
+    "remember": [459, 440],
+    "cancel": [737, 480],
+    "confirm": [801, 480]
+  },
+  "reviewer": "lead actual image inspection",
+  "observation": "实际420x230关闭框，Hide圆点选中，记忆框为空，按钮与两行单选均清晰可见。"
+}

@@ -12,6 +12,12 @@ use std::{sync::Arc, time::Instant};
 pub enum Action {
     Shortcut(shortcuts::Action),
     ShowWindow,
+    HideWindow,
+    RequestClose,
+    Quit,
+    SetRepeat(crate::model::RepeatMode),
+    SetShuffle(crate::model::ShuffleMode),
+    ToggleLike,
     DesktopLyricsSettings,
 }
 
@@ -21,6 +27,7 @@ pub struct Controller {
     shell: WeakEntity<crate::shell::Shell>,
     player: WeakEntity<crate::player::PlayerView>,
     settings: WeakEntity<crate::settings::SettingsView>,
+    close: WeakEntity<crate::close::CloseDialog>,
 }
 impl Global for Controller {}
 
@@ -30,6 +37,7 @@ pub fn init(
     shell: WeakEntity<crate::shell::Shell>,
     player: WeakEntity<crate::player::PlayerView>,
     settings: WeakEntity<crate::settings::SettingsView>,
+    close: WeakEntity<crate::close::CloseDialog>,
     cx: &mut App,
 ) {
     cx.set_global(Controller {
@@ -38,10 +46,77 @@ pub fn init(
         shell,
         player,
         settings,
+        close,
     });
 }
 
 pub fn dispatch(action: Action, cx: &mut App) {
+    use crate::platform::{self, Request};
+    match action {
+        Action::ShowWindow => return platform::request(Request::Show(None), cx),
+        Action::HideWindow => return platform::request(Request::Hide, cx),
+        Action::Quit => return platform::request(Request::Quit, cx),
+        Action::DesktopLyricsSettings => return platform::request(Request::Show(Some(action)), cx),
+        Action::RequestClose => {
+            let preferences = cx.global::<crate::preferences::Preferences>();
+            if preferences.remember_close_choice {
+                let action = match preferences.close_action {
+                    crate::preferences::CloseAction::Quit => Action::Quit,
+                    crate::preferences::CloseAction::Hide => Action::HideWindow,
+                };
+                return dispatch(action, cx);
+            }
+        }
+        _ => {}
+    }
+    let Some(owner) = cx.try_global::<Controller>() else {
+        return;
+    };
+    match action {
+        Action::SetRepeat(mode) => {
+            use crate::model::RepeatMode;
+            let mode = match mode {
+                RepeatMode::Off => lyne_app::player::RepeatMode::Off,
+                RepeatMode::All => lyne_app::player::RepeatMode::All,
+                RepeatMode::One => lyne_app::player::RepeatMode::One,
+                RepeatMode::Unknown => return,
+            };
+            owner.client.send(Command::Repeat(mode));
+            return;
+        }
+        Action::SetShuffle(mode) => {
+            use crate::model::ShuffleMode;
+            let mode = match mode {
+                ShuffleMode::Off => lyne_app::player::ShuffleMode::Off,
+                ShuffleMode::On => lyne_app::player::ShuffleMode::On,
+                ShuffleMode::Heartbeat => lyne_app::player::ShuffleMode::Heartbeat,
+                ShuffleMode::Unknown => return,
+            };
+            owner.client.send(Command::Shuffle(mode));
+            return;
+        }
+        Action::ToggleLike => {
+            let client = owner.client.clone();
+            let track = crate::likes::playback_id(
+                &client.playback.lock().expect("playback state poisoned"),
+            );
+            let result = match track {
+                Some(crate::selection::TrackRef::Local(id)) => client.likes.toggle(id),
+                Some(crate::selection::TrackRef::Online(id)) => client
+                    .online_likes
+                    .snapshot()
+                    .user
+                    .ok_or_else(|| anyhow::anyhow!("请先登录音乐平台"))
+                    .and_then(|user| client.online_likes.toggle(user, id)),
+                None => return,
+            };
+            if let Err(error) = result {
+                crate::feedback::show(error.to_string(), true, cx);
+            }
+            return;
+        }
+        _ => {}
+    }
     if let Action::Shortcut(shortcut) = action {
         if shortcut == shortcuts::Action::DesktopLyrics {
             crate::desktop_lyrics::toggle(cx);
@@ -63,17 +138,25 @@ pub fn dispatch(action: Action, cx: &mut App) {
         }
     }
 
-    let owner = cx.global::<Controller>();
-    let (main, shell, player, settings) = (
+    dispatch_view(action, cx);
+}
+
+pub(crate) fn dispatch_view(action: Action, cx: &mut App) {
+    let Some(owner) = cx.try_global::<Controller>() else {
+        return;
+    };
+    let (main, shell, player, settings, close) = (
         owner.main,
         owner.shell.clone(),
         owner.player.clone(),
         owner.settings.clone(),
+        owner.close.clone(),
     );
     if let Err(error) = main.update(cx, |_, window, cx| match action {
-        Action::ShowWindow => window.activate_window(),
+        Action::RequestClose => {
+            let _ = close.update(cx, |close, cx| close.open(window, cx));
+        }
         Action::DesktopLyricsSettings => {
-            window.activate_window();
             let _ = shell.update(cx, |shell, cx| shell.open_external_lyrics(window, cx));
         }
         Action::Shortcut(shortcut) => match shortcut {
@@ -93,6 +176,7 @@ pub fn dispatch(action: Action, cx: &mut App) {
             }
             _ => unreachable!("window-free shortcut already dispatched"),
         },
+        _ => unreachable!("window-free action already dispatched"),
     }) {
         log::warn!("Cannot dispatch {action:?} to the main window: {error}");
     }

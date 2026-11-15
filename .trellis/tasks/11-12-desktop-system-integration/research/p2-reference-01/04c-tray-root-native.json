@@ -1,0 +1,42 @@
+{
+  "timestamp": "2026-11-15T16:30:36+0800",
+  "pid": 37348,
+  "host_hwnd": 527918,
+  "icon_id": 3,
+  "menu_windows": [
+    {
+      "hwnd": 790252,
+      "title": "",
+      "window_class": "Chrome_WidgetWin_1",
+      "visible": true,
+      "iconic": false,
+      "window_rect": [
+        2130,
+        823,
+        2362,
+        1271
+      ],
+      "client_rect": [
+        0,
+        0,
+        232,
+        448
+      ],
+      "dpi": 96
+    }
+  ],
+  "screen_bbox": [
+    2130,
+    823,
+    2362,
+    1271
+  ],
+  "image_size": [
+    232,
+    448
+  ],
+  "screenshot": "04c-tray-root-native.png",
+  "screenshot_sha256": "5e9361c33c118f73e97516a92618d7a977063f3f46e17c9d06f744f25e178cc6",
+  "method": "Actual desktop capture of verified owned native menu HWNDs",
+  "note": "Root opened by actual owned notification icon right-click"
+}

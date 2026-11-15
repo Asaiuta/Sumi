@@ -1,0 +1,54 @@
+[2026-11-15T11:51:32.646Z INFO  gpui_windows::direct_write] Use Microsoft YaHei UI as UI font.
+[2026-11-15T11:51:32.654Z INFO  lyne_app::migration] Applied app database migration 1
+[2026-11-15T11:51:32.655Z INFO  lyne_app::migration] Applied app database migration 2
+[2026-11-15T11:51:32.656Z INFO  lyne_app::migration] Applied app database migration 3
+[2026-11-15T11:51:32.657Z INFO  lyne_app::migration] Applied app database migration 4
+[2026-11-15T11:51:32.658Z INFO  lyne_app::migration] Applied app database migration 5
+[2026-11-15T11:51:32.658Z INFO  lyne_app::migration] Applied app database migration 6
+[2026-11-15T11:51:32.658Z INFO  lyne_app::migration] Applied app database migration 7
+[2026-11-15T11:51:32.659Z INFO  lyne_app::migration] Applied app database migration 8
+[2026-11-15T11:51:32.660Z INFO  lyne_app::migration] Applied app database migration 9
+[2026-11-15T11:51:32.660Z INFO  lyne_app::migration] Applied app database migration 10
+[2026-11-15T11:51:32.660Z INFO  lyne_app::migration] Applied app database migration 11
+[2026-11-15T11:51:32.661Z INFO  lyne_app::migration] Library membership migration removed media=0, analysis_tasks=0, history=0, sessions=0, queue_entries=0, playlist_items=0, cover_art=0
+[2026-11-15T11:51:32.661Z INFO  lyne_app::migration] Applied app database migration 12
+[2026-11-15T11:51:32.661Z INFO  lyne_app::migration] Applied app database migration 13
+[2026-11-15T11:51:32.662Z INFO  lyne_app::migration] Applied app database migration 14
+[2026-11-15T11:51:32.663Z INFO  lyne_app::migration] Applied app database migration 15
+[2026-11-15T11:51:32.663Z INFO  lyne_app::migration] Applied app database migration 16
+[2026-11-15T11:51:32.664Z INFO  lyne_app::migration] Applied app database migration 17
+[2026-11-15T11:51:32.666Z INFO  lyne_app::migration] Applied app database migration 18
+[2026-11-15T11:51:32.675Z INFO  lyne_app::application::bootstrap] Loudness database opened: D:\AI\AudioPlayer\.trellis\tasks\11-12-desktop-system-integration\research\p2-cookie-02\data\loudness.db
+[2026-11-15T11:51:32.675Z INFO  lyne_app::player] Initializing AudioPlayer (lock-free mode)...
+[2026-11-15T11:51:32.678Z INFO  lyne_app::player] Device selected: None
+[2026-11-15T11:51:32.678Z INFO  lyne_app::player::audio_thread] Audio thread started, initializing cpal host...
+[2026-11-15T11:51:32.678Z INFO  lyne_app::player::playback_config] Output bit depth set to 24 bits
+[2026-11-15T11:51:32.678Z INFO  lyne_app::player::effects_api] set_loudness_enabled called with enabled=true
+[2026-11-15T11:51:32.678Z INFO  lyne_app::player::command_handlers] Noise shaper curve set to Lipshitz5 (lock-free path)
+[2026-11-15T11:51:32.678Z INFO  lyne_app::player::effects_api] Crossfeed disabled
+[2026-11-15T11:51:32.678Z INFO  lyne_app::player::command_handlers] Loudness target set to -12.00 LUFS (lock-free path)
+[2026-11-15T11:51:32.678Z INFO  lyne_app::player::effects_api] Crossfeed mix set to: 0.2
+[2026-11-15T11:51:32.678Z INFO  lyne_app::player::effects_api] Dynamic Loudness enabled
+[2026-11-15T11:51:32.678Z INFO  lyne_app::player::effects_api] Dynamic Loudness strength: 100%
+[2026-11-15T11:51:32.678Z INFO  lyne_app::player::playback_config] Resample quality set to: High
+[2026-11-15T11:51:32.678Z INFO  lyne_app::player::playback_config] Resample cache disabled
+[2026-11-15T11:51:32.679Z INFO  lyne_app::player::playback_config] Preemptive resample enabled
+[2026-11-15T11:51:32.679Z INFO  lyne_app::player::gapless] Gapless preload cancelled
+[2026-11-15T11:51:32.679Z INFO  lyne_app::application::bootstrap] Analysis worker pool initialized: concurrency_limit=2, max_blocking_threads=2
+[2026-11-15T11:51:32.679Z INFO  lyne_app::application::bootstrap] Runtime paths active: data='D:\AI\AudioPlayer\.trellis\tasks\11-12-desktop-system-integration\research\p2-cookie-02\data', cache='D:\AI\AudioPlayer\.trellis\tasks\11-12-desktop-system-integration\research\p2-cookie-02\data\cache', logs='D:\AI\AudioPlayer\.trellis\tasks\11-12-desktop-system-integration\research\p2-cookie-02\data\logs', app_db='D:\AI\AudioPlayer\.trellis\tasks\11-12-desktop-system-integration\research\p2-cookie-02\data\app.db'
+[2026-11-15T11:51:32.879Z INFO  gpui_windows::directx_devices] Using GPU: NVIDIA GeForce RTX 5060
+[2026-11-15T11:51:33.201Z INFO  gpui_windows::directx_devices] Created device with Direct3D 11.1 feature level.
+[2026-11-15T11:51:33.982Z INFO  audio_engine_core::decoder::streaming] Opened audio source: 48000 Hz, 1 ch, Some(300.0)s
+[2026-11-15T11:51:34.008Z INFO  audio_engine_core::decoder::streaming] Opened audio source: 48000 Hz, 1 ch, Some(300.0)s
+[2026-11-15T11:51:34.067Z INFO  lyne_app::player] Loading track async (credentials=false): \\?\D:\AI\AudioPlayer\.trellis\tasks\11-12-desktop-system-integration\research\p2-cookie-02\music\silence.wav
+[2026-11-15T11:51:34.068Z INFO  lyne_app::player::gapless] Gapless preload cancelled
+[2026-11-15T11:51:34.069Z INFO  audio_engine_core::decoder::streaming] Opened audio source: 48000 Hz, 1 ch, Some(300.0)s
+[2026-11-15T11:51:34.104Z INFO  lyne_app::player::output_stream] Using audio device: Headphone (Realtek(R) Audio)
+[2026-11-15T11:51:34.551Z INFO  lyne_app::player::output_stream] Device supports 4 output configurations
+[2026-11-15T11:51:34.551Z INFO  lyne_app::player::output_stream] Opening stream: 48000 Hz (requested 48000), 1 channels, exclusive=false
+[2026-11-15T11:51:34.552Z INFO  lyne_app::player::output_stream] Building output stream...
+[2026-11-15T11:51:34.590Z INFO  lyne_app::player::audio_thread] Stream started successfully at 48000 Hz, 24-bit output
+[2026-11-15T11:51:35.779Z INFO  gpui::window] Accessibility activated
+[2026-11-15T11:51:35.782Z ERROR lyne_desktop_gpui::platform::popup] Cannot activate tray popup: Windows denied tray popup activation
+[2026-11-15T11:51:35.790Z ERROR] handling active status change for window WindowId(2v1): window not found
+[2026-11-15T11:51:35.790Z ERROR] handling accessibility activation for window WindowId(2v1): window not found

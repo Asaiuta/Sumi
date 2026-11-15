@@ -1,0 +1,27 @@
+    Finished `test` profile [unoptimized] target(s) in 2.83s
+     Running unittests src\lib.rs (F:/lyne-p2-gpui-tests\debug\deps\gpui_base-35bcf05efeb8fd1d.exe)
+
+running 20 tests
+test input::blink_cursor::tests::blurring_a_paused_cursor_leaves_the_next_focus_blinking ... ok
+test input::blink_cursor::tests::changing_the_interval_restarts_the_visible_phase_and_cancels_old_blinks ... ok
+test input::blink_cursor::tests::idle_timeout_includes_the_typing_pause ... ok
+test input::blink_cursor::tests::idle_timeout_stops_between_blinks_and_activity_restarts_it ... ok
+test input::blink_cursor::tests::initialization_preserves_an_application_policy ... ok
+test input::blink_cursor::tests::pausing_a_cursor_that_is_not_blinking_does_not_start_it ... ok
+test input::blink_cursor::tests::policy_changes_preserve_the_remaining_typing_pause ... ok
+test input::blink_cursor::tests::policy_changes_resume_idle_cursors_without_resetting_activity ... ok
+test input::blink_cursor::tests::repeated_pauses_keep_cursor_visible_until_idle ... ok
+test input::blink_cursor::tests::repeated_resume_preserves_pause_deadline_and_restarts_after_stop ... ok
+test input::blink_cursor::tests::shortening_the_timeout_stops_a_hidden_cursor_immediately ... ok
+test input::blink_cursor::tests::starting_a_blinking_cursor_keeps_it_visible ... ok
+test input::blink_cursor::tests::steady_and_zero_durations_never_schedule_blinks ... ok
+test input::blink_cursor::tests::steady_policy_cancels_the_typing_pause ... ok
+test input::blink_cursor::tests::stopping_a_blinking_cursor_ends_the_blink_loop ... ok
+test input::blink_cursor::tests::stopping_a_paused_cursor_ends_the_blink_loop ... ok
+test input::blink_cursor::tests::test_cursor_blink_builder ... ok
+test input::blink_cursor::tests::unchanged_policy_preserves_the_phase_and_idle_deadline ... ok
+test input::blink_cursor::tests::unfocused_cursors_ignore_policy_changes ... ok
+test input::blink_cursor::tests::unrelated_theme_changes_preserve_the_blink_phase_and_idle_deadline ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 1617 filtered out; finished in 0.08s
+

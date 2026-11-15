@@ -133,6 +133,7 @@ impl AccountView {
         let colors = theme::colors(cx);
         let view = cx.entity().downgrade();
         Dialog::new(cx)
+            .layer(1, true)
             .focus_handle(self.manual_focus.clone())
             .request_close(move |confirmed, window, cx| {
                 let _ = view.update(cx, |this, cx| {
@@ -268,6 +269,7 @@ impl Render for AccountView {
         let view = cx.entity().downgrade();
         let content = self.qr_content(cx);
         let dialog = Dialog::new(cx)
+            .layer(0, !self.manual)
             .focus_handle(self.focus.clone())
             .request_close(move |_, window, cx| {
                 let _ = view.update(cx, |this, cx| this.close(window, cx));

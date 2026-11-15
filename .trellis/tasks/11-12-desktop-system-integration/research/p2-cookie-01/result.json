@@ -1,0 +1,6210 @@
+{
+  "scope": "P2 real Cookie Textarea drag -> hide without MouseUp -> owned helper release -> product restore -> visible stability and retained undo history",
+  "status": "failed_cookie_drag_checks",
+  "checks": [
+    {
+      "name": "reviewed_manual_fixture_and_drag_geometry",
+      "passed": true,
+      "started_qpc_ns": 35124292511900,
+      "ended_qpc_ns": 35401310349200,
+      "evidence": {
+        "fixture_lines": 120,
+        "fixture_text_sha256": "c5546f04c61c86e5625023fffa34ed4d1c84208f00ac6e6cc722aaaf050e8ab9",
+        "clipboard_used": false,
+        "coordinates": {
+          "reviewed": true,
+          "captures": {
+            "04-fixture": {
+              "sha256": "4ef346cb8871c7ae80f1b3700faf96bcf48920703a7268b20165b986cda3eec1",
+              "matches_expectation": true
+            }
+          },
+          "reviewed_numbered_fixture": true,
+          "reviewed_marker_9999": true,
+          "reviewed_scroll_room": true,
+          "reviewed_motion_region_excludes_caret_and_scrollbar": true,
+          "points": {
+            "drag_start": [
+              490,
+              402
+            ],
+            "drag_edge": [
+              570,
+              467
+            ]
+          },
+          "rectangles": {
+            "input": [
+              451,
+              374,
+              378,
+              98
+            ],
+            "motion": [
+              474,
+              414,
+              60,
+              34
+            ],
+            "marker": [
+              476,
+              394,
+              75,
+              16
+            ]
+          }
+        },
+        "marker_last_edit": "9999"
+      }
+    },
+    {
+      "name": "held_drag_hides_releases_elsewhere_and_restores",
+      "passed": false,
+      "started_qpc_ns": 35401312973600,
+      "ended_qpc_ns": 35403309598300,
+      "evidence": {
+        "mousedown_qpc_ns": 35401317613300,
+        "drag_pixel_difference": {
+          "mean": 29.690359477124186,
+          "changed_fraction": 0.2656862745098039
+        },
+        "wm_close_qpc_ns": 35402306573600,
+        "hidden_qpc_ns": 35402356967500,
+        "hidden_icon": {
+          "hresult": "0x00000000",
+          "present": true,
+          "rect": [
+            2218,
+            1392,
+            2250,
+            1440
+          ]
+        },
+        "primary_gui_before_helper": {
+          "thread": 37284,
+          "pid": 4768,
+          "hwnd": 1117916,
+          "capture": 0,
+          "active": 0,
+          "focus": 0,
+          "qpc_ns": 35402390815200
+        },
+        "primary_gui_before_mouseup": {
+          "thread": 37284,
+          "pid": 4768,
+          "hwnd": 1117916,
+          "capture": 0,
+          "active": 0,
+          "focus": 0,
+          "qpc_ns": 35402453313600
+        },
+        "helper_gui_before_mouseup": {
+          "thread": 42324,
+          "pid": 37776,
+          "hwnd": 23661634,
+          "capture": 0,
+          "active": 23661634,
+          "focus": 23661634,
+          "qpc_ns": 35402453336400
+        },
+        "helper_release_screen": [
+          190,
+          131
+        ],
+        "helper_pid": 37776,
+        "helper_hit_hwnd": 23661634,
+        "helper_foreground": 23661634,
+        "helper_mouseup_qpc_ns": 35402454889400,
+        "second_pid": 43464,
+        "second_arguments": [],
+        "second_exit": {
+          "pid": 43464,
+          "code": 0,
+          "terminated_by_harness": false
+        },
+        "restored": {
+          "hwnd": 1117916,
+          "title": "SPlayer",
+          "client": [
+            0,
+            0,
+            1280,
+            800
+          ],
+          "dpi": 96,
+          "monitor": {
+            "Monitor": [
+              0,
+              0,
+              2560,
+              1440
+            ],
+            "Work": [
+              0,
+              0,
+              2560,
+              1392
+            ],
+            "Flags": 1,
+            "Device": "\\\\.\\DISPLAY5"
+          },
+          "nominal_refresh_hz": 165,
+          "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+          "window_rect": [
+            80,
+            80,
+            1376,
+            888
+          ],
+          "foreground": true,
+          "minimized": false,
+          "cursor": [
+            190,
+            131
+          ]
+        },
+        "owned_windows": [
+          1117916,
+          2952716,
+          6491080,
+          7277432
+        ],
+        "error": "error: DeleteDC failed",
+        "traceback": "Traceback (most recent call last):\n  File \"D:\\AI\\AudioPlayer\\.trellis\\tasks\\11-12-desktop-system-integration\\research\\p2-native-lifecycle.py\", line 209, in check\n    operation(evidence)\n    ~~~~~~~~~^^^^^^^^^^\n  File \"D:\\AI\\AudioPlayer\\.trellis\\tasks\\11-12-desktop-system-integration\\research\\p2-cookie-drag-hide.py\", line 475, in drag_hide_restore\n    baseline = self.snap(\"07-restored-0\", \"Product restored the original Cookie input, visible selection and scroll context without a refocus click.\", posthoc=True)\n  File \"D:\\AI\\AudioPlayer\\.trellis\\tasks\\11-12-desktop-system-integration\\research\\p2-cookie-drag-hide.py\", line 193, in snap\n    image = self.capture_image(name)\n  File \"D:\\AI\\AudioPlayer\\.trellis\\tasks\\11-12-desktop-system-integration\\research\\p2-close-ui.py\", line 93, in capture_image\n    self.capture(name, wait_seconds=3)\n    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^\n  File \"D:\\AI\\AudioPlayer\\.trellis\\tasks\\11-12-desktop-system-integration\\research\\p2-native-lifecycle.py\", line 313, in capture\n    image = self.window.capture()[0]\n            ~~~~~~~~~~~~~~~~~~~^^\n  File \"D:\\AI\\AudioPlayer\\tools\\performance\\native\\windows.py\", line 295, in capture\n    source.DeleteDC()\n    ~~~~~~~~~~~~~~~^^\nwin32ui.error: DeleteDC failed\n"
+      }
+    }
+  ],
+  "menus": [],
+  "captures": {
+    "initial": {
+      "retry_budget_seconds": 0,
+      "attempts": [
+        {
+          "started_ms": 0.03789999755099416,
+          "ended_ms": 50.067999996826984,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "initial.png",
+      "sha256": "04aa829abf2271bc56afd7675491e444ff5873d4286040ca7eb9431cd55030d5",
+      "ready_after_ms": 50.067999996826984,
+      "window": {
+        "hwnd": 1117916,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          1249,
+          1079
+        ]
+      }
+    },
+    "full-player-setup": {
+      "retry_budget_seconds": 0,
+      "attempts": [
+        {
+          "started_ms": 0.031200004741549492,
+          "ended_ms": 26.010000001406297,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "full-player-setup.png",
+      "sha256": "606b4fee76d163bed131ff142669a0bba430777adb9e892b64463fcb015b4b59",
+      "ready_after_ms": 26.010000001406297,
+      "window": {
+        "hwnd": 1117916,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          1249,
+          1079
+        ]
+      }
+    },
+    "00-main": {
+      "retry_budget_seconds": 3,
+      "attempts": [
+        {
+          "started_ms": 0.016699996194802225,
+          "ended_ms": 28.512600001704413,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "00-main.png",
+      "sha256": "88e591c8c51cfdbeab6c4ad29f40aada47fc6042b2a8ff8226caa4ad301b5cc9",
+      "ready_after_ms": 28.512600001704413,
+      "window": {
+        "hwnd": 1117916,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          1249,
+          1079
+        ]
+      },
+      "expectation": "Actual logged-out profile button is visible; no real account is loaded.",
+      "captured_qpc_ns": 35124376006100
+    },
+    "01-login": {
+      "retry_budget_seconds": 3,
+      "attempts": [
+        {
+          "started_ms": 0.032800002372823656,
+          "ended_ms": 28.011100002913736,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "01-login.png",
+      "sha256": "b50263b0c722ad22964ef8111e71310e0fc9c307e29f37f58d06d8234f1dfcda",
+      "ready_after_ms": 28.011100002913736,
+      "window": {
+        "hwnd": 1117916,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          1115,
+          112
+        ]
+      },
+      "expectation": "Actual QR login dialog is open with Manual input; anonymous requests are locally rejected.",
+      "captured_qpc_ns": 35181922315300
+    },
+    "02-manual": {
+      "retry_budget_seconds": 3,
+      "attempts": [
+        {
+          "started_ms": 0.012300006346777081,
+          "ended_ms": 28.52760000678245,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "02-manual.png",
+      "sha256": "a12f3c411291e66cb333cd5697be93ea499c982b54ae2e8d45c9bdea32cbf376",
+      "ready_after_ms": 28.52760000678245,
+      "window": {
+        "hwnd": 1117916,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          775,
+          635
+        ]
+      },
+      "expectation": "Actual empty Cookie Textarea; reviewed point is inside text input, not Login.",
+      "captured_qpc_ns": 35225129906700
+    },
+    "03-first-row": {
+      "retry_budget_seconds": 3,
+      "attempts": [
+        {
+          "started_ms": 0.005600006261374801,
+          "ended_ms": 26.681200004532002,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "03-first-row.png",
+      "sha256": "d0aa927e3f0f5009ff184f16509bc1432aeb81721fa97b6041dc69a34b592165",
+      "ready_after_ms": 26.681200004532002,
+      "window": {
+        "hwnd": 1117916,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          638,
+          484
+        ]
+      },
+      "expectation": "Fixture digits 0001 are in the focused Textarea; no login was submitted.",
+      "captured_qpc_ns": 35267361425700
+    },
+    "04-fixture": {
+      "retry_budget_seconds": 3,
+      "attempts": [
+        {
+          "started_ms": 0.0132000059238635,
+          "ended_ms": 22.198800004844088,
+          "nonempty": true
+        }
+      ],
+      "status": "captured",
+      "file": "04-fixture.png",
+      "sha256": "4ef346cb8871c7ae80f1b3700faf96bcf48920703a7268b20165b986cda3eec1",
+      "ready_after_ms": 22.198800004844088,
+      "window": {
+        "hwnd": 1117916,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          638,
+          484
+        ]
+      },
+      "expectation": "Numbered multiline fixture starts with 99990001; marker 9999 is the last edit, with many rows below the viewport.",
+      "captured_qpc_ns": 35348256860600
+    },
+    "05-drag-a": {
+      "status": "captured",
+      "file": "05-drag-a.png",
+      "sha256": "f822e8d9e82cf5e6c5b996aee3b435c8d1fa8c6edd29bdf682e264358d35624c",
+      "client_screen_rect": [
+        88,
+        80,
+        1368,
+        880
+      ],
+      "window_before": {
+        "hwnd": 1117916,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          658,
+          547
+        ]
+      },
+      "window_after": {
+        "hwnd": 1117916,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          658,
+          547
+        ]
+      },
+      "method": "ImageGrab actual foreground client crop; no target-thread PrintWindow",
+      "expectation": "Left button held, stationary endpoint inside bottom edge; numbered text is selected and has scroll room.",
+      "captured_qpc_ns": 35401921797700
+    },
+    "06-drag-b": {
+      "status": "captured",
+      "file": "06-drag-b.png",
+      "sha256": "b4c777f43c4b32385f5f02b425e3c12ed1c5bcb2255047c98a84ee12b447eeae",
+      "client_screen_rect": [
+        88,
+        80,
+        1368,
+        880
+      ],
+      "window_before": {
+        "hwnd": 1117916,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          658,
+          547
+        ]
+      },
+      "window_after": {
+        "hwnd": 1117916,
+        "title": "SPlayer",
+        "client": [
+          0,
+          0,
+          1280,
+          800
+        ],
+        "dpi": 96,
+        "monitor": {
+          "Monitor": [
+            0,
+            0,
+            2560,
+            1440
+          ],
+          "Work": [
+            0,
+            0,
+            2560,
+            1392
+          ],
+          "Flags": 1,
+          "Device": "\\\\.\\DISPLAY5"
+        },
+        "nominal_refresh_hz": 165,
+        "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+        "window_rect": [
+          80,
+          80,
+          1376,
+          888
+        ],
+        "foreground": true,
+        "minimized": false,
+        "cursor": [
+          658,
+          547
+        ]
+      },
+      "method": "ImageGrab actual foreground client crop; no target-thread PrintWindow",
+      "expectation": "Same held pointer, later numbered text/selection proves real auto-scroll; it has not reached the document end.",
+      "captured_qpc_ns": 35402300872500
+    },
+    "07-restored-0": {
+      "retry_budget_seconds": 3,
+      "attempts": [
+        {
+          "started_ms": 0.01630000042496249,
+          "ended_ms": 245.61650000396185,
+          "error": "PrintWindow failed or returned an empty image"
+        }
+      ],
+      "status": "waiting"
+    }
+  },
+  "known_open_issues": [
+    {
+      "issue": "Overlay close logs invalid HWND; P1 had a related unresolved symptom.",
+      "status": "open",
+      "source": "p2-native-01/child/stderr.log",
+      "observed": "2026-11-15T08:39:04.745Z: 无效的窗口句柄。 (0x80070578)",
+      "note": "Window toggle assertions do not establish that this logged error is fixed."
+    }
+  ],
+  "limitations": [
+    "No native-probe input-state endpoint exists; no probe is modified or used to close, focus, type or select.",
+    "Images and real keyboard effects do not establish byte-exact selection, direction or hidden internal task state.",
+    "The last visible drag frame precedes actual hide; in-flight scroll ticks can occur between them.",
+    "Pixel changes are an automatic prerequisite; the independent final review must confirm numbered text actually scrolled.",
+    "Held-drag frames are foreground client screen crops, without target-thread PrintWindow; review must reject any occlusion.",
+    "The three-second visible-drag budget is checked on return; it is not a hard watchdog for OS, screen-capture or storage stalls.",
+    "Foreground preparation is permitted only before the held drag; product restoration receives no activation or input-focus assistance.",
+    "A plain owned helper uses its current native client center for release, verified by ownership, foreground and hit testing; event delivery has no helper receipt.",
+    "Actual popup keyboard Quit follows the production tray callback; physical notification-icon hit testing is not covered.",
+    "Current source hashes are provenance observations, not proof that a frozen binary contains those sources.",
+    "Emergency MouseUp and force cleanup are recovery only and can never satisfy acceptance."
+  ],
+  "expected_checks": [
+    "reviewed_manual_fixture_and_drag_geometry",
+    "held_drag_hides_releases_elsewhere_and_restores",
+    "retained_input_history_actual_undo_redo",
+    "production_gpui_popup_quit",
+    "posthoc_screenshot_review"
+  ],
+  "popup_contract": {
+    "title": "SPlayer-Next Tray Menu",
+    "root_and_child_share_hwnd": true,
+    "root_keyboard_order_with_loaded_track": [
+      "show",
+      "like",
+      "previous",
+      "play",
+      "next",
+      "shuffle",
+      "repeat",
+      "lyrics",
+      "quit"
+    ],
+    "model_source": "apps/desktop-gpui/src/platform/tray.rs",
+    "navigation_source": "apps/desktop-gpui/src/platform/popup.rs",
+    "nominal_96dpi_geometry_for_review_only": {
+      "hwnd": [
+        376,
+        392
+      ],
+      "root_surface": [
+        184,
+        344
+      ],
+      "child_surface": [
+        144,
+        108
+      ],
+      "root_left_depends_on_child_direction": [
+        24,
+        168
+      ],
+      "note": "Compare actual surfaces with the reference, not entire HWND widths; reference uses a separate child HWND. These dimensions are not input coordinates."
+    },
+    "input_plan_is_not_rendered_menu_evidence": true
+  },
+  "runner_sha256": "67a17d9e67619abda8ff556b49dbe63b559b7f9081fcc1f4d83bf904b62a6912",
+  "base_sha256_at_import": "856b61e017b8a67c562d2a320e21e9a626d067a8196a7da2bdfbb56f0190263b",
+  "prior_settings_and_fullplayer_acceptance": "Independent; not rerun or replaced",
+  "clipboard_used": false,
+  "real_cookie_used": false,
+  "login_submitted": false,
+  "qr_policy": "Anonymous QR attempts may reach only the inherited rejecting local proxy; zero attempted requests is not claimed",
+  "review_timeout_seconds": 600.0,
+  "thresholds": {
+    "drag_mean_min": 0.4,
+    "drag_changed_fraction_min": 0.005,
+    "passive_mean_max": 0.6,
+    "history_changed_mean_min": 0.4,
+    "history_redo_mean_max": 0.6,
+    "held_visible_budget_seconds": 3
+  },
+  "binary_identity": [
+    {
+      "source": "D:\\AI\\AudioPlayer\\target\\debug\\lyne-desktop-gpui.exe",
+      "executed": "D:\\AI\\AudioPlayer\\.trellis\\tasks\\11-12-desktop-system-integration\\research\\p2-cookie-01\\bin\\lyne-desktop-gpui.exe",
+      "sha256": "187071f7f856a545b5fdc8f0c3d1d87f2e190507cb0ca961aff1d9fd6994f88b"
+    }
+  ],
+  "source_identity": "Executable hashes frozen; checkout/source match is not inferred.",
+  "fixture": {
+    "path": "D:\\AI\\AudioPlayer\\.trellis\\tasks\\11-12-desktop-system-integration\\research\\p2-cookie-01\\music\\silence.wav",
+    "sha256": "adcbfecdc4412c5079fa704d09ee0cf6839a25f0ec653f55021bb46846908de3",
+    "seconds": 300,
+    "audible": false
+  },
+  "initial": {
+    "window": {
+      "hwnd": 1117916,
+      "title": "SPlayer",
+      "client": [
+        0,
+        0,
+        1280,
+        800
+      ],
+      "dpi": 96,
+      "monitor": {
+        "Monitor": [
+          0,
+          0,
+          2560,
+          1440
+        ],
+        "Work": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "Flags": 1,
+        "Device": "\\\\.\\DISPLAY5"
+      },
+      "nominal_refresh_hz": 165,
+      "refresh_source": "EnumDisplaySettings integer mode rate, not measured VRR cadence",
+      "window_rect": [
+        80,
+        80,
+        1376,
+        888
+      ],
+      "foreground": true,
+      "minimized": false,
+      "cursor": [
+        1249,
+        1079
+      ]
+    },
+    "diagnostics": {
+      "snapshot": {
+        "process": {
+          "memory": {
+            "available": true,
+            "working_set_bytes": 137138176,
+            "private_bytes": 151498752,
+            "source": "windows_process_status",
+            "error": null
+          },
+          "cpu": {
+            "available": true,
+            "kernel_time_ms": 765,
+            "user_time_ms": 1203,
+            "total_time_ms": 1968,
+            "source": "windows_process_times",
+            "error": null
+          },
+          "process_tree": {
+            "available": true,
+            "root_pid": 4768,
+            "self_pid": 4768,
+            "root_source": "current_process",
+            "source": "windows_toolhelp",
+            "process_count": 2,
+            "skipped_process_count": 0,
+            "total_working_set_bytes": 145068032,
+            "total_private_bytes": 152748032,
+            "total_cpu_time_ms": 1998,
+            "processes": [
+              {
+                "pid": 9316,
+                "parent_pid": 4768,
+                "name": "conhost.exe",
+                "working_set_bytes": 7790592,
+                "private_bytes": 1236992,
+                "cpu_total_time_ms": 15
+              },
+              {
+                "pid": 4768,
+                "parent_pid": 30376,
+                "name": "lyne-desktop-gpui.exe",
+                "working_set_bytes": 137277440,
+                "private_bytes": 151511040,
+                "cpu_total_time_ms": 1983
+              }
+            ],
+            "error": null
+          },
+          "startup_ready_ms": 70
+        },
+        "analysis": {
+          "concurrency_limit": 2,
+          "available_permits": 2,
+          "in_use_permits": 0,
+          "task_timeout_secs": 180,
+          "library_scan_concurrency_limit": 1,
+          "library_scan_available_permits": 1,
+          "library_scan_in_use_permits": 0,
+          "library_scan_max_workers": 2,
+          "library_scan_cover_max_bytes": 8388608,
+          "scan_task_records": 1,
+          "scan_task_record_limit": 512,
+          "scan_task_ttl_secs": 600
+        },
+        "webdav": {
+          "configured": false,
+          "request_count": 0,
+          "error_count": 0,
+          "last_latency_ms": null,
+          "max_latency_ms": null
+        },
+        "storage": {
+          "cache_dir": {
+            "available": true,
+            "bytes": 0,
+            "mib": 0,
+            "error": null
+          },
+          "cache_max_bytes": 10737418240,
+          "app_database": {
+            "available": true,
+            "bytes": 4096,
+            "mib": 0,
+            "error": null
+          },
+          "loudness_database": {
+            "available": true,
+            "bytes": 20480,
+            "mib": 0,
+            "error": null
+          },
+          "library_track_count": 1,
+          "library_total_size_bytes": 28800044,
+          "library_stats_error": null
+        },
+        "decode": {
+          "memory_budget": {
+            "limit_mb": 2048,
+            "limit_bytes": 2147483648,
+            "source": "default"
+          },
+          "memory_ledger": {
+            "limit_bytes": 2147483648,
+            "reserved_bytes": 2110527,
+            "peak_reserved_bytes": 2110527,
+            "rejection_count": 0,
+            "reserved_by_owner": [
+              {
+                "owner": "active window",
+                "reserved_bytes": 2101311
+              },
+              {
+                "owner": "pending playback",
+                "reserved_bytes": 0
+              },
+              {
+                "owner": "producer scratch",
+                "reserved_bytes": 9216
+              },
+              {
+                "owner": "resampler carry",
+                "reserved_bytes": 0
+              },
+              {
+                "owner": "legacy current buffer",
+                "reserved_bytes": 0
+              },
+              {
+                "owner": "legacy pending buffer",
+                "reserved_bytes": 0
+              },
+              {
+                "owner": "loaded resample cache",
+                "reserved_bytes": 0
+              }
+            ]
+          },
+          "last_duration_ms": null,
+          "last_input_frames": null,
+          "last_output_samples": null,
+          "last_chunk_count": null,
+          "last_throughput_frames_per_sec": null,
+          "budget_rejection_count": 0
+        },
+        "playback_phases": {
+          "timestamps_ms": {
+            "load_request_started": 2225,
+            "load_request_returned": 2225,
+            "seek_request_started": null,
+            "seek_request_returned": null,
+            "seek_generation_applied": null,
+            "seek_decoder_open_started": null,
+            "seek_decoder_open_finished": null,
+            "seek_decoder_seek_started": null,
+            "seek_decoder_seek_finished": null,
+            "seek_first_chunk": null,
+            "seek_ready_sent": null,
+            "seek_ready": null,
+            "seek_first_position_advanced": null,
+            "decode_started": null,
+            "decode_finished": null,
+            "loudness_started": 2227,
+            "loudness_finished": 2227,
+            "background_loudness_started": null,
+            "background_loudness_finished": null,
+            "background_loudness_applied": null,
+            "load_complete_applied": 2247,
+            "output_prepare_started": 2247,
+            "output_prepare_finished": 2568,
+            "stream_build_started": 2568,
+            "stream_build_finished": 2638,
+            "stream_play_returned": 2638,
+            "output_callback_after_play": 2641,
+            "streaming_ready_play_requested": null,
+            "streaming_ready_play_completed": null,
+            "streaming_ready_play_start_playback": null,
+            "streaming_ready_play_skipped": null,
+            "first_callback_after_play": 2641,
+            "first_position_advanced": 2641,
+            "streaming_first_chunk": null,
+            "streaming_ready_sent": 2247,
+            "streaming_ready": 2247,
+            "streaming_finished": null,
+            "audio_command_stop_received": null,
+            "audio_command_stop_completed": null,
+            "audio_command_stop_for_load_received": 2225,
+            "audio_command_stop_for_load_completed": 2225,
+            "audio_command_streaming_ready_received": null,
+            "audio_command_streaming_ready_completed": null,
+            "audio_command_ensure_progress_received": null,
+            "audio_command_ensure_progress_completed": null,
+            "playback_recovery_requested": null
+          },
+          "durations_ms": {
+            "load_request_ms": 0,
+            "seek_request_ms": null,
+            "seek_request_returned_to_generation_applied_ms": null,
+            "seek_generation_applied_to_decoder_open_start_ms": null,
+            "seek_decoder_open_ms": null,
+            "seek_decoder_open_finished_to_decoder_seek_start_ms": null,
+            "seek_decoder_seek_ms": null,
+            "seek_decoder_seek_finished_to_first_chunk_ms": null,
+            "seek_first_chunk_to_ready_sent_ms": null,
+            "seek_ready_sent_to_ready_ms": null,
+            "seek_ready_to_first_position_advanced_ms": null,
+            "seek_request_started_to_first_position_advanced_ms": null,
+            "seek_request_returned_to_first_position_advanced_ms": null,
+            "seek_generation_applied_to_first_position_advanced_ms": null,
+            "seek_request_returned_to_streaming_ready_ms": null,
+            "request_returned_to_decode_start_ms": null,
+            "decode_ms": null,
+            "decode_finished_to_loudness_start_ms": null,
+            "loudness_ms": 0,
+            "background_loudness_ms": null,
+            "background_loudness_finish_to_apply_ms": null,
+            "loudness_finished_to_load_complete_applied_ms": 20,
+            "load_complete_applied_to_output_prepare_start_ms": 0,
+            "output_prepare_ms": 321,
+            "output_prepare_finished_to_stream_build_start_ms": 0,
+            "load_complete_applied_to_stream_build_start_ms": 321,
+            "stream_build_ms": 70,
+            "stream_play_to_output_callback_ms": 3,
+            "stream_play_to_first_callback_ms": 3,
+            "stream_play_to_first_position_advanced_ms": 3,
+            "request_started_to_first_position_advanced_ms": 416,
+            "request_returned_to_first_position_advanced_ms": 416,
+            "decode_finished_to_first_position_advanced_ms": null,
+            "request_returned_to_streaming_ready_ms": 22,
+            "streaming_ready_to_first_position_advanced_ms": 394,
+            "streaming_ready_to_decode_finished_ms": null
+          }
+        },
+        "playback": {
+          "is_playing": true,
+          "is_paused": false,
+          "is_loading": false,
+          "load_progress": 100,
+          "has_load_error": false,
+          "load_error_count": 0,
+          "underrun_count": 0,
+          "underrun_silence_frames": 0,
+          "dsp_stage_error_count": 0,
+          "audio_buffer_output_shortfall_count": 0,
+          "audio_buffer_output_shortfall_frames": 0,
+          "streaming_output_shortfall_count": 0,
+          "streaming_output_shortfall_frames": 0,
+          "duration_secs": 300.0,
+          "current_time_secs": 0.682,
+          "sample_rate": 48000,
+          "channels": 1,
+          "total_frames": 14400000,
+          "position_frames": 32736,
+          "streaming_active": true,
+          "streaming_decode_finished": false,
+          "streaming_v2": {
+            "generation": 1,
+            "epoch": 1,
+            "active": true,
+            "decode_state": "Ready",
+            "origin_frame": 0,
+            "retained_start_frame": 0,
+            "produced_end_frame": 262144,
+            "render_cursor_frame": 32736,
+            "resident_frames": 262144,
+            "ahead_frames": 229408,
+            "retained_frames": 32736,
+            "channels": 1,
+            "slot_frames": 4096,
+            "slot_count": 64,
+            "capacity_frames": 262144,
+            "payload_bytes": 2097152,
+            "latest_seek_serial": null,
+            "latest_seek_target_frame": null,
+            "latest_seek_kind": null,
+            "applied_seek_serial": null,
+            "applied_seek_result": null,
+            "applied_seek_audible_frame": null,
+            "seek_requests": 0,
+            "seek_applied": 0,
+            "seek_misses": 0,
+            "seek_superseded": 0,
+            "seek_latency_buckets_ms": [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "source_seek_requests": 0,
+            "source_seek_applied": 0,
+            "workers_spawned": 1,
+            "workers_live": 1,
+            "workers_cancelled": 0,
+            "workers_failed": 0
+          },
+          "active_stream_source_sample_rate": 48000,
+          "active_stream_output_sample_rate": 48000,
+          "active_stream_source_channels": 1,
+          "active_stream_channels": 1,
+          "active_stream_device_id": -1,
+          "active_stream_exclusive_mode": false,
+          "active_stream_prefer_default_output_config": false,
+          "active_stream_running": true,
+          "active_stream_matches_current": true,
+          "parked_output_stream_count": 0,
+          "parked_output_stream_release_count": 0,
+          "output_negotiation_cache_hit_count": 0,
+          "output_negotiation_cache_miss_count": 1,
+          "manual_next_ready_count": 0,
+          "manual_next_unavailable_count": 0,
+          "manual_next_promote_requested_count": 0,
+          "manual_next_promote_activated_count": 0,
+          "manual_next_promote_abandoned_count": 0,
+          "manual_next_promote_seen_count": 0,
+          "manual_next_promote_waiting_count": 0,
+          "legacy_decode_disabled_count": 0,
+          "legacy_decode_scheme_fallback_count": 0,
+          "streaming_pending_ready": false,
+          "streaming_promote_requested": false,
+          "playback_recovery_count": 0,
+          "audio_command_received_count": 1,
+          "audio_command_completed_count": 1,
+          "audio_command_last_received_code": 2,
+          "audio_command_last_completed_code": 2,
+          "stream_play_generation": 1,
+          "playback_progress_generation": 1,
+          "output_callback_activity_count": 67,
+          "output_callback_silenced_inactive_count": 0,
+          "output_callback_silenced_loading_count": 0,
+          "output_callback_silenced_stream_mismatch_count": 0
+        },
+        "websocket": {
+          "tick_interval_ms": 50,
+          "idle_after_ticks": 40,
+          "idle_sleep_ms": 200,
+          "position_event_every_ticks": 20,
+          "spectrum_suppresses_unchanged_when_idle": true,
+          "spectrum_event_count": 0,
+          "position_event_count": 0
+        },
+        "policies": {
+          "sensitive_paths_redacted": true,
+          "cache_cleanup_policy": "resample cache writes prune oldest .bin files above AUDIO_CACHE_MAX_BYTES",
+          "database_cleanup_policy": "startup GC removes terminal analysis tasks/history and orphan cover art",
+          "webdav_degradation_policy": "WebDAV browse runs behind analysis concurrency and timeout limits",
+          "scan_degradation_policy": "scan task records are bounded by max entries and terminal-record TTL",
+          "spectrum_degradation_policy": "idle WebSocket loop sleeps and suppresses unchanged idle spectrum frames"
+        }
+      }
+    },
+    "icon": {
+      "hresult": "0x00000000",
+      "present": true,
+      "rect": [
+        2218,
+        1392,
+        2250,
+        1440
+      ]
+    }
+  },
+  "blocked_outbound_requests": [
+    {
+      "method": "CONNECT",
+      "at_qpc_ns": 35181448523900
+    }
+  ],
+  "fixture_assistance": [
+    {
+      "phase": "fixture_startup",
+      "hwnd": 1117916,
+      "pid": 4768,
+      "started_qpc_ns": 35122019434600,
+      "foreground_before": 1117916,
+      "method": "AttachThreadInput(current, foreground thread), BringWindowToTop, SetForegroundWindow, detach, verify",
+      "product_activation_evidence": false,
+      "attached": false,
+      "foreground_after": 1117916,
+      "status": "verified",
+      "ended_qpc_ns": 35122019450600
+    }
+  ],
+  "current_source_hashes_not_build_attestation": {
+    "apps\\desktop-gpui\\src\\platform\\tray.rs": "afd241d3e7caf6c9abd79cde2f9a8b8f272879cefb73d46911ef8fb8699787d3",
+    "apps\\desktop-gpui\\src\\platform\\popup.rs": "5f4dacc8acc31191ef332ed18c51adf87bfb754cc60423221fadc7800b6a3a0e"
+  },
+  "popup_fixture": {
+    "media_ids": [
+      "d:/ai/audioplayer/.trellis/tasks/11-12-desktop-system-integration/research/p2-cookie-01/music/second.wav",
+      "d:/ai/audioplayer/.trellis/tasks/11-12-desktop-system-integration/research/p2-cookie-01/music/silence.wav"
+    ],
+    "silent": true,
+    "state": {
+      "is_playing": true,
+      "is_paused": false,
+      "is_loading": false,
+      "duration": 300.0,
+      "current_time": 0.072,
+      "seek_revision": 0,
+      "file_path": "\\\\?\\D:\\AI\\AudioPlayer\\.trellis\\tasks\\11-12-desktop-system-integration\\research\\p2-cookie-01\\music\\second.wav",
+      "media_id": "d:/ai/audioplayer/.trellis/tasks/11-12-desktop-system-integration/research/p2-cookie-01/music/second.wav",
+      "track_id": null,
+      "ncm_source_page_url": null,
+      "volume": 0.6999989748001099,
+      "device_id": null,
+      "exclusive_mode": false,
+      "eq_type": "IIR",
+      "dither_enabled": false,
+      "replaygain_enabled": false,
+      "loudness_enabled": true,
+      "loudness_mode": "track",
+      "target_lufs": -12.0,
+      "preamp_db": -3.0,
+      "rg_track_gain": null,
+      "rg_album_gain": null,
+      "rg_track_peak": null,
+      "rg_album_peak": null,
+      "saturation_enabled": true,
+      "saturation_drive": 0.25,
+      "saturation_mix": 0.2,
+      "crossfeed_enabled": false,
+      "crossfeed_mix": 0.2,
+      "dynamic_loudness_enabled": true,
+      "dynamic_loudness_strength": 1.0,
+      "dynamic_loudness_factor": 0.0,
+      "output_bits": 24,
+      "noise_shaper_curve": "Lipshitz5",
+      "target_samplerate": null,
+      "resample_quality": "hq",
+      "use_cache": false,
+      "preemptive_resample": true,
+      "title": "second",
+      "artist": null,
+      "album": null,
+      "track_number": null,
+      "disc_number": null,
+      "genre": null,
+      "year": null,
+      "has_cover_art": false,
+      "external_artwork_url": null,
+      "repeat_mode": "off",
+      "shuffle_mode": "off"
+    }
+  },
+  "input_source_hashes_not_build_attestation": {
+    "apps/desktop-gpui/src/account/mod.rs": "488082611843db85f98cf8d45ee787ceffffcea958c809f695cfec0c9f3652b9",
+    "apps/desktop-gpui/src/account/view.rs": "aac689e01e23d98d16bde05a9d849f653d65f9e7d411834277a65546faf328b9",
+    "apps/desktop-gpui/src/native_probe.rs": "37bc63a481cf2f3ebcf8e7caabfb8b9f6f8d845fb9daba08ac47f3103e9e56a6",
+    "vendor/gpui-base/src/input/base/state.rs": "381ecdf6a39c778ab5c96792c5ce171519e578d1af3fda65a01af7284649135a",
+    "vendor/gpui-base/src/auto_scroll.rs": "d1affbfb6c1c640c1ab5951675822c98036f1a82a279844200e3a51a1223e084"
+  },
+  "keyboard_inputs": [
+    {
+      "label": "leave-startup-full-player",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 27,
+      "qpc_ns": 35124260647500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35267056442800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35267122858500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35267187392100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35267251141100
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35309158031300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35309221663100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35309285545800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35309349226100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35309414297700
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35309482557500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35309546520500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35309610062400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35309674258600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 51,
+      "qpc_ns": 35309738807700
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35309807498600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35309870371500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35309933986300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35309997850800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 52,
+      "qpc_ns": 35310061354400
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35310130755500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35310194378600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35310257516300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35310321181700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 53,
+      "qpc_ns": 35310384287100
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35310451387500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35310515453200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35310578417100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35310641523400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 54,
+      "qpc_ns": 35310704623500
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35310772347700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35310836940100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35310899920900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35310963734500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 55,
+      "qpc_ns": 35311026742000
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35311094671200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35311158679800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35311221270000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35311285954600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 56,
+      "qpc_ns": 35311348948800
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35311415947100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35311480508100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35311545237400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35311608516500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35311671405800
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35311737068800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35311800606000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35311863668500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35311926809700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35311990410600
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35312058256400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35312121939500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35312186067500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35312249643600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35312312777200
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35312379325100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35312443508900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35312506436500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35312570333200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35312633718500
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35312700506300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35312764353100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35312827338000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35312890542900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 51,
+      "qpc_ns": 35312953770600
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35313024882300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35313088273900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35313152204900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35313216045400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 52,
+      "qpc_ns": 35313278900100
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35313347133000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35313409673500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35313473422100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35313537587200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 53,
+      "qpc_ns": 35313601260700
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35313669487400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35313732625400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35313795769500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35313858490300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 54,
+      "qpc_ns": 35313921863500
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35313990200500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35314053674700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35314117199500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35314180471700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 55,
+      "qpc_ns": 35314243779600
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35314310426500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35314373597500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35314437282700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35314500028100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 56,
+      "qpc_ns": 35314562779200
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35314638112200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35314700935400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35314764810000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35314827643700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35314891032500
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35314959357400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35315024445900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35315088733100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35315153132900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35315217810900
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35315286581500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35315349843900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35315414930300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35315480301500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35315544840300
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35315615811200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35315682377400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35315747338800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35315811369300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35315875585700
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35315948296400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35316018033500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35316081628300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35316148047400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 51,
+      "qpc_ns": 35316213006900
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35316283382400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35316348708700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35316415815000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35316480124500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 52,
+      "qpc_ns": 35316546091400
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35316615486300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35316681779100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35316748167700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35316814268300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 53,
+      "qpc_ns": 35316878095900
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35316947167500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35317014006200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35317078071500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35317141642900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 54,
+      "qpc_ns": 35317206118600
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35317274701800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35317339221700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35317402842600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35317467001900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 55,
+      "qpc_ns": 35317533656300
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35317605799900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35317672067300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35317736780500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35317799947300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 56,
+      "qpc_ns": 35317862925300
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35317930542600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35317993670800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35318057009900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35318121229200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35318185475900
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35318257003900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35318321248500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35318386008900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 51,
+      "qpc_ns": 35318451575300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35318516585800
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35318587132500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35318653806300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35318717188600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 51,
+      "qpc_ns": 35318782636100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35318845994400
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35318912881700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35318977701200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35319040411200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 51,
+      "qpc_ns": 35319104337100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35319167883400
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35319235740300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35319299468000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35319363769500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 51,
+      "qpc_ns": 35319427467100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 51,
+      "qpc_ns": 35319491255300
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35319559569600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35319624266300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35319687649400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 51,
+      "qpc_ns": 35319751710700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 52,
+      "qpc_ns": 35319815163500
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35319882511900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35319947256000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35320010328400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 51,
+      "qpc_ns": 35320074193100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 53,
+      "qpc_ns": 35320137431700
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35320205560800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35320269388300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35320333659400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 51,
+      "qpc_ns": 35320396712500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 54,
+      "qpc_ns": 35320461165000
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35320531721000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35320596249300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35320659913900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 51,
+      "qpc_ns": 35320724356400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 55,
+      "qpc_ns": 35320788312000
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35320857582000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35320921404000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35320985680200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 51,
+      "qpc_ns": 35321049264700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 56,
+      "qpc_ns": 35321113579400
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35321183928500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35321247887400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35321311932000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 51,
+      "qpc_ns": 35321375729700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35321439316000
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35321508921500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35321574282200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35321637927600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 52,
+      "qpc_ns": 35321701774500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35321765894400
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35321835191900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35321899223900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35321964114600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 52,
+      "qpc_ns": 35322027393500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35322092389300
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35322160083900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35322223919100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35322289023400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 52,
+      "qpc_ns": 35322352703300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35322417694700
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35322486271800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35322550150100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35322615102600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 52,
+      "qpc_ns": 35322678457300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 51,
+      "qpc_ns": 35322743607100
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35322811736200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35322876067000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35322940209900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 52,
+      "qpc_ns": 35323003596600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 52,
+      "qpc_ns": 35323068139300
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35323137146900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35323201634600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35323265275200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 52,
+      "qpc_ns": 35323329542800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 53,
+      "qpc_ns": 35323393541400
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35323462850200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35323527689700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35323592211700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 52,
+      "qpc_ns": 35323656375100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 54,
+      "qpc_ns": 35323721374000
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35323791541600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35323855769900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35323919496700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 52,
+      "qpc_ns": 35323984292600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 55,
+      "qpc_ns": 35324047869400
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35324115481700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35324178397600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35324242126100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 52,
+      "qpc_ns": 35324306744500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 56,
+      "qpc_ns": 35324370438200
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35324438081800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35324501533600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35324565473700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 52,
+      "qpc_ns": 35324629330400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35324693660100
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35324761493000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35324825528400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35324890105200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 53,
+      "qpc_ns": 35324954943000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35325020027700
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35325089531300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35325154775300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35325219704700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 53,
+      "qpc_ns": 35325285023800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35325348505400
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35325417680800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35325481992200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35325546770900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 53,
+      "qpc_ns": 35325609742600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35325673704700
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35325740861400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35325803957300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35325868023000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 53,
+      "qpc_ns": 35325932454100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 51,
+      "qpc_ns": 35325997057500
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35326066323400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35326130006600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35326193385800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 53,
+      "qpc_ns": 35326258293200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 52,
+      "qpc_ns": 35326322011500
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35326389225500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35326455761800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35326519927600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 53,
+      "qpc_ns": 35326587158200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 53,
+      "qpc_ns": 35326654709800
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35326725335400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35326790570000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35326855589300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 53,
+      "qpc_ns": 35326919611500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 54,
+      "qpc_ns": 35326984157000
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35327051931000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35327117271500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35327181886900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 53,
+      "qpc_ns": 35327245354800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 55,
+      "qpc_ns": 35327310269500
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35327380109800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35327443794700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35327507145800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 53,
+      "qpc_ns": 35327571010500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 56,
+      "qpc_ns": 35327634950300
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35327702619300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35327766349900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35327829066300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 53,
+      "qpc_ns": 35327893898100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35327956856300
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35328024861100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35328089394300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35328153454500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 54,
+      "qpc_ns": 35328216784700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35328281279000
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35328349189400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35328413015500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35328477277600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 54,
+      "qpc_ns": 35328540425200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35328604319600
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35328670471000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35328734791600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35328797594500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 54,
+      "qpc_ns": 35328860876000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35328923832000
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35328992632700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35329056245600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35329119875700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 54,
+      "qpc_ns": 35329183770400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 51,
+      "qpc_ns": 35329246918700
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35329315156700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35329378493300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35329442238200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 54,
+      "qpc_ns": 35329505545300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 52,
+      "qpc_ns": 35329570338100
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35329639383700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35329702389100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35329765470900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 54,
+      "qpc_ns": 35329828529300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 53,
+      "qpc_ns": 35329892174400
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35329960403200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35330023877400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35330087110800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 54,
+      "qpc_ns": 35330150248200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 54,
+      "qpc_ns": 35330214419000
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35330281006700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35330344843700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35330408479500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 54,
+      "qpc_ns": 35330471885600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 55,
+      "qpc_ns": 35330534785000
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35330601388700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35330666531700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35330729257100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 54,
+      "qpc_ns": 35330793427300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 56,
+      "qpc_ns": 35330856698900
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35330924589200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35330988098000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35331051700500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 54,
+      "qpc_ns": 35331115985000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35331178828500
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35331245730200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35331309718600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35331373223600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 55,
+      "qpc_ns": 35331436495200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35331499556200
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35331568058400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35331633935200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35331698141900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 55,
+      "qpc_ns": 35331761323800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35331824944600
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35331891478900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35331954351500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35332017643300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 55,
+      "qpc_ns": 35332080968300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35332143631500
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35332210704600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35332274455500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35332337303500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 55,
+      "qpc_ns": 35332400481700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 51,
+      "qpc_ns": 35332464026400
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35332535794600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35332599016600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35332664033400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 55,
+      "qpc_ns": 35332727283500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 52,
+      "qpc_ns": 35332793385600
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35332862147100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35332925957800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35332989436300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 55,
+      "qpc_ns": 35333052810700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 53,
+      "qpc_ns": 35333116186400
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35333185478900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35333250087800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35333313352400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 55,
+      "qpc_ns": 35333376376000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 54,
+      "qpc_ns": 35333439708300
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35333510179100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35333573473400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35333637195800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 55,
+      "qpc_ns": 35333700349800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 55,
+      "qpc_ns": 35333763996800
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35333837324400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35333900520100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35333966101400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 55,
+      "qpc_ns": 35334029555700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 56,
+      "qpc_ns": 35334092921600
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35334160395200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35334223569800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35334286935000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 55,
+      "qpc_ns": 35334350226900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35334413589900
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35334483193500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35334546471500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35334609334400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 56,
+      "qpc_ns": 35334672844600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35334736074900
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35334806893100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35334870647200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35334934120500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 56,
+      "qpc_ns": 35334997020500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35335060073400
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35335129427600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35335193213100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35335257430500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 56,
+      "qpc_ns": 35335320452200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35335385047400
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35335456832400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35335520959400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35335585458100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 56,
+      "qpc_ns": 35335650186200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 51,
+      "qpc_ns": 35335713407400
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35335778917500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35335841811700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35335905594500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 56,
+      "qpc_ns": 35335968264300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 52,
+      "qpc_ns": 35336031736600
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35336098323800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35336161356600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35336224600700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 56,
+      "qpc_ns": 35336287618700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 53,
+      "qpc_ns": 35336350936600
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35336417677200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35336481694700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35336544902100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 56,
+      "qpc_ns": 35336608275400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 54,
+      "qpc_ns": 35336671226500
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35336738964600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35336802182300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35336865987000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 56,
+      "qpc_ns": 35336929241100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 55,
+      "qpc_ns": 35336992362500
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35337058805000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35337124106400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35337189596600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 56,
+      "qpc_ns": 35337253431700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 56,
+      "qpc_ns": 35337319085200
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35337391516800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35337455239800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35337518877700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 56,
+      "qpc_ns": 35337582818900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35337645921200
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35337713492500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35337777004700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35337840108600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35337903699400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35337966768300
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35338033955700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35338098926500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35338162323000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35338225782500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35338288968800
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35338357124100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35338420605000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35338484287000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35338547443000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35338610247500
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35338679048500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35338742495100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35338805620300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35338868547700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 51,
+      "qpc_ns": 35338931262100
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35339000144200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35339063565600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35339126678700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35339189755700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 52,
+      "qpc_ns": 35339252121100
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35339320902000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35339384616400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35339448323300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35339511153700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 53,
+      "qpc_ns": 35339573747500
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35339643729500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35339707043700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35339771095200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35339834990800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 54,
+      "qpc_ns": 35339898418600
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35339966310800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35340030035500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35340093361600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35340156292000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 55,
+      "qpc_ns": 35340219263800
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35340287249700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35340349874200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35340415925300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35340479257900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 56,
+      "qpc_ns": 35340542357000
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35340609544700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35340672196100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35340735378700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35340798411700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35340861589300
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35340928643700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35340991975700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35341054894400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35341118222800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35341181613100
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35341249615200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35341312606900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35341375911800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35341438488300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35341500991300
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35341570065400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35341633647500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35341696795400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35341760166300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35341823766000
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35341890939100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35341954022900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35342018191000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35342083171100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 51,
+      "qpc_ns": 35342147225000
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35342213767400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35342276096900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35342339119200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35342402355800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 52,
+      "qpc_ns": 35342464910900
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35342531937600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35342595377500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35342657883800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35342720873500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 53,
+      "qpc_ns": 35342783908600
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35342853912800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35342917972600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35342981867700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35343045775000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 54,
+      "qpc_ns": 35343109114600
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35343175155400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35343238526400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35343302232700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35343365712700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 55,
+      "qpc_ns": 35343428806600
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35343495690900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35343558928600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35343622410400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35343686385700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 56,
+      "qpc_ns": 35343749906400
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35343821796600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35343885096000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35343947579200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35344011119600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35344074551600
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35344146044000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35344211110000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35344274407500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35344337887600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35344401273500
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35344468120300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35344531046600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35344594457600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35344658364700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35344722469300
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35344790280400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35344852955000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35344918510000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35344985903300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35345050008100
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35345120820900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35345185187000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35345248354900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35345310881600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 51,
+      "qpc_ns": 35345374035400
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35345440882600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35345504106200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35345567014800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35345630332500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 52,
+      "qpc_ns": 35345694127000
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35345764806000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35345827620600
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35345891159300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35345954474800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 53,
+      "qpc_ns": 35346018398600
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35346085069800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35346147932200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35346211220500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35346275741900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 54,
+      "qpc_ns": 35346339755100
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35346409197800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35346472489200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35346535941500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35346599848500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 55,
+      "qpc_ns": 35346665091800
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35346736475400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35346799944500
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35346863266400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35346926205000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 56,
+      "qpc_ns": 35346989554400
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35347057660200
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35347121342400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35347185537100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35347248336300
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35347311067500
+    },
+    {
+      "label": "fixture-newline-Shift-Enter",
+      "hwnd": 1117916,
+      "modifiers": [
+        16
+      ],
+      "key": 13,
+      "qpc_ns": 35347378076100
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35347441173800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 49,
+      "qpc_ns": 35347503984900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 50,
+      "qpc_ns": 35347567138800
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 48,
+      "qpc_ns": 35347631105800
+    },
+    {
+      "label": "fixture-document-start",
+      "hwnd": 1117916,
+      "modifiers": [
+        17
+      ],
+      "key": 36,
+      "qpc_ns": 35347699563700
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35347763889400
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35347826934900
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35347889661000
+    },
+    {
+      "label": "fixture-digit",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 57,
+      "qpc_ns": 35347953447300
+    },
+    {
+      "label": "separate-marker-undo-transaction",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 37,
+      "qpc_ns": 35348016387200
+    },
+    {
+      "label": "finish-marker-position",
+      "hwnd": 1117916,
+      "modifiers": [],
+      "key": 39,
+      "qpc_ns": 35348080032600
+    },
+    {
+      "label": "review-marker-at-document-start",
+      "hwnd": 1117916,
+      "modifiers": [
+        17
+      ],
+      "key": 36,
+      "qpc_ns": 35348147977400
+    }
+  ],
+  "reviews": {
+    "00-profile": {
+      "status": "reviewed",
+      "review_file": "D:\\AI\\AudioPlayer\\.trellis\\tasks\\11-12-desktop-system-integration\\research\\p2-cookie-01\\00-profile.review.json",
+      "timeout_seconds": 600.0,
+      "required_fields": [
+        "reviewed",
+        "captures",
+        "reviewed_logged_out_profile",
+        "points"
+      ],
+      "required_true_fields": [
+        "reviewed",
+        "reviewed_logged_out_profile"
+      ],
+      "required_points": [
+        "profile"
+      ],
+      "required_rectangles": [],
+      "required_per_capture": [
+        "sha256",
+        "matches_expectation"
+      ],
+      "captures": {
+        "00-main": {
+          "file": "00-main.png",
+          "sha256": "88e591c8c51cfdbeab6c4ad29f40aada47fc6042b2a8ff8226caa4ad301b5cc9",
+          "expectation": "Actual logged-out profile button is visible; no real account is loaded."
+        }
+      },
+      "value": {
+        "reviewed": true,
+        "captures": {
+          "00-main": {
+            "sha256": "88e591c8c51cfdbeab6c4ad29f40aada47fc6042b2a8ff8226caa4ad301b5cc9",
+            "matches_expectation": true
+          }
+        },
+        "reviewed_logged_out_profile": true,
+        "points": {
+          "profile": [
+            1027,
+            32
+          ]
+        }
+      },
+      "review_sha256": "3c20f688b5311855eec9de4b6908033748c445fa5442ffc346c2505017c8831f"
+    },
+    "01-manual-entry": {
+      "status": "reviewed",
+      "review_file": "D:\\AI\\AudioPlayer\\.trellis\\tasks\\11-12-desktop-system-integration\\research\\p2-cookie-01\\01-manual-entry.review.json",
+      "timeout_seconds": 600.0,
+      "required_fields": [
+        "reviewed",
+        "captures",
+        "reviewed_manual_entry",
+        "points"
+      ],
+      "required_true_fields": [
+        "reviewed",
+        "reviewed_manual_entry"
+      ],
+      "required_points": [
+        "manual"
+      ],
+      "required_rectangles": [],
+      "required_per_capture": [
+        "sha256",
+        "matches_expectation"
+      ],
+      "captures": {
+        "01-login": {
+          "file": "01-login.png",
+          "sha256": "b50263b0c722ad22964ef8111e71310e0fc9c307e29f37f58d06d8234f1dfcda",
+          "expectation": "Actual QR login dialog is open with Manual input; anonymous requests are locally rejected."
+        }
+      },
+      "value": {
+        "reviewed": true,
+        "captures": {
+          "01-login": {
+            "sha256": "b50263b0c722ad22964ef8111e71310e0fc9c307e29f37f58d06d8234f1dfcda",
+            "matches_expectation": true
+          }
+        },
+        "reviewed_manual_entry": true,
+        "points": {
+          "manual": [
+            687,
+            555
+          ]
+        }
+      },
+      "review_sha256": "1e828ff8492a57b620e53bd2e05523be18ceb7dbf69e9e2c25f69a5324cbe129"
+    },
+    "02-input": {
+      "status": "reviewed",
+      "review_file": "D:\\AI\\AudioPlayer\\.trellis\\tasks\\11-12-desktop-system-integration\\research\\p2-cookie-01\\02-input.review.json",
+      "timeout_seconds": 600.0,
+      "required_fields": [
+        "reviewed",
+        "captures",
+        "reviewed_empty_manual_input",
+        "points"
+      ],
+      "required_true_fields": [
+        "reviewed",
+        "reviewed_empty_manual_input"
+      ],
+      "required_points": [
+        "input"
+      ],
+      "required_rectangles": [],
+      "required_per_capture": [
+        "sha256",
+        "matches_expectation"
+      ],
+      "captures": {
+        "02-manual": {
+          "file": "02-manual.png",
+          "sha256": "a12f3c411291e66cb333cd5697be93ea499c982b54ae2e8d45c9bdea32cbf376",
+          "expectation": "Actual empty Cookie Textarea; reviewed point is inside text input, not Login."
+        }
+      },
+      "value": {
+        "reviewed": true,
+        "captures": {
+          "02-manual": {
+            "sha256": "a12f3c411291e66cb333cd5697be93ea499c982b54ae2e8d45c9bdea32cbf376",
+            "matches_expectation": true
+          }
+        },
+        "reviewed_empty_manual_input": true,
+        "points": {
+          "input": [
+            550,
+            404
+          ]
+        }
+      },
+      "review_sha256": "14bbd948c825fb5ed28ff5dc71198ccf8a8fb0307a1b6a9363d2021cdb768f4d"
+    },
+    "03-typing": {
+      "status": "reviewed",
+      "review_file": "D:\\AI\\AudioPlayer\\.trellis\\tasks\\11-12-desktop-system-integration\\research\\p2-cookie-01\\03-typing.review.json",
+      "timeout_seconds": 600.0,
+      "required_fields": [
+        "reviewed",
+        "captures",
+        "reviewed_fixture_digits_in_textarea"
+      ],
+      "required_true_fields": [
+        "reviewed",
+        "reviewed_fixture_digits_in_textarea"
+      ],
+      "required_points": [],
+      "required_rectangles": [],
+      "required_per_capture": [
+        "sha256",
+        "matches_expectation"
+      ],
+      "captures": {
+        "03-first-row": {
+          "file": "03-first-row.png",
+          "sha256": "d0aa927e3f0f5009ff184f16509bc1432aeb81721fa97b6041dc69a34b592165",
+          "expectation": "Fixture digits 0001 are in the focused Textarea; no login was submitted."
+        }
+      },
+      "value": {
+        "reviewed": true,
+        "captures": {
+          "03-first-row": {
+            "sha256": "d0aa927e3f0f5009ff184f16509bc1432aeb81721fa97b6041dc69a34b592165",
+            "matches_expectation": true
+          }
+        },
+        "reviewed_fixture_digits_in_textarea": true
+      },
+      "review_sha256": "c2e12b943262d775e1e1347dad31657757d728f466368c87b1bf238fe1fc128b"
+    },
+    "04-drag-plan": {
+      "status": "reviewed",
+      "review_file": "D:\\AI\\AudioPlayer\\.trellis\\tasks\\11-12-desktop-system-integration\\research\\p2-cookie-01\\04-drag-plan.review.json",
+      "timeout_seconds": 600.0,
+      "required_fields": [
+        "reviewed",
+        "captures",
+        "reviewed_numbered_fixture",
+        "reviewed_marker_9999",
+        "reviewed_scroll_room",
+        "reviewed_motion_region_excludes_caret_and_scrollbar",
+        "points",
+        "rectangles"
+      ],
+      "required_true_fields": [
+        "reviewed",
+        "reviewed_numbered_fixture",
+        "reviewed_marker_9999",
+        "reviewed_scroll_room",
+        "reviewed_motion_region_excludes_caret_and_scrollbar"
+      ],
+      "required_points": [
+        "drag_start",
+        "drag_edge"
+      ],
+      "required_rectangles": [
+        "input",
+        "motion",
+        "marker"
+      ],
+      "required_per_capture": [
+        "sha256",
+        "matches_expectation"
+      ],
+      "captures": {
+        "04-fixture": {
+          "file": "04-fixture.png",
+          "sha256": "4ef346cb8871c7ae80f1b3700faf96bcf48920703a7268b20165b986cda3eec1",
+          "expectation": "Numbered multiline fixture starts with 99990001; marker 9999 is the last edit, with many rows below the viewport."
+        }
+      },
+      "value": {
+        "reviewed": true,
+        "captures": {
+          "04-fixture": {
+            "sha256": "4ef346cb8871c7ae80f1b3700faf96bcf48920703a7268b20165b986cda3eec1",
+            "matches_expectation": true
+          }
+        },
+        "reviewed_numbered_fixture": true,
+        "reviewed_marker_9999": true,
+        "reviewed_scroll_room": true,
+        "reviewed_motion_region_excludes_caret_and_scrollbar": true,
+        "points": {
+          "drag_start": [
+            490,
+            402
+          ],
+          "drag_edge": [
+            570,
+            467
+          ]
+        },
+        "rectangles": {
+          "input": [
+            451,
+            374,
+            378,
+            98
+          ],
+          "motion": [
+            474,
+            414,
+            60,
+            34
+          ],
+          "marker": [
+            476,
+            394,
+            75,
+            16
+          ]
+        }
+      },
+      "review_sha256": "9dbe4ac08b2cb285df27b11688b10d23688303b3171e76f7dd5eae6e0c43a8d5"
+    }
+  },
+  "native_inputs": [
+    {
+      "label": "reviewed-profile",
+      "client": [
+        1027,
+        32
+      ],
+      "screen": [
+        1115,
+        112
+      ],
+      "hwnd": 1117916,
+      "pid": 4768,
+      "started_qpc_ns": 35181328244600,
+      "ended_qpc_ns": 35181375242200
+    },
+    {
+      "label": "reviewed-manual-input",
+      "client": [
+        687,
+        555
+      ],
+      "screen": [
+        775,
+        635
+      ],
+      "hwnd": 1117916,
+      "pid": 4768,
+      "started_qpc_ns": 35224546959600,
+      "ended_qpc_ns": 35224594338800
+    },
+    {
+      "label": "reviewed-empty-textarea",
+      "client": [
+        550,
+        404
+      ],
+      "screen": [
+        638,
+        484
+      ],
+      "hwnd": 1117916,
+      "pid": 4768,
+      "started_qpc_ns": 35266521777900,
+      "ended_qpc_ns": 35266568732000
+    }
+  ],
+  "last_acceptance_stage": "passive_restored_observation",
+  "cleanup_is_acceptance": false,
+  "activation_exit": {
+    "pid": 37776,
+    "code": 0,
+    "terminated_by_harness": false
+  },
+  "exit": {
+    "pid": 4768,
+    "code": 3221226505,
+    "terminated_by_harness": false
+  },
+  "secondary_exits": [
+    {
+      "pid": 43464,
+      "code": 0,
+      "terminated_by_harness": false
+    }
+  ],
+  "icon_after_cleanup": {
+    "hresult": "0x80004005",
+    "present": false,
+    "rect": null
+  },
+  "cleanup_errors": [],
+  "completed_check_count": 2,
+  "expected_check_count": 5,
+  "failure_interpretation": "Inspect failed prerequisites and stage; a runner/environment failure is not automatically a product failure"
+}

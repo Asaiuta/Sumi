@@ -1,0 +1,75 @@
+{
+  "captures": {
+    "submenu-shuffle-initial": {
+      "sha256": "38321dad88d8039742f5c2ba67cd612ca92f0035dd48174df058a7a241ffbec3",
+      "matches_expectation": true,
+      "notes": "逐张 read_image 原 PNG；工具 SHA 与 request 一致。左侧子菜单依次为随机播放、顺序播放、心动模式；灰高亮在第一行随机播放，蓝色 radio 在第二行顺序播放；右侧 root 模式为顺序播放，root 对应行也呈灰背景。"
+    },
+    "submenu-repeat-initial": {
+      "sha256": "0482fff9db4e52f51b460b8ab243c72ba05685c8e22fc9cd4ef2c4bfcd8afaf7",
+      "matches_expectation": true,
+      "notes": "逐张 read_image 原 PNG；工具 SHA 与 request 一致。左侧子菜单依次为列表循环、单曲循环、不循环；灰高亮在第一行列表循环，蓝色 radio 在第三行不循环；右侧 root 对应模式文案为不循环并有灰背景。"
+    },
+    "selection-07": {
+      "sha256": "e45cfe364924ab35d66e503a42b9a27379c5b51ac46d32d4e4b9ea788c0c804e",
+      "matches_expectation": true,
+      "notes": "逐张 read_image 原 PNG；工具 SHA 与 request 一致。三行中文依次为随机播放、顺序播放、心动模式；子菜单灰高亮在随机播放，蓝色 radio 清楚位于顺序播放，符合 off；root 灰背景模式行显示顺序播放。"
+    },
+    "shuffle-checked-on": {
+      "sha256": "48c2300d52d37cea9c19d1f114d1e056e5ec73ae1b732a10374d2477008eb8b7",
+      "matches_expectation": true,
+      "notes": "逐张 read_image 原 PNG；工具 SHA 与 request 一致。三项依次为随机播放、顺序播放、心动模式；蓝色 radio 与灰高亮都在第一行随机播放，其余两个 radio 空心；root 对应灰背景行显示随机播放及交叉箭头图标。"
+    },
+    "selection-08": {
+      "sha256": "548b51c1f7b3abc6acb5e88bbe57ec7c726a752b4a98e464c432d55050fb238d",
+      "matches_expectation": true,
+      "notes": "逐张 read_image 原 PNG；工具 SHA 与 request 一致。三项依次为随机播放、顺序播放、心动模式；灰高亮在第三行心动模式，蓝色 radio 仍在第一行随机播放，符合 on；root 对应灰背景行显示随机播放。"
+    },
+    "shuffle-checked-heartbeat": {
+      "sha256": "bd5e98bc977c33b985950c3d3517713fe352094e4b38562f6feb300fbdde2575",
+      "matches_expectation": true,
+      "notes": "逐张 read_image 原 PNG；工具 SHA 与 request 一致。三项依次为随机播放、顺序播放、心动模式；第三行心动模式同时呈灰高亮和蓝色 radio，其余两个 radio 空心；root 对应灰背景行显示心动模式及实心爱心图标。"
+    },
+    "selection-09": {
+      "sha256": "473f75f2fd6c50c66bf46987e8d2b522c06219790d490f42ce88768cf7a35b8b",
+      "matches_expectation": true,
+      "notes": "逐张 read_image 原 PNG；工具 SHA 与 request 一致。三项依次为随机播放、顺序播放、心动模式；子菜单第二行顺序播放呈灰高亮，第三行心动模式为蓝色 radio，符合 heartbeat；root 对应灰背景行显示心动模式。"
+    },
+    "shuffle-checked-off": {
+      "sha256": "df82349d9431891119da7e1aa65e4194e4e54e73626bd82b631d608976355f53",
+      "matches_expectation": true,
+      "notes": "逐张 read_image 原 PNG；工具 SHA 与 request 一致。三项依次为随机播放、顺序播放、心动模式；第二行顺序播放同时呈灰高亮和蓝色 radio，其余两个 radio 空心；root 对应灰背景行显示顺序播放及顺序箭头图标。"
+    },
+    "selection-10": {
+      "sha256": "30f6fb14135707b0a3dd473f8e8b7aa7bd780f588955c8302882c2715c3a5646",
+      "matches_expectation": true,
+      "notes": "逐张 read_image 原 PNG；工具 SHA 与 request 一致。三项依次为列表循环、单曲循环、不循环；子菜单第一行列表循环呈灰高亮，第三行不循环为蓝色 radio，符合 off；root 对应灰背景行显示不循环。"
+    },
+    "repeat-checked-all": {
+      "sha256": "eda10bddfa9128856f70dcd132230a1bfe40b4fc716930ed8bdc017a40fb2ed0",
+      "matches_expectation": true,
+      "notes": "逐张 read_image 原 PNG；工具 SHA 与 request 一致。三项依次为列表循环、单曲循环、不循环；第一行列表循环同时呈灰高亮和蓝色 radio，其余两个 radio 空心；root 对应灰背景行显示列表循环及循环图标。"
+    },
+    "selection-11": {
+      "sha256": "cd3d6d73d105f538f4a80b77d19cb6f786d04fde351309e711dcff106f004f93",
+      "matches_expectation": true,
+      "notes": "逐张 read_image 原 PNG；工具 SHA 与 request 一致。三项依次为列表循环、单曲循环、不循环；子菜单第二行单曲循环呈灰高亮，第一行列表循环为蓝色 radio，符合 all；root 对应灰背景行显示列表循环。"
+    },
+    "repeat-checked-one": {
+      "sha256": "9a5231d5eec97f2342e6c2cef70929f83e1122a20be9a99180bb0d759cbd6c1d",
+      "matches_expectation": true,
+      "notes": "逐张 read_image 原 PNG；工具 SHA 与 request 一致。三项依次为列表循环、单曲循环、不循环；第二行单曲循环同时呈灰高亮和蓝色 radio，其余两个 radio 空心；root 对应灰背景行显示单曲循环及带 1 的循环图标。"
+    },
+    "selection-12": {
+      "sha256": "dd35ceb9a7bb98312d79f06ed602f853a2ff651322ac36b7fe9558af1a5d04c2",
+      "matches_expectation": true,
+      "notes": "逐张 read_image 原 PNG；工具 SHA 与 request 一致。三项依次为列表循环、单曲循环、不循环；子菜单第三行不循环呈灰高亮，第二行单曲循环为蓝色 radio，符合 one；root 对应灰背景行显示单曲循环。"
+    },
+    "repeat-checked-off": {
+      "sha256": "436868643aef557ff9c396c1694e47731228522d1f6b4cd99fe313d3d24ba3fc",
+      "matches_expectation": true,
+      "notes": "逐张 read_image 原 PNG；工具 SHA 与 request 一致。三项依次为列表循环、单曲循环、不循环；第三行不循环同时呈灰高亮和蓝色 radio，其余两个 radio 空心；root 对应灰背景行显示不循环及顺序箭头图标。"
+    }
+  },
+  "reviewer_notes": "指定的 14 张原始 PNG 均逐张通过 read_image 目视审阅，返回 SHA256 全部与 visual-review-request.json 完全一致。14/14 符合 expectation，未见无法确认项。shuffle 三行中文顺序为随机播放/顺序播放/心动模式；repeat 为列表循环/单曲循环/不循环。selection-07 至 selection-12 的灰高亮与蓝 radio 独立核对：分别为随机播放/顺序播放、心动模式/随机播放、顺序播放/心动模式、列表循环/不循环、单曲循环/列表循环、不循环/单曲循环（每对为灰高亮/蓝 radio）；六张 checked 图则各自蓝 radio 与灰高亮同在目标行，root 模式文案均一致。未创建缩略图，未操作 UI 或输入，未运行 Cargo，未修改生产代码；本文件仅覆盖被委派的 14 项。"
+}

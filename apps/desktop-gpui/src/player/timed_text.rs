@@ -19,7 +19,7 @@ pub(super) struct TimedText {
     text: [String; 2],
     wake: Option<(Instant, Task<()>)>,
     _updates: Task<()>,
-    _visibility: Subscription,
+    _visibility: Vec<Subscription>,
     _preferences: Subscription,
 }
 
@@ -54,15 +54,18 @@ impl TimedText {
             lyrics: Arc::default(),
             kind,
             active: false,
-            visible: window.is_visible(),
+            visible: crate::visibility::is_visible(window, cx),
             compact: false,
             ink: 0,
             text: Default::default(),
             wake: None,
             _updates: task,
-            _visibility: cx.observe_window_visibility(window, |this, state, _, cx| {
-                this.visible = state.is_visible();
+            _visibility: crate::visibility::observe(window, cx, |this, visible, cx| {
+                this.visible = visible;
                 this.refresh(cx);
+                if visible && this.active {
+                    cx.notify();
+                }
             }),
             _preferences: crate::preferences::observe(
                 crate::preferences::Scope::Player,

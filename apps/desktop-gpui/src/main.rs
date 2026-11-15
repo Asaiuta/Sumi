@@ -6,6 +6,7 @@ mod assets;
 mod background;
 mod batch_toolbar;
 mod client;
+mod close;
 mod cloud;
 mod collections;
 mod confirmation;
@@ -45,6 +46,7 @@ mod online_playback;
 mod online_track;
 mod paged_list;
 mod palette;
+mod platform;
 mod player;
 mod playlist_picker;
 mod playlists;
@@ -71,6 +73,7 @@ mod track_row;
 mod typography;
 mod updates;
 mod value_slider;
+mod visibility;
 mod window_chrome;
 mod window_state;
 mod workers;
@@ -84,6 +87,8 @@ struct Desktop {
     header: Entity<shell::WindowHeader>,
     player: Entity<player::PlayerView>,
     settings: Entity<settings::SettingsView>,
+    close: Entity<close::CloseDialog>,
+    _visibility: Vec<Subscription>,
     _appearance: Subscription,
     _preferences: Subscription,
     _covers: Task<()>,
@@ -98,15 +103,18 @@ impl Desktop {
         let header = cx.new(|_| shell::WindowHeader::new(shell.downgrade()));
         let player =
             cx.new(|cx| player::PlayerView::new(client.clone(), settings.clone(), window, cx));
+        let close = cx.new(close::CloseDialog::new);
         actions::init(
             client.clone(),
             window.window_handle(),
             shell.downgrade(),
             player.downgrade(),
             settings.downgrade(),
+            close.downgrade(),
             cx,
         );
         desktop_lyrics::init(cx);
+        platform::connect(client.clone(), cx);
         let appearance = cx.observe_window_appearance(window, |_, _, cx| {
             if cx.global::<preferences::Preferences>().color_mode == preferences::ColorMode::System
             {
@@ -139,6 +147,8 @@ impl Desktop {
             header,
             player,
             settings,
+            close,
+            _visibility: visibility::observe(window, cx, |_, _, cx| cx.notify()),
             _appearance: appearance,
             _preferences: preferences::observe(preferences::Scope::DesktopLyrics, cx, |_, cx| {
                 desktop_lyrics::sync(cx);
@@ -159,6 +169,9 @@ impl Render for Desktop {
         // This uncached window owner runs for every route, including account
         // popups and lists whose content may be replayed from sibling caches.
         self.covers.release_retired(window);
+        if !visibility::is_visible(window, cx) {
+            return div().size_full().into_any_element();
+        }
         let covered = self.player.read(cx).covers_shell();
         div()
             .id("desktop-shortcuts")
@@ -212,6 +225,8 @@ impl Render for Desktop {
             .child(self.player.clone())
             .child(self.settings.clone())
             .child(cx.global::<feedback::Feedback>().0.clone())
+            .child(self.close.clone())
+            .into_any_element()
     }
 }
 struct Startup {
@@ -276,6 +291,11 @@ fn run() -> anyhow::Result<()> {
         std::env::args_os().len() == 1,
         "This desktop build does not accept measurement arguments"
     );
+    let Some(instance) = platform::instance::Instance::acquire(&runtime::data_directory()?)? else {
+        return Ok(());
+    };
+    let instance = Arc::new(instance);
+    let primary_instance = instance.clone();
     let (runtime, ready) = runtime::Runtime::launch()?;
     let runtime = Arc::new(std::sync::Mutex::new(Some(runtime)));
     let closing = runtime.clone();
@@ -288,57 +308,60 @@ fn run() -> anyhow::Result<()> {
     )?;
     let placement =
         json_store::JsonStore::open(runtime::data_directory()?.join("window.json"), "窗口状态")?;
-    application().with_assets(assets::Assets).run(move |cx| {
-        gpui_kit::init(cx);
-        cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
-        preferences::init(preferences, cx);
-        cx.set_global(window_state::WindowState::new(placement));
-        feedback::init(cx);
-        cx.set_global(search_history);
-        if let Err(error) =
-            cx.text_system()
-                .add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!(
-                    "../assets/logo.ttf"
-                ))])
-        {
-            log::error!("Cannot register brand font: {error}");
-        }
-        cx.on_app_quit(move |_| {
-            if let Some(runtime) = closing.lock().expect("application host poisoned").as_mut() {
-                runtime.request_shutdown();
+    application()
+        .with_quit_mode(QuitMode::Explicit)
+        .with_assets(assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
+            preferences::init(preferences, cx);
+            visibility::init(cx);
+            cx.set_global(window_state::WindowState::new(placement));
+            feedback::init(cx);
+            cx.set_global(search_history);
+            if let Err(error) =
+                cx.text_system()
+                    .add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!(
+                        "../assets/logo.ttf"
+                    ))])
+            {
+                log::error!("Cannot register brand font: {error}");
             }
-            async {}
-        })
-        .detach();
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
+            cx.on_app_quit(move |_| {
+                if let Some(runtime) = closing.lock().expect("application host poisoned").as_mut() {
+                    runtime.request_shutdown();
+                }
+                async {}
+            })
+            .detach();
+            let bounds = cx.global::<window_state::WindowState>().initial_bounds(cx);
+            if let Err(error) = open_window(
+                WindowOptions {
+                    window_bounds: Some(bounds),
+                    titlebar: None,
+                    window_min_size: Some(size(px(960.), px(640.))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| {
+                    window.set_window_title("SPlayer");
+                    if let Err(error) = platform::install(window, primary_instance, cx) {
+                        log::error!("Cannot initialize native integration: {error:#}");
+                        actions::dispatch(actions::Action::Quit, cx);
+                    }
+                    cx.new(|cx| Startup::new(ready, window, cx))
+                },
+            ) {
+                log::error!("Cannot open native desktop: {error}");
+                actions::dispatch(actions::Action::Quit, cx);
             }
-        })
-        .detach();
-        let bounds = cx.global::<window_state::WindowState>().initial_bounds(cx);
-        if let Err(error) = open_window(
-            WindowOptions {
-                window_bounds: Some(bounds),
-                titlebar: None,
-                window_min_size: Some(size(px(960.), px(640.))),
-                ..Default::default()
-            },
-            cx,
-            move |window, cx| {
-                window.set_window_title("SPlayer");
-                cx.new(|cx| Startup::new(ready, window, cx))
-            },
-        ) {
-            log::error!("Cannot open native desktop: {error}");
-            cx.quit();
-        }
-        cx.activate(true);
-    });
+            cx.activate(true);
+        });
     let owner = runtime.lock().expect("application host poisoned").take();
     if let Some(owner) = owner {
         owner.shutdown()?;
     }
+    drop(instance);
     Ok(())
 }
 fn main() {

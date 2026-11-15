@@ -155,25 +155,60 @@ impl SettingsView {
             ),
             self.section(
                 "系统配置",
-                [self.row(
-                    "记忆窗口状态",
-                    "下次启动时恢复窗口的大小、位置和最大化状态",
-                    crate::controls::toggle_scaled(
-                        "remember-window-state",
+                [
+                    self.row(
                         "记忆窗口状态",
-                        cx.global::<Preferences>().remember_window_state,
-                        self.scale,
-                        window,
+                        "下次启动时恢复窗口的大小、位置和最大化状态",
+                        crate::controls::toggle_scaled(
+                            "remember-window-state",
+                            "记忆窗口状态",
+                            cx.global::<Preferences>().remember_window_state,
+                            self.scale,
+                            window,
+                            cx,
+                        )
+                        .on_change(|value, _, window, cx| {
+                            preferences::change(cx, |p| p.remember_window_state = value);
+                            if value {
+                                crate::window_state::WindowState::capture(window, cx);
+                            }
+                        }),
                         cx,
-                    )
-                    .on_change(|value, _, window, cx| {
-                        preferences::change(cx, |p| p.remember_window_state = value);
-                        if value {
-                            crate::window_state::WindowState::capture(window, cx);
-                        }
-                    }),
-                    cx,
-                )],
+                    ),
+                    self.row(
+                        "关闭按钮行为",
+                        "点击标题栏关闭按钮时执行的操作",
+                        crate::select_field::SelectField::new(
+                            "close-action",
+                            "关闭按钮行为",
+                            &preferences::CloseAction::LABELS,
+                            cx.global::<Preferences>().close_action.index(),
+                        )
+                        .scaled(self.scale)
+                        .on_change(|index, _, cx| {
+                            preferences::change(cx, |p| {
+                                p.close_action = preferences::CloseAction::ALL[index]
+                            });
+                        }),
+                        cx,
+                    ),
+                    self.row(
+                        "记忆关闭选择",
+                        "关闭此项后，每次点击关闭都会弹窗询问",
+                        crate::controls::toggle_scaled(
+                            "remember-close-choice",
+                            "记忆关闭选择",
+                            cx.global::<Preferences>().remember_close_choice,
+                            self.scale,
+                            window,
+                            cx,
+                        )
+                        .on_change(|value, _, _, cx| {
+                            preferences::change(cx, |p| p.remember_close_choice = value);
+                        }),
+                        cx,
+                    ),
+                ],
                 cx,
             ),
             self.section(

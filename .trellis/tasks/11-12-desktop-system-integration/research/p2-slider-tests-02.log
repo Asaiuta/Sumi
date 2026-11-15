@@ -1,0 +1,29 @@
+   Compiling gpui-base v0.9.1 (D:\AI\AudioPlayer\vendor\gpui-base)
+    Finished `test` profile [unoptimized] target(s) in 1m 26s
+     Running unittests src\lib.rs (F:/lyne-p2-gpui-tests\debug\deps\gpui_base-35bcf05efeb8fd1d.exe)
+
+running 21 tests
+test slider::tests::a_continuous_slider_reports_a_usable_step ... ok
+test slider::tests::a_continuous_slider_steps_by_a_hundredth_of_its_range ... ok
+test slider::tests::a_disabled_thumb_marks_its_node_disabled ... ok
+test slider::tests::a_drag_snaps_to_steps_counted_from_min ... ok
+test slider::tests::a_dropped_thumb_stands_at_its_value ... ok
+test slider::tests::a_slider_takes_focus_on_its_own_node ... ok
+test slider::tests::a_zero_step_drags_continuously ... ok
+test slider::tests::accessibility_steps_land_on_the_step_grid ... ok
+test slider::tests::accessibility_steps_move_only_the_stepped_thumb ... ok
+test slider::tests::an_accessibility_step_keeps_a_range ... ok
+test slider::tests::an_accessibility_step_leaves_an_invalid_value_alone ... ok
+test slider::tests::an_accessibility_step_reports_a_change ... ok
+test slider::tests::cancelled_mouse_drag_does_not_resume_or_release_after_restore ... ok
+test slider::tests::cancelled_touch_drag_ignores_late_move_and_end ... ok
+test slider::tests::dragging_snaps_from_min ... ok
+test slider::tests::legacy_linear_state_keeps_percentage_and_range_ordering ... ok
+test slider::tests::legacy_logarithmic_state_keeps_mapping ... ok
+test slider::tests::legacy_logarithmic_validation_is_preserved - should panic ... ok
+test slider::tests::legacy_value_conversions_and_clamping_are_preserved ... ok
+test slider::tests::min_can_be_set_above_the_default_max_before_max ... ok
+test slider::tests::stepping_leaves_an_invalid_value_or_range_alone ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 1618 filtered out; finished in 0.09s
+

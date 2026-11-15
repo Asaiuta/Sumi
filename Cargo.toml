@@ -8,6 +8,10 @@ members = [
     "crates/windows-runtime-stage",
 ]
 default-members = ["apps/desktop-gpui"]
+exclude = ["vendor/gpui-base"]
+
+[patch.crates-io]
+gpui-base = { path = "vendor/gpui-base" }
 
 [profile.release]
 opt-level = 3

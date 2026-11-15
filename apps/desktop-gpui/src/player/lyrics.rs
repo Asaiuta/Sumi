@@ -126,13 +126,17 @@ pub(super) struct LyricView {
     visible: bool,
     wake: Option<(Instant, Task<()>)>,
     demand: Wake,
+    layout: Entity<Layout>,
+    _layout: Subscription,
     _updates: Task<()>,
-    _visibility: Subscription,
+    _visibility: Vec<Subscription>,
     _preferences: Subscription,
 }
 
 impl LyricView {
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let layout = cx.new(|_| Layout::default());
+        let layout_subscription = cx.observe(&layout, |_, _, cx| cx.notify());
         let updates = client
             .updates
             .subscribe(crate::updates::PLAYBACK | crate::updates::LYRICS);
@@ -169,14 +173,23 @@ impl LyricView {
             ink: 0,
             geometry: [0.; 4],
             active: false,
-            visible: window.is_visible(),
+            visible: crate::visibility::is_visible(window, cx),
             wake: None,
             demand: Wake::Idle,
+            layout,
+            _layout: layout_subscription,
             _updates: task,
-            _visibility: cx.observe_window_visibility(window, |this, state, _, cx| {
-                this.visible = state.is_visible();
-                if !this.visible {
+            _visibility: crate::visibility::observe(window, cx, |this, visible, cx| {
+                this.visible = visible;
+                if !visible {
                     this.wake = None;
+                    this.layout.update(cx, |layout, _| {
+                        layout.reset = None;
+                        layout.frame = None;
+                        layout.scroll = 0.;
+                        layout.scrolled = None;
+                        layout.dirty = true;
+                    });
                 } else if this.active {
                     cx.notify();
                 }
@@ -186,7 +199,7 @@ impl LyricView {
                 cx,
                 |this, cx| {
                     this.wake = None;
-                    if this.active {
+                    if this.active && this.visible {
                         cx.notify();
                     }
                 },
@@ -274,7 +287,7 @@ impl LyricView {
         let fonts = resolved.lyrics.weighted(style.weight);
         let (font_size, secondary_size) = style.sizes(height);
         let text_width = panel_width - 2. * font_size;
-        let layout = window.use_keyed_state("lyric-layout", cx, |_, _| Layout::default());
+        let layout = self.layout.clone();
         let offset = cx
             .global::<crate::preferences::Preferences>()
             .lyric_offsets
@@ -561,6 +574,10 @@ impl LyricView {
 impl Render for LyricView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::render_probe::record(crate::render_probe::LYRIC);
+        if !crate::visibility::is_visible(window, cx) {
+            self.wake = None;
+            return div();
+        }
         let [left, width, height, top] = self.geometry;
         let (panel, wake) = self.panel(left, width, height, top, window, cx);
         self.schedule(wake, window, cx);

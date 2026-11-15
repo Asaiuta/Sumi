@@ -47,7 +47,7 @@ pub struct ValueSlider {
     scale: f32,
     wake: Option<(Instant, Task<()>)>,
     _playback: Option<Task<()>>,
-    _visibility: Option<Subscription>,
+    _visibility: Vec<Subscription>,
     _events: Subscription,
 }
 impl ValueSlider {
@@ -158,18 +158,28 @@ impl ValueSlider {
             scale: 1.,
             wake: None,
             _playback: playback,
-            _visibility: None,
+            _visibility: Vec::new(),
             _events: events,
         }
     }
     pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.active != active {
             self.active = active;
+            if !active {
+                self.cancel_drag(cx);
+            }
             self.schedule(cx);
             if active {
                 cx.notify();
             }
         }
+    }
+
+    fn cancel_drag(&mut self, cx: &mut Context<Self>) {
+        self.dragging = false;
+        self.hovered = false;
+        self.thumb_hovered = false;
+        self.state.update(cx, |state, _| state.cancel_drag());
     }
 
     fn schedule(&mut self, cx: &mut Context<Self>) {
@@ -217,18 +227,18 @@ impl ValueSlider {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self._visibility.is_none() {
-            self.visible = window.is_visible();
-            self._visibility = Some(cx.observe_window_visibility(
-                window,
-                |this, visibility, _, cx| {
-                    this.visible = visibility.is_visible();
-                    this.schedule(cx);
-                    if this.visible && this.active {
-                        cx.notify();
-                    }
-                },
-            ));
+        if self._visibility.is_empty() {
+            self.visible = crate::visibility::is_visible(window, cx);
+            self._visibility = crate::visibility::observe(window, cx, |this, visible, cx| {
+                this.visible = visible;
+                if !visible {
+                    this.cancel_drag(cx);
+                }
+                this.schedule(cx);
+                if visible && this.active {
+                    cx.notify();
+                }
+            });
         }
         if self.style != style {
             self.style = style;
@@ -248,6 +258,12 @@ impl ValueSlider {
 impl Render for ValueSlider {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::render_probe::record(crate::render_probe::SLIDER);
+        self.visible = crate::visibility::is_visible(window, cx);
+        if !self.visible {
+            self.cancel_drag(cx);
+            self.wake = None;
+            return div().id("value-slider");
+        }
         self.scale = window.scale_factor();
         if !self.dragging
             && let Some(playback) = &self.playback

@@ -33,12 +33,14 @@ impl CommandWorker {
                     | Command::Volume(_)
                     | Command::CycleRepeat
                     | Command::ToggleShuffle
+                    | Command::Repeat(_)
+                    | Command::Shuffle(_)
             );
             let stamp = state.lock().expect("playback state poisoned").stamp();
             let scope = match command {
                 Command::Volume(_) => crate::model::ReplyScope::Volume,
-                Command::CycleRepeat => crate::model::ReplyScope::Repeat,
-                Command::ToggleShuffle => crate::model::ReplyScope::Shuffle,
+                Command::CycleRepeat | Command::Repeat(_) => crate::model::ReplyScope::Repeat,
+                Command::ToggleShuffle | Command::Shuffle(_) => crate::model::ReplyScope::Shuffle,
                 _ => crate::model::ReplyScope::Snapshot,
             };
             let result = (|| -> Result<()> {
@@ -136,6 +138,10 @@ impl CommandWorker {
                             .blocking_result()?
                             .map_err(|e| anyhow::anyhow!(e.to_string()))?;
                         Some(app.playback().snapshot()?.blocking_result()?)
+                    }
+                    Command::Repeat(mode) => Some(app.playback().repeat(mode)?.blocking_result()?),
+                    Command::Shuffle(mode) => {
+                        Some(app.playback().shuffle(mode)?.blocking_result()?)
                     }
                     Command::CycleRepeat => Some(app.playback().cycle_repeat()?.blocking_result()?),
                     Command::ToggleShuffle => {

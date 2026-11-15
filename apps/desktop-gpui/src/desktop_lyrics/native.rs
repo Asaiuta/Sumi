@@ -1,5 +1,16 @@
 //! Platform behavior of the transparent overlay; all HWNDs are borrowed from GPUI.
 use gpui_kit::*;
+use std::{cell::Cell, rc::Rc};
+
+#[cfg(target_os = "windows")]
+struct ConfigurationGuard(Rc<Cell<bool>>);
+
+#[cfg(target_os = "windows")]
+impl Drop for ConfigurationGuard {
+    fn drop(&mut self) {
+        self.0.set(true);
+    }
+}
 
 #[cfg(target_os = "windows")]
 fn handle(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND> {
@@ -10,148 +21,204 @@ fn handle(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND> {
     }
 }
 
-pub(super) fn configure(window: &Window, top: bool) {
+pub(super) fn configure(
+    window: &mut Window,
+    top: bool,
+    initial: Option<(Size<Pixels>, Point<Pixels>)>,
+    cx: &App,
+) -> Rc<Cell<bool>> {
+    let ready = Rc::new(Cell::new(false));
     #[cfg(target_os = "windows")]
-    if let Some(hwnd) = handle(window) {
+    {
+        // Dropping the queued operation also ends suppression if ownership was
+        // lost before execution or a native step reports a failure.
+        let completed = ConfigurationGuard(ready.clone());
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
-        // SAFETY: GPUI owns the live HWND throughout this synchronous call.
-        unsafe {
-            // GPUI's PopUp uses style=0, which Windows expands to WS_CAPTION.
-            // Remove that implicit nonclient border from the transparent overlay.
-            let old = GetWindowLongPtrW(hwnd, GWL_STYLE);
-            let next = (old & !(WS_CAPTION as isize)) | WS_POPUP as isize;
-            if old != next {
-                SetWindowLongPtrW(hwnd, GWL_STYLE, next);
+        let scale = window.scale_factor();
+        queue_native(window, cx, move |hwnd| {
+            let _completed = completed;
+            // SAFETY: ownership was validated on the foreground executor, and no
+            // GPUI borrow survives into this transaction's synchronous callbacks.
+            unsafe {
+                // GPUI's PopUp uses style=0, which Windows expands to WS_CAPTION.
+                let old = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                let next = (old & !(WS_CAPTION as isize)) | WS_POPUP as isize;
+                if old != next {
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, next);
+                }
+                let border = 0xfffffffeu32;
+                let corners = 1u32;
+                windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+                    hwnd,
+                    34,
+                    &border as *const _ as _,
+                    4,
+                );
+                windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+                    hwnd,
+                    33,
+                    &corners as *const _ as _,
+                    4,
+                );
+                let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                SetWindowLongPtrW(
+                    hwnd,
+                    GWL_EXSTYLE,
+                    (style | WS_EX_TOOLWINDOW as isize | WS_EX_LAYERED as isize)
+                        & !(WS_EX_APPWINDOW as isize),
+                );
+                // Layered windows also pass hit testing through when locked.
+                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+                if SetWindowPos(
+                    hwnd,
+                    if top { HWND_TOPMOST } else { HWND_NOTOPMOST },
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                ) == 0
+                {
+                    log::warn!(
+                        "Cannot configure desktop lyric window: {}",
+                        std::io::Error::last_os_error()
+                    );
+                }
             }
-            let border = 0xfffffffeu32;
-            let corners = 1u32;
-            windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
-                hwnd,
-                34,
-                &border as *const _ as _,
-                4,
-            );
-            windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
-                hwnd,
-                33,
-                &corners as *const _ as _,
-                4,
-            );
-            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            SetWindowLongPtrW(
-                hwnd,
-                GWL_EXSTYLE,
-                (style | WS_EX_TOOLWINDOW as isize | WS_EX_LAYERED as isize)
-                    & !(WS_EX_APPWINDOW as isize),
-            );
-            // WS_EX_TRANSPARENT alone changes paint ordering. Layered windows
-            // also pass mouse hit testing to the window underneath when locked.
-            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
-            SetWindowPos(
-                hwnd,
-                if top { HWND_TOPMOST } else { HWND_NOTOPMOST },
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            );
-        }
+            if let Some((target, origin)) = initial {
+                // Measure residual borders only after applying the new styles.
+                set_content_bounds(hwnd, target, Some(origin), scale);
+            }
+        });
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = (window, top);
+    {
+        let _ = (top, cx);
+        if let Some((target, _)) = initial {
+            window.resize(target);
+        }
+        ready.set(true);
+    }
+    ready
 }
 
-/// Platform mutation must run with no active App/Window borrow: Windows delivers
-/// WM_SIZE synchronously, and GPUI must be able to update its viewport in response.
+/// Windows delivers movement/size callbacks synchronously. Validate ownership,
+/// release the App borrow, then enter Win32 on the same foreground executor.
 #[cfg(target_os = "windows")]
-fn queue_bounds(window: &Window, cx: &App, rect: windows_sys::Win32::Foundation::RECT, flags: u32) {
+fn queue_native(
+    window: &Window,
+    cx: &App,
+    operation: impl FnOnce(windows_sys::Win32::Foundation::HWND) + 'static,
+) {
     let Some(hwnd) = handle(window) else {
+        log::warn!("Cannot configure desktop lyric window: native HWND is unavailable");
         return;
     };
     let owner = window.window_handle();
     let mut app = cx.to_async();
     cx.foreground_executor()
         .spawn(async move {
-            // Validate ownership, then release the app borrow before entering Win32.
-            // The foreground executor cannot destroy the window between these steps.
-            if owner.update(&mut app, |_, _, _| ()).is_ok() {
-                unsafe {
-                    windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos(
-                        hwnd,
-                        std::ptr::null_mut(),
-                        rect.left,
-                        rect.top,
-                        rect.right - rect.left,
-                        rect.bottom - rect.top,
-                        flags,
-                    );
-                }
+            if owner.update(&mut app, |_, _, _| ()).is_err() {
+                return;
+            }
+            // SAFETY: the foreground executor cannot destroy this owned window
+            // between validation and the call. External native close may already
+            // have invalidated it while the GPUI close callback is still queued.
+            if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd) } != 0 {
+                operation(hwnd);
+            } else {
+                log::warn!("Cannot update desktop lyric window: native HWND was destroyed");
             }
         })
         .detach();
 }
 
-pub(super) fn resize(window: &mut Window, target: Size<Pixels>, cx: &App) {
-    #[cfg(target_os = "windows")]
-    if let Some(hwnd) = handle(window) {
-        use windows_sys::Win32::{Foundation::RECT, UI::WindowsAndMessaging::*};
-        // GPUI caches the border offsets from window creation. After removing
-        // the implicit caption, derive outer size from the current client rect.
-        unsafe {
-            let mut outer = RECT::default();
-            let mut client = RECT::default();
-            if GetWindowRect(hwnd, &mut outer) != 0 && GetClientRect(hwnd, &mut client) != 0 {
-                let width = (f32::from(target.width) * window.scale_factor()).round() as i32
-                    + outer.right
-                    - outer.left
-                    - client.right;
-                let height = (f32::from(target.height) * window.scale_factor()).round() as i32
-                    + outer.bottom
-                    - outer.top
-                    - client.bottom;
-                queue_bounds(
-                    window,
-                    cx,
-                    RECT {
-                        left: 0,
-                        top: 0,
-                        right: width,
-                        bottom: height,
-                    },
-                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-                return;
-            }
+#[cfg(target_os = "windows")]
+fn set_content_bounds(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    target: Size<Pixels>,
+    origin: Option<Point<Pixels>>,
+    scale: f32,
+) {
+    use windows_sys::Win32::{Foundation::RECT, UI::WindowsAndMessaging::*};
+    // SAFETY: called only inside a validated foreground native transaction.
+    unsafe {
+        let mut outer = RECT::default();
+        let mut client = RECT::default();
+        if GetWindowRect(hwnd, &mut outer) == 0 || GetClientRect(hwnd, &mut client) == 0 {
+            log::warn!(
+                "Cannot measure desktop lyric window: {}",
+                std::io::Error::last_os_error()
+            );
+            return;
+        }
+        let width = (f32::from(target.width) * scale).round() as i32 + (outer.right - outer.left)
+            - (client.right - client.left);
+        let height = (f32::from(target.height) * scale).round() as i32 + (outer.bottom - outer.top)
+            - (client.bottom - client.top);
+        let (x, y, moving) = origin.map_or((0, 0, SWP_NOMOVE), |origin| {
+            (
+                (f32::from(origin.x) * scale).round() as i32,
+                (f32::from(origin.y) * scale).round() as i32,
+                0,
+            )
+        });
+        if SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            x,
+            y,
+            width,
+            height,
+            moving | SWP_NOZORDER | SWP_NOACTIVATE,
+        ) == 0
+        {
+            log::warn!(
+                "Cannot size desktop lyric window: {}",
+                std::io::Error::last_os_error()
+            );
         }
     }
-    #[cfg(not(target_os = "windows"))]
-    let _ = cx;
-    window.resize(target);
 }
 
-pub(super) fn restore_position(window: &Window, origin: Point<Pixels>, cx: &App) {
+/// Move/resize transactions share the same native callback borrow boundary.
+#[cfg(target_os = "windows")]
+fn queue_bounds(window: &Window, cx: &App, rect: windows_sys::Win32::Foundation::RECT, flags: u32) {
+    queue_native(window, cx, move |hwnd| {
+        // SAFETY: queue_native validates the owned HWND before entering Win32.
+        if unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                flags,
+            )
+        } == 0
+        {
+            log::warn!(
+                "Cannot move desktop lyric window: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+    });
+}
+
+pub(super) fn resize(window: &mut Window, target: Size<Pixels>, cx: &App) {
     #[cfg(target_os = "windows")]
     {
-        use windows_sys::Win32::{Foundation::RECT, UI::WindowsAndMessaging::*};
-        let x = (f32::from(origin.x) * window.scale_factor()).round() as i32;
-        let y = (f32::from(origin.y) * window.scale_factor()).round() as i32;
-        // Creation used GPUI's caption offsets. Once that caption is removed,
-        // explicitly restore the saved content origin to avoid drift on reopen.
-        queue_bounds(
-            window,
-            cx,
-            RECT {
-                left: x,
-                top: y,
-                right: x,
-                bottom: y,
-            },
-            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-        );
+        let scale = window.scale_factor();
+        queue_native(window, cx, move |hwnd| {
+            set_content_bounds(hwnd, target, None, scale);
+        });
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = (window, origin, cx);
+    {
+        let _ = cx;
+        window.resize(target);
+    }
 }
 
 #[derive(Clone, Copy)]

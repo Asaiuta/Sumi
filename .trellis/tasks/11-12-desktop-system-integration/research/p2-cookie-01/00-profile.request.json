@@ -1,0 +1,30 @@
+{
+  "status": "waiting",
+  "review_file": "D:\\AI\\AudioPlayer\\.trellis\\tasks\\11-12-desktop-system-integration\\research\\p2-cookie-01\\00-profile.review.json",
+  "timeout_seconds": 600.0,
+  "required_fields": [
+    "reviewed",
+    "captures",
+    "reviewed_logged_out_profile",
+    "points"
+  ],
+  "required_true_fields": [
+    "reviewed",
+    "reviewed_logged_out_profile"
+  ],
+  "required_points": [
+    "profile"
+  ],
+  "required_rectangles": [],
+  "required_per_capture": [
+    "sha256",
+    "matches_expectation"
+  ],
+  "captures": {
+    "00-main": {
+      "file": "00-main.png",
+      "sha256": "88e591c8c51cfdbeab6c4ad29f40aada47fc6042b2a8ff8226caa4ad301b5cc9",
+      "expectation": "Actual logged-out profile button is visible; no real account is loaded."
+    }
+  }
+}

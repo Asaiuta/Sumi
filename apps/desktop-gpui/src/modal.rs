@@ -60,6 +60,18 @@ impl Presentation {
         window: &Window,
         cx: &App,
     ) -> Div {
+        self.frame_with_description(title, None, width, busy, window, cx)
+    }
+
+    pub fn frame_with_description(
+        &self,
+        title: impl Into<SharedString>,
+        description: Option<SharedString>,
+        width: f32,
+        busy: bool,
+        window: &Window,
+        cx: &App,
+    ) -> Div {
         let colors = crate::theme::colors(cx);
         let unit = |v| self.unit(v);
         div()
@@ -92,7 +104,16 @@ impl Presentation {
                     .text_size(unit(18.))
                     .line_height(unit(28.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(crate::typography::label(title)),
+                    .child(crate::typography::label(title))
+                    .children(description.map(|description| {
+                        div()
+                            .mt(unit(4.))
+                            .text_size(unit(12.))
+                            .line_height(unit(16.))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(tint(colors.ink, 0.5))
+                            .child(crate::typography::label(description))
+                    })),
             )
             .child(
                 div().absolute().right(unit(12.)).top(unit(12.)).child(

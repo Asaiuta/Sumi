@@ -50,7 +50,10 @@ impl WindowState {
         }
     }
     pub fn capture(window: &Window, cx: &mut App) {
-        if !cx.global::<Preferences>().remember_window_state || window.is_fullscreen() {
+        if !cx.global::<Preferences>().remember_window_state
+            || window.is_fullscreen()
+            || !crate::visibility::is_visible(window, cx)
+        {
             return;
         }
         #[cfg(target_os = "windows")]

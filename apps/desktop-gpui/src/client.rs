@@ -41,6 +41,8 @@ pub enum Command {
     Volume(f64),
     CycleRepeat,
     ToggleShuffle,
+    Repeat(lyne_app::player::RepeatMode),
+    Shuffle(lyne_app::player::ShuffleMode),
     Next,
     Previous,
     Refresh,

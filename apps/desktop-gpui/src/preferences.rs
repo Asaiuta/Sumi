@@ -47,6 +47,8 @@ pub struct Preferences {
     pub desktop_lyric: DesktopLyric,
     pub shortcuts: crate::shortcuts::Bindings,
     pub remember_window_state: bool,
+    pub close_action: CloseAction,
+    pub remember_close_choice: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -79,6 +81,26 @@ impl Default for Preferences {
             desktop_lyric: DesktopLyric::default(),
             shortcuts: crate::shortcuts::Bindings::default(),
             remember_window_state: true,
+            close_action: CloseAction::default(),
+            remember_close_choice: false,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseAction {
+    Quit,
+    #[default]
+    Hide,
+}
+impl CloseAction {
+    pub const ALL: [Self; 2] = [Self::Quit, Self::Hide];
+    pub const LABELS: [&'static str; 2] = ["退出应用", "最小化到托盘"];
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Quit => 0,
+            Self::Hide => 1,
         }
     }
 }

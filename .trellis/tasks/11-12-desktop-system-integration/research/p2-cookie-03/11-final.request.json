@@ -1,0 +1,94 @@
+{
+  "status": "waiting",
+  "review_file": "D:\\AI\\AudioPlayer\\.trellis\\tasks\\11-12-desktop-system-integration\\research\\p2-cookie-03\\11-final.review.json",
+  "timeout_seconds": 600.0,
+  "required_fields": [
+    "reviewed",
+    "captures",
+    "reviewed_actual_scrolling_before_hide",
+    "reviewed_not_at_document_end_before_hide",
+    "reviewed_restored_selection_and_scroll_context",
+    "reviewed_no_autoscroll_for_five_seconds",
+    "reviewed_original_input_keyboard_focus",
+    "reviewed_pre_hide_undo_redo",
+    "reviewed_popup_quit"
+  ],
+  "required_true_fields": [
+    "reviewed",
+    "reviewed_actual_scrolling_before_hide",
+    "reviewed_not_at_document_end_before_hide",
+    "reviewed_restored_selection_and_scroll_context",
+    "reviewed_no_autoscroll_for_five_seconds",
+    "reviewed_original_input_keyboard_focus",
+    "reviewed_pre_hide_undo_redo",
+    "reviewed_popup_quit"
+  ],
+  "required_points": [],
+  "required_rectangles": [],
+  "required_per_capture": [
+    "sha256",
+    "matches_expectation"
+  ],
+  "captures": {
+    "05-drag-a": {
+      "file": "05-drag-a.png",
+      "sha256": "33896484400dbb33e708488ef5a300a408f1c2076d158546cd1cae7285396e7b",
+      "expectation": "Left button held, stationary endpoint inside bottom edge; numbered text is selected and has scroll room."
+    },
+    "06-drag-b": {
+      "file": "06-drag-b.png",
+      "sha256": "857c3cc3e0a223f5164705977347dcabdb3ffdf82d3c163339b4b2309e6005a6",
+      "expectation": "Same held pointer, later numbered text/selection proves real auto-scroll; it has not reached the document end."
+    },
+    "07-restored-0": {
+      "file": "07-restored-0.png",
+      "sha256": "8c6a7ce8c84df92b8db91835cc03fec9bb02d95f423eec546644d979e2014243",
+      "expectation": "Product restored the original Cookie input, visible selection and scroll context without a refocus click."
+    },
+    "07-restored-1": {
+      "file": "07-restored-1.png",
+      "sha256": "ede79fb87fadbf13c166442e30eb63ff2f8f87544cbdd1f99e35c7d9a630adbb",
+      "expectation": "Restored input after at least 1s: no spontaneous text scrolling or selection expansion."
+    },
+    "07-restored-2": {
+      "file": "07-restored-2.png",
+      "sha256": "31a1ff9a85cce707196b82b46537d4b74eba2e24337503c04c34d9a5306261f6",
+      "expectation": "Restored input after at least 2s: no spontaneous text scrolling or selection expansion."
+    },
+    "07-restored-3": {
+      "file": "07-restored-3.png",
+      "sha256": "791ded45890e612f9e5a0c5d801765854a9031cf42ff1671ab0a3dbe7cf6c680",
+      "expectation": "Restored input after at least 3s: no spontaneous text scrolling or selection expansion."
+    },
+    "07-restored-4": {
+      "file": "07-restored-4.png",
+      "sha256": "99c3003853d065dfdadb875b1b8d689bd6fc63860d530d67fe550065dc3aa4c0",
+      "expectation": "Restored input after at least 4s: no spontaneous text scrolling or selection expansion."
+    },
+    "07-restored-5": {
+      "file": "07-restored-5.png",
+      "sha256": "344d1cd3231db9c9ebb1e4b2112683d36303198ce1f892ce88a700ad0621625a",
+      "expectation": "Restored input after at least 5s: no spontaneous text scrolling or selection expansion."
+    },
+    "08-history-before": {
+      "file": "08-history-before.png",
+      "sha256": "20c2a9c585ce182addf15d493c2dd7ccf215342c7faadd622773ace3cfdef2f5",
+      "expectation": "Without clicking/refocusing, Ctrl+Home reaches the original fixture beginning with 99990001."
+    },
+    "09-history-undo": {
+      "file": "09-history-undo.png",
+      "sha256": "e74090d09bb2b1484c8ea9d0ae399a0075f5264a5a354d3c3585353a31dc7d72",
+      "expectation": "Ctrl+Z removes only pre-hide marker 9999; numbered fixture remains and begins 0001."
+    },
+    "10-history-redo": {
+      "file": "10-history-redo.png",
+      "sha256": "1e31fcd36781acbf6be2c7038d4ce0201ad9b3532e45467a88e43d2837c63bf5",
+      "expectation": "Ctrl+Y restores the same pre-hide marker and numbered text, beginning 99990001."
+    },
+    "selection-01": {
+      "file": "selection-01.png",
+      "sha256": "c7e64cb3af3d42f967fb3c78901c80aa84fc32ca77bf77ff7d8b043492c11f30",
+      "expectation": "Keyboard highlight is on '退出'; the real root popup has the expected text/icon and selected row."
+    }
+  }
+}

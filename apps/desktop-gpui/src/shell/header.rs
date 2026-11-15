@@ -210,6 +210,8 @@ impl Shell {
             .child(button("maximize", "最大化", 16.).on_click(|_, window, _| {
                 crate::window_chrome::toggle_maximize(window);
             }))
-            .child(button("close", "关闭", 20.).on_click(|_, window, _| window.remove_window()))
+            .child(button("close", "关闭", 20.).on_click(|_, _, cx| {
+                cx.defer(|cx| crate::actions::dispatch(crate::actions::Action::RequestClose, cx));
+            }))
     }
 }

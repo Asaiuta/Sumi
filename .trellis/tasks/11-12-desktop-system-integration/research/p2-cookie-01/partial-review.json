@@ -1,0 +1,12 @@
+{
+  "status": "reviewed_failed_run_partial_evidence",
+  "result_sha256": "98a17e06b66ffa8cf0b378f2a7b308f59e159a27abe7f104b5d7e73f046aec71",
+  "captures": {
+    "05-drag-a": {"sha256": "f822e8d9e82cf5e6c5b996aee3b435c8d1fa8c6edd29bdf682e264358d35624c", "reviewed": true, "observation": "Selected numbered text contains 0002 through 0004 with 0005 below; the document has remaining scroll room."},
+    "06-drag-b": {"sha256": "b4c777f43c4b32385f5f02b425e3c12ed1c5bcb2255047c98a84ee12b447eeae", "reviewed": true, "observation": "The same stationary held gesture advanced visible selected text to 0022 through 0025 with 0026 partially visible; no occlusion observed."}
+  },
+  "observed_autoscroll": true,
+  "acceptance_passed": false,
+  "reason": "Primary aborted after restore when native accessibility activated: duplicate node id #17720162825929250962. No restored stability, focus/history or normal Quit acceptance was completed.",
+  "cleanup": {"primary_exit": 3221226505, "primary_forced": false, "helper_exit": 0, "second_exit": 0, "icon_absent": true, "errors": []}
+}

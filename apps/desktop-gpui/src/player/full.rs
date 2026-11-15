@@ -253,11 +253,13 @@ impl PlayerView {
                                 crate::window_chrome::toggle_maximize(window);
                             }),
                     )
-                    .child(
-                        circle("full-close", "关闭", 40., ink)
-                            .glyph(20.)
-                            .on_click(|_, window, _| window.remove_window()),
-                    ),
+                    .child(circle("full-close", "关闭", 40., ink).glyph(20.).on_click(
+                        |_, _, cx| {
+                            cx.defer(|cx| {
+                                crate::actions::dispatch(crate::actions::Action::RequestClose, cx)
+                            });
+                        },
+                    )),
             );
         if lyric_alpha > 0. {
             view = view.child(

@@ -22,21 +22,19 @@ use std::{
 
 pub struct Controller {
     overlay: Option<WindowHandle<DesktopLyric>>,
+    released: bool,
 }
 impl Global for Controller {}
 
 pub fn init(cx: &mut App) {
-    cx.set_global(Controller { overlay: None });
-    let main = cx.global::<crate::actions::Controller>().main;
-    let main_id = main.window_id();
+    cx.set_global(Controller {
+        overlay: None,
+        released: false,
+    });
     cx.on_window_closed(move |cx, id| {
-        if id == main_id {
-            // Auxiliary windows must never keep the service/runtime alive.
-            cx.quit();
-        } else if cx
-            .global::<Controller>()
-            .overlay
-            .is_some_and(|handle| handle.window_id() == id)
+        if cx
+            .try_global::<Controller>()
+            .is_some_and(|owner| owner.overlay.is_some_and(|handle| handle.window_id() == id))
         {
             cx.global_mut::<Controller>().overlay = None;
             preferences::change(cx, |p| p.desktop_lyric.enabled = false);
@@ -49,11 +47,12 @@ pub fn init(cx: &mut App) {
 pub fn sync(cx: &mut App) {
     let style = cx.global::<Preferences>().desktop_lyric.clone();
     let owner = cx.global::<Controller>();
-    if style.enabled == owner.overlay.is_some() {
+    if owner.released || style.enabled == owner.overlay.is_some() {
         return;
     }
-    if let Some(overlay) = cx.global_mut::<Controller>().overlay.take() {
-        let _ = overlay.update(cx, |_, window, _| window.remove_window());
+    let overlay = cx.global_mut::<Controller>().overlay.take();
+    if let Some(overlay) = overlay {
+        close_overlay(overlay, cx);
         return;
     }
     let client = cx.global::<crate::actions::Controller>().client.clone();
@@ -88,6 +87,32 @@ pub fn sync(cx: &mut App) {
     }
 }
 
+/// Release native/UI ownership before the application runtime shuts down.
+/// Preserve the enabled preference so a normal application restart restores it.
+pub fn release(cx: &mut App) {
+    if cx
+        .try_global::<Controller>()
+        .is_none_or(|owner| owner.released)
+    {
+        return;
+    }
+    let overlay = {
+        let owner = cx.global_mut::<Controller>();
+        owner.released = true;
+        owner.overlay.take()
+    };
+    if let Some(overlay) = overlay {
+        close_overlay(overlay, cx);
+    }
+}
+
+fn close_overlay(overlay: WindowHandle<DesktopLyric>, cx: &mut App) {
+    let _ = overlay.update(cx, |this, window, cx| {
+        this.release(cx);
+        window.remove_window();
+    });
+}
+
 pub fn toggle(cx: &mut App) {
     preferences::change(cx, |p| p.desktop_lyric.enabled = !p.desktop_lyric.enabled);
     sync(cx);
@@ -100,7 +125,10 @@ pub struct DesktopLyric {
     content: content::Projection,
     stage: stage::Stage,
     hovered: bool,
+    visible: bool,
+    released: bool,
     unlock_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    native_ready: Rc<Cell<bool>>,
     style: preferences::DesktopLyric,
     offset_ms: i32,
     _updates: Task<()>,
@@ -122,9 +150,13 @@ impl DesktopLyric {
             .placement
             .map(|p| point(px(p.x), px(p.y)))
             .unwrap_or_else(|| window.bounds().origin);
-        native::configure(window, style.always_on_top);
-        native::resize(window, initial, cx);
-        native::restore_position(window, origin, cx);
+        let native_ready =
+            native::configure(window, style.always_on_top, Some((initial, origin)), cx);
+        window.on_window_should_close(cx, |_, cx| {
+            preferences::change(cx, |p| p.desktop_lyric.enabled = false);
+            cx.defer(sync);
+            false
+        });
         let updates = client
             .updates
             .subscribe(crate::updates::PLAYBACK | crate::updates::LYRICS);
@@ -162,7 +194,7 @@ impl DesktopLyric {
                         }
                         this.playback = playback;
                         this.lyrics = lyrics;
-                        if changed {
+                        if changed && this.visible && !this.released {
                             cx.notify();
                         }
                     })
@@ -174,7 +206,7 @@ impl DesktopLyric {
         });
         let playback = client.playback.lock().unwrap().clone();
         let lyrics = client.lyrics.lock().unwrap().clone();
-        cx.on_release(|this, cx| this.save_placement(cx)).detach();
+        cx.on_release(|this, cx| this.release(cx)).detach();
         let mut result = Self {
             client,
             playback,
@@ -182,7 +214,10 @@ impl DesktopLyric {
             content: content::Projection::default(),
             stage: stage::Stage::default(),
             hovered: false,
+            visible: crate::visibility::window_visible(window),
+            released: false,
             unlock_bounds: Rc::default(),
+            native_ready,
             style,
             offset_ms: 0,
             _updates: task,
@@ -193,6 +228,12 @@ impl DesktopLyric {
                 |this, window, cx| this.configure(window, cx),
             ),
             _bounds: cx.observe_window_bounds(window, |this, window, cx| {
+                if this.released
+                    || !this.native_ready.get()
+                    || !crate::visibility::window_visible(window)
+                {
+                    return;
+                }
                 if window.viewport_size().height != px(this.style.height()) {
                     native::resize(
                         window,
@@ -202,11 +243,10 @@ impl DesktopLyric {
                 }
                 this.observe_placement(window, cx);
             }),
-            _visibility: cx.observe_window_visibility(window, |this, visibility, _, cx| {
-                if visibility.is_visible() {
+            _visibility: cx.observe_window_visibility(window, |this, _, window, cx| {
+                this.sync_cursor_poll(window, cx);
+                if this.visible {
                     cx.notify();
-                } else {
-                    this.wake = None;
                 }
             }),
             cursor_poll: None,
@@ -219,6 +259,9 @@ impl DesktopLyric {
         result
     }
     fn configure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.released {
+            return;
+        }
         let style = cx.global::<Preferences>().desktop_lyric.clone();
         let offset = cx.global::<Preferences>().lyric_offsets.get(&self.playback);
         if offset != self.offset_ms {
@@ -228,27 +271,53 @@ impl DesktopLyric {
             );
         }
         if style.always_on_top != self.style.always_on_top {
-            native::configure(window, style.always_on_top);
+            native::configure(window, style.always_on_top, None, cx);
         }
         self.style = style;
         if self.style.locked {
             self.drag = None;
         }
         let height = px(self.style.height());
-        if window.viewport_size().height != height {
+        if self.native_ready.get() && window.viewport_size().height != height {
             native::resize(window, size(window.viewport_size().width, height), cx);
         }
         self.sync_cursor_poll(window, cx);
-        cx.notify();
+        if self.visible {
+            cx.notify();
+        }
+    }
+
+    fn suspend(&mut self) {
+        self.visible = false;
+        self.wake = None;
+        self.cursor_poll = None;
+        self.hovered = false;
+        self.drag = None;
+    }
+
+    fn release(&mut self, cx: &mut App) {
+        if self.released {
+            return;
+        }
+        self.released = true;
+        self.suspend();
+        self._updates = Task::ready(());
+        self.placement_save = None;
+        self.save_placement(cx);
     }
     fn sync_cursor_poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Locked overlays bypass native pointer dispatch. GPUI's Windows
-        // visibility observer can miss a native hide/show restoration, so
-        // keep this task until window release to preserve the unlock target.
+        self.visible =
+            !self.released && self.style.enabled && crate::visibility::window_visible(window);
+        if !self.visible {
+            self.suspend();
+            return;
+        }
         if !cfg!(target_os = "windows") {
             self.cursor_poll = None;
             return;
         }
+        // Locked overlays bypass native pointer dispatch. Poll only while this
+        // overlay is shown; visibility callbacks and restored renders restart it.
         self.hovered = native::cursor_inside(window, self.style.locked, self.unlock_bounds.get());
         if self.cursor_poll.is_none() {
             let handle = window.window_handle();
@@ -257,22 +326,28 @@ impl DesktopLyric {
                     cx.background_executor()
                         .timer(Duration::from_millis(150))
                         .await;
-                    if handle
-                        .update(cx, |_, window, cx| {
-                            this.update(cx, |this, cx| {
-                                let hovered = native::cursor_inside(
-                                    window,
-                                    this.style.locked,
-                                    this.unlock_bounds.get(),
-                                );
-                                if hovered != this.hovered {
-                                    this.hovered = hovered;
-                                    cx.notify();
-                                }
-                            })
+                    let running = handle.update(cx, |_, window, cx| {
+                        this.update(cx, |this, cx| {
+                            if this.released
+                                || !this.style.enabled
+                                || !crate::visibility::window_visible(window)
+                            {
+                                this.suspend();
+                                return false;
+                            }
+                            let hovered = native::cursor_inside(
+                                window,
+                                this.style.locked,
+                                this.unlock_bounds.get(),
+                            );
+                            if hovered != this.hovered {
+                                this.hovered = hovered;
+                                cx.notify();
+                            }
+                            true
                         })
-                        .is_err()
-                    {
+                    });
+                    if !matches!(running, Ok(Ok(true))) {
                         break;
                     }
                 }
@@ -280,7 +355,7 @@ impl DesktopLyric {
         }
     }
     fn schedule(&mut self, wake: timing::Wake, window: &mut Window, cx: &mut Context<Self>) {
-        if !window.is_visible() {
+        if self.released || !self.visible || !crate::visibility::window_visible(window) {
             self.wake = None;
             return;
         }
@@ -319,6 +394,16 @@ impl DesktopLyric {
 }
 impl Render for DesktopLyric {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let visible =
+            !self.released && self.style.enabled && crate::visibility::window_visible(window);
+        if visible != self.visible
+            || (visible && cfg!(target_os = "windows") && self.cursor_poll.is_none())
+        {
+            self.sync_cursor_poll(window, cx);
+        }
+        if !visible {
+            return div().id("desktop-lyric-root").size_full();
+        }
         let shown = self.hovered && !self.style.locked;
         let hover = motion::transition(
             "desktop-lyric-hover",

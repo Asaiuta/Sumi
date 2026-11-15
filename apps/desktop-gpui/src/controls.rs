@@ -145,6 +145,56 @@ pub fn checkbox(
         })
 }
 
+pub fn radio(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    checked: bool,
+    scale: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::base::Radio {
+    let id = id.into();
+    let label = label.into();
+    let colors = crate::theme::colors(cx);
+    let fill = motion::transition(
+        (id.clone(), "radio-dot"),
+        if checked { 1. } else { 0. },
+        standard(200),
+        window,
+        cx,
+    );
+    gpui_kit::base::Radio::new(id)
+        .accessibility_label(label.clone())
+        .checked(checked)
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .gap(px(8. * scale))
+        .child(
+            div()
+                .size(px(18. * scale))
+                .flex_shrink_0()
+                .rounded_full()
+                .border_1()
+                .border_color(if checked {
+                    rgb(colors.accent).into()
+                } else {
+                    tint(colors.ink, 0.35)
+                })
+                .bg(tint(colors.accent, 0.1 * fill))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .size(px(8. * scale * (0.6 + 0.4 * fill)))
+                        .rounded_full()
+                        .bg(tint(colors.accent, fill)),
+                ),
+        )
+        .child(crate::typography::label(label))
+}
+
 pub fn toggle_scaled(
     id: &'static str,
     label: &'static str,

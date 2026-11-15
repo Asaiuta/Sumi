@@ -1,0 +1,174 @@
+[2026-11-15T11:23:43.734Z INFO  gpui_windows::direct_write] Use Microsoft YaHei UI as UI font.
+[2026-11-15T11:23:43.740Z INFO  lyne_app::migration] Applied app database migration 1
+[2026-11-15T11:23:43.740Z INFO  lyne_app::migration] Applied app database migration 2
+[2026-11-15T11:23:43.742Z INFO  lyne_app::migration] Applied app database migration 3
+[2026-11-15T11:23:43.742Z INFO  lyne_app::migration] Applied app database migration 4
+[2026-11-15T11:23:43.743Z INFO  lyne_app::migration] Applied app database migration 5
+[2026-11-15T11:23:43.744Z INFO  lyne_app::migration] Applied app database migration 6
+[2026-11-15T11:23:43.744Z INFO  lyne_app::migration] Applied app database migration 7
+[2026-11-15T11:23:43.745Z INFO  lyne_app::migration] Applied app database migration 8
+[2026-11-15T11:23:43.746Z INFO  lyne_app::migration] Applied app database migration 9
+[2026-11-15T11:23:43.747Z INFO  lyne_app::migration] Applied app database migration 10
+[2026-11-15T11:23:43.747Z INFO  lyne_app::migration] Applied app database migration 11
+[2026-11-15T11:23:43.748Z INFO  lyne_app::migration] Library membership migration removed media=0, analysis_tasks=0, history=0, sessions=0, queue_entries=0, playlist_items=0, cover_art=0
+[2026-11-15T11:23:43.748Z INFO  lyne_app::migration] Applied app database migration 12
+[2026-11-15T11:23:43.748Z INFO  lyne_app::migration] Applied app database migration 13
+[2026-11-15T11:23:43.749Z INFO  lyne_app::migration] Applied app database migration 14
+[2026-11-15T11:23:43.750Z INFO  lyne_app::migration] Applied app database migration 15
+[2026-11-15T11:23:43.750Z INFO  lyne_app::migration] Applied app database migration 16
+[2026-11-15T11:23:43.752Z INFO  lyne_app::migration] Applied app database migration 17
+[2026-11-15T11:23:43.753Z INFO  lyne_app::migration] Applied app database migration 18
+[2026-11-15T11:23:43.761Z INFO  lyne_app::application::bootstrap] Loudness database opened: D:\AI\AudioPlayer\.trellis\tasks\11-12-desktop-system-integration\research\p2-cookie-01\data\loudness.db
+[2026-11-15T11:23:43.762Z INFO  lyne_app::player] Initializing AudioPlayer (lock-free mode)...
+[2026-11-15T11:23:43.764Z INFO  lyne_app::player] Device selected: None
+[2026-11-15T11:23:43.765Z INFO  lyne_app::player::audio_thread] Audio thread started, initializing cpal host...
+[2026-11-15T11:23:43.765Z INFO  lyne_app::player::playback_config] Output bit depth set to 24 bits
+[2026-11-15T11:23:43.765Z INFO  lyne_app::player::effects_api] set_loudness_enabled called with enabled=true
+[2026-11-15T11:23:43.765Z INFO  lyne_app::player::command_handlers] Noise shaper curve set to Lipshitz5 (lock-free path)
+[2026-11-15T11:23:43.765Z INFO  lyne_app::player::effects_api] Crossfeed disabled
+[2026-11-15T11:23:43.765Z INFO  lyne_app::player::effects_api] Crossfeed mix set to: 0.2
+[2026-11-15T11:23:43.765Z INFO  lyne_app::player::command_handlers] Loudness target set to -12.00 LUFS (lock-free path)
+[2026-11-15T11:23:43.765Z INFO  lyne_app::player::effects_api] Dynamic Loudness enabled
+[2026-11-15T11:23:43.765Z INFO  lyne_app::player::effects_api] Dynamic Loudness strength: 100%
+[2026-11-15T11:23:43.765Z INFO  lyne_app::player::playback_config] Resample quality set to: High
+[2026-11-15T11:23:43.765Z INFO  lyne_app::player::playback_config] Resample cache disabled
+[2026-11-15T11:23:43.766Z INFO  lyne_app::player::playback_config] Preemptive resample enabled
+[2026-11-15T11:23:43.766Z INFO  lyne_app::player::gapless] Gapless preload cancelled
+[2026-11-15T11:23:43.767Z INFO  lyne_app::application::bootstrap] Analysis worker pool initialized: concurrency_limit=2, max_blocking_threads=2
+[2026-11-15T11:23:43.767Z INFO  lyne_app::application::bootstrap] Runtime paths active: data='D:\AI\AudioPlayer\.trellis\tasks\11-12-desktop-system-integration\research\p2-cookie-01\data', cache='D:\AI\AudioPlayer\.trellis\tasks\11-12-desktop-system-integration\research\p2-cookie-01\data\cache', logs='D:\AI\AudioPlayer\.trellis\tasks\11-12-desktop-system-integration\research\p2-cookie-01\data\logs', app_db='D:\AI\AudioPlayer\.trellis\tasks\11-12-desktop-system-integration\research\p2-cookie-01\data\app.db'
+[2026-11-15T11:23:44.039Z INFO  gpui_windows::directx_devices] Using GPU: NVIDIA GeForce RTX 5060
+[2026-11-15T11:23:44.716Z INFO  gpui_windows::directx_devices] Created device with Direct3D 11.1 feature level.
+[2026-11-15T11:23:45.933Z INFO  audio_engine_core::decoder::streaming] Opened audio source: 48000 Hz, 1 ch, Some(300.0)s
+[2026-11-15T11:23:45.960Z INFO  audio_engine_core::decoder::streaming] Opened audio source: 48000 Hz, 1 ch, Some(300.0)s
+[2026-11-15T11:23:45.987Z INFO  lyne_app::player] Loading track async (credentials=false): \\?\D:\AI\AudioPlayer\.trellis\tasks\11-12-desktop-system-integration\research\p2-cookie-01\music\silence.wav
+[2026-11-15T11:23:45.987Z INFO  lyne_app::player::gapless] Gapless preload cancelled
+[2026-11-15T11:23:45.988Z INFO  audio_engine_core::decoder::streaming] Opened audio source: 48000 Hz, 1 ch, Some(300.0)s
+[2026-11-15T11:23:46.020Z INFO  lyne_app::player::output_stream] Using audio device: Headphone (Realtek(R) Audio)
+[2026-11-15T11:23:46.329Z INFO  lyne_app::player::output_stream] Device supports 4 output configurations
+[2026-11-15T11:23:46.330Z INFO  lyne_app::player::output_stream] Opening stream: 48000 Hz (requested 48000), 1 channels, exclusive=false
+[2026-11-15T11:23:46.331Z INFO  lyne_app::player::output_stream] Building output stream...
+[2026-11-15T11:23:46.401Z INFO  lyne_app::player::audio_thread] Stream started successfully at 48000 Hz, 24-bit output
+[2026-11-15T11:23:48.581Z INFO  audio_engine_core::decoder::streaming] Opened audio source: 48000 Hz, 1 ch, Some(300.0)s
+[2026-11-15T11:23:48.630Z INFO  lyne_app::player] Loading track async (credentials=false): \\?\D:\AI\AudioPlayer\.trellis\tasks\11-12-desktop-system-integration\research\p2-cookie-01\music\second.wav
+[2026-11-15T11:23:48.630Z INFO  lyne_app::player::gapless] Gapless preload cancelled
+[2026-11-15T11:23:48.632Z INFO  audio_engine_core::decoder::streaming] Opened audio source: 48000 Hz, 1 ch, Some(300.0)s
+[2026-11-15T11:23:48.646Z INFO  lyne_app::player::output_stream] Using audio device: Headphone (Realtek(R) Audio)
+[2026-11-15T11:23:48.648Z INFO  lyne_app::player::output_stream] Reusing negotiated output config for 'Headphone (Realtek(R) Audio)': 48000 Hz, 1 channels (requested 48000 Hz, exclusive=false)
+[2026-11-15T11:23:48.648Z INFO  lyne_app::player::output_stream] Opening stream: 48000 Hz (requested 48000), 1 channels, exclusive=false
+[2026-11-15T11:23:48.648Z INFO  lyne_app::player::output_stream] Building output stream...
+[2026-11-15T11:23:48.680Z INFO  lyne_app::player::audio_thread] Stream started successfully at 48000 Hz, 24-bit output
+[2026-11-15T11:23:49.494Z INFO  audio_engine_core::decoder::streaming] Opened audio source: 48000 Hz, 1 ch, Some(300.0)s
+[2026-11-15T11:23:49.500Z INFO  audio_engine_core::decoder::streaming] Opened audio source: 48000 Hz, 1 ch, Some(300.0)s
+[2026-11-15T11:28:27.809Z INFO  gpui::window] Accessibility activated
+
+thread 'main' (37284) panicked at D:\Rust\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\gpui-pre-0.3.12\src\window\a11y.rs:415:13:
+Duplicate a11y node id: #17720162825929250962. In a release build, this node would be silently discarded from the a11y tree.
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'main' (37284) panicked at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library\core\src\panicking.rs:225:5:
+panic in a function that cannot unwind
+stack backtrace:
+   0:     0x7ff756096829 - <unknown>
+   1:     0x7ff7560ada0e - <unknown>
+   2:     0x7ff75609da04 - <unknown>
+   3:     0x7ff756079c25 - <unknown>
+   4:     0x7ff75608d748 - <unknown>
+   5:     0x7ff75608db23 - <unknown>
+   6:     0x7ff756079d34 - <unknown>
+   7:     0x7ff756076c3f - <unknown>
+   8:     0x7ff75607a79e - <unknown>
+   9:     0x7ff7562535f7 - <unknown>
+  10:     0x7ff756253571 - <unknown>
+  11:     0x7ff75625372a - <unknown>
+  12:     0x7ff751b9f3b6 - <unknown>
+  13:     0x7ff756235e80 - <unknown>
+  14:     0x7ff756235765 - <unknown>
+  15:     0x7ff756233708 - <unknown>
+  16:     0x7ff756235181 - <unknown>
+  17:     0x7ff756233b95 - <unknown>
+  18:     0x7ffacf89abbf - _chkstk
+  19:     0x7ffacf74dd30 - RtlUnwindEx
+  20:     0x7ff756233a26 - <unknown>
+  21:     0x7ff7562347da - <unknown>
+  22:     0x7ff756234b42 - <unknown>
+  23:     0x7ff756235270 - <unknown>
+  24:     0x7ff756233b95 - <unknown>
+  25:     0x7ffacf89ab3f - _chkstk
+  26:     0x7ffacf7f6985 - RtlWow64GetCurrentMachine
+  27:     0x7ffacf749f3d - RtlRaiseException
+  28:     0x7ffaccd0569a - RaiseException
+  29:     0x7ff75623400f - <unknown>
+  30:     0x7ff75609de1d - <unknown>
+  31:     0x7ff75609dcf5 - <unknown>
+  32:     0x7ff75607a54f - <unknown>
+  33:     0x7ff75608db9e - <unknown>
+  34:     0x7ff756079cfe - <unknown>
+  35:     0x7ff756076c3f - <unknown>
+  36:     0x7ff75607a79e - <unknown>
+  37:     0x7ff75625384d - <unknown>
+  38:     0x7ff75251d549 - <unknown>
+  39:     0x7ff75251d36c - <unknown>
+  40:     0x7ff751fa86d2 - <unknown>
+  41:     0x7ff751fe51d8 - <unknown>
+  42:     0x7ff7526e6340 - <unknown>
+  43:     0x7ff75274380b - <unknown>
+  44:     0x7ff752728735 - <unknown>
+  45:     0x7ff75271a451 - <unknown>
+  46:     0x7ff75276f7bf - <unknown>
+  47:     0x7ff751fd3552 - <unknown>
+  48:     0x7ff751fe6318 - <unknown>
+  49:     0x7ff7526e6340 - <unknown>
+  50:     0x7ff752735ebd - <unknown>
+  51:     0x7ff7527285b5 - <unknown>
+  52:     0x7ff752736286 - <unknown>
+  53:     0x7ff752713a77 - <unknown>
+  54:     0x7ff752739142 - <unknown>
+  55:     0x7ff75271a1be - <unknown>
+  56:     0x7ff75274159b - <unknown>
+  57:     0x7ff7526b2e90 - <unknown>
+  58:     0x7ff7527669ab - <unknown>
+  59:     0x7ff7527588ad - <unknown>
+  60:     0x7ff75276acdd - <unknown>
+  61:     0x7ff752735f3c - <unknown>
+  62:     0x7ff7526c0cd2 - <unknown>
+  63:     0x7ff7526cc9d2 - <unknown>
+  64:     0x7ff7526f32a9 - <unknown>
+  65:     0x7ff7526ba93c - <unknown>
+  66:     0x7ff75270e611 - <unknown>
+  67:     0x7ff75273738c - <unknown>
+  68:     0x7ff7528201ec - <unknown>
+  69:     0x7ff75273eefc - <unknown>
+  70:     0x7ff751b24cc5 - <unknown>
+  71:     0x7ff751b90b3c - <unknown>
+  72:     0x7ff751b91b48 - <unknown>
+  73:     0x7ff751b8feae - <unknown>
+  74:     0x7ff751b9f08e - <unknown>
+  75:     0x7ffacd8552e6 - CallWindowProcW
+  76:     0x7ffacd854dac - CallWindowProcW
+  77:     0x7ffaa765ced8 - DefSubclassProc
+  78:     0x7ffaa765ce08 - DefSubclassProc
+  79:     0x7ff750e64a1d - <unknown>
+  80:     0x7ff7507209ba - <unknown>
+  81:     0x7ffaa765ced8 - DefSubclassProc
+  82:     0x7ffaa765ccaf - GetWindowSubclass
+  83:     0x7ffacd8552e6 - CallWindowProcW
+  84:     0x7ffacd854b6c - GetFocus
+  85:     0x7ffacd87f543 - GetWindowDpiAwarenessContext
+  86:     0x7ffacf89a424 - KiUserCallbackDispatcher
+  87:     0x7ffacd1c1904 - NtUserDispatchMessage
+  88:     0x7ffacd855f28 - IsWindowUnicode
+  89:     0x7ff751bc0d7f - <unknown>
+  90:     0x7ff751b87deb - <unknown>
+  91:     0x7ff750893a07 - <unknown>
+  92:     0x7ff7507f6676 - <unknown>
+  93:     0x7ff7507f6eb0 - <unknown>
+  94:     0x7ff750c3e96b - <unknown>
+  95:     0x7ff750ee38ce - <unknown>
+  96:     0x7ff750a5a0d1 - <unknown>
+  97:     0x7ff75608bd90 - <unknown>
+  98:     0x7ff750a5967a - <unknown>
+  99:     0x7ff7507f98c9 - <unknown>
+ 100:     0x7ff75623291c - <unknown>
+ 101:     0x7fface90dda7 - BaseThreadInitThunk
+ 102:     0x7ffacf7f9c5c - RtlUserThreadStart
+thread caused non-unwinding panic. aborting.

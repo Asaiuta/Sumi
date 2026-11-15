@@ -443,28 +443,49 @@
     {
       "surface": "system-integration",
       "implementation": "partial",
-      "visual": "pending",
+      "visual": "partial",
       "behavior": "partial",
-      "evidence": ".trellis/tasks/11-12-desktop-system-integration/research/p1-validation.md",
+      "evidence": ".trellis/tasks/11-12-desktop-system-integration/research/p2-validation.md",
       "implemented_behaviors": [
         "shared typed dispatcher for all 15 application shortcut actions",
         "player and desktop lyric transport buttons use the same dispatcher",
         "relative play/repeat/shuffle resolve on the ordered application service lane",
         "queued relative-control regression and real-output burst integration",
-        "15 of 15 application actions verified through the owned native message pump, including five reviewed view outcomes"
+        "15 of 15 application actions verified through the owned native message pump, including five reviewed view outcomes",
+        "close-dialog native input verifies cancel rollback, unremembered hide and remembered hide persistence",
+        "explicit main-window visibility gate stops playback/lyric rendering while real silent output continues",
+        "directory-identity single instance restores the original foreground window and geometry",
+        "settings Quit/remember persists across primary restart while Alt+F4 and SC_CLOSE still hide",
+        "reviewed full-player X exits normally and releases same-data ownership for a fresh primary",
+        "vendored input lifecycle compatibility: 228 state, 20 cursor and one Markdown regression pass",
+        "slider cancellation: 21 module regressions including late mouse/touch events and fresh gestures",
+        "real Cookie drag/hide/helper release/restore retains visible selection, five-second stability and keyboard undo/redo",
+        "distinct login dialog layers survive explicitly activated native accessibility and normal popup Quit"
       ],
       "remaining": [
         "physical Ctrl+comma, Ctrl+Escape system interception and focus-loss matrix",
-        "tray, close policy, hidden-window lifecycle and single-instance wakeup",
+        "precise hidden input offsets/ranges, early-close boundaries and release hidden CPU budget",
+        "physical close/foreground matrix and real Explorer restart",
         "Windows media controls, global shortcuts and taskbar integration",
         "non-Windows media control build and hardware validation"
       ]
     },
     {
       "surface": "tray",
-      "implementation": "pending",
-      "visual": "pending",
-      "behavior": "pending"
+      "implementation": "partial",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": ".trellis/tasks/11-12-desktop-system-integration/research/p2-validation.md",
+      "implemented_behaviors": [
+        "installed 1.2.0 menu order and submenu states captured; icons imported with source hashes",
+        "HMENU baseline verified overlay toggle, directed icon reconstruction and normal Quit cleanup",
+        "new GPUI popup passes nine actual keyboard and lifecycle checks with normal process and icon cleanup",
+        "34 actual 96-DPI light-theme captures independently reviewed and hash-audited after the original review gate timed out; raw run remains failed"
+      ],
+      "remaining": [
+        "actual mouse hover submenus and other DPI, edge placement and dark-theme comparisons",
+        "physical tray input and real Explorer restart"
+      ]
     },
     {
       "surface": "packaging",

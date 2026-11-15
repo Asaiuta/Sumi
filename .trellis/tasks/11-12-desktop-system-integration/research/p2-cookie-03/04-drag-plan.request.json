@@ -1,0 +1,42 @@
+{
+  "status": "waiting",
+  "review_file": "D:\\AI\\AudioPlayer\\.trellis\\tasks\\11-12-desktop-system-integration\\research\\p2-cookie-03\\04-drag-plan.review.json",
+  "timeout_seconds": 600.0,
+  "required_fields": [
+    "reviewed",
+    "captures",
+    "reviewed_numbered_fixture",
+    "reviewed_marker_9999",
+    "reviewed_scroll_room",
+    "reviewed_motion_region_excludes_caret_and_scrollbar",
+    "points",
+    "rectangles"
+  ],
+  "required_true_fields": [
+    "reviewed",
+    "reviewed_numbered_fixture",
+    "reviewed_marker_9999",
+    "reviewed_scroll_room",
+    "reviewed_motion_region_excludes_caret_and_scrollbar"
+  ],
+  "required_points": [
+    "drag_start",
+    "drag_edge"
+  ],
+  "required_rectangles": [
+    "input",
+    "motion",
+    "marker"
+  ],
+  "required_per_capture": [
+    "sha256",
+    "matches_expectation"
+  ],
+  "captures": {
+    "04-fixture": {
+      "file": "04-fixture.png",
+      "sha256": "6a24dc566d6e1127fd097206d2ffa3d342a7d8e46be7df9628f1f7724c2212d5",
+      "expectation": "Numbered multiline fixture starts with 99990001; marker 9999 is the last edit, with many rows below the viewport."
+    }
+  }
+}

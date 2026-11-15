@@ -78,7 +78,7 @@ pub struct PlayerView {
     shell_covered: bool,
     visible: bool,
     quality_key: (Option<String>, String),
-    _visibility: Subscription,
+    _visibility: Vec<Subscription>,
     _preferences: Subscription,
     full_hovered: bool,
     offset: Entity<offset::OffsetControl>,
@@ -135,10 +135,17 @@ impl PlayerView {
             this.clear_background(cx);
         })
         .detach();
-        let visibility = cx.observe_window_visibility(window, |this, visibility, _, cx| {
-            this.visible = visibility.is_visible();
+        let visibility = crate::visibility::observe(window, cx, |this, visible, cx| {
+            this.visible = visible;
+            if !visible {
+                this.full_visible = false;
+                this.clear_background(cx);
+                this.bar_hovered = false;
+                this.full_hovered = false;
+            }
             this.reset_immersive(cx);
-            if this.visible {
+            this.sync_controls(cx);
+            if visible {
                 cx.notify();
             }
         });
@@ -209,7 +216,7 @@ impl PlayerView {
             fade_timer: None,
             full_visible: false,
             shell_covered: false,
-            visible: window.is_visible(),
+            visible: crate::visibility::is_visible(window, cx),
             quality_key: (None, String::new()),
             _visibility: visibility,
             full_hovered: false,
@@ -465,7 +472,8 @@ impl PlayerView {
             let image = prepare.await;
             let _ = this.update(cx, |this, cx| {
                 this.background_task = None;
-                if this.full_visible
+                if this.visible
+                    && this.full_visible
                     && this.background_key == key
                     && this.artwork_revision == key.revision
                 {
@@ -540,10 +548,20 @@ impl PlayerView {
         self.full_slider
             .update(cx, |slider, cx| slider.set_active(self.full, cx));
         self.bar_volume.update(cx, |control, cx| {
-            control.configure(self.playback.volume, colors.accent, !self.full, cx)
+            control.configure(
+                self.playback.volume,
+                colors.accent,
+                self.visible && !self.full,
+                cx,
+            )
         });
         self.full_volume.update(cx, |control, cx| {
-            control.configure(self.playback.volume, self.ink, self.full, cx)
+            control.configure(
+                self.playback.volume,
+                self.ink,
+                self.visible && self.full,
+                cx,
+            )
         });
         self.queue_view.update(cx, |queue, cx| {
             queue.configure(self.queue, self.full, self.ink, cx)
@@ -624,6 +642,9 @@ impl PlayerView {
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::render_probe::record(crate::render_probe::PLAYER);
+        if !crate::visibility::is_visible(window, cx) {
+            return div().id("player");
+        }
         let size = window.viewport_size();
         let presence = Presence::new("full-player-presence", self.full)
             .transition(
