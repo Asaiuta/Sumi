@@ -7,7 +7,7 @@ use lyne_app::application::AppServices;
 use std::future::Future;
 use std::sync::Arc;
 
-pub(super) trait Configuration: Clone + Send + 'static {
+pub(crate) trait Configuration: Clone + Send + 'static {
     type Change: Send + 'static;
     const TOPIC: u16;
     fn load(app: &AppServices) -> impl Future<Output = Result<Self>> + Send;
@@ -18,7 +18,7 @@ pub(super) trait Configuration: Clone + Send + 'static {
     ) -> impl Future<Output = Result<Self>> + Send;
 }
 
-pub(super) struct Remote<T: Configuration> {
+pub(crate) struct Remote<T: Configuration> {
     client: Arc<Client>,
     pub value: Option<T>,
     pub error: Option<String>,

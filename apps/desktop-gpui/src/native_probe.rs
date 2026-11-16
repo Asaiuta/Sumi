@@ -1,5 +1,8 @@
 //! Explicit measurement build only. Named kernel events wake an owned worker;
 //! there is no socket, polling timer, fake player, or production transport path.
+mod arguments;
+pub use arguments::{arguments, no_activate_requested};
+
 use anyhow::{Context, Result, bail, ensure};
 use lyne_app::application::{
     AppServices, analysis::LibraryScanRequest, assets::CurrentLyricsRequest,
@@ -62,6 +65,7 @@ struct Request {
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
     State,
+    Settings,
     Diagnostics,
     Catalog,
     Lyrics,
@@ -84,6 +88,7 @@ enum Command {
 fn execute(app: &AppServices, command: Command) -> Result<Value> {
     Ok(match command {
         Command::State => json!({"state": app.playback().snapshot()?.blocking_result()?}),
+        Command::Settings => json!({"settings": app.settings().snapshot()?.blocking_result()?}),
         Command::RenderCounts => json!({"render_counts": crate::render_probe::snapshot()}),
         Command::ResetRenderCounts => {
             crate::render_probe::reset();
@@ -124,22 +129,7 @@ fn execute(app: &AppServices, command: Command) -> Result<Value> {
 }
 
 pub fn directory_argument() -> Result<Option<PathBuf>> {
-    let mut arguments = std::env::args_os().skip(1);
-    let Some(flag) = arguments.next() else {
-        return Ok(None);
-    };
-    ensure!(
-        flag == "--native-probe",
-        "Unknown native measurement argument"
-    );
-    let directory = arguments
-        .next()
-        .context("--native-probe requires a fresh directory")?;
-    ensure!(
-        arguments.next().is_none(),
-        "Unexpected native measurement arguments"
-    );
-    Ok(Some(PathBuf::from(directory)))
+    Ok(arguments()?.directory)
 }
 
 pub fn start(
@@ -199,6 +189,7 @@ pub fn start(
         serde_json::to_vec(&json!({
             "protocol": 1,
             "pid": std::process::id(),
+            "no_activate": no_activate_requested(),
             "request_event": request_name,
             "response_event": response_name,
         }))?,

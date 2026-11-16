@@ -1,4 +1,5 @@
 //! Real embedded application tests using isolated local PCM, lyrics and SQLite.
+mod equalizer;
 use crate::client::{Client, Command};
 use std::{
     fs, thread,
@@ -177,6 +178,36 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
         audio_before.dsp_stage_error_count
     );
     assert_eq!(audio_after.underrun_count, audio_before.underrun_count);
+    let mut confirmed_output = None;
+    eventually(
+        || {
+            confirmed_output = services
+                .playback()
+                .snapshot()
+                .unwrap()
+                .blocking_result()
+                .unwrap()
+                .output;
+            confirmed_output.is_some()
+        },
+        "callback-confirmed output reaches the public playback snapshot",
+    );
+    let confirmed_output = confirmed_output.unwrap();
+    assert_eq!(
+        u64::from(confirmed_output.sample_rate),
+        audio_after.active_stream_output_sample_rate
+    );
+    assert_eq!(
+        u64::from(confirmed_output.channels),
+        audio_after.active_stream_channels
+    );
+    assert_eq!(
+        confirmed_output.exclusive_mode,
+        audio_after.active_stream_exclusive_mode
+    );
+    assert!(!confirmed_output.device_name.is_empty());
+    assert!(!confirmed_output.sample_format.is_empty());
+    assert!(confirmed_output.bits_per_sample > 0);
     assert_eq!(
         audio_after.audio_buffer_output_shortfall_count,
         audio_before.audio_buffer_output_shortfall_count
@@ -185,6 +216,23 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
         audio_after.streaming_output_shortfall_count,
         audio_before.streaming_output_shortfall_count
     );
+    equalizer::verify_live_equalizer(&services);
+    let after_eq = services
+        .diagnostics()
+        .snapshot()
+        .unwrap()
+        .blocking_result()
+        .unwrap()
+        .playback;
+    assert_eq!(
+        after_eq.dsp_stage_error_count,
+        audio_after.dsp_stage_error_count
+    );
+    assert_eq!(
+        after_eq.stream_play_generation,
+        audio_after.stream_play_generation
+    );
+    assert!(after_eq.output_callback_activity_count > audio_after.output_callback_activity_count);
     client.send(Command::Seek(5.));
     eventually(
         || {
@@ -199,6 +247,17 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
     eventually(
         || client.playback.lock().is_ok_and(|p| !p.playing),
         "pause applied",
+    );
+    assert_eq!(
+        services
+            .playback()
+            .snapshot()
+            .unwrap()
+            .blocking_result()
+            .unwrap()
+            .output,
+        Some(confirmed_output),
+        "pausing must retain the confirmed opened endpoint"
     );
     let paused = client.playback.lock().expect("playback").at(Instant::now());
     thread::sleep(Duration::from_millis(150));
@@ -470,6 +529,15 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
             .len(),
         1
     );
+    let restored = services
+        .settings()
+        .snapshot()
+        .unwrap()
+        .blocking_result()
+        .unwrap();
+    assert!(!restored.desired.eq_enabled);
+    assert_eq!(restored.desired.eq_type, "FIR");
+    assert_eq!(restored.desired.eq_preamp_db, -2.);
     runtime.shutdown().unwrap();
     fs::remove_dir_all(directory).unwrap();
 }

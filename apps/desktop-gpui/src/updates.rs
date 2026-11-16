@@ -14,6 +14,8 @@ pub const PLAYLISTS: u16 = 256;
 pub const ACCOUNTS: u16 = 512;
 pub const PROVIDERS: u16 = 1024;
 pub const SETTINGS: u16 = 2048;
+/// Transport/output invalidation, excluding periodic position events.
+pub const OUTPUT: u16 = 4096;
 
 type Subscribers = Vec<(u16, Sender<()>)>;
 

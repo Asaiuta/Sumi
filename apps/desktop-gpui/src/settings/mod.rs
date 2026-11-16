@@ -32,7 +32,7 @@ mod media_sources;
 mod navigation;
 mod online;
 mod playback;
-mod remote;
+pub(crate) mod remote;
 mod search;
 mod slider;
 

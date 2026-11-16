@@ -152,31 +152,34 @@ pub(crate) fn dispatch_view(action: Action, cx: &mut App) {
         owner.settings.clone(),
         owner.close.clone(),
     );
-    if let Err(error) = main.update(cx, |_, window, cx| match action {
-        Action::RequestClose => {
-            let _ = close.update(cx, |close, cx| close.open(window, cx));
+    if let Err(error) = main.update(cx, |_, window, cx| {
+        let _ = player.update(cx, |player, cx| player.dismiss_toolbox(window, cx));
+        match action {
+            Action::RequestClose => {
+                let _ = close.update(cx, |close, cx| close.open(window, cx));
+            }
+            Action::DesktopLyricsSettings => {
+                let _ = shell.update(cx, |shell, cx| shell.open_external_lyrics(window, cx));
+            }
+            Action::Shortcut(shortcut) => match shortcut {
+                shortcuts::Action::Settings => {
+                    let _ = settings.update(cx, |settings, cx| settings.open(window, cx));
+                }
+                shortcuts::Action::Search => {
+                    let _ = shell.update(cx, |shell, cx| shell.open_search(window, cx));
+                }
+                shortcuts::Action::OpenPlayer | shortcuts::Action::ClosePlayer => {
+                    let _ = player.update(cx, |player, cx| {
+                        player.show_player(shortcut == shortcuts::Action::OpenPlayer, window, cx);
+                    });
+                }
+                shortcuts::Action::Queue => {
+                    let _ = player.update(cx, |player, cx| player.toggle_queue(window, cx));
+                }
+                _ => unreachable!("window-free shortcut already dispatched"),
+            },
+            _ => unreachable!("window-free action already dispatched"),
         }
-        Action::DesktopLyricsSettings => {
-            let _ = shell.update(cx, |shell, cx| shell.open_external_lyrics(window, cx));
-        }
-        Action::Shortcut(shortcut) => match shortcut {
-            shortcuts::Action::Settings => {
-                let _ = settings.update(cx, |settings, cx| settings.open(window, cx));
-            }
-            shortcuts::Action::Search => {
-                let _ = shell.update(cx, |shell, cx| shell.open_search(window, cx));
-            }
-            shortcuts::Action::OpenPlayer | shortcuts::Action::ClosePlayer => {
-                let _ = player.update(cx, |player, cx| {
-                    player.show_player(shortcut == shortcuts::Action::OpenPlayer, window, cx);
-                });
-            }
-            shortcuts::Action::Queue => {
-                let _ = player.update(cx, |player, cx| player.toggle_queue(window, cx));
-            }
-            _ => unreachable!("window-free shortcut already dispatched"),
-        },
-        _ => unreachable!("window-free action already dispatched"),
     }) {
         log::warn!("Cannot dispatch {action:?} to the main window: {error}");
     }

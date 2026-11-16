@@ -291,6 +291,10 @@ fn run() -> anyhow::Result<()> {
         std::env::args_os().len() == 1,
         "This desktop build does not accept measurement arguments"
     );
+    #[cfg(all(windows, feature = "native-probe"))]
+    let activate = !native_probe::arguments()?.no_activate;
+    #[cfg(not(all(windows, feature = "native-probe")))]
+    let activate = true;
     let Some(instance) = platform::instance::Instance::acquire(&runtime::data_directory()?)? else {
         return Ok(());
     };
@@ -338,6 +342,7 @@ fn run() -> anyhow::Result<()> {
             if let Err(error) = open_window(
                 WindowOptions {
                     window_bounds: Some(bounds),
+                    focus: activate,
                     titlebar: None,
                     window_min_size: Some(size(px(960.), px(640.))),
                     ..Default::default()
@@ -355,7 +360,9 @@ fn run() -> anyhow::Result<()> {
                 log::error!("Cannot open native desktop: {error}");
                 actions::dispatch(actions::Action::Quit, cx);
             }
-            cx.activate(true);
+            if activate {
+                cx.activate(true);
+            }
         });
     let owner = runtime.lock().expect("application host poisoned").take();
     if let Some(owner) = owner {
@@ -367,6 +374,12 @@ fn run() -> anyhow::Result<()> {
 fn main() {
     if let Err(error) = run() {
         log::error!("SPlayer: {error:#}");
+        #[cfg(all(windows, feature = "native-probe"))]
+        if native_probe::no_activate_requested() {
+            // A startup failure must not display an activating native dialog.
+            eprintln!("SPlayer: {error:#}");
+            std::process::exit(1);
+        }
         #[cfg(windows)]
         {
             let message: Vec<u16> = format!("SPlayer could not start:\n{error:#}")

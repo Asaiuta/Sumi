@@ -3,7 +3,7 @@ use anyhow::Result;
 use lyne_app::application::{AppServices, online::OnlineSettings as DomainSettings};
 pub(super) type Values = DomainSettings;
 pub(super) type OnlineSettings = Remote<Values>;
-pub(super) enum Change {
+pub(crate) enum Change {
     Quality(&'static str),
     Trial(bool),
     Cache(bool),

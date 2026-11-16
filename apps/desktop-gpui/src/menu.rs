@@ -52,6 +52,7 @@ enum Entry {
 pub struct Menu {
     entries: Vec<Entry>,
     min_width: Pixels,
+    cover_ink: Option<u32>,
 }
 impl FluentBuilder for Menu {}
 impl Default for Menu {
@@ -59,6 +60,7 @@ impl Default for Menu {
         Self {
             entries: Vec::new(),
             min_width: px(128.),
+            cover_ink: None,
         }
     }
 }
@@ -77,6 +79,10 @@ impl Menu {
     }
     pub fn min_w(mut self, width: Pixels) -> Self {
         self.min_width = width;
+        self
+    }
+    pub fn cover(mut self, ink: u32) -> Self {
+        self.cover_ink = Some(ink);
         self
     }
     fn enabled(&self, index: usize) -> bool {
@@ -185,6 +191,8 @@ fn content(
     }
     let colors = crate::theme::colors(cx);
     let menu = state.read(cx).menu.clone();
+    let ink = menu.cover_ink.unwrap_or(colors.ink);
+    let cover = menu.cover_ink.is_some();
     let active = state.read(cx).active;
     let keyboard = state.clone();
     let outside = state.clone();
@@ -195,12 +203,19 @@ fn content(
         .font(crate::theme::app_font(cx))
         .text_size(px(14.))
         .line_height(px(20.))
-        .text_color(rgb(colors.ink))
+        .text_color(rgb(ink))
         .min_w(menu.min_width)
         .max_w(window.viewport_size().width - px(16.))
         .p(px(4.))
         .rounded(px(8.))
-        .bg(rgb(colors.bright))
+        .bg(if cover {
+            tint(0, 0.55)
+        } else {
+            rgb(colors.bright).into()
+        })
+        .when(cover, |surface| {
+            surface.border_1().border_color(tint(0xffffff, 0.1))
+        })
         .shadow_lg()
         .flex()
         .flex_col()
@@ -241,13 +256,17 @@ fn content(
                 .h(px(1.))
                 .my(px(2.))
                 .mx(px(6.))
-                .bg(tint(colors.ink, 0.1))
+                .bg(tint(ink, 0.1))
                 .into_any_element(),
             Entry::Label(text) => div()
                 .px(px(8.))
                 .py(px(6.))
                 .text_size(px(12.))
-                .text_color(rgb(colors.muted))
+                .text_color(if cover {
+                    tint(ink, 0.6)
+                } else {
+                    rgb(colors.muted).into()
+                })
                 .child(crate::typography::label(text))
                 .into_any_element(),
             Entry::Item(item) => {
@@ -267,9 +286,9 @@ fn content(
                     .cursor_pointer()
                     .when(disabled, |e| e.opacity(0.4).cursor_default())
                     .bg(tint(
-                        colors.ink,
+                        ink,
                         if active == Some(index) && !disabled {
-                            0.12
+                            if cover { 0.15 } else { 0.12 }
                         } else {
                             0.
                         },

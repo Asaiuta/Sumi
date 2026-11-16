@@ -272,6 +272,34 @@
       "evidence": "tmp/gpui-rewrite/continuation-qa"
     },
     {
+      "surface": "playback-toolbox",
+      "implementation": "partial",
+      "visual": "pending",
+      "behavior": "pending",
+      "evidence": ".trellis/tasks/11-12-playback-toolbox/research",
+      "implemented_behaviors": [
+        "shared upward right-aligned more-controls menu and read-only output dialog",
+        "CPAL output readback requires instance callback confirmation after play request; exclusive WASAPI uses its startup receipt",
+        "terminal output errors clear readback while playing, paused or warm-stopped; recoverable non-Windows errors preserve prior recovery",
+        "owned-HWND menu/dialog screenshots and six-field readback checked across three layouts; compact/full run quit normally, physical focus/parity remain pending",
+        "read subscription exists only while the dialog is open and visible",
+        "EQ panel shares center-fill slider geometry with seek/volume; preset names and gains use the backend table",
+        "EQ enabled/mode/preamp/bands persist independently; full previews use session ordering, cancellation, TTL and explicit final commit",
+        "IIR preamp ramps over 1024 source frames; FIR folds preamp into the IR and uses per-chain hold/adopt/drain receipts without double gain",
+        "FIR previews coalesce and preserve verified effective state while pending or failed; external room IR survives EQ disable and mode changes",
+        "EQ owned-HWND captures verify normal/compact/full entry, positive and negative center fill, Pop values, FIR selection, disable/re-enable, Escape and reset against settings readback; second isolated round quit normally",
+        "new IIR chains retain their initial target without a unity block; exact-epoch seed grants cannot bypass later FIR handoff",
+        "bar-more placeholder hidden pending 11-12-player-entry-actions"
+      ],
+      "remaining": [
+        "native input and paired installed-reference acceptance in normal, compact and full layouts",
+        "cover menu backdrop blur and saturation",
+        "EQ physical drag/cancel/late-release and focus acceptance, paired installed-reference visuals, callback performance comparison and audible headroom; nonlinear IIR/FIR preamp placement differs",
+        "AB loop and timer ownership, controls and native acceptance",
+        "playback speed entry belongs to 11-12-speed-pitch-time-stretch"
+      ]
+    },
+    {
       "surface": "full-player",
       "implementation": "partial",
       "visual": "partial",

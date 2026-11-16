@@ -75,6 +75,14 @@ is not a verified source match. See the active task's PRD and coverage matrix.
   activation callback, so ordinary draw/property snapshots do not exercise the
   duplicate-node assertion. A bounded owned-HWND WM_GETOBJECT/UiaRootObjectId
   request plus the activation log, subsequent real frames and clean exit does.
+- Mutually exclusive main-window modals must hand off synchronously. External
+  actions (for example desktop-lyrics Settings) bypass main-window dialog shortcut
+  guards. `actions::dispatch_view` dismisses the player's output dialog before
+  the destination opens/focuses. Dismiss also suppresses its exit-animation tree;
+  setting `open=false` alone still renders a Presence-backed `Dialog`. Closing
+  releases the observation/request owner and restores focus before the new modal
+  captures it. A subsequent explicit open clears dismissal. Do not merely assign
+  a higher layer to the old dialog: it could cover the newly opened settings.
 
 ### Native lifecycle ownership
 

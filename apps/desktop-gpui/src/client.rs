@@ -224,6 +224,7 @@ impl Client {
                         if next.accounts != revisions.accounts { event_reads.account_changed(); event_updates.publish(crate::updates::ACCOUNTS); }
                         if next.providers != revisions.providers { event_online_likes.refresh(); event_updates.publish(crate::updates::PROVIDERS); }
                         if next.settings != revisions.settings { event_updates.publish(crate::updates::SETTINGS); }
+                        if next.transport != revisions.transport { event_updates.publish(crate::updates::OUTPUT); }
                         revisions = next;
                     }
                     event = events.recv() => match event {

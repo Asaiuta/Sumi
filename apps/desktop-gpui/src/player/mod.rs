@@ -7,6 +7,7 @@ use crate::{
 mod actions;
 mod bar;
 mod copy_lyrics;
+mod equalizer;
 mod full;
 mod heading;
 mod images;
@@ -14,10 +15,12 @@ mod lyric_motion;
 mod lyric_text;
 mod lyrics;
 mod offset;
+mod output_info;
 mod timed_text;
 mod transport;
 mod volume;
 use crate::controls::{ease, spring_cover, tint};
+use crate::menu::{DropdownMenu, MenuItem};
 use gpui_kit::base::motion::{self, Easing, Presence, Transition};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -83,10 +86,18 @@ pub struct PlayerView {
     full_hovered: bool,
     offset: Entity<offset::OffsetControl>,
     copy_lyrics: Entity<copy_lyrics::CopyLyrics>,
+    output_info: Entity<output_info::OutputDialog>,
+    equalizer: Entity<equalizer::EqualizerDialog>,
     settings: Entity<crate::settings::SettingsView>,
     _offset: Subscription,
 }
 impl PlayerView {
+    pub fn dismiss_toolbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.output_info
+            .update(cx, |output, cx| output.dismiss(window, cx));
+        self.equalizer
+            .update(cx, |equalizer, cx| equalizer.dismiss(window, cx));
+    }
     pub fn new(
         client: Arc<Client>,
         settings: Entity<crate::settings::SettingsView>,
@@ -95,6 +106,8 @@ impl PlayerView {
     ) -> Self {
         let offset = cx.new(|cx| offset::OffsetControl::new(window, cx));
         let copy_lyrics = cx.new(copy_lyrics::CopyLyrics::new);
+        let output_info = cx.new(|cx| output_info::OutputDialog::new(client.clone(), window, cx));
+        let equalizer = cx.new(|cx| equalizer::EqualizerDialog::new(client.clone(), window, cx));
         let offset_subscription = cx.observe(&offset, |_, _, cx| cx.notify());
         let bar_slider = cx.new(|cx| {
             crate::value_slider::ValueSlider::new(
@@ -222,6 +235,8 @@ impl PlayerView {
             full_hovered: false,
             offset,
             copy_lyrics,
+            output_info,
+            equalizer,
             settings,
             _offset: offset_subscription,
             _preferences: crate::preferences::observe(
@@ -635,7 +650,46 @@ impl PlayerView {
                         this.set_queue(!this.queue, window, cx);
                     })),
             )
-            .child(button("more-controls", "更多控制"))
+            .child(
+                button("more-controls", "更多控制")
+                    .dropdown_menu({
+                        let owner = cx.entity().downgrade();
+                        move |menu, _, _| {
+                            let output = owner.clone();
+                            let equalizer = owner.clone();
+                            menu.when(full, |menu| menu.cover(ink))
+                                .item(
+                                    MenuItem::new("输出信息")
+                                        .icon(
+                                            gpui_kit::component::Icon::empty()
+                                                .path("icons/next/audio-waveform.svg"),
+                                        )
+                                        .on_click(move |_, window, cx| {
+                                            let _ = output.update(cx, |this, cx| {
+                                                this.dismiss_toolbox(window, cx);
+                                                this.output_info
+                                                    .update(cx, |view, cx| view.open(window, cx));
+                                            });
+                                        }),
+                                )
+                                .item(
+                                    MenuItem::new("均衡器")
+                                        .icon(
+                                            gpui_kit::component::Icon::empty()
+                                                .path("icons/next/sliders-horizontal.svg"),
+                                        )
+                                        .on_click(move |_, window, cx| {
+                                            let _ = equalizer.update(cx, |this, cx| {
+                                                this.dismiss_toolbox(window, cx);
+                                                this.equalizer
+                                                    .update(cx, |view, cx| view.open(window, cx));
+                                            });
+                                        }),
+                                )
+                        }
+                    })
+                    .anchor(Anchor::BottomRight),
+            )
     }
 }
 
@@ -712,6 +766,8 @@ impl Render for PlayerView {
             }))
             .child(self.queue_view.clone())
             .child(self.copy_lyrics.clone())
+            .child(self.output_info.clone())
+            .child(self.equalizer.clone())
     }
 }
 

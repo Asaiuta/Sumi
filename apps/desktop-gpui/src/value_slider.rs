@@ -1,4 +1,9 @@
 //! Native slider behavior with local previews and one service command on release.
+mod numeric;
+mod primitive;
+
+pub use numeric::{NumericSlider, NumericSliderEvent};
+
 use crate::{
     client::{Client, Command},
     controls::{ease, tint},
@@ -7,7 +12,7 @@ use gpui_kit::{
     base::{
         Placement, Positioner,
         motion::{self, Presence},
-        slider::{Slider, SliderEvent, SliderIndicator, SliderState, SliderThumb, SliderTrack},
+        slider::{SliderEvent, SliderState},
     },
     prelude::FluentBuilder,
     *,
@@ -281,11 +286,6 @@ impl Render for ValueSlider {
         }
         self.schedule(cx);
         let style = self.style;
-        let axis = if style.vertical {
-            Axis::Vertical
-        } else {
-            Axis::Horizontal
-        };
         let ratio = self.state.read(cx).value().end();
         let alpha = motion::transition(
             "thumb",
@@ -314,46 +314,6 @@ impl Render for ValueSlider {
             .sample(window, cx);
         let bounds = self.bounds;
         let measure = cx.entity().downgrade();
-        let indicator = SliderIndicator::new(&self.state)
-            .relative()
-            .rounded_full()
-            .bg(style.track)
-            .when(!style.vertical, |el| el.w_full().h(px(style.rail)))
-            .when(style.vertical, |el| el.h_full().w(px(style.rail)))
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .bottom_0()
-                    .rounded_full()
-                    .bg(rgb(style.ink))
-                    .when(!style.vertical, |el| el.h_full().w(relative(ratio)))
-                    .when(style.vertical, |el| el.w_full().h(relative(ratio))),
-            )
-            .child(
-                SliderThumb::new(&self.state)
-                    .on_hover(cx.listener(|this, hovered, _, cx| {
-                        this.thumb_hovered = *hovered;
-                        cx.notify();
-                    }))
-                    .axis(axis)
-                    .absolute()
-                    .size(px(thumb))
-                    .rounded_full()
-                    .bg(rgb(style.ink))
-                    .shadow_sm()
-                    .when(!style.vertical, |el| {
-                        el.left(relative(ratio))
-                            .ml(px(-thumb / 2.))
-                            .top(px((style.rail - thumb) / 2.))
-                    })
-                    .when(style.vertical, |el| {
-                        let inset = (thumb / 2. - 2.).max(0.);
-                        el.bottom(px((ratio * style.height).clamp(inset, style.height - inset)))
-                            .mb(px(-thumb / 2.))
-                            .left(px((style.rail - thumb) / 2.))
-                    }),
-            );
         div()
             .id("value-slider")
             .w_full()
@@ -381,26 +341,27 @@ impl Render for ValueSlider {
                 .absolute()
                 .size_full(),
             )
-            .child(
-                Slider::new(&self.state)
-                    .axis(axis)
-                    .w_full()
-                    .h(px(style.height))
-                    .accessibility_label(if style.vertical {
+            .child(primitive::render(
+                &self.state,
+                primitive::Appearance {
+                    style,
+                    ratio,
+                    thumb,
+                    fill: primitive::Fill::Start,
+                    disabled: false,
+                    label: if style.vertical {
                         "音量"
                     } else {
                         "播放进度"
-                    })
-                    .child(
-                        SliderTrack::new(&self.state)
-                            .axis(axis)
-                            .size_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(indicator),
-                    ),
-            )
+                    }
+                    .into(),
+                    vertical_bleed: 2.,
+                },
+                cx.listener(|this, hovered, _, cx| {
+                    this.thumb_hovered = *hovered;
+                    cx.notify();
+                }),
+            ))
             .when(style.vertical, |el| {
                 el.child(
                     div()

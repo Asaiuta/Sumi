@@ -77,10 +77,5 @@ impl Render for Heading {
                 )
                 .my(px(-4.)),
             )
-            .child(
-                circle("bar-more", "更多操作", button, self.ink)
-                    .glyph(glyph)
-                    .my(px(-4.)),
-            )
     }
 }
