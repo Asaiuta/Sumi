@@ -129,26 +129,15 @@ impl EffectService {
     ) -> Result<Ticket<Result<AudioSettingsSnapshot, AudioSettingsCommitError>>, AppError> {
         self.control(move |state| {
             let mut player = state.player.lock();
-            if let Some(bands) = bands {
-                let update = EngineSettingsUpdate {
-                    eq_bands: Some(crate::config::normalize_eq_bands(bands, |_| {})),
-                    ..Default::default()
-                };
-                if let Err(error) = state.audio_settings.commit(&mut player, update, None, None) {
-                    return Ok(Err(error));
-                }
+            let update = EngineSettingsUpdate {
+                eq_bands: bands,
+                eq_enabled: enabled,
+                ..Default::default()
+            };
+            if update.is_empty() {
+                return Ok(Ok(state.audio_settings.snapshot()));
             }
-            if let Some(enabled) = enabled {
-                if player.is_fir_eq_enabled() {
-                    if !enabled {
-                        player.disable_fir_eq();
-                    }
-                } else {
-                    player.lockfree_eq_params.set_enabled(enabled);
-                }
-                state.changes.publish(&[Domain::Settings]);
-            }
-            Ok(Ok(state.audio_settings.snapshot()))
+            Ok(state.audio_settings.commit(&mut player, update, None, None))
         })
     }
     pub fn set_saturation(

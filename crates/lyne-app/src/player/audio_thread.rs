@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cpal::traits::StreamTrait;
-use cpal::Stream;
 use crossbeam::channel::{Receiver, RecvTimeoutError, Sender};
 
 use super::callback::LockfreeDspContext;
@@ -18,8 +17,8 @@ use super::command_handlers::{
 };
 use super::output_stream::{
     activate_started_stream, build_fallback_output_stream, build_requested_output_stream,
-    detect_output_bits, prepare_playback_output, DspParamRefs, OutputStreamContext,
-    ResamplerConfig,
+    detect_output_bits, prepare_playback_output, refresh_cpal_output, BuiltOutputStream,
+    DspParamRefs, OutputStreamContext, ResamplerConfig,
 };
 use super::spectrum::SpectrumBatch;
 use super::state::{AudioCommand, PlayerState, SharedState, OUTCOME_ABANDONED};
@@ -54,6 +53,7 @@ pub(super) struct AudioThreadStartup {
     pub cmd_rx: Receiver<AudioCommand>,
     pub shared_state: Arc<SharedState>,
     pub eq_params: Arc<AtomicIirEqParams>,
+    pub eq_preamp_params: Arc<crate::eq_preamp::AtomicEqPreampParams>,
     pub saturation_params: Arc<AtomicSaturationParams>,
     pub crossfeed_params: Arc<AtomicCrossfeedParams>,
     pub limiter_params: Arc<AtomicPeakLimiterParams>,
@@ -124,12 +124,12 @@ impl OutputWatchdog {
 struct AudioThreadRuntime {
     workers: Arc<super::workers::Workers>,
     cmd_rx: Receiver<AudioCommand>,
-    stream: Option<Stream>,
+    stream: Option<BuiltOutputStream>,
     #[cfg(windows)]
     exclusive_player: Option<crate::wasapi_output::WasapiExclusivePlayer>,
     output_watchdog: OutputWatchdog,
     output_negotiation: super::output_stream::OutputNegotiationCache,
-    parked_streams: Vec<Stream>,
+    parked_streams: Vec<BuiltOutputStream>,
     shared_state: Arc<SharedState>,
     dsp_ctx: Arc<LockfreeDspContext>,
     dsp_params: AudioThreadDspParams,
@@ -145,15 +145,17 @@ struct AudioThreadRuntime {
     streaming_autoplay_pending: bool,
     streaming_ready_generation: u64,
     streaming_settings_revision: u64,
+    eq_transition_pending: bool,
 }
 
 impl AudioThreadRuntime {
     fn run(&mut self) {
         loop {
-            let timeout = if self.streaming_session.is_some()
-                && (self.shared_state.state.load() == PlayerState::Playing
-                    || self.shared_state.is_loading.load(Ordering::Acquire)
-                    || self.streaming_autoplay_pending)
+            let timeout = if self.eq_transition_pending
+                || (self.streaming_session.is_some()
+                    && (self.shared_state.state.load() == PlayerState::Playing
+                        || self.shared_state.is_loading.load(Ordering::Acquire)
+                        || self.streaming_autoplay_pending))
             {
                 STREAMING_SESSION_STATE_POLL_INTERVAL
             } else {
@@ -174,6 +176,9 @@ impl AudioThreadRuntime {
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
             }
+            self.eq_transition_pending = self
+                .dsp_ctx
+                .maintain_eq_transition(&self.shared_state.settings_runtime);
             self.maintain_output_health();
             // Free resources the audio callback retired (old buffers, replaced DSP
             // chains, consumed streaming chunks) here on the non-realtime audio thread.
@@ -189,6 +194,7 @@ impl AudioThreadRuntime {
         #[cfg(windows)]
         drop(self.exclusive_player.take());
         drop(self.stream.take());
+        self.shared_state.clear_active_output_stream();
         self.clear_streaming_sessions();
         self.retry_streaming_retire();
         self.shared_state.drain_retired_audio_resources();
@@ -196,6 +202,9 @@ impl AudioThreadRuntime {
     }
 
     fn handle_audio_command(&mut self, command: AudioCommand) -> ThreadControl {
+        refresh_cpal_output(&mut self.stream, &self.shared_state);
+        #[cfg(windows)]
+        self.reap_finished_exclusive_output();
         let command = match command {
             AudioCommand::InstallStreamingV2Session {
                 generation,
@@ -590,7 +599,10 @@ impl AudioThreadRuntime {
     fn start_playback(&mut self) -> ThreadControl {
         self.output_watchdog.started(Instant::now());
         #[cfg(windows)]
-        drop(self.exclusive_player.take());
+        if let Some(player) = self.exclusive_player.take() {
+            drop(player);
+            self.shared_state.clear_active_output_stream();
+        }
         let output_request = *self.shared_state.settings_runtime.output_requested.read();
 
         #[cfg(windows)]
@@ -690,7 +702,7 @@ impl AudioThreadRuntime {
                     .output_bits
                     .store(detected_bits, Ordering::Relaxed);
                 log::info!(
-                    "Stream started successfully at {} Hz, {}-bit output",
+                    "Stream play requested at {} Hz, {}-bit quantization",
                     output_plan.actual_sample_rate,
                     detected_bits
                 );
@@ -727,7 +739,7 @@ impl AudioThreadRuntime {
                             .store(detected_bits, Ordering::Relaxed);
 
                         log::info!(
-                            "Stream started with device default config, {}-bit output",
+                            "Stream play requested with device default config, {}-bit quantization",
                             detected_bits
                         );
                     }
@@ -747,7 +759,22 @@ impl AudioThreadRuntime {
         ThreadControl::Continue
     }
 
+    #[cfg(windows)]
+    fn reap_finished_exclusive_output(&mut self) {
+        if self
+            .exclusive_player
+            .as_ref()
+            .is_some_and(|player| !player.shared_state().is_active.load(Ordering::Acquire))
+        {
+            drop(self.exclusive_player.take());
+            self.shared_state.clear_active_output_stream();
+        }
+    }
+
     fn maintain_output_health(&mut self) {
+        refresh_cpal_output(&mut self.stream, &self.shared_state);
+        #[cfg(windows)]
+        self.reap_finished_exclusive_output();
         let shared = &self.shared_state;
         let active = shared.state.load() == PlayerState::Playing
             && !shared.is_loading.load(Ordering::Acquire);
@@ -936,6 +963,7 @@ pub fn audio_thread_main(startup: AudioThreadStartup) {
         cmd_rx,
         shared_state,
         eq_params,
+        eq_preamp_params,
         saturation_params,
         crossfeed_params,
         limiter_params,
@@ -969,7 +997,7 @@ pub fn audio_thread_main(startup: AudioThreadStartup) {
         .store(initial_output_bits, Ordering::Relaxed);
     dsp_params.noise_shaper_params.set_bits(initial_output_bits);
 
-    let dsp_ctx = LockfreeDspContext::from_params(
+    let mut dsp_ctx = LockfreeDspContext::from_params(
         Arc::clone(&dsp_params.eq_params),
         Arc::clone(&dsp_params.saturation_params),
         Arc::clone(&dsp_params.crossfeed_params),
@@ -978,6 +1006,8 @@ pub fn audio_thread_main(startup: AudioThreadStartup) {
         Arc::clone(&dsp_params.noise_shaper_params),
         Arc::clone(&dsp_params.dynamic_loudness_params),
     );
+
+    dsp_ctx.eq_preamp_params = eq_preamp_params;
 
     let mut runtime = AudioThreadRuntime {
         workers,
@@ -1003,6 +1033,7 @@ pub fn audio_thread_main(startup: AudioThreadStartup) {
         streaming_autoplay_pending: false,
         streaming_ready_generation: 0,
         streaming_settings_revision: 0,
+        eq_transition_pending: false,
     };
     runtime.run();
 }

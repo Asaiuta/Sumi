@@ -19,12 +19,23 @@ const DEFAULT_PREVIEW_TTL: Duration = Duration::from_secs(10);
 const CLOSED_PREVIEW_TTL: Duration = Duration::from_secs(60);
 const MAX_PREVIEW_SESSION_ID_LEN: usize = 128;
 
-const ALL_SETTING_FIELDS: [&str; 27] = [
+const FIR_PREVIEW_INTERVAL: Duration = Duration::from_millis(100);
+const EQ_FIELDS: [&str; 5] = [
+    "eq_type",
+    "eq_bands",
+    "eq_enabled",
+    "eq_preamp_db",
+    "fir_taps",
+];
+
+const ALL_SETTING_FIELDS: [&str; 29] = [
     "volume",
     "device_id",
     "exclusive_mode",
     "eq_type",
     "eq_bands",
+    "eq_enabled",
+    "eq_preamp_db",
     "fir_taps",
     "dither_enabled",
     "output_bits",
@@ -53,6 +64,7 @@ const ALL_SETTING_FIELDS: [&str; 27] = [
 #[serde(rename_all = "snake_case")]
 pub enum AudioSettingsApplyState {
     Applied,
+    Pending,
     NextTrack,
     RestartOutput,
     Failed,
@@ -74,6 +86,8 @@ pub struct ActiveAudioSettingsPreview {
     pub volume: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eq_bands: Option<HashMap<String, f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eq_preamp_db: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -122,6 +136,7 @@ struct VolumePreview {
 struct EqPreview {
     seq: u64,
     bands: HashMap<String, f64>,
+    preamp_db: f64,
     order: u64,
     updated_at: Instant,
 }
@@ -137,6 +152,9 @@ struct CoordinatorState {
     eq_previews: HashMap<String, EqPreview>,
     closed_previews: HashMap<String, Instant>,
     preview_order: u64,
+    pending_eq: Option<EngineSettings>,
+    eq_in_flight: Option<(u64, EngineSettings)>,
+    last_fir_apply: Option<Instant>,
 }
 
 impl CoordinatorState {
@@ -145,7 +163,7 @@ impl CoordinatorState {
             .into_iter()
             .map(|field| (field, 0))
             .collect();
-        let apply_status = ALL_SETTING_FIELDS
+        let mut apply_status: BTreeMap<String, AudioSettingApplyStatus> = ALL_SETTING_FIELDS
             .into_iter()
             .map(|field| {
                 (
@@ -158,17 +176,29 @@ impl CoordinatorState {
                 )
             })
             .collect();
+        let mut effective = settings.clone();
+        if settings.eq_enabled && settings.eq_type.eq_ignore_ascii_case("FIR") {
+            effective.eq_enabled = false;
+            for field in EQ_FIELDS {
+                if let Some(status) = apply_status.get_mut(field) {
+                    status.state = AudioSettingsApplyState::Pending;
+                }
+            }
+        }
         Self {
             revision: 0,
             state_revision: 0,
             desired: settings.clone(),
-            effective: settings,
+            effective,
             field_revisions,
             apply_status,
             volume_previews: HashMap::new(),
             eq_previews: HashMap::new(),
             closed_previews: HashMap::new(),
             preview_order: 0,
+            pending_eq: None,
+            eq_in_flight: None,
+            last_fir_apply: None,
         }
     }
 
@@ -185,6 +215,7 @@ impl CoordinatorState {
                         seq: preview.seq,
                         volume: Some(preview.volume),
                         eq_bands: None,
+                        eq_preamp_db: None,
                     },
                 )
             });
@@ -200,6 +231,7 @@ impl CoordinatorState {
                         seq: preview.seq,
                         volume: None,
                         eq_bands: Some(preview.bands.clone()),
+                        eq_preamp_db: Some(preview.preamp_db),
                     },
                 )
             });
@@ -301,6 +333,12 @@ impl AudioSettingsCoordinator {
             .next_track_applied
             .load(Ordering::Acquire);
         let mut state = self.mutation();
+        if state.eq_in_flight.is_none()
+            && state.pending_eq.is_none()
+            && state.apply_status["eq_bands"].state == AudioSettingsApplyState::Pending
+        {
+            state.eq_in_flight = Some((player.eq_request_id(), state.desired.clone()));
+        }
         let mut changed = acknowledge_deferred_fields(
             &mut state,
             revision,
@@ -315,6 +353,7 @@ impl AudioSettingsCoordinator {
                 ack.result,
             );
         }
+        changed |= acknowledge_eq(&mut state, player);
         if changed {
             state.state_revision = state.state_revision.saturating_add(1);
         }
@@ -328,14 +367,15 @@ impl AudioSettingsCoordinator {
         base_revision: Option<u64>,
         preview_session_id: Option<&str>,
     ) -> Result<AudioSettingsSnapshot, AudioSettingsCommitError> {
+        if let Some(session_id) = preview_session_id {
+            validate_preview_session_id(session_id).map_err(AudioSettingsCommitError::Invalid)?;
+        }
         if let Some(eq_type) = update.eq_type.as_mut() {
             *eq_type = eq_type.to_ascii_uppercase();
         }
         validate_update(&update)?;
         let changed_fields = update.changed_fields();
-        let eq_configuration_changed = changed_fields
-            .iter()
-            .any(|field| matches!(*field, "eq_type" | "eq_bands" | "fir_taps"));
+        let eq_configuration_changed = changed_fields.iter().any(|field| EQ_FIELDS.contains(field));
         if changed_fields.is_empty() {
             return Err(AudioSettingsCommitError::Invalid(
                 "Audio settings patch must contain at least one field".to_string(),
@@ -343,9 +383,12 @@ impl AudioSettingsCoordinator {
         }
 
         let mut state = self.mutation();
-        expire_previews_locked(&mut state, player, self.preview_ttl);
+        let expired = expire_previews_locked_inner(&mut state, player, self.preview_ttl, false);
         if let Some(base_revision) = base_revision {
             if base_revision > state.revision {
+                if expired {
+                    let _ = reapply_active_eq_preview(&mut state, player);
+                }
                 return Err(AudioSettingsCommitError::Invalid(format!(
                     "Base revision {} is newer than current revision {}",
                     base_revision, state.revision
@@ -359,6 +402,9 @@ impl AudioSettingsCoordinator {
                 .map(|field| (*field).to_string())
                 .collect();
             if !conflicts.is_empty() {
+                if expired {
+                    let _ = reapply_active_eq_preview(&mut state, player);
+                }
                 return Err(AudioSettingsCommitError::Conflict {
                     fields: conflicts,
                     snapshot: Box::new(state.snapshot()),
@@ -366,11 +412,16 @@ impl AudioSettingsCoordinator {
             }
         }
 
-        let desired = self
-            .repository
-            .lock()
-            .update(update.clone())
-            .map_err(AudioSettingsCommitError::Persistence)?;
+        let saved = self.repository.lock().update(update.clone());
+        let desired = match saved {
+            Ok(desired) => desired,
+            Err(error) => {
+                if expired {
+                    let _ = reapply_active_eq_preview(&mut state, player);
+                }
+                return Err(AudioSettingsCommitError::Persistence(error));
+            }
+        };
 
         state.revision = state.revision.saturating_add(1);
         let revision = state.revision;
@@ -388,7 +439,14 @@ impl AudioSettingsCoordinator {
                 .insert(session_id.to_string(), Instant::now());
         }
 
-        match player.apply_engine_settings_update(&update, &desired) {
+        // Apply the complete EQ winner exactly once below, after closing the committing overlay.
+        let mut runtime_update = update.clone();
+        runtime_update.eq_type = None;
+        runtime_update.eq_bands = None;
+        runtime_update.eq_enabled = None;
+        runtime_update.eq_preamp_db = None;
+        runtime_update.fir_taps = None;
+        match player.apply_engine_settings_update(&runtime_update, &desired) {
             Ok(()) => {
                 player.publish_settings_revision(
                     revision,
@@ -400,6 +458,9 @@ impl AudioSettingsCoordinator {
                     }),
                 );
                 for field in changed_fields {
+                    if EQ_FIELDS.contains(&field) {
+                        continue;
+                    }
                     let apply_state = apply_state_for_field(field);
                     if apply_state == AudioSettingsApplyState::Applied {
                         apply_effective_field(&mut state.effective, &desired, field);
@@ -435,7 +496,11 @@ impl AudioSettingsCoordinator {
         }
 
         reapply_active_volume_preview(&mut state, player);
-        if removed_eq_preview || eq_configuration_changed || !state.eq_previews.is_empty() {
+        if expired
+            || removed_eq_preview
+            || eq_configuration_changed
+            || !state.eq_previews.is_empty()
+        {
             if let Err(error) = reapply_active_eq_preview(&mut state, player) {
                 log::error!(
                     "Failed to reapply EQ preview after settings commit: revision={}, error={}",
@@ -475,11 +540,7 @@ impl AudioSettingsCoordinator {
         if state.closed_previews.contains_key(session_id) {
             return Ok((false, state.snapshot()));
         }
-        if state
-            .volume_previews
-            .get(session_id)
-            .is_some_and(|preview| seq <= preview.seq)
-        {
+        if preview_sequence_is_stale(&state, session_id, seq) {
             return Ok((false, state.snapshot()));
         }
 
@@ -507,59 +568,65 @@ impl AudioSettingsCoordinator {
         seq: u64,
         bands: HashMap<String, f64>,
     ) -> Result<(bool, AudioSettingsSnapshot), String> {
-        validate_preview_session_id(session_id)?;
-        let mut unknown_bands = Vec::new();
-        let normalized = normalize_eq_bands(bands, |name| unknown_bands.push(name.to_string()));
-        if !unknown_bands.is_empty() {
-            return Err(format!(
-                "Unknown EQ preview bands: {}",
-                unknown_bands.join(", ")
-            ));
+        let mut unknown = Vec::new();
+        let bands = normalize_eq_bands(bands, |name| unknown.push(name.to_string()));
+        if !unknown.is_empty() {
+            return Err(format!("Unknown EQ preview bands: {}", unknown.join(", ")));
         }
-        if normalized.is_empty() {
-            return Err("EQ preview must contain at least one band".to_string());
+        if bands.is_empty() {
+            return Err("EQ preview must contain at least one band".into());
         }
-        if normalized
-            .values()
-            .any(|gain| !gain.is_finite() || !(-12.0..=12.0).contains(gain))
-        {
-            return Err("EQ preview gains must be between -12.0 and 12.0 dB".to_string());
-        }
+        let gains = std::array::from_fn(|index| {
+            bands
+                .get(crate::config::EQ_BAND_KEYS[index])
+                .copied()
+                .unwrap_or(0.0)
+        });
+        // The compatibility endpoint replaces the full curve; omitted bands are flat.
+        let preamp_db = self.state.lock().desired.eq_preamp_db;
+        self.preview_equalizer(player, session_id, seq, gains, preamp_db)
+    }
 
+    pub fn preview_equalizer(
+        &self,
+        player: &mut AudioPlayer,
+        session_id: &str,
+        seq: u64,
+        bands: [f64; 10],
+        preamp_db: f64,
+    ) -> Result<(bool, AudioSettingsSnapshot), String> {
+        validate_preview_session_id(session_id)?;
+        validate_numeric_values("EQ band gain", bands, -15.0, 15.0)
+            .map_err(|error| error.to_string())?;
+        validate_numeric_values("EQ preamp", [preamp_db], -12.0, 12.0)
+            .map_err(|error| error.to_string())?;
         let mut state = self.mutation();
         expire_previews_locked(&mut state, player, self.preview_ttl);
-        if state.closed_previews.contains_key(session_id) {
-            return Ok((false, state.snapshot()));
-        }
-        if state
-            .eq_previews
-            .get(session_id)
-            .is_some_and(|preview| seq <= preview.seq)
+        if state.closed_previews.contains_key(session_id)
+            || preview_sequence_is_stale(&state, session_id, seq)
         {
             return Ok((false, state.snapshot()));
         }
-
         state.preview_order = state.preview_order.saturating_add(1);
         let order = state.preview_order;
-        let previous = state.eq_previews.insert(
+        state.eq_previews.insert(
             session_id.to_string(),
             EqPreview {
                 seq,
-                bands: normalized,
+                bands: crate::config::EQ_BAND_KEYS
+                    .into_iter()
+                    .zip(bands)
+                    .map(|(key, gain)| (key.to_string(), gain))
+                    .collect(),
+                preamp_db,
                 order,
                 updated_at: Instant::now(),
             },
         );
-        if let Err(error) = reapply_active_eq_preview(&mut state, player) {
-            if let Some(previous) = previous {
-                state.eq_previews.insert(session_id.to_string(), previous);
-            } else {
-                state.eq_previews.remove(session_id);
-            }
-            let _ = reapply_active_eq_preview(&mut state, player);
-            return Err(error);
-        }
+        let target = active_eq_settings(&state);
+        let result = apply_eq_target(&mut state, player, target, false);
         state.state_revision = state.state_revision.saturating_add(1);
+        result?;
         Ok((true, state.snapshot()))
     }
 
@@ -581,7 +648,10 @@ impl AudioSettingsCoordinator {
             reapply_active_volume_preview(&mut state, player);
         }
         if removed_eq {
-            reapply_active_eq_preview(&mut state, player)?;
+            if let Err(error) = reapply_active_eq_preview(&mut state, player) {
+                state.state_revision = state.state_revision.saturating_add(1);
+                return Err(error);
+            }
         }
         if removed_volume || removed_eq || closed_changed {
             state.state_revision = state.state_revision.saturating_add(1);
@@ -591,7 +661,21 @@ impl AudioSettingsCoordinator {
 
     pub fn expire_previews(&self, player: &mut AudioPlayer) -> bool {
         let mut state = self.mutation();
-        expire_previews_locked(&mut state, player, self.preview_ttl)
+        let mut changed = expire_previews_locked(&mut state, player, self.preview_ttl);
+        if state.pending_eq.is_some()
+            && state
+                .last_fir_apply
+                .is_none_or(|at| at.elapsed() >= FIR_PREVIEW_INTERVAL)
+        {
+            if let Some(target) = state.pending_eq.take() {
+                if let Err(error) = apply_eq_target(&mut state, player, target, true) {
+                    log::warn!("Apply coalesced EQ preview: {error}");
+                }
+                state.state_revision = state.state_revision.saturating_add(1);
+                changed = true;
+            }
+        }
+        changed
     }
 }
 
@@ -621,7 +705,7 @@ fn validate_update(update: &EngineSettingsUpdate) -> Result<(), AudioSettingsCom
                 unknown_bands.join(", ")
             )));
         }
-        validate_numeric_values("EQ band gain", eq_bands.values().copied(), -12.0, 12.0)?;
+        validate_numeric_values("EQ band gain", eq_bands.values().copied(), -15.0, 15.0)?;
     }
     if let Some(Some(sample_rate)) = update.target_samplerate {
         if !(8_000..=384_000).contains(&sample_rate) {
@@ -696,6 +780,7 @@ fn validate_update(update: &EngineSettingsUpdate) -> Result<(), AudioSettingsCom
     }
     validate_optional_number("Target LUFS", update.target_lufs, -30.0, -6.0)?;
     validate_optional_number("Preamp", update.preamp_db, -6.0, 0.0)?;
+    validate_optional_number("EQ preamp", update.eq_preamp_db, -12.0, 12.0)?;
     validate_optional_number("Saturation drive", update.saturation_drive, 0.0, 2.0)?;
     validate_optional_number("Saturation mix", update.saturation_mix, 0.0, 1.0)?;
     validate_optional_number("Crossfeed mix", update.crossfeed_mix, 0.0, 1.0)?;
@@ -747,6 +832,17 @@ fn validate_numeric_values(
     Ok(())
 }
 
+fn preview_sequence_is_stale(state: &CoordinatorState, session_id: &str, seq: u64) -> bool {
+    state
+        .volume_previews
+        .get(session_id)
+        .is_some_and(|preview| seq <= preview.seq)
+        || state
+            .eq_previews
+            .get(session_id)
+            .is_some_and(|preview| seq <= preview.seq)
+}
+
 fn validate_preview_session_id(session_id: &str) -> Result<(), String> {
     if session_id.trim().is_empty() || session_id.len() > MAX_PREVIEW_SESSION_ID_LEN {
         return Err("Preview session id must contain 1 to 128 characters".to_string());
@@ -784,8 +880,10 @@ fn apply_effective_field(effective: &mut EngineSettings, desired: &EngineSetting
             effective.streaming_pcm_window_limit_mib = desired.streaming_pcm_window_limit_mib
         }
         "use_next_prefetch" => effective.use_next_prefetch = desired.use_next_prefetch,
-        "eq_type" | "eq_bands" | "fir_taps" => {
+        "eq_type" | "eq_bands" | "eq_enabled" | "eq_preamp_db" | "fir_taps" => {
             effective.eq_type = desired.eq_type.clone();
+            effective.eq_enabled = desired.eq_enabled;
+            effective.eq_preamp_db = desired.eq_preamp_db;
             effective.eq_bands = desired.eq_bands.clone();
             effective.fir_taps = desired.fir_taps;
         }
@@ -861,6 +959,15 @@ fn expire_previews_locked(
     player: &mut AudioPlayer,
     preview_ttl: Duration,
 ) -> bool {
+    expire_previews_locked_inner(state, player, preview_ttl, true)
+}
+
+fn expire_previews_locked_inner(
+    state: &mut CoordinatorState,
+    player: &mut AudioPlayer,
+    preview_ttl: Duration,
+    restore_eq: bool,
+) -> bool {
     let now = Instant::now();
     let expired_volume_sessions: Vec<String> = state
         .volume_previews
@@ -890,7 +997,7 @@ fn expire_previews_locked(
     if volume_changed {
         reapply_active_volume_preview(state, player);
     }
-    if eq_changed {
+    if eq_changed && restore_eq {
         if let Err(error) = reapply_active_eq_preview(state, player) {
             log::error!("Failed to restore EQ after preview expiry: {}", error);
         }
@@ -912,23 +1019,104 @@ fn reapply_active_volume_preview(state: &mut CoordinatorState, player: &mut Audi
     player.set_volume(volume as f64);
 }
 
+fn active_eq_settings(state: &CoordinatorState) -> EngineSettings {
+    let mut settings = state.desired.clone();
+    if let Some(preview) = state
+        .eq_previews
+        .values()
+        .max_by_key(|preview| preview.order)
+    {
+        settings.eq_bands = Some(preview.bands.clone());
+        settings.eq_preamp_db = preview.preamp_db;
+    }
+    settings
+}
+
+fn set_eq_status(
+    state: &mut CoordinatorState,
+    status: AudioSettingsApplyState,
+    message: Option<String>,
+) {
+    for field in EQ_FIELDS {
+        state.apply_status.insert(
+            field.into(),
+            AudioSettingApplyStatus {
+                state: status,
+                revision: state.revision,
+                message: message.clone(),
+            },
+        );
+    }
+}
+
+fn acknowledge_eq(state: &mut CoordinatorState, player: &AudioPlayer) -> bool {
+    let Some((request_id, settings)) = state.eq_in_flight.as_ref() else {
+        return false;
+    };
+    let Some(result) = player
+        .shared_state()
+        .settings_runtime
+        .eq_acknowledgement(*request_id)
+    else {
+        return false;
+    };
+    let settings = settings.clone();
+    state.eq_in_flight = None;
+    match result {
+        Ok(()) => {
+            apply_effective_field(&mut state.effective, &settings, "eq_bands");
+            if state.pending_eq.is_none() {
+                set_eq_status(state, AudioSettingsApplyState::Applied, None);
+            }
+        }
+        Err(error) => {
+            if state.pending_eq.is_none() {
+                set_eq_status(state, AudioSettingsApplyState::Failed, Some(error));
+            }
+        }
+    }
+    true
+}
+
+fn apply_eq_target(
+    state: &mut CoordinatorState,
+    player: &mut AudioPlayer,
+    settings: EngineSettings,
+    force: bool,
+) -> Result<(), String> {
+    let fir = settings.eq_enabled && settings.eq_type.eq_ignore_ascii_case("FIR");
+    if fir
+        && !force
+        && state
+            .last_fir_apply
+            .is_some_and(|at| at.elapsed() < FIR_PREVIEW_INTERVAL)
+    {
+        state.pending_eq = Some(settings);
+        set_eq_status(state, AudioSettingsApplyState::Pending, None);
+        return Ok(());
+    }
+    state.pending_eq = None;
+    // Any previous receipt belongs to an obsolete winner, including a cancelled session.
+    state.eq_in_flight = None;
+    if let Err(error) = player.apply_eq_settings(&settings) {
+        set_eq_status(state, AudioSettingsApplyState::Failed, Some(error.clone()));
+        return Err(error);
+    }
+    if fir {
+        state.last_fir_apply = Some(Instant::now());
+    }
+    state.eq_in_flight = Some((player.eq_request_id(), settings));
+    set_eq_status(state, AudioSettingsApplyState::Pending, None);
+    acknowledge_eq(state, player);
+    Ok(())
+}
+
 fn reapply_active_eq_preview(
     state: &mut CoordinatorState,
     player: &mut AudioPlayer,
 ) -> Result<(), String> {
-    let bands = state
-        .eq_previews
-        .values()
-        .max_by_key(|preview| preview.order)
-        .map(|preview| Some(preview.bands.clone()))
-        .unwrap_or_else(|| state.desired.eq_bands.clone());
-    let mut settings = state.desired.clone();
-    settings.eq_bands = bands.clone();
-    player.apply_eq_settings(&settings)?;
-    state.effective.eq_type = settings.eq_type;
-    state.effective.eq_bands = bands;
-    state.effective.fir_taps = settings.fir_taps;
-    Ok(())
+    let target = active_eq_settings(state);
+    apply_eq_target(state, player, target, true)
 }
 
 #[cfg(test)]
@@ -1306,6 +1494,226 @@ mod tests {
             .expect("late preview after cancel should be ignored");
         assert!(!accepted);
         assert!((after_cancel.effective.volume - after_cancel.desired.volume).abs() < f32::EPSILON);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn complete_eq_preview_cancel_and_expiry_restore_other_session_then_desired() {
+        let (path, coordinator, mut player) = fixture("eq-winners");
+        coordinator
+            .preview_equalizer(&mut player, "a", 1, [2.0; 10], 3.0)
+            .unwrap();
+        coordinator
+            .preview_equalizer(&mut player, "b", 2, [4.0; 10], 6.0)
+            .unwrap();
+        let restored = coordinator.cancel_preview(&mut player, "b").unwrap();
+        assert_eq!(restored.effective.eq_preamp_db, 3.0);
+        assert_eq!(restored.effective.eq_bands.as_ref().unwrap()["31"], 2.0);
+        assert!(
+            !coordinator
+                .preview_equalizer(&mut player, "b", 3, [8.0; 10], 9.0)
+                .unwrap()
+                .0
+        );
+        coordinator
+            .state
+            .lock()
+            .eq_previews
+            .get_mut("a")
+            .unwrap()
+            .updated_at = Instant::now() - DEFAULT_PREVIEW_TTL;
+        assert!(coordinator.expire_previews(&mut player));
+        let expired = coordinator.snapshot();
+        assert_eq!(expired.effective.eq_preamp_db, expired.desired.eq_preamp_db);
+        assert_eq!(expired.effective.eq_bands, expired.desired.eq_bands);
+        assert!(
+            !coordinator
+                .preview_equalizer(&mut player, "a", 2, [9.0; 10], 9.0)
+                .unwrap()
+                .0
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn eq_ranges_and_disabled_preview_never_enable_processing() {
+        let (path, coordinator, mut player) = fixture("eq-disabled");
+        coordinator
+            .commit(
+                &mut player,
+                EngineSettingsUpdate {
+                    eq_enabled: Some(false),
+                    ..Default::default()
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let (_, snapshot) = coordinator
+            .preview_equalizer(&mut player, "range", 1, [15.0; 10], 12.0)
+            .unwrap();
+        assert!(!snapshot.effective.eq_enabled);
+        assert!(!player.lockfree_eq_params.read().enabled);
+        assert_eq!(player.lockfree_eq_preamp_params.gain(), 1.0);
+        assert!(coordinator
+            .preview_equalizer(&mut player, "range", 2, [15.1; 10], 0.0)
+            .is_err());
+        assert!(coordinator
+            .preview_equalizer(&mut player, "range", 2, [0.0; 10], 12.1)
+            .is_err());
+        assert!(coordinator
+            .preview_equalizer(&mut player, "range", 2, [f64::NAN; 10], 0.0)
+            .is_err());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn fir_preview_coalesces_and_final_commit_builds_once_without_resurrection() {
+        let (path, coordinator, mut player) = fixture("fir-coalescing");
+        coordinator
+            .commit(
+                &mut player,
+                EngineSettingsUpdate {
+                    eq_type: Some("FIR".into()),
+                    ..Default::default()
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let baseline = player.eq_request_id();
+        coordinator.state.lock().last_fir_apply = Some(Instant::now());
+        for seq in 1..=20 {
+            coordinator
+                .preview_equalizer(&mut player, "fir", seq, [seq as f64 / 2.0; 10], 2.0)
+                .unwrap();
+        }
+        assert_eq!(player.eq_request_id(), baseline);
+        assert_eq!(
+            coordinator.snapshot().apply_status["eq_bands"].state,
+            AudioSettingsApplyState::Pending
+        );
+        let committed = coordinator
+            .commit(
+                &mut player,
+                EngineSettingsUpdate {
+                    eq_bands: Some(
+                        crate::config::EQ_BAND_KEYS
+                            .into_iter()
+                            .map(|key| (key.into(), 7.0))
+                            .collect(),
+                    ),
+                    eq_preamp_db: Some(-4.0),
+                    ..Default::default()
+                },
+                None,
+                Some("fir"),
+            )
+            .unwrap();
+        assert_eq!(player.eq_request_id(), baseline + 1);
+        assert_eq!(committed.desired.eq_preamp_db, -4.0);
+        assert!(coordinator.state.lock().pending_eq.is_none());
+        assert!(
+            !coordinator
+                .preview_equalizer(&mut player, "fir", 21, [10.0; 10], 2.0)
+                .unwrap()
+                .0
+        );
+        coordinator.expire_previews(&mut player);
+        assert_eq!(player.eq_request_id(), baseline + 1);
+        // An identical final commit must not build another FIR IR.
+        coordinator
+            .commit(
+                &mut player,
+                EngineSettingsUpdate {
+                    eq_preamp_db: Some(-4.0),
+                    ..Default::default()
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(player.eq_request_id(), baseline + 1);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn fir_cancel_discards_coalesced_values_and_old_receipts() {
+        let (path, coordinator, mut player) = fixture("fir-cancel");
+        coordinator
+            .commit(
+                &mut player,
+                EngineSettingsUpdate {
+                    eq_type: Some("FIR".into()),
+                    ..Default::default()
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let initial = player.eq_request_id();
+        coordinator.state.lock().last_fir_apply = Some(Instant::now() + Duration::from_secs(60));
+        coordinator
+            .preview_equalizer(&mut player, "cancel-fir", 1, [3.0; 10], 4.0)
+            .unwrap();
+        assert!(coordinator.state.lock().pending_eq.is_some());
+        assert_eq!(player.eq_request_id(), initial);
+        coordinator
+            .cancel_preview(&mut player, "cancel-fir")
+            .unwrap();
+        assert!(coordinator.state.lock().pending_eq.is_none());
+        coordinator.state.lock().last_fir_apply = Some(Instant::now() - FIR_PREVIEW_INTERVAL);
+        coordinator.expire_previews(&mut player);
+        assert_eq!(player.eq_request_id(), initial);
+        assert!(
+            !coordinator
+                .preview_equalizer(&mut player, "cancel-fir", 2, [6.0; 10], 8.0)
+                .unwrap()
+                .0
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn eq_receipts_preserve_verified_state_on_failure_and_reject_stale_requests() {
+        use std::sync::atomic::Ordering;
+        let (path, coordinator, player) = fixture("eq-receipts");
+        let before = coordinator.snapshot();
+        let shared = player.shared_state();
+        let request = shared
+            .settings_runtime
+            .eq_requested
+            .fetch_add(1, Ordering::AcqRel)
+            + 1;
+        let mut target = EngineSettings::from(before.desired.clone());
+        target.eq_preamp_db = 7.0;
+        {
+            let mut state = coordinator.state.lock();
+            state.eq_in_flight = Some((request, target.clone()));
+            set_eq_status(&mut state, AudioSettingsApplyState::Pending, None);
+        }
+        shared
+            .settings_runtime
+            .acknowledge_eq(request, Err("kernel build failed".into()));
+        assert!(coordinator.reconcile_runtime(&player));
+        assert_eq!(
+            coordinator.snapshot().effective.eq_preamp_db,
+            before.effective.eq_preamp_db
+        );
+        assert_eq!(
+            coordinator.snapshot().apply_status["eq_preamp_db"].state,
+            AudioSettingsApplyState::Failed
+        );
+        shared
+            .settings_runtime
+            .eq_requested
+            .store(request + 1, Ordering::Release);
+        coordinator.state.lock().eq_in_flight = Some((request + 1, target));
+        shared.settings_runtime.acknowledge_eq(request, Ok(()));
+        assert!(!coordinator.reconcile_runtime(&player));
+        shared.settings_runtime.acknowledge_eq(request + 1, Ok(()));
+        assert!(coordinator.reconcile_runtime(&player));
+        assert_eq!(coordinator.snapshot().effective.eq_preamp_db, 7.0);
         let _ = std::fs::remove_file(path);
     }
 

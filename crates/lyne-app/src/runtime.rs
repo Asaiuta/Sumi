@@ -3,7 +3,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, LineWriter, Write};
 use std::path::{Path, PathBuf};
 
-#[cfg(any(test, debug_assertions))]
+#[cfg(debug_assertions)]
 pub use audio_engine_core::runtime::audio_thread_float_mode_is_enabled;
 pub use audio_engine_core::runtime::flush_subnormal_sample;
 pub use audio_runtime_paths::{

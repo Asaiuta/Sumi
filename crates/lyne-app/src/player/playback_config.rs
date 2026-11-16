@@ -165,7 +165,12 @@ impl AudioPlayer {
         if update.volume.is_some() {
             self.set_volume(desired.volume as f64);
         }
-        if update.eq_type.is_some() || update.eq_bands.is_some() || update.fir_taps.is_some() {
+        if update.eq_type.is_some()
+            || update.eq_bands.is_some()
+            || update.fir_taps.is_some()
+            || update.eq_enabled.is_some()
+            || update.eq_preamp_db.is_some()
+        {
             self.apply_eq_configuration(desired)?;
         }
         if update.dither_enabled.is_some() {
@@ -238,41 +243,15 @@ impl AudioPlayer {
     pub fn apply_eq_settings(&mut self, settings: &EngineSettings) -> Result<(), String> {
         self.apply_eq_configuration(settings)?;
         self.config.eq_type = settings.eq_type.clone();
+        self.config.eq_enabled = settings.eq_enabled;
+        self.config.eq_preamp_db = settings.eq_preamp_db;
         self.config.eq_bands = settings.eq_bands.clone();
         self.config.fir_taps = settings.fir_taps;
         Ok(())
     }
 
     fn apply_eq_configuration(&mut self, settings: &EngineSettings) -> Result<(), String> {
-        const BANDS: [&str; 10] = [
-            "31", "62", "125", "250", "500", "1000", "2000", "4000", "8000", "16000",
-        ];
-        let gains = std::array::from_fn(|index| {
-            settings
-                .eq_bands
-                .as_ref()
-                .and_then(|bands| bands.get(BANDS[index]))
-                .copied()
-                .unwrap_or(0.0)
-        });
-
-        if settings.eq_type.eq_ignore_ascii_case("FIR") {
-            if self.is_fir_eq_enabled() {
-                self.disable_fir_eq();
-            }
-            self.set_fir_bands(&gains)?;
-            self.enable_fir_eq(settings.fir_taps.unwrap_or(1023))?;
-        } else {
-            if self.is_fir_eq_enabled() {
-                self.disable_fir_eq();
-            }
-            for (index, gain) in gains.iter().enumerate() {
-                self.lockfree_eq_params.set_band_gain(index, *gain);
-            }
-            self.lockfree_eq_params.set_enabled(true);
-            *self.shared_state.eq_type.write() = "IIR".to_string();
-        }
-        Ok(())
+        self.apply_eq_runtime_configuration(settings)
     }
 
     pub(crate) fn install_ir(
@@ -875,6 +854,32 @@ mod tests {
     }
 
     #[test]
+    fn eq_preamp_targets_match_independent_decibel_reference() {
+        let mut player = AudioPlayer::new(EngineSettings::default()).unwrap();
+        for (db, expected) in [(-12.0, 0.25118864_f32), (0.0, 1.0), (12.0, 3.9810717)] {
+            player
+                .apply_eq_settings(&EngineSettings {
+                    eq_preamp_db: db,
+                    ..Default::default()
+                })
+                .unwrap();
+            assert!((player.lockfree_eq_preamp_params.gain() - expected).abs() < 1.0e-6);
+        }
+        player
+            .apply_eq_settings(&EngineSettings {
+                eq_enabled: false,
+                eq_type: "FIR".into(),
+                eq_preamp_db: 12.0,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!player.is_fir_eq_enabled());
+        assert_eq!(player.lockfree_eq_preamp_params.gain(), 1.0);
+        assert_eq!(player.config.eq_type, "FIR");
+        assert!(!player.config.eq_enabled);
+    }
+
+    #[test]
     fn switching_from_fir_to_iir_disables_fir_and_applies_iir_bands() {
         let fir_settings = EngineSettings {
             eq_type: "FIR".to_string(),
@@ -900,6 +905,24 @@ mod tests {
             .expect("FIR to IIR transition should apply");
 
         assert!(!player.is_fir_eq_enabled());
+        // Kernel removal is asynchronous; verify the receipt before observing IIR atomics.
+        let request_id = player.eq_request_id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while player
+            .shared_state
+            .settings_runtime
+            .eq_acknowledgement(request_id)
+            .is_none()
+        {
+            assert!(std::time::Instant::now() < deadline, "EQ receipt timed out");
+            std::thread::yield_now();
+        }
+        assert!(player
+            .shared_state
+            .settings_runtime
+            .eq_acknowledgement(request_id)
+            .unwrap()
+            .is_ok());
         let eq = player.lockfree_eq_params.read();
         assert!(eq.enabled);
         assert!((eq.gains[5] - -2.0).abs() < f64::EPSILON);

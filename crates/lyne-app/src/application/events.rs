@@ -3,9 +3,10 @@ use super::state_view::{enrich_player_state, get_player_state};
 use super::{changes::Domain, messages::Event};
 use super::{state::AppState, AppError};
 use crate::player::{
-    EVENT_LOAD_COMPLETE, EVENT_LOAD_ERROR, EVENT_NEEDS_PRELOAD_RESET, EVENT_PLAYBACK_ENDED,
-    EVENT_PLAYBACK_HISTORY_UPDATED, EVENT_PLAYBACK_PAUSED, EVENT_PLAYBACK_SEEKED,
-    EVENT_PLAYBACK_STARTED, EVENT_PLAYBACK_STOPPED, EVENT_QUEUE_UPDATED, EVENT_TRACK_CHANGED,
+    EVENT_LOAD_COMPLETE, EVENT_LOAD_ERROR, EVENT_NEEDS_PRELOAD_RESET, EVENT_OUTPUT_CHANGED,
+    EVENT_PLAYBACK_ENDED, EVENT_PLAYBACK_HISTORY_UPDATED, EVENT_PLAYBACK_PAUSED,
+    EVENT_PLAYBACK_SEEKED, EVENT_PLAYBACK_STARTED, EVENT_PLAYBACK_STOPPED, EVENT_QUEUE_UPDATED,
+    EVENT_TRACK_CHANGED,
 };
 use std::{
     sync::{atomic::Ordering, Arc},
@@ -79,6 +80,11 @@ async fn handle_control_events(
     shared_state: &Arc<crate::player::SharedState>,
     events: u32,
 ) {
+    // Output startup/teardown can complete after the transport command's event.
+    // Invalidate readback without inventing another transport action or clock tick.
+    if events & EVENT_OUTPUT_CHANGED != 0 {
+        data.changes.publish(&[Domain::Transport]);
+    }
     let mut payloads = Vec::new();
     let timestamp = now_millis();
 
@@ -546,6 +552,85 @@ mod tests {
             .is_ok());
         drop(shared);
         drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn output_changes_after_transport_events_refresh_only_transport_and_snapshot() {
+        use crate::application::changes::Revisions;
+        use crate::player::{OutputInfo, PlayerState};
+        let root =
+            std::env::temp_dir().join(format!("lyne-output-events-{}", rand::random::<u64>()));
+        let data = crate::application::test_support::test_app_state_for_analysis(&root, 1, 1);
+        let shared = data.player.lock().shared_state();
+        assert!(get_player_state(&data.player.lock()).output.is_none());
+        // Source/configuration and quantizer values must never fabricate an endpoint.
+        shared.sample_rate.store(192_000, Ordering::Relaxed);
+        shared.channels.store(6, Ordering::Relaxed);
+        shared.device_id.store(7, Ordering::Relaxed);
+        shared.exclusive_mode.store(true, Ordering::Relaxed);
+        shared.output_bits.store(16, Ordering::Relaxed);
+        assert!(get_player_state(&data.player.lock()).output.is_none());
+        let mut events = data.playback.events.subscribe();
+        shared.state.store(PlayerState::Playing);
+        handle_control_events(&data, &shared, EVENT_PLAYBACK_STARTED).await;
+        assert!(matches!(events.try_recv().unwrap(), Event::Play { .. }));
+        let mut revisions = data.changes.subscribe();
+        let before_start = revisions.initial;
+        let accepted = OutputInfo {
+            device_name: "Actual default endpoint".to_string(),
+            sample_rate: 48_000,
+            channels: 2,
+            sample_format: "32 位浮点".to_string(),
+            bits_per_sample: 32,
+            exclusive_mode: false,
+        };
+        shared.publish_output(Some(accepted.clone()));
+        handle_control_events(&data, &shared, shared.event_flags.swap(0, Ordering::AcqRel)).await;
+        let started = tokio::time::timeout(Duration::from_secs(1), revisions.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            started,
+            Revisions {
+                sequence: before_start.sequence + 1,
+                transport: before_start.sequence + 1,
+                ..before_start
+            }
+        );
+        assert_eq!(
+            get_player_state(&data.player.lock()).output,
+            Some(accepted.clone())
+        );
+        assert!(events.try_recv().is_err());
+
+        shared.state.store(PlayerState::Stopped);
+        handle_control_events(&data, &shared, EVENT_PLAYBACK_STOPPED).await;
+        assert!(matches!(events.try_recv().unwrap(), Event::Stop { .. }));
+        let stopped = tokio::time::timeout(Duration::from_secs(1), revisions.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(get_player_state(&data.player.lock()).output, Some(accepted));
+        shared.clear_active_output_stream();
+        handle_control_events(&data, &shared, shared.event_flags.swap(0, Ordering::AcqRel)).await;
+        let cleared = tokio::time::timeout(Duration::from_secs(1), revisions.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            cleared,
+            Revisions {
+                sequence: stopped.sequence + 1,
+                transport: stopped.sequence + 1,
+                ..stopped
+            }
+        );
+        assert!(get_player_state(&data.player.lock()).output.is_none());
+        assert!(events.try_recv().is_err());
+        drop(shared);
+        drop(data);
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -158,17 +158,21 @@ pub(super) fn handle_wasapi_exclusive(
                 log::warn!("WASAPI did not start; falling back to shared output");
                 return WasapiPlaybackOutcome::Fallback;
             }
-            let actual_rate = wasapi_player
-                .shared_state()
-                .output_sample_rate
-                .load(Ordering::Acquire) as u32;
+            let wasapi_shared = wasapi_player.shared_state();
+            let Some(output) = wasapi_shared.started_output.write().take() else {
+                return WasapiPlaybackOutcome::Fallback;
+            };
+            if !wasapi_shared.is_active.load(Ordering::Acquire) {
+                return WasapiPlaybackOutcome::Fallback;
+            }
             shared_state.mark_active_output_stream_with_settings(
                 sample_rate,
-                actual_rate,
+                output.sample_rate,
                 channels,
-                channels,
+                usize::from(output.channels),
                 output_request,
             );
+            shared_state.publish_output(Some(output));
             if paused {
                 shared_state.mark_active_output_stream_paused();
             }
@@ -202,19 +206,21 @@ fn build_wasapi_callback(
 
     let mut callback_scratch = CallbackScratch::new(channels);
 
-    let (mut wasapi_dsp_chain, convolver_control) = LockfreeDspContext::build_dsp_chain(
-        channels,
-        sample_rate,
-        Arc::clone(&dsp_ctx.eq_params),
-        Arc::clone(&dsp_ctx.saturation_params),
-        Arc::clone(&dsp_ctx.crossfeed_params),
-        Arc::clone(&dsp_ctx.limiter_params),
-        Arc::clone(&dsp_ctx.volume_params),
-        Arc::clone(&dsp_ctx.noise_shaper_params),
-        Arc::clone(&dsp_ctx.dynamic_loudness_params),
-        Arc::new(AtomicDynamicLoudnessTelemetry::new()),
-        dsp_ctx.convolver_is_enabled(),
-    )?;
+    let (mut wasapi_dsp_chain, convolver_control) =
+        LockfreeDspContext::build_dsp_chain_with_eq_preamp(
+            channels,
+            sample_rate,
+            Arc::clone(&dsp_ctx.eq_params),
+            Arc::clone(&dsp_ctx.saturation_params),
+            Arc::clone(&dsp_ctx.crossfeed_params),
+            Arc::clone(&dsp_ctx.limiter_params),
+            Arc::clone(&dsp_ctx.volume_params),
+            Arc::clone(&dsp_ctx.noise_shaper_params),
+            Arc::clone(&dsp_ctx.dynamic_loudness_params),
+            Arc::new(AtomicDynamicLoudnessTelemetry::new()),
+            dsp_ctx.convolver_is_enabled(),
+            Arc::clone(&dsp_ctx.eq_preamp_params),
+        )?;
     dsp_ctx.register_convolver_control(convolver_control, sample_rate);
 
     let mut unused_resampler = None;

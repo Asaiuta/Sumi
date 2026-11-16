@@ -9,10 +9,9 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use cpal::traits::StreamTrait;
-use cpal::Stream;
 
 use super::callback::LockfreeDspContext;
-use super::output_stream::DspParamRefs;
+use super::output_stream::{BuiltOutputStream, DspParamRefs};
 use super::state::{
     playback_phase_time_ms, AudioCommand, LoadResult, PlayerState, SharedState,
     EVENT_LOAD_COMPLETE, EVENT_LOAD_ERROR, EVENT_PLAYBACK_STARTED, EVENT_TRACK_CHANGED,
@@ -59,12 +58,15 @@ pub(super) struct SharedAudioCommandContext<'a> {
 }
 
 pub(super) struct CpalCommandBackend<'a> {
-    stream: &'a mut Option<Stream>,
-    parked_streams: &'a mut Vec<Stream>,
+    stream: &'a mut Option<BuiltOutputStream>,
+    parked_streams: &'a mut Vec<BuiltOutputStream>,
 }
 
 impl<'a> CpalCommandBackend<'a> {
-    pub fn new(stream: &'a mut Option<Stream>, parked_streams: &'a mut Vec<Stream>) -> Self {
+    pub fn new(
+        stream: &'a mut Option<BuiltOutputStream>,
+        parked_streams: &'a mut Vec<BuiltOutputStream>,
+    ) -> Self {
         Self {
             stream,
             parked_streams,
@@ -167,7 +169,7 @@ fn should_keep_shared_mode_stream_warm(shared_state: &SharedState) -> bool {
 }
 
 fn keep_output_stream_running(
-    stream_slot: &mut Option<Stream>,
+    stream_slot: &mut Option<BuiltOutputStream>,
     shared_state: &SharedState,
     operation: &str,
 ) {
@@ -187,17 +189,17 @@ fn keep_output_stream_running(
     shared_state.mark_active_output_stream_running();
 }
 
-fn release_output_stream(stream_slot: &mut Option<Stream>, shared_state: &SharedState) {
+fn release_output_stream(stream_slot: &mut Option<BuiltOutputStream>, shared_state: &SharedState) {
     if let Some(stream) = stream_slot.as_ref() {
         let _ = stream.pause();
     }
-    let _stream = stream_slot.take();
+    drop(stream_slot.take());
     shared_state.clear_active_output_stream();
 }
 
 fn park_output_stream_for_recovery(
-    stream_slot: &mut Option<Stream>,
-    parked_streams: &mut Vec<Stream>,
+    stream_slot: &mut Option<BuiltOutputStream>,
+    parked_streams: &mut Vec<BuiltOutputStream>,
     shared_state: &SharedState,
 ) {
     if let Some(stream) = stream_slot.as_ref() {
@@ -403,6 +405,28 @@ pub(super) fn handle_audio_command<B: AudioCommandBackend>(
             handle_set_fir_convolver_command(context.dsp_ctx, ir_data, channels);
             AudioCommandFlow::Continue
         }
+        AudioCommand::ApplyEqualizer {
+            request_id,
+            ir_data,
+            channels,
+            gains,
+            iir_enabled,
+            preamp_gain,
+        } => {
+            let runtime = &context.shared_state.settings_runtime;
+            if runtime.eq_requested.load(Ordering::Acquire) == request_id {
+                context.dsp_ctx.begin_eq_transition(
+                    request_id,
+                    ir_data,
+                    channels,
+                    gains,
+                    iir_enabled,
+                    preamp_gain,
+                    runtime,
+                );
+            }
+            AudioCommandFlow::Continue
+        }
         AudioCommand::ClearFirConvolver => {
             context.dsp_ctx.clear_fir_convolver();
             AudioCommandFlow::Continue
@@ -548,27 +572,29 @@ fn rebuild_pending_dsp_chain(
     sample_rate: u32,
 ) {
     while shared_state.pending_dsp_chain.pop().is_some() {}
-    let (rebuilt_chain, convolver_control) = match LockfreeDspContext::build_dsp_chain(
-        channels,
-        sample_rate,
-        Arc::clone(dsp_params.eq_params),
-        Arc::clone(dsp_params.saturation_params),
-        Arc::clone(dsp_params.crossfeed_params),
-        Arc::clone(dsp_params.limiter_params),
-        Arc::clone(dsp_params.volume_params),
-        Arc::clone(dsp_params.noise_shaper_params),
-        Arc::clone(dsp_params.dynamic_loudness_params),
-        Arc::clone(dsp_params.dynamic_loudness_telemetry),
-        dsp_ctx.convolver_is_enabled(),
-    ) {
-        Ok(built) => built,
-        Err(error) => {
-            // Keep the audio thread on its current chain rather than stalling the
-            // rebuild request with a half-built one.
-            log::error!("Failed to rebuild DSP chain: {error}");
-            return;
-        }
-    };
+    let (rebuilt_chain, convolver_control) =
+        match LockfreeDspContext::build_dsp_chain_with_eq_preamp(
+            channels,
+            sample_rate,
+            Arc::clone(dsp_params.eq_params),
+            Arc::clone(dsp_params.saturation_params),
+            Arc::clone(dsp_params.crossfeed_params),
+            Arc::clone(dsp_params.limiter_params),
+            Arc::clone(dsp_params.volume_params),
+            Arc::clone(dsp_params.noise_shaper_params),
+            Arc::clone(dsp_params.dynamic_loudness_params),
+            Arc::clone(dsp_params.dynamic_loudness_telemetry),
+            dsp_ctx.convolver_is_enabled(),
+            Arc::clone(&dsp_ctx.eq_preamp_params),
+        ) {
+            Ok(built) => built,
+            Err(error) => {
+                // Keep the audio thread on its current chain rather than stalling the
+                // rebuild request with a half-built one.
+                log::error!("Failed to rebuild DSP chain: {error}");
+                return;
+            }
+        };
     dsp_ctx.register_convolver_control(convolver_control, sample_rate);
     let _ = shared_state.pending_dsp_chain.push(rebuilt_chain);
 }
@@ -855,6 +881,47 @@ mod tests {
         shared.mark_active_output_stream(96_000, 96_000, 2, 2);
 
         assert!(should_keep_shared_mode_stream_warm(&shared));
+    }
+
+    #[test]
+    fn output_snapshot_survives_warm_commands_but_clears_on_recovery_and_release() {
+        let shared = SharedState::new();
+        shared.sample_rate.store(96_000, Ordering::Relaxed);
+        shared.channels.store(2, Ordering::Relaxed);
+        shared.mark_active_output_stream(96_000, 48_000, 2, 2);
+        let output = super::super::state::OutputInfo {
+            device_name: "Warm endpoint".to_string(),
+            sample_rate: 48_000,
+            channels: 2,
+            sample_format: "32 位浮点".to_string(),
+            bits_per_sample: 32,
+            exclusive_mode: false,
+        };
+        shared.publish_output(Some(output.clone()));
+        shared.event_flags.swap(0, Ordering::AcqRel);
+        // Exercise the production lifecycle decisions without opening hardware.
+        let mut stream = None;
+        let mut parked = Vec::new();
+        let mut backend = CpalCommandBackend::new(&mut stream, &mut parked);
+        backend.pause(&shared);
+        backend.stop_for_load(&shared);
+        backend.stop(&shared);
+        assert_eq!(*shared.output.read(), Some(output.clone()));
+        assert_eq!(shared.event_flags.swap(0, Ordering::AcqRel), 0);
+
+        backend.recover_playback(&shared);
+        assert!(shared.output.read().is_none());
+        assert_eq!(
+            shared.event_flags.swap(0, Ordering::AcqRel),
+            super::super::state::EVENT_OUTPUT_CHANGED
+        );
+        shared.publish_output(Some(output.clone()));
+        shared.exclusive_mode.store(true, Ordering::Relaxed);
+        backend.stop(&shared);
+        assert!(shared.output.read().is_none());
+        shared.publish_output(Some(output));
+        backend.shutdown(&shared);
+        assert!(shared.output.read().is_none());
     }
 
     #[test]

@@ -17,18 +17,25 @@ pub(crate) fn spawn_preview_supervisor(
     let mut updates = state.audio_settings.subscribe();
     tokio::spawn(async move {
         let mut timer = tokio::time::interval(std::time::Duration::from_secs(1));
+        let mut fir_timer = tokio::time::interval(std::time::Duration::from_millis(100));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        fir_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            let needs_reconciliation = {
+            let (needs_reconciliation, pending) = {
                 let snapshot = updates.borrow_and_update();
-                snapshot.active_preview.is_some()
+                let pending = snapshot.apply_status.values().any(|status| {
+                    status.state == crate::audio_settings::AudioSettingsApplyState::Pending
+                });
+                let needed = snapshot.active_preview.is_some()
+                    || pending
                     || snapshot.apply_status.values().any(|status| {
                         matches!(
                             status.state,
                             crate::audio_settings::AudioSettingsApplyState::NextTrack
                                 | crate::audio_settings::AudioSettingsApplyState::RestartOutput
                         )
-                    })
+                    });
+                (needed, pending)
             };
             tokio::select! {
                 biased;
@@ -37,7 +44,8 @@ pub(crate) fn spawn_preview_supervisor(
                     if changed.is_err() { break; }
                     continue;
                 }
-                _ = timer.tick(), if needs_reconciliation => {}
+                _ = fir_timer.tick(), if pending => {}
+                _ = timer.tick(), if needs_reconciliation && !pending => {}
             }
             match services.settings().snapshot() {
                 Ok(ticket) => {
@@ -59,6 +67,7 @@ pub struct SettingsService(AppServices);
 pub enum PreviewPatch {
     Volume(f32),
     EqBands(HashMap<String, f64>),
+    Equalizer { bands: [f64; 10], preamp_db: f64 },
 }
 
 pub struct PreviewResult {
@@ -122,6 +131,9 @@ impl SettingsService {
                         .audio_settings
                         .preview_volume(&mut player, &session_id, seq, volume)
                 }
+                PreviewPatch::Equalizer { bands, preamp_db } => owned
+                    .audio_settings
+                    .preview_equalizer(&mut player, &session_id, seq, bands, preamp_db),
                 PreviewPatch::EqBands(bands) => {
                     owned
                         .audio_settings

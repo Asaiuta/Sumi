@@ -3,7 +3,7 @@
 //! Keeps device selection, output config negotiation, stream construction, and
 //! stream activation out of the audio command loop.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -18,7 +18,7 @@ use super::callback::{
 };
 use super::settings_runtime::OutputSettingsRequest;
 use super::spectrum::SpectrumBatch;
-use super::state::{PlayerState, SharedState, EVENT_PLAYBACK_STARTED};
+use super::state::{OutputInfo, PlayerState, SharedState, EVENT_PLAYBACK_STARTED};
 use crate::config::{PhaseResponse, ResampleQuality};
 use crate::player::resample_stream;
 use crate::processor::{
@@ -37,12 +37,73 @@ pub(super) struct PlaybackOutputPlan {
     pub config: StreamConfig,
 }
 
-pub(super) struct BuiltOutputStream {
-    pub stream: Stream,
-    pub source_sample_rate: u32,
-    pub output_sample_rate: u32,
-    pub source_channels: usize,
-    pub channels: usize,
+const OUTPUT_PENDING: u8 = 0;
+const OUTPUT_CALLBACK_CONFIRMED: u8 = 1;
+const OUTPUT_FAILED: u8 = 2;
+
+#[derive(Default)]
+struct OutputStreamHealth(AtomicU8);
+
+impl OutputStreamHealth {
+    fn observe_callback(&self) {
+        // An error is terminal, even if a queued data callback arrives later.
+        let _ = self.0.compare_exchange(
+            OUTPUT_PENDING,
+            OUTPUT_CALLBACK_CONFIRMED,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+
+    fn fail(&self) {
+        self.0.store(OUTPUT_FAILED, Ordering::Release);
+    }
+
+    fn failed(&self) -> bool {
+        self.0.load(Ordering::Acquire) == OUTPUT_FAILED
+    }
+}
+
+/// Stream, callback health and pending readback always move/retire together.
+pub(super) struct BuiltOutputStream<S = Stream> {
+    stream: S,
+    health: Arc<OutputStreamHealth>,
+    output: OutputInfo,
+    output_published: bool,
+    source_sample_rate: u32,
+    source_channels: usize,
+}
+
+impl<S: StreamTrait> StreamTrait for BuiltOutputStream<S> {
+    fn play(&self) -> Result<(), cpal::PlayStreamError> {
+        if self.health.failed() {
+            return Err(cpal::PlayStreamError::DeviceNotAvailable);
+        }
+        self.stream.play()
+    }
+
+    fn pause(&self) -> Result<(), cpal::PauseStreamError> {
+        self.stream.pause()
+    }
+}
+
+impl<S> BuiltOutputStream<S> {
+    fn from_cpal_config(
+        stream: (S, Arc<OutputStreamHealth>),
+        device_name: String,
+        config: &StreamConfig,
+        source_sample_rate: u32,
+        source_channels: usize,
+    ) -> Self {
+        Self {
+            stream: stream.0,
+            health: stream.1,
+            output: cpal_output_info(device_name, config),
+            output_published: false,
+            source_sample_rate,
+            source_channels,
+        }
+    }
 }
 
 pub(super) struct OutputStreamContext<'a> {
@@ -271,13 +332,16 @@ pub(super) fn build_requested_output_stream(
         context,
     )?;
 
-    Ok(BuiltOutputStream {
+    Ok(BuiltOutputStream::from_cpal_config(
         stream,
-        source_sample_rate: output_plan.requested_sample_rate,
-        output_sample_rate: output_plan.actual_sample_rate,
-        source_channels: output_plan.channels as usize,
-        channels: output_plan.channels as usize,
-    })
+        output_plan
+            .device
+            .name()
+            .unwrap_or_else(|_| "Unknown".to_string()),
+        &output_plan.config,
+        output_plan.requested_sample_rate,
+        output_plan.channels as usize,
+    ))
 }
 
 pub(super) fn build_fallback_output_stream(
@@ -312,13 +376,16 @@ pub(super) fn build_fallback_output_stream(
         context,
     )?;
 
-    Ok(BuiltOutputStream {
+    Ok(BuiltOutputStream::from_cpal_config(
         stream,
-        source_sample_rate: output_plan.requested_sample_rate,
-        output_sample_rate: fallback_sample_rate,
-        source_channels: output_plan.channels as usize,
-        channels: fallback_channels,
-    })
+        output_plan
+            .device
+            .name()
+            .unwrap_or_else(|_| "Unknown".to_string()),
+        &fallback_config,
+        output_plan.requested_sample_rate,
+        output_plan.channels as usize,
+    ))
 }
 
 fn build_dsp_chain(
@@ -327,7 +394,7 @@ fn build_dsp_chain(
     context: &OutputStreamContext<'_>,
     params: &DspParamRefs<'_>,
 ) -> Result<crate::processor::DspChain, String> {
-    let (chain, convolver_control) = LockfreeDspContext::build_dsp_chain(
+    let (chain, convolver_control) = LockfreeDspContext::build_dsp_chain_with_eq_preamp(
         channels,
         sample_rate,
         Arc::clone(params.eq_params),
@@ -339,6 +406,7 @@ fn build_dsp_chain(
         Arc::clone(params.dynamic_loudness_params),
         Arc::clone(params.dynamic_loudness_telemetry),
         context.dsp_ctx.convolver_is_enabled(),
+        Arc::clone(&context.dsp_ctx.eq_preamp_params),
     )?;
     context
         .dsp_ctx
@@ -356,7 +424,7 @@ fn build_output_stream_with_callback(
     resampler_config: ResamplerConfig,
     mut dsp_chain: crate::processor::DspChain,
     context: &OutputStreamContext<'_>,
-) -> Result<Stream, String> {
+) -> Result<(Stream, Arc<OutputStreamHealth>), String> {
     let mut resampler = if output_sample_rate != source_sample_rate {
         Some(
             StreamingResampler::with_quality(
@@ -393,10 +461,18 @@ fn build_output_stream_with_callback(
         Arc::clone(context.dsp_ctx.noise_shaper_params()),
     )?;
 
-    device
+    let health = Arc::new(OutputStreamHealth::default());
+    let callback_health = Arc::clone(&health);
+    let error_health = Arc::clone(&health);
+    let mut first_callback = true;
+    let stream = device
         .build_output_stream(
             config,
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                if first_callback {
+                    callback_health.observe_callback();
+                    first_callback = false;
+                }
                 crate::runtime::audio_thread_init();
                 #[cfg(debug_assertions)]
                 debug_assert!(crate::runtime::audio_thread_float_mode_is_enabled());
@@ -429,10 +505,17 @@ fn build_output_stream_with_callback(
                     &mut scratch,
                 );
             },
-            |err| log::error!("Stream error: {}", err),
+            move |error| {
+                if terminal_stream_error(&error) {
+                    error_health.fail();
+                } else {
+                    log::error!("Stream error: {}", error);
+                }
+            },
             None,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok((stream, health))
 }
 
 fn select_output_device(host: &Host, requested_device_id: Option<usize>) -> Option<(Device, bool)> {
@@ -622,34 +705,66 @@ fn enumerate_supported_output_config(
     }
 }
 
-pub(super) fn activate_started_stream(
-    stream_slot: &mut Option<Stream>,
-    built_stream: BuiltOutputStream,
+fn terminal_stream_error(error: &cpal::StreamError) -> bool {
+    #[cfg(windows)]
+    {
+        let _ = error;
+        // CPAL's Windows WASAPI worker exits its render loop for every stream
+        // error, so retaining the instance would leave a dead output owner.
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        // ALSA and CoreAudio can report recoverable backend errors while their
+        // worker remains alive. Device removal is the terminal case shared by
+        // those backends; the existing watchdog handles other failures.
+        matches!(error, cpal::StreamError::DeviceNotAvailable)
+    }
+}
+
+fn cpal_output_info(device_name: String, config: &StreamConfig) -> OutputInfo {
+    // Both CPAL builders use build_output_stream::<f32>; the device's preferred
+    // sample type and the noise shaper's quantization are not this stream format.
+    OutputInfo {
+        device_name,
+        sample_rate: config.sample_rate.0,
+        channels: config.channels,
+        sample_format: "32 位浮点".to_string(),
+        bits_per_sample: 32,
+        exclusive_mode: false,
+    }
+}
+
+pub(super) fn activate_started_stream<S: StreamTrait>(
+    stream_slot: &mut Option<BuiltOutputStream<S>>,
+    built_stream: BuiltOutputStream<S>,
     shared_state: &SharedState,
     output_settings: OutputSettingsRequest,
 ) -> Result<(), String> {
-    let BuiltOutputStream {
-        stream: started_stream,
-        source_sample_rate,
-        output_sample_rate,
-        source_channels,
-        channels,
-    } = built_stream;
-    if let Err(e) = started_stream.play() {
-        // The stream never started; dropping it here (non-RT thread) is safe.
-        // Do NOT mark Playing — the caller branches to the fallback/rebuild
-        // path immediately instead of waiting for the progress watchdog.
+    if built_stream.health.failed() {
+        return Err("Output stream failed during construction".to_string());
+    }
+    if let Err(e) = built_stream.play() {
+        // Play admission failed. Release the control-side owner and let the
+        // caller fall back immediately instead of publishing Playing or waiting
+        // for the progress watchdog.
         return Err(format!("stream.play() failed: {}", e));
+    }
+    if built_stream.health.failed() {
+        return Err("Output stream failed during startup".to_string());
     }
     shared_state.mark_stream_play_returned();
     shared_state.mark_active_output_stream_with_settings(
-        source_sample_rate,
-        output_sample_rate,
-        source_channels,
-        channels,
+        built_stream.source_sample_rate,
+        built_stream.output.sample_rate,
+        built_stream.source_channels,
+        usize::from(built_stream.output.channels),
         output_settings,
     );
-    *stream_slot = Some(started_stream);
+    *stream_slot = Some(built_stream);
+    if refresh_cpal_output(stream_slot, shared_state) {
+        return Err("Output stream failed during startup".to_string());
+    }
 
     // Only transition to Playing if the user has not paused during stream
     // creation. If paused, pause the stream immediately and skip STARTED.
@@ -667,6 +782,35 @@ pub(super) fn activate_started_stream(
     Ok(())
 }
 
+/// Run on control regardless of playback/loading state. Returns true after
+/// retiring a failed instance. CPAL play may only enqueue a native start request;
+/// readback waits for this instance's first data callback, not a shared heartbeat.
+/// Some backends prefill before play; confirmation is not proof of hardware delivery.
+pub(super) fn refresh_cpal_output<S>(
+    stream_slot: &mut Option<BuiltOutputStream<S>>,
+    shared_state: &SharedState,
+) -> bool {
+    let Some(stream) = stream_slot.as_mut() else {
+        return false;
+    };
+    let status = stream.health.0.load(Ordering::Acquire);
+    if status == OUTPUT_CALLBACK_CONFIRMED && !stream.output_published {
+        let output = stream.output.clone();
+        // An error may race the first callback or the control-side clone.
+        if !stream.health.failed() {
+            shared_state.publish_output(Some(output));
+            stream.output_published = true;
+        }
+    }
+    if stream.health.failed() {
+        drop(stream_slot.take());
+        shared_state.clear_active_output_stream();
+        log::warn!("CPAL output terminated; released its stream and readback");
+        return true;
+    }
+    false
+}
+
 pub(super) fn detect_output_bits(device: &Device, fallback_bits: u32) -> u32 {
     match device.default_output_config() {
         Ok(cfg) => match cfg.sample_format() {
@@ -682,6 +826,241 @@ pub(super) fn detect_output_bits(device: &Device, fallback_bits: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Clone, Copy)]
+    enum TestPlay {
+        Queued,
+        Rejected,
+        CallbackError,
+    }
+
+    struct TestStream {
+        play: TestPlay,
+        health: Arc<OutputStreamHealth>,
+        paused: std::cell::Cell<bool>,
+        drops: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl StreamTrait for TestStream {
+        fn play(&self) -> Result<(), cpal::PlayStreamError> {
+            match self.play {
+                TestPlay::Queued => Ok(()),
+                TestPlay::Rejected => Err(cpal::PlayStreamError::DeviceNotAvailable),
+                TestPlay::CallbackError => {
+                    self.health.fail();
+                    Ok(())
+                }
+            }
+        }
+
+        fn pause(&self) -> Result<(), cpal::PauseStreamError> {
+            self.paused.set(true);
+            Ok(())
+        }
+    }
+
+    impl Drop for TestStream {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn test_output(play: TestPlay) -> BuiltOutputStream<TestStream> {
+        let health = Arc::new(OutputStreamHealth::default());
+        let stream = TestStream {
+            play,
+            health: Arc::clone(&health),
+            paused: std::cell::Cell::new(false),
+            drops: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        };
+        BuiltOutputStream::from_cpal_config(
+            (stream, health),
+            "Fallback endpoint".to_string(),
+            &StreamConfig {
+                sample_rate: cpal::SampleRate(48_000),
+                channels: 2,
+                buffer_size: cpal::BufferSize::Default,
+            },
+            96_000,
+            6,
+        )
+    }
+
+    fn test_output_request() -> OutputSettingsRequest {
+        OutputSettingsRequest {
+            revision: 1,
+            device_id: None,
+            exclusive_mode: false,
+        }
+    }
+
+    #[test]
+    fn terminal_stream_error_classifies_device_loss_without_upgrading_recoverable_backend_errors() {
+        assert!(terminal_stream_error(
+            &cpal::StreamError::DeviceNotAvailable
+        ));
+        let backend_error = cpal::StreamError::BackendSpecific {
+            err: cpal::BackendSpecificError {
+                description: "backend error".to_string(),
+            },
+        };
+        #[cfg(windows)]
+        assert!(terminal_stream_error(&backend_error));
+        #[cfg(not(windows))]
+        assert!(!terminal_stream_error(&backend_error));
+    }
+
+    #[test]
+    fn cpal_output_snapshot_waits_for_callback_and_uses_fallback_format() {
+        let shared = SharedState::new();
+        shared.sample_rate.store(96_000, Ordering::Relaxed);
+        shared.channels.store(6, Ordering::Relaxed);
+        shared.output_bits.store(16, Ordering::Relaxed);
+        shared.state.store(PlayerState::Paused);
+        let built = test_output(TestPlay::Queued);
+        let health = Arc::clone(&built.health);
+        let mut slot = None;
+        activate_started_stream(&mut slot, built, &shared, test_output_request()).unwrap();
+        assert!(slot.as_ref().unwrap().stream.paused.get());
+        assert!(!refresh_cpal_output(&mut slot, &shared));
+        assert!(
+            shared.output.read().is_none(),
+            "play admission does not confirm output"
+        );
+        assert_eq!(shared.event_flags.swap(0, Ordering::AcqRel), 0);
+
+        health.observe_callback();
+        assert!(!refresh_cpal_output(&mut slot, &shared));
+        assert_eq!(
+            *shared.output.read(),
+            Some(OutputInfo {
+                device_name: "Fallback endpoint".to_string(),
+                sample_rate: 48_000,
+                channels: 2,
+                sample_format: "32 位浮点".to_string(),
+                bits_per_sample: 32,
+                exclusive_mode: false,
+            })
+        );
+        assert_eq!(shared.state.load(), PlayerState::Paused);
+        assert_eq!(
+            shared.event_flags.swap(0, Ordering::AcqRel),
+            super::super::state::EVENT_OUTPUT_CHANGED
+        );
+        assert!(!refresh_cpal_output(&mut slot, &shared));
+        assert_eq!(shared.event_flags.swap(0, Ordering::AcqRel), 0);
+    }
+
+    #[test]
+    fn cpal_output_build_or_play_errors_never_publish_even_after_a_callback() {
+        for (play, failed_during_build) in [
+            (TestPlay::Rejected, false),
+            (TestPlay::CallbackError, false),
+            (TestPlay::Queued, true),
+        ] {
+            let shared = SharedState::new();
+            shared.state.store(PlayerState::Paused);
+            let built = test_output(play);
+            let health = Arc::clone(&built.health);
+            let drops = Arc::clone(&built.stream.drops);
+            // Some backends can prefill before play admission.
+            health.observe_callback();
+            if failed_during_build {
+                health.fail();
+            }
+            let mut slot = None;
+            assert!(
+                activate_started_stream(&mut slot, built, &shared, test_output_request()).is_err()
+            );
+            assert!(slot.is_none());
+            assert!(shared.output.read().is_none());
+            assert_eq!(shared.event_flags.swap(0, Ordering::AcqRel), 0);
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
+        }
+    }
+
+    #[test]
+    fn cpal_output_late_startup_error_cannot_be_revived_by_a_callback() {
+        for callback_before_error in [false, true] {
+            let shared = SharedState::new();
+            shared.state.store(PlayerState::Paused);
+            let built = test_output(TestPlay::Queued);
+            let health = Arc::clone(&built.health);
+            let drops = Arc::clone(&built.stream.drops);
+            let mut slot = None;
+            activate_started_stream(&mut slot, built, &shared, test_output_request()).unwrap();
+            if callback_before_error {
+                health.observe_callback();
+            }
+            health.fail();
+            health.observe_callback();
+            assert!(refresh_cpal_output(&mut slot, &shared));
+            assert!(slot.is_none());
+            assert!(shared.output.read().is_none());
+            assert_eq!(shared.event_flags.swap(0, Ordering::AcqRel), 0);
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
+        }
+    }
+
+    #[test]
+    fn cpal_output_runtime_error_releases_playing_paused_warm_stopped_and_loading_streams() {
+        for state in [
+            PlayerState::Playing,
+            PlayerState::Paused,
+            PlayerState::Stopped,
+        ] {
+            for loading in [false, true] {
+                let shared = SharedState::new();
+                shared.state.store(PlayerState::Paused);
+                let built = test_output(TestPlay::Queued);
+                let health = Arc::clone(&built.health);
+                let drops = Arc::clone(&built.stream.drops);
+                let mut slot = None;
+                activate_started_stream(&mut slot, built, &shared, test_output_request()).unwrap();
+                health.observe_callback();
+                assert!(!refresh_cpal_output(&mut slot, &shared));
+                assert!(shared.output.read().is_some());
+                shared.event_flags.swap(0, Ordering::AcqRel);
+                shared.state.store(state);
+                shared.is_loading.store(loading, Ordering::Release);
+                health.fail();
+                assert!(refresh_cpal_output(&mut slot, &shared));
+                assert!(slot.is_none());
+                assert!(shared.output.read().is_none());
+                assert_eq!(drops.load(Ordering::Relaxed), 1);
+                assert_eq!(
+                    shared.event_flags.swap(0, Ordering::AcqRel),
+                    super::super::state::EVENT_OUTPUT_CHANGED
+                );
+                assert!(!refresh_cpal_output(&mut slot, &shared));
+                assert_eq!(shared.event_flags.swap(0, Ordering::AcqRel), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn cpal_output_parked_instance_error_does_not_clear_replacement() {
+        let shared = SharedState::new();
+        shared.state.store(PlayerState::Paused);
+        let parked = test_output(TestPlay::Queued);
+        let old_health = Arc::clone(&parked.health);
+        let replacement = test_output(TestPlay::Queued);
+        let new_health = Arc::clone(&replacement.health);
+        new_health.observe_callback();
+        let mut slot = None;
+        activate_started_stream(&mut slot, replacement, &shared, test_output_request()).unwrap();
+        let output = shared.output.read().clone();
+        assert!(output.is_some());
+        shared.event_flags.swap(0, Ordering::AcqRel);
+        old_health.fail();
+        old_health.observe_callback();
+        assert!(!refresh_cpal_output(&mut slot, &shared));
+        drop(parked);
+        assert_eq!(*shared.output.read(), output);
+        assert!(slot.is_some());
+        assert!(!new_health.failed());
+        assert_eq!(shared.event_flags.swap(0, Ordering::AcqRel), 0);
+    }
 
     #[test]
     fn first_stream_chain_applies_parameters_and_kernels_loaded_before_playback() {

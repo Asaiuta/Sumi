@@ -36,13 +36,14 @@ pub use gapless::GaplessManager;
 pub(crate) use playback_config::{pending_promotion_readiness, PendingPromotionReadiness};
 pub use source_access::MediaSourceAccess;
 pub use spectrum::SpectrumBatch;
+pub(crate) use state::EVENT_OUTPUT_CHANGED;
 pub use state::{
-    AtomicPlayerState, AudioCommand, AudioDeviceInfo, CachedLoudness, PlayerState, RepeatMode,
-    SharedState, ShuffleMode, EVENT_LOAD_COMPLETE, EVENT_LOAD_ERROR, EVENT_NEEDS_PRELOAD,
-    EVENT_NEEDS_PRELOAD_RESET, EVENT_PLAYBACK_ENDED, EVENT_PLAYBACK_HISTORY_UPDATED,
-    EVENT_PLAYBACK_PAUSED, EVENT_PLAYBACK_SEEKED, EVENT_PLAYBACK_STARTED, EVENT_PLAYBACK_STOPPED,
-    EVENT_QUEUE_UPDATED, EVENT_TRACK_CHANGED, EVENT_TRACK_EOF, OUTCOME_ABANDONED,
-    OUTCOME_ACTIVATED, OUTCOME_IDLE, OUTCOME_PENDING,
+    AtomicPlayerState, AudioCommand, AudioDeviceInfo, CachedLoudness, OutputInfo, PlayerState,
+    RepeatMode, SharedState, ShuffleMode, EVENT_LOAD_COMPLETE, EVENT_LOAD_ERROR,
+    EVENT_NEEDS_PRELOAD, EVENT_NEEDS_PRELOAD_RESET, EVENT_PLAYBACK_ENDED,
+    EVENT_PLAYBACK_HISTORY_UPDATED, EVENT_PLAYBACK_PAUSED, EVENT_PLAYBACK_SEEKED,
+    EVENT_PLAYBACK_STARTED, EVENT_PLAYBACK_STOPPED, EVENT_QUEUE_UPDATED, EVENT_TRACK_CHANGED,
+    EVENT_TRACK_EOF, OUTCOME_ABANDONED, OUTCOME_ACTIVATED, OUTCOME_IDLE, OUTCOME_PENDING,
 };
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -91,6 +92,8 @@ pub struct AudioPlayer {
     // ═══════════════════════════════════════════════════════════════
     /// Lock-free EQ parameters - use this for real-time EQ updates
     pub lockfree_eq_params: Arc<AtomicIirEqParams>,
+    pub lockfree_eq_preamp_params: Arc<crate::eq_preamp::AtomicEqPreampParams>,
+    eq_runtime_configuration: Option<fir_eq_api::EqRuntimeConfiguration>,
     /// Lock-free saturation parameters
     pub lockfree_saturation_params: Arc<AtomicSaturationParams>,
     /// Lock-free crossfeed parameters
@@ -203,6 +206,7 @@ impl AudioPlayer {
         // Initialize lock-free parameter structures
         // ═══════════════════════════════════════════════════════════════
         let lockfree_eq_params = Arc::new(AtomicIirEqParams::new());
+        let lockfree_eq_preamp_params = Arc::new(crate::eq_preamp::AtomicEqPreampParams::new());
         let lockfree_saturation_params = Arc::new(AtomicSaturationParams::new());
         let lockfree_crossfeed_params = Arc::new(AtomicCrossfeedParams::new());
         let lockfree_limiter_params = Arc::new(AtomicPeakLimiterParams::new());
@@ -272,6 +276,7 @@ impl AudioPlayer {
         // Spawn audio thread (lock-free only)
         // ═══════════════════════════════════════════════════════════════
         let lf_eq = Arc::clone(&lockfree_eq_params);
+        let lf_eq_preamp = Arc::clone(&lockfree_eq_preamp_params);
         let lf_sat = Arc::clone(&lockfree_saturation_params);
         let lf_cross = Arc::clone(&lockfree_crossfeed_params);
         let lf_limiter = Arc::clone(&lockfree_limiter_params);
@@ -295,6 +300,7 @@ impl AudioPlayer {
                     cmd_rx,
                     shared_state: thread_state,
                     eq_params: lf_eq,
+                    eq_preamp_params: lf_eq_preamp,
                     saturation_params: lf_sat,
                     crossfeed_params: lf_cross,
                     limiter_params: lf_limiter,
@@ -335,6 +341,8 @@ impl AudioPlayer {
             loudness_normalizer,
             // Lock-free parameters
             lockfree_eq_params,
+            lockfree_eq_preamp_params,
+            eq_runtime_configuration: None,
             lockfree_saturation_params,
             lockfree_crossfeed_params,
             lockfree_limiter_params,

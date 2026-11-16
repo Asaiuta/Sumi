@@ -23,6 +23,10 @@ pub struct PersistentSettings {
     pub device_id: Option<usize>,
     pub exclusive_mode: bool,
     pub eq_type: String,
+    #[serde(default = "crate::config::default_eq_enabled")]
+    pub eq_enabled: bool,
+    #[serde(default)]
+    pub eq_preamp_db: f64,
     pub eq_bands: Option<HashMap<String, f64>>,
     pub fir_taps: Option<usize>,
     pub dither_enabled: bool,
@@ -60,6 +64,8 @@ impl From<EngineSettings> for PersistentSettings {
             device_id: settings.device_id,
             exclusive_mode: settings.exclusive_mode,
             eq_type: settings.eq_type,
+            eq_enabled: settings.eq_enabled,
+            eq_preamp_db: settings.eq_preamp_db,
             eq_bands: settings.eq_bands,
             fir_taps: settings.fir_taps,
             dither_enabled: settings.dither.enabled,
@@ -94,6 +100,8 @@ impl From<PersistentSettings> for EngineSettings {
             device_id: settings.device_id,
             exclusive_mode: settings.exclusive_mode,
             eq_type: settings.eq_type,
+            eq_enabled: settings.eq_enabled,
+            eq_preamp_db: settings.eq_preamp_db,
             eq_bands: settings.eq_bands,
             fir_taps: settings.fir_taps,
             ..Default::default()
@@ -268,6 +276,40 @@ mod tests {
                 .expect("clock should be after epoch")
                 .as_nanos()
         ))
+    }
+
+    #[test]
+    fn legacy_eq_defaults_and_disabled_preamp_survive_reopen() {
+        let mut value = serde_json::to_value(PersistentSettings::default()).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("eq_enabled");
+        object.remove("eq_preamp_db");
+        let legacy: PersistentSettings = serde_json::from_value(value).unwrap();
+        assert!(legacy.eq_enabled);
+        assert_eq!(legacy.eq_preamp_db, 0.0);
+        let path = unique_test_path("eq-reopen");
+        let mut manager = SettingsManager::with_defaults(path.clone(), legacy.into());
+        manager
+            .update(EngineSettingsUpdate {
+                eq_enabled: Some(false),
+                eq_type: Some("FIR".into()),
+                eq_preamp_db: Some(-12.0),
+                eq_bands: Some(HashMap::from([
+                    ("31".into(), 15.0),
+                    ("16000".into(), -15.0),
+                ])),
+                ..Default::default()
+            })
+            .unwrap();
+        drop(manager);
+        let reopened =
+            SettingsManager::with_defaults(path.clone(), EngineSettings::default()).get_settings();
+        assert!(!reopened.eq_enabled);
+        assert_eq!(reopened.eq_type, "FIR");
+        assert_eq!(reopened.eq_preamp_db, -12.0);
+        assert_eq!(reopened.eq_bands.as_ref().unwrap()["31"], 15.0);
+        assert_eq!(reopened.eq_bands.as_ref().unwrap()["16000"], -15.0);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

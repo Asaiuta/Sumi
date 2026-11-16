@@ -13,6 +13,7 @@ pub mod wasapi_exclusive {
     use std::thread::{self, JoinHandle};
 
     use crate::config::{PhaseResponse, ResampleQuality};
+    use crate::player::OutputInfo;
     use crate::processor::{AtomicNoiseShaperParams, StreamingProcessor};
     use wasapi::{
         calculate_period_100ns, initialize_mta, DeviceEnumerator, Direction, SampleType,
@@ -46,6 +47,8 @@ pub mod wasapi_exclusive {
         pub channels: AtomicU64,
         pub total_frames: AtomicU64,
         pub is_active: AtomicBool,
+        // Written before the render loop; moved once by the audio control thread.
+        pub(crate) started_output: RwLock<Option<OutputInfo>>,
     }
 
     impl WasapiSharedState {
@@ -58,8 +61,42 @@ pub mod wasapi_exclusive {
                 channels: AtomicU64::new(2),
                 total_frames: AtomicU64::new(0),
                 is_active: AtomicBool::new(false),
+                started_output: RwLock::new(None),
             }
         }
+    }
+
+    impl WasapiSharedState {
+        fn finish_output(&self) {
+            self.started_output.write().take();
+            self.is_active.store(false, Ordering::Release);
+            *self.state.write() = WasapiState::Stopped;
+        }
+    }
+
+    fn accepted_output_info(
+        device_name: String,
+        format: &WaveFormat,
+    ) -> Result<OutputInfo, String> {
+        let sample_type = format
+            .get_subformat()
+            .map_err(|e| format!("Unsupported WASAPI sample format: {e:?}"))?;
+        let bits_per_sample = format.get_bitspersample();
+        Ok(OutputInfo {
+            device_name,
+            sample_rate: format.get_samplespersec(),
+            channels: format.get_nchannels(),
+            sample_format: format!(
+                "{bits_per_sample} 位{}",
+                if sample_type == SampleType::Float {
+                    "浮点"
+                } else {
+                    "整数"
+                }
+            ),
+            bits_per_sample,
+            exclusive_mode: true,
+        })
     }
 
     impl Default for WasapiSharedState {
@@ -291,7 +328,7 @@ pub mod wasapi_exclusive {
                     }
 
                     // Start exclusive playback
-                    match start_exclusive_playback(
+                    let result = start_exclusive_playback(
                         &shared_state,
                         &cmd_rx,
                         ExclusiveOutputSettings {
@@ -303,14 +340,15 @@ pub mod wasapi_exclusive {
                         },
                         Arc::clone(&noise_shaper_params),
                         &mut dsp_callback,
-                    ) {
+                    );
+                    // Includes setup failures, render errors and Shutdown. Native
+                    // resources have left scope before the control thread sees inactive.
+                    shared_state.finish_output();
+                    match result {
                         Ok(true) => break,
                         Ok(false) => log::info!("WASAPI: Exclusive playback completed"),
                         Err(e) => log::error!("WASAPI: Playback error: {}", e),
                     }
-
-                    shared_state.is_active.store(false, Ordering::Relaxed);
-                    *shared_state.state.write() = WasapiState::Stopped;
                 }
                 Ok(WasapiCommand::Pause) => {
                     // Pause is handled inside the playback loop
@@ -494,11 +532,11 @@ pub mod wasapi_exclusive {
 
         let blockalign = desired_format.get_blockalign();
         let bits_per_sample = desired_format.get_bitspersample();
-        // Check subformat - returns Result, so unwrap with default
+        let output = accepted_output_info(device_name, &desired_format)?;
         let is_float = desired_format
             .get_subformat()
-            .map(|st| st == SampleType::Float)
-            .unwrap_or(false);
+            .map_err(|e| format!("Unsupported WASAPI sample format: {e:?}"))?
+            == SampleType::Float;
 
         // Store actual output bit depth for NoiseShaper (Defect 37 fix)
         // Note: We need to pass this to AudioPlayer, but this thread doesn't have direct access.
@@ -598,6 +636,7 @@ pub mod wasapi_exclusive {
         shared_state
             .output_sample_rate
             .store(actual_sample_rate as u64, Ordering::Release);
+        *shared_state.started_output.write() = Some(output);
         shared_state.is_active.store(true, Ordering::Release);
         *shared_state.state.write() = WasapiState::Playing;
 
@@ -877,7 +916,6 @@ pub mod wasapi_exclusive {
             }
         }
 
-        shared_state.is_active.store(false, Ordering::Relaxed);
         Ok(shutdown)
     }
 
@@ -914,6 +952,63 @@ pub mod wasapi_exclusive {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn accepted_output_info_uses_container_bits_and_actual_wave_format() {
+            for (format, expected_bits, expected_label) in [
+                (
+                    WaveFormat::new(32, 32, &SampleType::Float, 48_000, 2, None),
+                    32,
+                    "32 位浮点",
+                ),
+                (
+                    WaveFormat::new(24, 24, &SampleType::Int, 96_000, 6, None),
+                    24,
+                    "24 位整数",
+                ),
+                (
+                    WaveFormat::new(32, 24, &SampleType::Int, 96_000, 6, None),
+                    32,
+                    "32 位整数",
+                ),
+            ] {
+                let info = accepted_output_info("Accepted endpoint".into(), &format).unwrap();
+                assert_eq!(info.device_name, "Accepted endpoint");
+                assert_eq!(info.bits_per_sample, expected_bits);
+                assert_eq!(info.sample_format, expected_label);
+                assert!(info.exclusive_mode);
+                if expected_label == "32 位浮点" {
+                    assert_eq!((info.sample_rate, info.channels), (48_000, 2));
+                } else {
+                    assert_eq!((info.sample_rate, info.channels), (96_000, 6));
+                }
+            }
+        }
+
+        #[test]
+        fn output_exit_retires_startup_receipt_even_if_not_consumed() {
+            let shared = WasapiSharedState::new();
+            assert!(shared.started_output.read().is_none());
+            for consumed in [false, true] {
+                *shared.started_output.write() = Some(
+                    accepted_output_info(
+                        "Retired endpoint".into(),
+                        &WaveFormat::new(24, 24, &SampleType::Int, 96_000, 2, None),
+                    )
+                    .unwrap(),
+                );
+                shared.is_active.store(true, Ordering::Release);
+                *shared.state.write() = WasapiState::Paused;
+                if consumed {
+                    shared.started_output.write().take();
+                    assert!(shared.is_active.load(Ordering::Acquire));
+                }
+                shared.finish_output();
+                assert!(shared.started_output.read().is_none());
+                assert!(!shared.is_active.load(Ordering::Acquire));
+                assert_eq!(*shared.state.read(), WasapiState::Stopped);
+            }
+        }
 
         #[test]
         fn output_seek_applies_real_window_seek_without_rendering_or_resuming_pause() {

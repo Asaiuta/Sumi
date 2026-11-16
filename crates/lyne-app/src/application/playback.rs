@@ -14,6 +14,7 @@ use std::sync::{atomic::Ordering, Arc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use super::state_view::PlaybackSnapshot;
+pub use crate::player::OutputInfo;
 
 #[derive(Clone, Debug)]
 pub struct LoadTrack {

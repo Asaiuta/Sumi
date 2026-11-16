@@ -143,8 +143,54 @@ where
     env_parse(name).unwrap_or(default)
 }
 
-const CANONICAL_EQ_BAND_NAMES: [&str; 10] = [
+pub const EQ_BAND_FREQUENCIES: [u32; 10] = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+pub const EQ_BAND_KEYS: [&str; 10] = [
     "31", "62", "125", "250", "500", "1000", "2000", "4000", "8000", "16000",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EqPreset {
+    pub name: &'static str,
+    pub gains: [f64; 10],
+}
+
+pub const EQ_PRESETS: [EqPreset; 9] = [
+    EqPreset {
+        name: "默认",
+        gains: [0.0; 10],
+    },
+    EqPreset {
+        name: "流行",
+        gains: [-1.0, 2.0, 4.0, 5.0, 3.0, 1.0, -1.0, -1.0, 0.0, 1.0],
+    },
+    EqPreset {
+        name: "摇滚",
+        gains: [4.0, 3.0, -2.0, -3.0, -1.0, 2.0, 4.0, 5.0, 5.0, 5.0],
+    },
+    EqPreset {
+        name: "古典",
+        gains: [4.0, 3.0, 2.0, 1.0, -1.0, -1.0, 0.0, 2.0, 3.0, 4.0],
+    },
+    EqPreset {
+        name: "电子",
+        gains: [4.0, 3.0, 1.0, -2.0, -2.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+    },
+    EqPreset {
+        name: "重低音",
+        gains: [6.0, 5.0, 4.0, 2.0, 0.0, -1.0, -2.0, -3.0, -3.0, -3.0],
+    },
+    EqPreset {
+        name: "人声",
+        gains: [-2.0, -1.0, -1.0, 1.0, 3.0, 3.0, 2.0, 1.0, 0.0, -1.0],
+    },
+    EqPreset {
+        name: "舞曲",
+        gains: [4.0, 5.0, 3.0, 0.0, 1.0, 3.0, 4.0, 4.0, 3.0, 0.0],
+    },
+    EqPreset {
+        name: "轻音乐",
+        gains: [3.0, 1.0, 0.0, 2.0, 3.0, 2.0, 1.0, 2.0, 3.0, 4.0],
+    },
 ];
 
 fn canonicalize_eq_band_name(name: &str) -> Option<&'static str> {
@@ -168,7 +214,7 @@ pub fn normalize_eq_bands(
     on_unknown: impl FnMut(&str),
 ) -> HashMap<String, f64> {
     let mut on_unknown = on_unknown;
-    let mut normalized = HashMap::with_capacity(CANONICAL_EQ_BAND_NAMES.len());
+    let mut normalized = HashMap::with_capacity(EQ_BAND_KEYS.len());
     for (name, gain) in bands {
         if let Some(canonical) = canonicalize_eq_band_name(name.as_str()) {
             normalized.insert(canonical.to_string(), gain);
@@ -196,6 +242,10 @@ pub struct EngineSettings {
     #[serde(default = "default_use_next_prefetch")]
     pub use_next_prefetch: bool,
     pub eq_type: String,
+    #[serde(default = "default_eq_enabled")]
+    pub eq_enabled: bool,
+    #[serde(default)]
+    pub eq_preamp_db: f64,
     pub volume: f32,
     pub device_id: Option<usize>,
     pub exclusive_mode: bool,
@@ -250,6 +300,8 @@ impl Default for EngineSettings {
             streaming_pcm_window_limit_mib: DEFAULT_STREAMING_PCM_WINDOW_LIMIT_MIB,
             use_next_prefetch: true,
             eq_type: "IIR".to_string(),
+            eq_enabled: true,
+            eq_preamp_db: 0.0,
             volume: 0.7,
             device_id: None,
             exclusive_mode: false,
@@ -452,6 +504,8 @@ impl EngineSettings {
             streaming_pcm_window_limit_mib,
             use_next_prefetch,
             eq_type,
+            eq_enabled: true,
+            eq_preamp_db: 0.0,
             volume: 0.7,
             device_id: None,
             exclusive_mode: false,
@@ -468,6 +522,11 @@ impl EngineSettings {
 
     pub fn normalized(mut self) -> Self {
         self.volume = self.volume.clamp(0.0, 1.0);
+        self.eq_preamp_db = if self.eq_preamp_db.is_finite() {
+            self.eq_preamp_db.clamp(-12.0, 12.0)
+        } else {
+            0.0
+        };
         self.output_bits = self.output_bits.clamp(8, 32);
         self.loudness.target_lufs = self.loudness.target_lufs.clamp(-30.0, -6.0);
         self.loudness.true_peak_limit_db = self.loudness.true_peak_limit_db.clamp(-3.0, 0.0);
@@ -487,7 +546,21 @@ impl EngineSettings {
         self.dynamic_loudness.strength = self.dynamic_loudness.strength.clamp(0.0, 1.0);
         self.dynamic_loudness.pre_gain_db = self.dynamic_loudness.pre_gain_db.clamp(-6.0, 0.0);
         if let Some(eq_bands) = self.eq_bands.take() {
-            self.eq_bands = Some(normalize_eq_bands(eq_bands, |_| {}));
+            self.eq_bands = Some(
+                normalize_eq_bands(eq_bands, |_| {})
+                    .into_iter()
+                    .map(|(key, gain)| {
+                        (
+                            key,
+                            if gain.is_finite() {
+                                gain.clamp(-15.0, 15.0)
+                            } else {
+                                0.0
+                            },
+                        )
+                    })
+                    .collect(),
+            );
         }
         self
     }
@@ -502,11 +575,31 @@ impl EngineSettings {
         if let Some(exclusive_mode) = update.exclusive_mode {
             self.exclusive_mode = exclusive_mode;
         }
+        if let Some(enabled) = update.eq_enabled {
+            self.eq_enabled = enabled;
+        }
+        if let Some(preamp_db) = update.eq_preamp_db {
+            self.eq_preamp_db = preamp_db.clamp(-12.0, 12.0);
+        }
         if let Some(eq_type) = update.eq_type {
             self.eq_type = eq_type;
         }
         if let Some(eq_bands) = update.eq_bands {
-            self.eq_bands = Some(normalize_eq_bands(eq_bands, |_| {}));
+            self.eq_bands = Some(
+                normalize_eq_bands(eq_bands, |_| {})
+                    .into_iter()
+                    .map(|(key, gain)| {
+                        (
+                            key,
+                            if gain.is_finite() {
+                                gain.clamp(-15.0, 15.0)
+                            } else {
+                                0.0
+                            },
+                        )
+                    })
+                    .collect(),
+            );
         }
         if let Some(fir_taps) = update.fir_taps {
             self.fir_taps = Some(fir_taps);
@@ -589,6 +682,8 @@ pub struct EngineSettingsUpdate {
     pub device_id: Option<Option<usize>>,
     pub exclusive_mode: Option<bool>,
     pub eq_type: Option<String>,
+    pub eq_enabled: Option<bool>,
+    pub eq_preamp_db: Option<f64>,
     pub eq_bands: Option<HashMap<String, f64>>,
     pub fir_taps: Option<usize>,
     pub dither_enabled: Option<bool>,
@@ -622,7 +717,7 @@ pub struct EngineSettingsUpdate {
 
 impl EngineSettingsUpdate {
     pub fn changed_fields(&self) -> Vec<&'static str> {
-        let mut fields = Vec::with_capacity(27);
+        let mut fields = Vec::with_capacity(29);
         macro_rules! push_if_present {
             ($field:ident) => {
                 if self.$field.is_some() {
@@ -635,6 +730,8 @@ impl EngineSettingsUpdate {
         push_if_present!(device_id);
         push_if_present!(exclusive_mode);
         push_if_present!(eq_type);
+        push_if_present!(eq_enabled);
+        push_if_present!(eq_preamp_db);
         push_if_present!(eq_bands);
         push_if_present!(fir_taps);
         push_if_present!(dither_enabled);
@@ -798,6 +895,10 @@ fn clamp_streaming_pcm_window_limit_mib(value: u64) -> u64 {
     value
         .min(MAX_STREAMING_PCM_WINDOW_LIMIT_MIB)
         .min(process_limit_mib as u64)
+}
+
+pub(crate) fn default_eq_enabled() -> bool {
+    true
 }
 
 fn default_use_next_prefetch() -> bool {
@@ -1030,6 +1131,31 @@ mod tests {
                 (crate::diagnostics::decode_memory_budget().limit_bytes / (1024 * 1024)) as u64
             )
         );
+    }
+
+    #[test]
+    fn old_eq_json_keeps_enabled_curve_and_zero_preamp_on_restart() {
+        let path = unique_settings_path("legacy-eq");
+        let mut value = serde_json::to_value(EngineSettings {
+            eq_bands: Some(HashMap::from([
+                ("31".into(), 15.0),
+                ("16000".into(), -15.0),
+            ])),
+            ..Default::default()
+        })
+        .unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("eq_enabled");
+        object.remove("eq_preamp_db");
+        fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        let loaded = EngineSettings::load_from_file(&path).unwrap();
+        assert!(loaded.eq_enabled);
+        assert_eq!(loaded.eq_preamp_db, 0.0);
+        assert_eq!(loaded.eq_bands.as_ref().unwrap()["31"], 15.0);
+        assert_eq!(loaded.eq_bands.as_ref().unwrap()["16000"], -15.0);
+        loaded.save(&path).unwrap();
+        assert!(EngineSettings::load_from_file(&path).unwrap().eq_enabled);
+        let _ = fs::remove_file(path);
     }
 
     #[test]

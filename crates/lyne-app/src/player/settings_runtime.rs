@@ -18,6 +18,8 @@ pub(crate) struct OutputSettingsAcknowledgement {
 
 #[derive(Default)]
 pub(crate) struct RuntimeSettingsState {
+    pub eq_requested: AtomicU64,
+    eq_ack: Mutex<Option<OutputSettingsAcknowledgement>>,
     pub next_track_requested: AtomicU64,
     pub next_track_applied: AtomicU64,
     pub output_requested: RwLock<OutputSettingsRequest>,
@@ -26,6 +28,26 @@ pub(crate) struct RuntimeSettingsState {
 }
 
 impl RuntimeSettingsState {
+    /// The caller confirms its documented boundary: IIR control snapshot publication,
+    /// a live FIR chain's adoption/drain, or a stored FIR plan when no live chain
+    /// exists. These receipts never confirm delivery to the audio device.
+    pub fn acknowledge_eq(&self, request_id: u64, result: Result<(), String>) {
+        if self.eq_requested.load(Ordering::Acquire) == request_id {
+            *self.eq_ack.lock() = Some(OutputSettingsAcknowledgement {
+                revision: request_id,
+                result,
+            });
+        }
+    }
+
+    pub fn eq_acknowledgement(&self, request_id: u64) -> Option<Result<(), String>> {
+        self.eq_ack
+            .lock()
+            .as_ref()
+            .filter(|ack| ack.revision == request_id)
+            .map(|ack| ack.result.clone())
+    }
+
     pub fn acknowledge_output(&self, request: OutputSettingsRequest, result: Result<(), String>) {
         if result.is_ok() {
             self.output_applied

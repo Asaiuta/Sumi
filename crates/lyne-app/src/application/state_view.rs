@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use crate::app_database::{AppDatabase, PlaybackRuntimeSnapshot};
 use crate::config::{normalization_mode_to_string, NormalizationMode};
-use crate::player::{AudioPlayer, PlayerState};
+use crate::player::{AudioPlayer, OutputInfo, PlayerState};
 
 use super::state::AppState;
 
@@ -30,6 +30,8 @@ pub struct PlaybackSnapshot {
     pub volume: f32,
     pub device_id: Option<usize>,
     pub exclusive_mode: bool,
+    /// Accepted output stream; retained while paused or stopped with a warm stream.
+    pub output: Option<OutputInfo>,
     pub eq_type: String,
     pub dither_enabled: bool,
     /// Compatibility read field derived from `NormalizationMode`; it has no
@@ -94,6 +96,7 @@ pub(crate) fn get_player_state(player: &AudioPlayer) -> PlaybackSnapshot {
         .as_deref()
         .map(crate::app_database::media_id_for_path);
     let eq_type = shared.eq_type.read().clone();
+    let output = shared.output.read().clone();
 
     // Get track metadata
     let metadata = shared.track_metadata.read();
@@ -134,6 +137,7 @@ pub(crate) fn get_player_state(player: &AudioPlayer) -> PlaybackSnapshot {
             None
         },
         exclusive_mode: player.exclusive_mode,
+        output,
         eq_type,
         dither_enabled: player.dither_enabled,
         replaygain_enabled,
@@ -332,6 +336,7 @@ mod tests {
             volume: 1.0,
             device_id: None,
             exclusive_mode: false,
+            output: None,
             eq_type: "IIR".to_string(),
             dither_enabled: false,
             replaygain_enabled: false,

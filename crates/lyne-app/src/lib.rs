@@ -10,6 +10,7 @@ pub mod bench_gate;
 pub mod bench_provenance;
 pub mod config;
 pub mod diagnostics;
+pub mod eq_preamp;
 pub mod metadata;
 pub mod migration;
 pub mod player;

@@ -40,6 +40,19 @@ pub const EVENT_PLAYBACK_STOPPED: u32 = 1 << 10;
 
 pub const EVENT_PLAYBACK_SEEKED: u32 = 1 << 11;
 pub const EVENT_PLAYBACK_HISTORY_UPDATED: u32 = 1 << 12;
+pub(crate) const EVENT_OUTPUT_CHANGED: u32 = 1 << 13;
+
+/// The accepted format of an opened output stream, published off the realtime path.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OutputInfo {
+    pub device_name: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub sample_format: String,
+    /// Container width of the accepted stream, independent of DSP quantization.
+    pub bits_per_sample: u16,
+    pub exclusive_mode: bool,
+}
 
 /// `streaming_promote_outcome` values. `IDLE` means no promote has ever been
 /// requested; a request writes `PENDING` and the callback replaces it.
@@ -292,6 +305,14 @@ pub enum AudioCommand {
         channels: usize,
     },
     ClearFirConvolver,
+    ApplyEqualizer {
+        request_id: u64,
+        ir_data: Option<Vec<f64>>,
+        channels: usize,
+        gains: [f64; 10],
+        iir_enabled: bool,
+        preamp_gain: f32,
+    },
     SetNoiseShaperCurve {
         curve: NoiseShaperCurve,
     },
@@ -673,6 +694,8 @@ pub struct SharedState {
     pub audio_command_completed_count: AtomicU64,
     pub audio_command_last_received_code: AtomicU64,
     pub audio_command_last_completed_code: AtomicU64,
+    /// Control-side snapshot only; never read or written by an audio callback.
+    pub(crate) output: RwLock<Option<OutputInfo>>,
     pub active_stream_source_sample_rate: AtomicU64,
     pub active_stream_output_sample_rate: AtomicU64,
     pub active_stream_source_channels: AtomicU64,
@@ -1038,6 +1061,7 @@ impl SharedState {
             audio_command_completed_count: AtomicU64::new(0),
             audio_command_last_received_code: AtomicU64::new(0),
             audio_command_last_completed_code: AtomicU64::new(0),
+            output: RwLock::new(None),
             active_stream_source_sample_rate: AtomicU64::new(0),
             active_stream_output_sample_rate: AtomicU64::new(0),
             active_stream_source_channels: AtomicU64::new(0),
@@ -1866,7 +1890,20 @@ impl SharedState {
         self.active_stream_running.store(true, Ordering::Release);
     }
 
+    /// Publish a complete accepted format on the output control thread.
+    pub(crate) fn publish_output(&self, output: Option<OutputInfo>) {
+        let mut current = self.output.write();
+        if *current == output {
+            return;
+        }
+        *current = output;
+        drop(current);
+        self.event_flags
+            .fetch_or(EVENT_OUTPUT_CHANGED, Ordering::Release);
+    }
+
     pub fn clear_active_output_stream(&self) {
+        self.publish_output(None);
         self.active_stream_source_sample_rate
             .store(0, Ordering::Release);
         self.active_stream_output_sample_rate
@@ -2128,6 +2165,47 @@ impl Default for SharedState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_snapshot_changes_are_complete_and_invalidate_only_on_change() {
+        let shared = SharedState::new();
+        assert!(shared.output.read().is_none());
+        shared.clear_active_output_stream();
+        assert_eq!(shared.event_flags.swap(0, Ordering::AcqRel), 0);
+
+        let output = OutputInfo {
+            device_name: "Accepted DAC".to_string(),
+            sample_rate: 96_000,
+            channels: 6,
+            sample_format: "24 位整数".to_string(),
+            bits_per_sample: 24,
+            exclusive_mode: true,
+        };
+        shared.publish_output(Some(output.clone()));
+        assert_eq!(*shared.output.read(), Some(output.clone()));
+        assert_eq!(
+            shared.event_flags.swap(0, Ordering::AcqRel),
+            EVENT_OUTPUT_CHANGED
+        );
+        shared.publish_output(Some(output.clone()));
+        assert_eq!(shared.event_flags.swap(0, Ordering::AcqRel), 0);
+
+        shared.mark_active_output_stream_paused();
+        shared.state.store(PlayerState::Paused);
+        assert_eq!(*shared.output.read(), Some(output.clone()));
+        shared.state.store(PlayerState::Stopped);
+        assert_eq!(*shared.output.read(), Some(output));
+        assert_eq!(shared.event_flags.swap(0, Ordering::AcqRel), 0);
+
+        shared.clear_active_output_stream();
+        assert!(shared.output.read().is_none());
+        assert_eq!(
+            shared.event_flags.swap(0, Ordering::AcqRel),
+            EVENT_OUTPUT_CHANGED
+        );
+        shared.clear_active_output_stream();
+        assert_eq!(shared.event_flags.swap(0, Ordering::AcqRel), 0);
+    }
 
     #[test]
     fn repeat_mode_parses_and_round_trips_atomic_value() {
