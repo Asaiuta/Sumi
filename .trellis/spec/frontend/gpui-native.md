@@ -127,6 +127,21 @@ is not a verified source match. See the active task's PRD and coverage matrix.
   Regressions must establish a live track/thumb drag, then cancel/hide/restore,
   move without a button before late MouseUp, and prove a fresh gesture still works.
   A synthetic MouseUp is a commit, not cancellation.
+- Numeric EQ sliders also retain `observe_window_activation`; loss of activation
+  calls `cancel_with_window(Some(window), cx)`. Visibility alone does not change
+  on Alt+Tab, and pinned GPUI's activation callback does not stop active drags.
+  Cancel clears local `SliderState` and GPUI drag/pointer ownership, emits one
+  `NumericSliderEvent::Cancel`, and lets the existing EQ lane cancel its preview.
+  Neither a late MouseUp nor a no-button move may revive or commit that gesture.
+  `Window::release_pointer()` clears a GPUI hitbox, not Win32 capture; do not
+  equate this callback-path evidence with OS capture/physical focus acceptance.
+- Vendored `SliderEvent` distinguishes `Change(SliderValue)`,
+  `Release(SliderValue)` and `Cancel`. `TouchPhase::Cancelled` clears the matching
+  touch's ownership and emits Cancel; Ended alone releases. Keep silent
+  `SliderState::cancel_drag()` for owner-driven lifecycle cleanup to avoid loops.
+  Accessibility Increment/Decrement is a discrete edit: a changed value emits
+  Change then one Release; an unchanged endpoint emits neither. Consumers must
+  not guess the input source or persist Cancel as Release.
 
 ## 4. Validation / error matrix
 
@@ -152,6 +167,9 @@ is not a verified source match. See the active task's PRD and coverage matrix.
 | Input receives focus while hidden/inactive | Keep caret stopped until all presentation gates are true |
 | Second process sees unready/stale PID or HWND | Fail bounded wakeup; do not launch another runtime |
 | Remembered Quit plus system close | Hide; only custom close follows the stored Quit choice |
+| EQ drag loses activation while still visible | Cancel preview and all drag ownership; keep committed revision unchanged |
+| Matching touch sends Cancelled, then late move/end | One Cancel, no Release; a fresh gesture still works |
+| Accessibility step changes a slider value | One Change and one Release; no orphan preview session |
 
 ## 5. Good / base / bad cases
 
@@ -222,7 +240,22 @@ is not a verified source match. See the active task's PRD and coverage matrix.
   caret interaction fixtures must explicitly activate and await the real test
   activation callback. Preserve their visible-state and timing assertions.
 
+- Slider cancellation tests must send the actual cancellation/activation event,
+  not call the cancellation helper first. Prove an advancing drag before the
+  event, unchanged desired/revision after late input, then a successful fresh
+  gesture. Test both track and thumb ownership. Accessibility tests must dispatch
+  the registered action and assert terminal events, including no-op endpoints.
+  Directed `WM_ACTIVATE/WA_INACTIVE` exercises the Windows observer but does not
+  establish physical focus transfer. Retain foreground identity and distinguish
+  service preview TTL rollback from immediate UI cancellation.
+
 ## 7. Wrong versus correct
+
+Wrong: manually cancel the test state, send a late release, and conclude that
+window deactivation or touch cancellation is wired correctly.
+
+Correct: deliver the real lifecycle/input event to the component, verify its
+terminal event and persisted service state, then prove a new gesture works.
 
 Wrong: render a screenshot as native UI, or decode a large blurred SVG through
 the icon supersampling path every frame.

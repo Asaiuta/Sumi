@@ -17,12 +17,20 @@ impl Fields {
                 .step(100.)
                 .default_value(600.)
         });
-        let subscription = cx.subscribe(&weight, |_, _, event, cx| match event {
+        let mut original = None;
+        let subscription = cx.subscribe(&weight, move |_, _, event, cx| match event {
             SliderEvent::Change(v) => {
+                original.get_or_insert(cx.global::<Preferences>().desktop_lyric.weight);
                 preferences::preview(cx, |p| p.desktop_lyric.weight = v.end());
             }
             SliderEvent::Release(v) => {
+                original = None;
                 preferences::change(cx, |p| p.desktop_lyric.weight = v.end())
+            }
+            SliderEvent::Cancel => {
+                if let Some(value) = original.take() {
+                    preferences::preview(cx, |p| p.desktop_lyric.weight = value);
+                }
             }
         });
         Self {

@@ -1,5 +1,7 @@
 // Local modification (2026-11-15): silent interaction cancellation preserves
 // slider values and prevents a late release from committing a cancelled drag.
+// Local modification (2026-11-16): distinguish touch cancellation from release
+// and complete discrete accessibility changes with one release event.
 use crate::TestSupportExt as _;
 use std::ops::Range;
 
@@ -18,8 +20,10 @@ use crate::{a11y_disabled::A11yDisabledExt as _, element_ext::ElementExt, geomet
 pub enum SliderEvent {
     /// Emitted continuously while the slider value is being changed by the user.
     Change(SliderValue),
-    /// Emitted once when the user releases the slider after a drag or click.
+    /// Emitted once after a drag, click, or discrete accessibility change completes.
     Release(SliderValue),
+    /// Emitted when a live touch gesture is cancelled instead of committed.
+    Cancel,
 }
 
 /// The value of the slider, can be a single value or a range of values.
@@ -409,9 +413,10 @@ impl SliderState {
     }
 
     /// Moves the end thumb or, with `start`, a range's start thumb by `delta`, as an
-    /// assistive technology's Increment and Decrement do, and emits
-    /// [`SliderEvent::Change`] if it moved. The thumb lands on the step grid counted from
-    /// `min` and stops at the other thumb and at the slider's ends.
+    /// assistive technology's Increment and Decrement do, and emits one
+    /// [`SliderEvent::Change`] followed by [`SliderEvent::Release`] if it moved.
+    /// The thumb lands on the step grid counted from `min` and stops at the other
+    /// thumb and at the slider's ends.
     #[doc(hidden)]
     pub fn step_thumb(
         &mut self,
@@ -428,6 +433,7 @@ impl SliderState {
         if value != self.value {
             self.set_value(value, window, cx);
             cx.emit(SliderEvent::Change(value));
+            cx.emit(SliderEvent::Release(value));
         }
     }
 
@@ -774,9 +780,15 @@ impl RenderOnce for SliderTrack {
                                         cx,
                                     );
                                 }
-                                TouchPhase::Ended | TouchPhase::Cancelled => {
+                                TouchPhase::Ended => {
                                     state.touch_drag = None;
                                     state.handle_release(cx);
+                                }
+                                TouchPhase::Cancelled => {
+                                    state.cancel_drag();
+                                    cx.stop_active_drag(window);
+                                    window.release_pointer();
+                                    cx.emit(SliderEvent::Cancel);
                                 }
                             }
                         });
@@ -1310,6 +1322,7 @@ mod tests {
                 cx.subscribe(&state, move |_, event, _| match event {
                     SliderEvent::Change(_) => changes.set(changes.get() + 1),
                     SliderEvent::Release(_) => releases.set(releases.get() + 1),
+                    SliderEvent::Cancel => panic!("silent lifecycle cancellation emitted an event"),
                 })
             });
             visual.simulate_mouse_down(
@@ -1415,6 +1428,80 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_touch_cancel_is_not_a_release_and_rejects_late_events(cx: &mut gpui::TestAppContext) {
+        use std::{cell::RefCell, rc::Rc};
+
+        let (view, visual) = cx.add_window_view(InteractionSlider::new);
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        let state = view.read_with(visual, |view, _| view.state.clone());
+        let bounds = state.read_with(visual, |state, _| state.bounds());
+        let at = |ratio| gpui::point(bounds.left() + bounds.size.width * ratio, bounds.center().y);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let _events = visual.update(|_, cx| {
+            let events = events.clone();
+            cx.subscribe(&state, move |_, event, _| {
+                events.borrow_mut().push(match event {
+                    SliderEvent::Change(_) => "change",
+                    SliderEvent::Release(_) => "release",
+                    SliderEvent::Cancel => "cancel",
+                });
+            })
+        });
+        visual.simulate_mouse_move(at(0.2), None, gpui::Modifiers::default());
+        for (phase, ratio) in [(TouchPhase::Started, 0.2), (TouchPhase::Moved, 0.4)] {
+            visual.simulate_event(TouchDragEvent {
+                phase,
+                start_position: at(0.2),
+                position: at(ratio),
+            });
+        }
+        let before = state.read_with(visual, |state, _| (state.value(), state.percentage()));
+        state.read_with(visual, |state, _| {
+            assert!(state.dragging);
+            assert!(state.touch_drag.is_some());
+        });
+        visual.simulate_event(TouchDragEvent {
+            phase: TouchPhase::Cancelled,
+            start_position: at(0.2),
+            position: at(0.4),
+        });
+        assert_eq!(*events.borrow(), ["change", "change", "cancel"]);
+        state.read_with(visual, |state, _| {
+            assert!(!state.dragging);
+            assert!(state.touch_drag.is_none());
+            assert_eq!((state.value(), state.percentage()), before);
+        });
+        for phase in [TouchPhase::Moved, TouchPhase::Ended, TouchPhase::Cancelled] {
+            visual.simulate_event(TouchDragEvent {
+                phase,
+                start_position: at(0.2),
+                position: at(0.8),
+            });
+        }
+        assert_eq!(*events.borrow(), ["change", "change", "cancel"]);
+        assert_eq!(
+            state.read_with(visual, |state, _| (state.value(), state.percentage())),
+            before
+        );
+        visual.simulate_mouse_move(at(0.3), None, gpui::Modifiers::default());
+        for (phase, ratio) in [
+            (TouchPhase::Started, 0.3),
+            (TouchPhase::Moved, 0.6),
+            (TouchPhase::Ended, 0.6),
+        ] {
+            visual.simulate_event(TouchDragEvent {
+                phase,
+                start_position: at(0.3),
+                position: at(ratio),
+            });
+        }
+        assert_eq!(
+            *events.borrow(),
+            ["change", "change", "cancel", "change", "change", "release"]
+        );
+    }
+
+    #[gpui::test]
     fn a_drag_snaps_to_steps_counted_from_min(cx: &mut gpui::TestAppContext) {
         let (state, cx) = sized(SliderState::new().min(3.).max(103.).step(5.), cx);
         // 9 is between the steps 8 and 13, not next to 10.
@@ -1459,14 +1546,19 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_accessibility_step_reports_a_change(cx: &mut gpui::TestAppContext) {
+    fn an_accessibility_step_reports_one_complete_edit(cx: &mut gpui::TestAppContext) {
+        use std::{cell::RefCell, rc::Rc};
+
         let (state, cx) = sized(SliderState::new().default_value(99.), cx);
-        let changes = std::rc::Rc::new(std::cell::Cell::new(0));
+        let events = Rc::new(RefCell::new(Vec::new()));
         cx.update(|_, cx| {
-            let changes = changes.clone();
+            let events = events.clone();
             cx.subscribe(&state, move |_, event: &SliderEvent, _| {
-                assert!(matches!(event, SliderEvent::Change(_)));
-                changes.set(changes.get() + 1);
+                events.borrow_mut().push(match event {
+                    SliderEvent::Change(value) => ("change", value.end()),
+                    SliderEvent::Release(value) => ("release", value.end()),
+                    SliderEvent::Cancel => panic!("a discrete edit was cancelled"),
+                });
             })
             .detach();
         });
@@ -1476,13 +1568,23 @@ mod tests {
             })
         };
         step(1., cx);
-        assert_eq!(changes.get(), 1);
+        assert_eq!(*events.borrow(), [("change", 100.), ("release", 100.)]);
         assert_eq!(state.read_with(cx, |state, _| state.value().end()), 100.);
         // At its end the step changes nothing and reports nothing.
         step(1., cx);
-        assert_eq!(changes.get(), 1);
+        assert_eq!(events.borrow().len(), 2);
         step(-1., cx);
-        assert_eq!(changes.get(), 2);
+        assert_eq!(
+            *events.borrow(),
+            [
+                ("change", 100.),
+                ("release", 100.),
+                ("change", 99.),
+                ("release", 99.),
+            ]
+        );
+        state.update(cx, |state, cx| state.handle_release(cx));
+        assert_eq!(events.borrow().len(), 4);
     }
 
     #[gpui::test]

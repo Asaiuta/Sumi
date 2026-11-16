@@ -171,10 +171,12 @@ impl SettingsView {
                 .step(1.)
                 .default_value(4.)
         });
+        let mut original_ratio = None;
         let subscriptions = vec![
             cx.subscribe(&cache_size, |this, _, event, cx| {
                 match event {
                     SliderEvent::Change(_) => this.cache_dragging = true,
+                    SliderEvent::Cancel => this.cache_dragging = false,
                     SliderEvent::Release(value) => {
                         this.cache_dragging = false;
                         this.online.update(cx, |model, cx| {
@@ -199,13 +201,20 @@ impl SettingsView {
                 }
                 cx.notify();
             }),
-            cx.subscribe(&ratio, |_, _, event, cx| {
+            cx.subscribe(&ratio, move |_, _, event, cx| {
                 match event {
                     SliderEvent::Change(value) => {
+                        original_ratio.get_or_insert(cx.global::<Preferences>().cover_ratio);
                         preferences::preview(cx, |p| p.cover_ratio = value.end());
                     }
                     SliderEvent::Release(value) => {
+                        original_ratio = None;
                         preferences::change(cx, |p| p.cover_ratio = value.end())
+                    }
+                    SliderEvent::Cancel => {
+                        if let Some(value) = original_ratio.take() {
+                            preferences::preview(cx, |p| p.cover_ratio = value);
+                        }
                     }
                 }
                 cx.notify();
@@ -386,6 +395,11 @@ impl Render for SettingsView {
         self.motion_index.set(0);
         self.lyric_ranges.sync(window, cx);
         self.external_fields.sync(p.scale, window, cx);
+        let ratio = cx.global::<Preferences>().cover_ratio;
+        if self.ratio.read(cx).value().end() != ratio {
+            self.ratio
+                .update(cx, |state, cx| state.set_value(ratio, window, cx));
+        }
         self.hotkeys.update(cx, |editor, cx| {
             editor.configure(p.scale, self.open && self.category == 5, cx)
         });

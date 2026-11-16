@@ -105,6 +105,7 @@ impl ValueSlider {
         let events = cx.subscribe(&state, move |this, _, event, cx| {
             match event {
                 SliderEvent::Change(_) => this.dragging = true,
+                SliderEvent::Cancel => this.cancel_drag(cx),
                 SliderEvent::Release(value) => {
                     this.dragging = false;
                     let value = value.end() as f64;

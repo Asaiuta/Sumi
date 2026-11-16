@@ -275,7 +275,7 @@
       "surface": "playback-toolbox",
       "implementation": "partial",
       "visual": "pending",
-      "behavior": "pending",
+      "behavior": "partial",
       "evidence": ".trellis/tasks/11-12-playback-toolbox/research",
       "implemented_behaviors": [
         "shared upward right-aligned more-controls menu and read-only output dialog",
@@ -294,7 +294,9 @@
       "remaining": [
         "native input and paired installed-reference acceptance in normal, compact and full layouts",
         "cover menu backdrop blur and saturation",
-        "EQ physical drag/cancel/late-release and focus acceptance, paired installed-reference visuals, callback performance comparison and audible headroom; nonlinear IIR/FIR preamp placement differs",
+        "EQ physical drag/cancel/late-release and focus acceptance, complete callback performance and audible headroom; existing 12 steady-state samples are descriptive only; nonlinear IIR/FIR preamp placement differs",
+        "directed native gesture follow-up passed: inactive cancels track preview before TTL, demonstrated thumb drag cancels, late hover/up do not persist, fresh edit commits once; p2-gesture-validation.md records 15 chained receipts and 14 PNGs; this is not physical or UIA acceptance",
+        "paired installed-reference visuals remain pending: 2026-11-16 isolated installed 1.2.0 capture stalled on an onboarding frame; bounded failure and normal exit are retained in p2-reference-20261116",
         "AB loop and timer ownership, controls and native acceptance",
         "playback speed entry belongs to 11-12-speed-pitch-time-stretch"
       ]

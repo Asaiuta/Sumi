@@ -33,6 +33,30 @@ The new mouse regression first proves a live GPUI drag and value-change events f
 
 This patch does not replace the application's Windows native-menu cancellation or claim to own the detached task which opens a native menu.
 
+## EQ slider terminal events (2026-11-16)
+
+The fourth source delta, `gpui-base/src/slider.rs`, also distinguishes a cancelled touch gesture from a completed edit. `SliderEvent::Cancel` is emitted once for a claimed `TouchPhase::Cancelled`; the handler clears local mouse/touch ownership, stops GPUI's active drag and releases its pointer hitbox without changing the value. `Window::release_pointer()` clears GPUI capture state; this is not a claim about Win32 `ReleaseCapture`. Duplicate cancellation and late touch move/end events stay silent. The public `cancel_drag()` remains silent for lifecycle owners. Event consumers must handle the new Cancel variant without committing their preview.
+
+A successful accessibility Increment/Decrement now emits Change followed by one Release. A discrete step is a complete edit, so a consumer using Change for transient preview and Release for persistence must receive both events. No-op endpoint steps and invalid values remain silent. The former `an_accessibility_step_reports_a_change` expectation intentionally changed to the complete-edit contract; the replacement checks event order, final values, endpoint silence and no extra Release from a later `handle_release` call.
+
+Before the production change, the complete slider scope ran 22 tests: 20 passed and these two regressions failed (job `pwsh-b034dc1a06b44f9a`, exit 1):
+
+- `a_touch_cancel_is_not_a_release_and_rejects_late_events` delivered real test-platform TouchDrag Started/Moved/Cancelled events. The old implementation produced `[change, change, release]` instead of `[change, change, cancel]`; the test does not pre-clear state through the cancellation helper. It also covers duplicate/late events, retained value and a fresh successful touch gesture.
+- `an_accessibility_step_reports_one_complete_edit` called the production `step_thumb` entry used by the accessibility callbacks. The old implementation produced only `Change(100)` instead of Change followed by Release. This is not an end-to-end UIA action-dispatch test.
+
+The former F: build cache no longer existed. This follow-up uses a separate workspace target and the unchanged published manifest/lockfile; it does not launch a native UI or rerun audio/performance validation:
+
+```powershell
+$env:CARGO_PROFILE_TEST_DEBUG = '0'
+$env:CARGO_PROFILE_TEST_INCREMENTAL = 'false'
+$env:CARGO_BUILD_JOBS = '2'
+cargo test --manifest-path vendor/gpui-base/Cargo.toml --locked --lib --no-default-features --features test-support --target-dir target/gpui-base-tests slider::tests -- --test-threads=1
+```
+
+After the production fix, the same complete slider scope passed 22/22 tests with zero ignored (job `pwsh-05d36f1dfdf443ce`, exit 0). The failed pre-fix run remains a distinct record; the fixed tests did not weaken their event-order, late-event or retained-value assertions.
+
+An entire-file `rustfmt --edition 2024 --check` reports five pre-existing formatting hunks in the 2026-11-15 mouse/touch regressions and no new formatting hunk. Those unrelated lines remain unchanged; `git diff --check` passes. The package manifest, lockfile, original source manifest and other vendored source files are unchanged by this follow-up.
+
 ## Integration and validation
 
 The integrating agent owns root `[patch.crates-io]` and workspace `exclude` changes. The expected target is `gpui-base = { path = "vendor/gpui-base" }`; exclude that crate from the application workspace so its published lockfile can drive standalone tests. Keep the original package manifest and lockfile unchanged unless an independently diagnosed compatibility issue requires an explicitly documented patch.

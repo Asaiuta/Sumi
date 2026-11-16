@@ -66,7 +66,7 @@ pub struct NumericSlider {
     visible: bool,
     disabled: bool,
     window: Option<AnyWindowHandle>,
-    _visibility: Vec<Subscription>,
+    _lifecycle: Vec<Subscription>,
     _events: Subscription,
 }
 
@@ -90,6 +90,10 @@ impl NumericSlider {
             let event = match event {
                 SliderEvent::Change(value) => Some(this.interaction.change(value.end())),
                 SliderEvent::Release(value) => this.interaction.release(value.end()),
+                SliderEvent::Cancel => {
+                    this.cancel(cx);
+                    None
+                }
             };
             if let Some(event) = event {
                 cx.emit(event);
@@ -112,7 +116,7 @@ impl NumericSlider {
             visible: false,
             disabled: false,
             window: None,
-            _visibility: Vec::new(),
+            _lifecycle: Vec::new(),
             _events: events,
         }
     }
@@ -128,15 +132,21 @@ impl NumericSlider {
         cx: &mut Context<Self>,
     ) {
         self.window = Some(window.window_handle());
-        if self._visibility.is_empty() {
+        if self._lifecycle.is_empty() {
             self.visible = crate::visibility::is_visible(window, cx);
-            self._visibility = crate::visibility::observe(window, cx, |this, visible, cx| {
+            self._lifecycle = crate::visibility::observe(window, cx, |this, visible, cx| {
                 this.visible = visible;
                 if !visible {
                     this.cancel(cx);
                 }
                 cx.notify();
             });
+            self._lifecycle
+                .push(cx.observe_window_activation(window, |this, window, cx| {
+                    if !window.is_window_active() {
+                        this.cancel_with_window(Some(window), cx);
+                    }
+                }));
         }
         if self.style != style || self.disabled != disabled {
             self.style = style;

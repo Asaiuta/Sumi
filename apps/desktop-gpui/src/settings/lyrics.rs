@@ -108,13 +108,28 @@ impl Ranges {
                     .step(step)
                     .default_value(value)
             });
+            let mut original = None;
             subscriptions.push(cx.subscribe(&state, move |_, _, event, cx| {
                 match event {
                     SliderEvent::Change(v) => {
+                        let style = &cx.global::<Preferences>().lyrics;
+                        original.get_or_insert((field.value(style), style.spring_preset));
                         preferences::preview(cx, |p| field.set(&mut p.lyrics, v.end()));
                     }
                     SliderEvent::Release(v) => {
+                        original = None;
                         preferences::change(cx, |p| field.set(&mut p.lyrics, v.end()))
+                    }
+                    SliderEvent::Cancel => {
+                        if let Some((value, preset)) = original.take() {
+                            preferences::preview(cx, |p| {
+                                field.set(&mut p.lyrics, value);
+                                if matches!(field, Range::Mass | Range::Damping | Range::Stiffness)
+                                {
+                                    p.lyrics.spring_preset = preset;
+                                }
+                            });
+                        }
                     }
                 }
                 cx.notify();
