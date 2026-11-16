@@ -1087,3 +1087,53 @@ P1/P2有界阶段已独立交付。系统集成及引擎整任务保持open；�
 ### Next Steps
 
 - 按既定路线评审并激活播放工具箱：菜单、输出信息、EQ，然后AB/定时停播。
+
+
+## Session 20: 播放工具箱菜单输出信息与EQ阶段提交
+
+**Date**: 2026-11-16
+**Task**: 播放工具箱菜单输出信息与EQ阶段提交
+**Branch**: `master`
+
+### Summary
+
+P1/P2代码已独立提交并通过自动化门禁；性能采集因内存门限在测量前拒绝，物理交互/成对视觉/听感及P3/P4仍待完成，任务保持进行中。
+
+### Main Changes
+
+- Playback-toolbox P1/P2 work is committed separately: backend `cdf2aa0`, desktop `5b9d2ce`; no push.
+- Live output diagnostics track confirmed stream instances and clear terminal failures; EQ enabled/preamp state has one persistent owner.
+- Per-chain EQ handoff and 1024-source-frame preamp avoid callback allocation and preserve external room IR. Preview updates coalesce and final commit/cancel remain explicit.
+- The toolbox has output information and EQ with 11 shared sliders, presets and reset; subscriptions stop when closed/hidden.
+- Final IIR seed fix: 27 debug EQ/allocation-guard tests; desktop 127 tests; strict Clippy, release build and silent real-output integration all pass. Earlier full backend run: 601 passed, 1 ignored, before the final seed patch.
+- Directed-message normal/compact/full UI evidence and settings readbacks are in `.trellis/tasks/11-12-playback-toolbox/research/p2-validation.md`. These are not physical-input or paired-reference acceptance.
+- Baseline `ebc1adf` and candidate headless DSP-chain benches both build and pass runtime closure checks. `p2-perf-01` stops before measurement because 1,695,277,056 bytes available memory is below 2 GiB; zero timing samples and no accepted performance claim.
+- Baseline checkout and frozen executable/source manifests remain in task research. Rustc 1.99.1, Cargo 1.99.1, x86_64-pc-windows-msvc, optimized bench profile.
+- Toolbox remains `in_progress`: physical drag/focus, paired reference visuals, performance and audible/shared-exclusive-fallback acceptance remain open; AB loop and timer are not implemented. Independent engine device/listening acceptance is not closed by these tests.
+- Task research and the backend control-plane spec are locally retained under existing `.trellis` ignore rules; the tracked frontend spec and this journal ship with the commits.
+
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `cdf2aa0` | feat(audio): expose confirmed output and equalizer state |
+| `5b9d2ce` | feat(desktop): add playback toolbox and equalizer controls |
+
+### Testing
+
+- Final seed patch: 27 debug EQ tests with allocation guard; desktop 127 tests; strict Clippy, release build and runtime closure pass.
+- Explicit silent default-output integration passes; SettingsService watch confirms receipts without snapshot-poll reconciliation.
+- Earlier full backend suite: 601 passed / 1 ignored before the final seed patch; no claim that it was rerun afterward.
+- Paired DSP bench compilation passes; performance collection rejected before measurement because available memory is below 2 GiB. Zero timing samples.
+- `git diff --check` passes. No Rust source changed after the recorded final checks.
+
+### Status
+
+**Stage committed; playback-toolbox task remains in progress and is not archived.**
+
+### Next Steps
+
+- Retry paired headless performance into a fresh directory when at least 2 GiB is available; retain exact source/binary identities.
+- Finish physical gestures/focus, matching reference visuals and hardware/listening acceptance; keep independent engine device tests open.
+- Proceed to AB loop and sleep timer in the approved order after the P2 gates.
