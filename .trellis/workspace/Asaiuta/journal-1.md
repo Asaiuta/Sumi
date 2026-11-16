@@ -1137,3 +1137,42 @@ P1/P2代码已独立提交并通过自动化门禁；性能采集因内存门限
 - Retry paired headless performance into a fresh directory when at least 2 GiB is available; retain exact source/binary identities.
 - Finish physical gestures/focus, matching reference visuals and hardware/listening acceptance; keep independent engine device tests open.
 - Proceed to AB loop and sleep timer in the approved order after the P2 gates.
+
+
+## Session 21: Bounded shared resume probe and 800 real-output cycles
+
+**Date**: 2026-11-16
+**Task**: Bounded shared resume probe and 800 real-output cycles
+**Branch**: `master`
+
+### Summary
+
+Added an isolated headless shared-output probe and process-owning collector. Four real-child lifecycle tests, strict example Clippy, release runtime closure, full cargo fmt and diff checks pass. At 64/128 MiB, 200 short-pause resumes and 200 paused out-of-window source-seek resumes each passed (800 total); zero new underrun/DSP/shortfall, normal joined shutdown, maximum observation 84.9507ms. Source seek adoption verified independently; private source serials differ from window seek receipts. Engine task remains open for FLAC/HTTP, long holds, rapid paired seeks, device switching, forced callback death, continuous handoff and listening. Toolbox paired performance remains pending: latest available memory 1957941248 bytes, below unchanged 2GiB gate. Standalone evidence is research/shared-resume-20261116.md. No production audio behavior changed; separate formatting-only EQ match-arm fix.
+
+### Main Changes
+
+- Added the isolated Rust device probe, bounded Python collector and lifecycle tests.
+- Recorded the PCM subset and preserved the independent engine acceptance gates.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `2ed229e` | style(audio): normalize EQ seed error arm formatting |
+| `b875ec9` | test(audio): add bounded shared resume device probe |
+
+### Testing
+
+- Strict example Clippy, release/runtime closure and 4 real-child lifecycle tests pass.
+- 800 actual shared-output cycles pass with independently checked raw evidence.
+- Full workspace fmt and diff checks pass; the existing format-only arm was corrected separately.
+
+### Status
+
+Scoped probe implementation complete. Engine, system/toolbox acceptance and the overall roadmap remain in progress; no task archived.
+
+### Next Steps
+
+- Continue the untested device/source/duration/listening matrix without conflating it with unit tests.
+- Retry paired toolbox performance only when the unchanged 2 GiB free-memory gate is met; latest check was 1,957,941,248 bytes.
+- Keep UI/physical-input acceptance open and continue AB/timer only after the existing P2 gates.

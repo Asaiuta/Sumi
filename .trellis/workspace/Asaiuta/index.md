@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 20
+- **Total Sessions**: 21
 - **Last Active**: 2026-11-16
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1140 | Active |
+| `journal-1.md` | ~1179 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 21 | 2026-11-16 | Bounded shared resume probe and 800 real-output cycles | `2ed229e`, `b875ec9` | `master` |
 | 20 | 2026-11-16 | 播放工具箱菜单输出信息与EQ阶段提交 | `cdf2aa0`, `5b9d2ce` | `master` |
 | 19 | 2026-11-15 | P2托盘生命周期与原生输入验收交付 | `31637bb`, `d43fcab` | `master` |
 | 18 | 2026-09-12 | Four-way comparison closeout (G2 review + archive) | - | `master` |
