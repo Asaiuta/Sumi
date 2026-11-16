@@ -915,7 +915,9 @@ impl LockfreeDspContext {
                 match entry.publish_eq(epoch, kernel, fir) {
                     Ok(()) if !fir => entry.eq_gate.authorize_initial_iir(epoch),
                     Ok(()) => {}
-                    Err(error) => log::warn!("Failed to seed convolver kernel for new chain: {error}"),
+                    Err(error) => {
+                        log::warn!("Failed to seed convolver kernel for new chain: {error}")
+                    }
                 }
             }
             Ok(Some(kernel)) => match entry.control.publish_at_rate(kernel, sample_rate_hz) {
