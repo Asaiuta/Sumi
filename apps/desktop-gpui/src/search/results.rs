@@ -127,6 +127,7 @@ impl SearchView {
             window,
             cx,
         )
+        .into_any_element()
     }
     fn result_cards(
         &self,

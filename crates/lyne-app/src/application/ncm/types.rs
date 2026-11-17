@@ -123,6 +123,9 @@ pub struct CloudDeleteRequest {
 
 #[derive(Deserialize)]
 pub struct CloudMatchRequest {
+    /// Native dialogs bind the operation to the account revision at opening.
+    #[serde(default)]
+    pub account_revision: Option<u64>,
     pub user_id: i64,
     pub song_id: TrackId,
     pub adjust_song_id: TrackId,

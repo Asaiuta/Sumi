@@ -367,6 +367,7 @@ impl OnlineView {
                                         window,
                                         cx,
                                     )
+                                    .into_any_element()
                                 }
                             })
                             .h_full(),

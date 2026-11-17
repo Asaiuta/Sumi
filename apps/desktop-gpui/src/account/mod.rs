@@ -143,6 +143,9 @@ impl AccountView {
     pub fn active_user_id(&self) -> Option<u64> {
         self.accounts.active().map(|account| account.user_id)
     }
+    pub fn revision(&self) -> u64 {
+        self.accounts.revision
+    }
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.restore_focus = window.focused(cx);
         self.open = true;

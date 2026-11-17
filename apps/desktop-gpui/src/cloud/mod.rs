@@ -1,6 +1,7 @@
 //! Native cloud catalogue; account and read generations bound provider results.
 mod batch;
 mod data;
+mod matching;
 mod view;
 use crate::{
     account::AccountView,
@@ -20,6 +21,7 @@ pub struct CloudView {
     account: Entity<AccountView>,
     active: bool,
     user: Option<u64>,
+    account_revision: u64,
     tracks: Vec<Entry>,
     identities: HashSet<crate::ncm::Id>,
     visible: Arc<Vec<usize>>,
@@ -45,6 +47,10 @@ pub struct CloudView {
     confirm_focus: FocusHandle,
     restore_focus: Option<FocusHandle>,
     mutation: Option<Task<()>>,
+    matching: Option<matching::MatchDialog>,
+    match_lane: LatestRequest<String>,
+    match_task: Option<Task<()>>,
+    match_restore: Option<FocusHandle>,
     provider_dirty: bool,
     _account: Subscription,
     _providers: Task<()>,
@@ -120,6 +126,7 @@ impl CloudView {
             account,
             active: false,
             user: None,
+            account_revision: 0,
             tracks: vec![],
             identities: HashSet::new(),
             visible: Arc::default(),
@@ -145,6 +152,10 @@ impl CloudView {
             confirm_focus: cx.focus_handle(),
             restore_focus: None,
             mutation: None,
+            matching: None,
+            match_lane: LatestRequest::default(),
+            match_task: None,
+            match_restore: None,
             provider_dirty: false,
             _account: account_sub,
             _providers: providers_task,
@@ -154,6 +165,10 @@ impl CloudView {
     }
     pub fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
         self.active = active;
+        if !active {
+            self.dismiss_match(cx);
+            self.refresh_providers(cx);
+        }
         if active {
             self.sync_account(cx);
             if self.more && self.error.is_none() {
@@ -163,8 +178,11 @@ impl CloudView {
     }
     fn sync_account(&mut self, cx: &mut Context<Self>) {
         let user = self.account.read(cx).active_user_id();
-        if self.user != user {
+        let revision = self.account.read(cx).revision();
+        if self.user != user || self.account_revision != revision {
             self.user = user;
+            self.account_revision = revision;
+            self.dismiss_match(cx);
             self.reset(cx);
             if self.active {
                 self.load_more(cx);
@@ -191,7 +209,7 @@ impl CloudView {
         self.scroll.reset();
     }
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.mutation.is_some() {
+        if self.mutation.is_some() || self.matching.is_some() {
             return;
         }
         self.reset(cx);
@@ -199,7 +217,7 @@ impl CloudView {
         cx.notify();
     }
     fn refresh_providers(&mut self, cx: &mut Context<Self>) {
-        if !self.provider_dirty || self.mutation.is_some() {
+        if !self.provider_dirty || self.mutation.is_some() || self.matching.is_some() {
             return;
         }
         self.provider_dirty = false;

@@ -67,6 +67,23 @@ pub(super) async fn match_ncm_cloud_track(
     data: &RequestContext,
     body: CloudMatchRequest,
 ) -> Result<(), AppError> {
+    match_with(data, body, |query| async move {
+        data.client.cloud_match(&query).await
+    })
+    .await
+}
+
+// The provider seam keeps validation and business-response handling on the
+// production path while allowing deterministic, network-free race tests.
+async fn match_with<F, Fut>(
+    data: &RequestContext,
+    body: CloudMatchRequest,
+    send: F,
+) -> Result<(), AppError>
+where
+    F: FnOnce(Query) -> Fut,
+    Fut: std::future::Future<Output = Result<ncm_api_rs::ApiResponse, ncm_api_rs::NcmError>>,
+{
     let request = body;
     if request.user_id <= 0 {
         return invalid("NCM user id must be positive");
@@ -74,8 +91,20 @@ pub(super) async fn match_ncm_cloud_track(
     if Some(request.user_id) != data.user_id {
         return Err(AppError::Conflict("Cloud mutation account changed".into()));
     }
+    if request
+        .account_revision
+        .is_some_and(|revision| revision != data.revision)
+    {
+        return Err(AppError::Conflict("Cloud mutation account changed".into()));
+    }
+    if data.cookie.is_none() {
+        return Err(AppError::Unauthorized("NetEase cloud account".into()));
+    }
     let song_id = ncm_id(request.song_id)?;
     let adjust_song_id = ncm_id(request.adjust_song_id)?;
+    if song_id > i64::MAX as u64 || adjust_song_id > i64::MAX as u64 {
+        return invalid("NCM song id is out of range");
+    }
     if song_id == adjust_song_id {
         return invalid("NCM cloud target song id must differ from the source song id");
     }
@@ -86,8 +115,23 @@ pub(super) async fn match_ncm_cloud_track(
         .param("asid", &adjust_song_id.to_string());
     inject_active_ncm_cookie(data, &mut query);
 
-    match data.client.cloud_match(&query).await {
-        Ok(_) => Ok(()),
-        Err(err) => ncm_error(err),
+    data.commit(|_| Ok(())).await?;
+    let response = send(query).await.map_err(|error| match error {
+        ncm_api_rs::NcmError::Http(_)
+        | ncm_api_rs::NcmError::Json(_)
+        | ncm_api_rs::NcmError::Unknown(_) => {
+            AppError::Failed(format!("Cloud match outcome unknown: {error}"))
+        }
+        other => other.into(),
+    })?;
+    if response.body["code"].as_i64().is_none() {
+        return Err(AppError::Failed(
+            "Cloud match outcome unknown: missing response code".into(),
+        ));
     }
+    super::native_operations::checked(response)?;
+    Ok(())
 }
+
+#[cfg(test)]
+mod tests;

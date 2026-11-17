@@ -394,7 +394,7 @@ fn id_list(ids: &[TrackId]) -> Result<String, AppError> {
         .map(|ids| ids.join(","))
 }
 
-fn checked(response: ApiResponse) -> Result<Value, AppError> {
+pub(super) fn checked(response: ApiResponse) -> Result<Value, AppError> {
     if response.body["code"].as_i64() != Some(200) {
         return Err(AppError::Upstream(
             response.body["message"]

@@ -18,6 +18,7 @@ pub struct Account {
 }
 #[derive(Default, Deserialize)]
 pub struct Accounts {
+    pub revision: u64,
     pub accounts: Vec<Account>,
     pub active_user_id: Option<u64>,
 }
@@ -61,6 +62,7 @@ pub enum Outcome {
 impl From<AccountSnapshot> for Accounts {
     fn from(value: AccountSnapshot) -> Self {
         Self {
+            revision: value.revision,
             accounts: value
                 .accounts
                 .into_iter()

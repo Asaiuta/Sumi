@@ -379,6 +379,7 @@ impl Render for LikedView {
                                 window,
                                 cx,
                             )
+                            .into_any_element()
                         } else {
                             this.local_row(row, window, cx)
                         }

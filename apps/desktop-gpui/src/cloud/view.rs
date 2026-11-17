@@ -1,5 +1,5 @@
 use super::*;
-use crate::menu::{DropdownMenu, MenuItem};
+use crate::menu::{ContextMenuExt, DropdownMenu, MenuItem};
 use crate::{
     assets::icon,
     controls::{ActionButton, tint},
@@ -214,7 +214,8 @@ impl Render for CloudView {
             .flex_col()
             .child(self.heading(window, cx))
             .child(self.picker.clone())
-            .child(self.deletion_dialog(cx));
+            .child(self.deletion_dialog(cx))
+            .child(self.match_dialog(window, cx));
         if self.visible.is_empty() {
             return page.child(self.empty(cx));
         }
@@ -274,6 +275,9 @@ impl Render for CloudView {
                             .on_click(cx.listener(move |this, _, _, cx| this.toggle_row(row, cx)))
                             .into_any_element();
                         }
+                        let id = this.tracks[this.visible[row]].id.track();
+                        let revision = this.account_revision;
+                        let view = cx.entity().downgrade();
                         crate::online_track::row(
                             &this.tracks[this.visible[row]],
                             row,
@@ -283,6 +287,28 @@ impl Render for CloudView {
                             window,
                             cx,
                         )
+                        .context_menu(move |menu, _, cx| {
+                            let busy = view
+                                .read_with(cx, |this, _| {
+                                    this.mutation.is_some() || this.matching.is_some()
+                                })
+                                .unwrap_or(true);
+                            let view = view.clone();
+                            menu.item(
+                                MenuItem::new("匹配歌曲")
+                                    .disabled(busy || id.is_none())
+                                    .on_click(move |_, window, cx| {
+                                        if let Some(id) = id {
+                                            let _ = view.update(cx, |this, cx| {
+                                                if this.account.read(cx).revision() == revision {
+                                                    this.open_match(id, window, cx);
+                                                }
+                                            });
+                                        }
+                                    }),
+                            )
+                        })
+                        .into_any_element()
                     },
                 )))
                 .child(

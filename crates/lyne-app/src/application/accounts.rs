@@ -43,6 +43,7 @@ impl From<NcmAccountRecord> for AccountSummary {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct AccountSnapshot {
+    pub revision: u64,
     pub accounts: Vec<AccountSummary>,
     pub active_user_id: Option<i64>,
 }
@@ -240,6 +241,7 @@ impl AccountService {
 fn snapshot(state: &Arc<AppState>) -> Result<AccountSnapshot, AppError> {
     let (accounts, active_user_id) = state.app_db.list_ncm_accounts().map_err(AppError::Failed)?;
     Ok(AccountSnapshot {
+        revision: state.online.account_revision.load(Ordering::Acquire),
         accounts: accounts.into_iter().map(Into::into).collect(),
         active_user_id,
     })

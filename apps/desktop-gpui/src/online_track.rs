@@ -24,9 +24,9 @@ pub fn row<T: EventEmitter<Navigate> + 'static>(
     client: &Arc<Client>,
     window: &mut Window,
     cx: &mut Context<T>,
-) -> AnyElement {
+) -> Stateful<Div> {
     let Some(id) = entry.id.track() else {
-        return div().into_any_element();
+        return div().id(("online-song", entry.key()));
     };
     let play_client = client.clone();
     let double_client = client.clone();
@@ -50,7 +50,6 @@ pub fn row<T: EventEmitter<Navigate> + 'static>(
             double_client.send(Command::PlayOnline(id));
         }
     })
-    .into_any_element()
 }
 
 pub fn presentation<T: EventEmitter<Navigate> + 'static>(

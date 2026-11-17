@@ -3,6 +3,7 @@ use lyne_app::application::accounts::{AccountSnapshot, AccountSummary};
 #[test]
 fn active_account_projection_requires_saved_credentials() {
     let accounts: Accounts = AccountSnapshot {
+        revision: 1,
         active_user_id: Some(7),
         accounts: vec![AccountSummary {
             user_id: 7,
