@@ -140,6 +140,7 @@ fn transport_pause_seek_and_duration_bound_the_interpolated_clock() {
         now
     ));
     assert_eq!(p.at(now + Duration::from_secs(30)), 5.);
+    assert!(p.paused);
     assert!(p.apply_application_event(
         &Event::Seek {
             position: 1.,
@@ -149,6 +150,19 @@ fn transport_pause_seek_and_duration_bound_the_interpolated_clock() {
         now
     ));
     assert_eq!(p.at(now + Duration::from_secs(30)), 1.);
+    assert!(p.paused);
+    assert!(p.apply_application_event(&Event::PlaybackEnded(10.), now));
+    assert!(!p.paused && !p.playing);
+    let stopped = p.stamp();
+    let paused = PlaybackSnapshot {
+        duration: 10.,
+        current_time: 10.,
+        is_paused: true,
+        seek_revision: 1,
+        ..snapshot()
+    };
+    assert!(p.apply_snapshot_reply(&paused, &stopped, ReplyScope::Snapshot, now));
+    assert!(p.paused && !p.playing);
 }
 
 #[test]

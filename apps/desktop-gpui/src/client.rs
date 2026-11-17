@@ -26,6 +26,7 @@ pub enum Command {
         source_key: Option<String>,
     },
     TogglePlay,
+    SetPlaying(bool),
     PlayOnline(lyne_app::TrackId),
     ResolvedOnline {
         intent: online::Intent,
@@ -290,6 +291,7 @@ impl Client {
             command,
             Command::Load { .. }
                 | Command::TogglePlay
+                | Command::SetPlaying(_)
                 | Command::PlayOnline(_)
                 | Command::PlayLibrary { .. }
                 | Command::PlayQueue(_)

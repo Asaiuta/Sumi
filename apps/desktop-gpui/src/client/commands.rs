@@ -29,6 +29,7 @@ impl CommandWorker {
             let queue_changed = !matches!(
                 command,
                 Command::TogglePlay
+                    | Command::SetPlaying(_)
                     | Command::Seek(_)
                     | Command::Volume(_)
                     | Command::CycleRepeat
@@ -87,6 +88,11 @@ impl CommandWorker {
                             .blocking_result()?,
                     ),
                     Command::TogglePlay => Some(app.playback().toggle_play()?.blocking_result()?),
+                    Command::SetPlaying(playing) => Some(if playing {
+                        app.playback().play()?.blocking_result()?
+                    } else {
+                        app.playback().pause()?.blocking_result()?
+                    }),
                     Command::ResolvedOnline { intent, result } => {
                         if preparation_generation.load(Ordering::Acquire) != intent.generation {
                             return Ok(());

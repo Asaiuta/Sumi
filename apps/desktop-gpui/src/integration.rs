@@ -243,10 +243,11 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
         },
         "seek applied",
     );
-    client.send(Command::TogglePlay);
+    client.send(Command::SetPlaying(false));
+    client.send(Command::SetPlaying(false));
     eventually(
-        || client.playback.lock().is_ok_and(|p| !p.playing),
-        "pause applied",
+        || client.playback.lock().is_ok_and(|p| !p.playing && p.paused),
+        "absolute pause requests remain paused",
     );
     assert_eq!(
         services
@@ -304,7 +305,8 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
         .unwrap();
     thread::sleep(Duration::from_millis(150));
     assert!(!client.playback.lock().unwrap().playing);
-    client.send(Command::TogglePlay);
+    client.send(Command::SetPlaying(true));
+    client.send(Command::SetPlaying(true));
     eventually(
         || {
             client
@@ -389,8 +391,9 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
     // it can replace the queue. Seek is a barrier on the same command lane;
     // local filters intentionally run independently.
     let stale = client.begin_online_preparation();
-    // Even an idempotent seek is a newer native transport intent.
-    client.send(Command::Seek(3.));
+    // Even an idempotent system Pause cancels a pending online start.
+    client.send(Command::SetPlaying(false));
+    assert!(!client.online_preparation_current(stale));
     client.send(Command::PreparedOnline {
         generation: stale,
         start: 0,

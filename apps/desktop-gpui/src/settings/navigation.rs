@@ -17,7 +17,7 @@ impl SettingsView {
             .gap(self.unit(4.));
         for (i, (key, label)) in CATEGORIES.into_iter().enumerate() {
             let selected = i == self.category;
-            let enabled = matches!(i, 0..=5 | 8 | 10 | 13);
+            let enabled = matches!(i, 0..=5 | 8 | 10 | 13) || (cfg!(windows) && i == 6);
             let hover = window.use_keyed_state(("settings-category-hover", i), cx, |_, _| false);
             let hovered = enabled && *hover.read(cx);
             let fill = motion::transition(

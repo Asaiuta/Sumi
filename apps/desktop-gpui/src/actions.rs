@@ -11,6 +11,9 @@ use std::{sync::Arc, time::Instant};
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
     Shortcut(shortcuts::Action),
+    Play,
+    Pause,
+    SeekTo(f64),
     ShowWindow,
     HideWindow,
     RequestClose,
@@ -73,6 +76,16 @@ pub fn dispatch(action: Action, cx: &mut App) {
         return;
     };
     match action {
+        Action::Play | Action::Pause => {
+            owner
+                .client
+                .send(Command::SetPlaying(matches!(action, Action::Play)));
+            return;
+        }
+        Action::SeekTo(position) => {
+            owner.client.send(Command::Seek(position));
+            return;
+        }
         Action::SetRepeat(mode) => {
             use crate::model::RepeatMode;
             let mode = match mode {

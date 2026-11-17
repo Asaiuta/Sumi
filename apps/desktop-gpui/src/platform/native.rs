@@ -31,6 +31,7 @@ pub enum Event {
     Show,
     Menu { x: i32, y: i32 },
     TaskbarCreated,
+    Media(super::smtc::MediaEvent),
 }
 
 struct CallbackState {
@@ -50,6 +51,7 @@ pub struct NativeHost {
     icon: OwnedIcon,
     title: String,
     tray_present: bool,
+    media: Option<super::smtc::Smtc>,
     _main_thread: PhantomData<Rc<()>>,
 }
 
@@ -96,6 +98,7 @@ impl NativeHost {
             icon,
             title: tray::display_title(""),
             tray_present: false,
+            media: None,
             _main_thread: PhantomData,
         };
         // SAFETY: the Box stays alive until removal or WM_NCDESTROY; installation
@@ -128,6 +131,36 @@ impl NativeHost {
                 GetWindowThreadProcessId(self.hwnd, None) == GetCurrentThreadId(),
                 "native operation must run on the window thread"
             );
+        }
+        Ok(())
+    }
+
+    pub fn sync_media(
+        &mut self,
+        generation: u64,
+        enabled: bool,
+        playback: &crate::model::Playback,
+        artwork: &crate::client::Artwork,
+    ) -> Result<()> {
+        self.ensure_window()?;
+        if !enabled || playback.file_path.is_none() {
+            self.media = None;
+            return Ok(());
+        }
+        if self
+            .media
+            .as_ref()
+            .is_some_and(|media| media.generation != generation)
+        {
+            self.media = None;
+        }
+        if self.media.is_none() {
+            // SAFETY: ensure_window validated the callback allocation and HWND.
+            let sender = unsafe { self.callback.as_ref().sender.clone() };
+            self.media = Some(super::smtc::Smtc::new(self.hwnd, sender, generation)?);
+        }
+        if let Some(media) = &mut self.media {
+            media.sync(playback, artwork)?;
         }
         Ok(())
     }
@@ -238,6 +271,7 @@ impl NativeHost {
 
 impl Drop for NativeHost {
     fn drop(&mut self) {
+        self.media = None;
         unsafe {
             // NIM_DELETE identifies a shell resource by (HWND, id); it remains
             // necessary even if the owner HWND has already been destroyed.

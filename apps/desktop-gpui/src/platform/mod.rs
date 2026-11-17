@@ -6,6 +6,8 @@ mod native;
 #[cfg(windows)]
 mod popup;
 #[cfg(windows)]
+mod smtc;
+#[cfg(windows)]
 mod tray;
 
 use crate::{actions, client::Client};
@@ -18,6 +20,8 @@ pub enum Request {
     Hide,
     Quit,
     RefreshTitle,
+    #[cfg(windows)]
+    RefreshMedia,
 }
 
 struct Controller {
@@ -27,6 +31,12 @@ struct Controller {
     focus: Option<FocusHandle>,
     _worker: Task<()>,
     updates: Option<Task<()>>,
+    #[cfg(windows)]
+    preferences: Option<Subscription>,
+    #[cfg(windows)]
+    media_wake: async_channel::Sender<()>,
+    #[cfg(windows)]
+    media_generation: u64,
 }
 impl Global for Controller {}
 
@@ -51,18 +61,63 @@ pub fn connect(client: Arc<Client>, cx: &mut App) {
         return;
     };
     let sender = controller.sender.clone();
-    let updates = client.updates.subscribe(crate::updates::PLAYBACK);
+    let updates = client
+        .updates
+        .subscribe(crate::updates::PLAYBACK | crate::updates::ARTWORK);
+    #[cfg(windows)]
+    let media_wake = controller.media_wake.clone();
+    #[cfg(windows)]
+    {
+        let preference_wake = media_wake.clone();
+        let mut enabled = cx
+            .global::<crate::preferences::Preferences>()
+            .system_media_controls;
+        let preferences = cx.observe_global::<crate::preferences::Preferences>(move |cx| {
+            let next = cx
+                .global::<crate::preferences::Preferences>()
+                .system_media_controls;
+            if next != enabled {
+                enabled = next;
+                // Invalidate queued callbacks synchronously, including off/on
+                // edits coalesced before the native owner can consume its wake.
+                let controller = cx.global_mut::<Controller>();
+                controller.media_generation = controller.media_generation.wrapping_add(1);
+                // Capacity one coalesces edits; the owner samples latest preferences.
+                let _ = preference_wake.try_send(());
+            }
+        });
+        cx.global_mut::<Controller>().preferences = Some(preferences);
+    }
     let worker = cx.spawn(async move |cx| {
         let mut previous = None;
+        #[cfg(windows)]
+        let mut media = smtc::RefreshGate::default();
         loop {
-            let title = client
-                .playback
-                .lock()
-                .expect("playback state poisoned")
-                .title
-                .clone();
-            if previous.as_ref() != Some(&title) && sender.try_send(Request::RefreshTitle).is_ok() {
-                previous = Some(title);
+            #[cfg(windows)]
+            let media_enabled = cx.update(|cx| {
+                cx.global::<crate::preferences::Preferences>()
+                    .system_media_controls
+            });
+            {
+                let playback = client.playback.lock().expect("playback state poisoned");
+                if previous.as_ref() != Some(&playback.title)
+                    && sender.try_send(Request::RefreshTitle).is_ok()
+                {
+                    previous = Some(playback.title.clone());
+                }
+                #[cfg(windows)]
+                {
+                    let artwork = client
+                        .artwork
+                        .lock()
+                        .expect("artwork state poisoned")
+                        .revision;
+                    let now = std::time::Instant::now();
+                    if media_enabled && media.due(&playback, artwork, now) {
+                        let _ = media_wake.try_send(());
+                        media.sent(&playback, artwork, now);
+                    }
+                }
             }
             if updates.recv().await.is_err() || sender.is_closed() {
                 break;
@@ -91,6 +146,7 @@ pub fn install(
     let hwnd = handle.hwnd.get();
     let main = window.window_handle();
     let (sender, requests) = async_channel::bounded(32);
+    let (media_wake, media_updates) = async_channel::bounded(1);
     let (events_sender, events) = async_channel::bounded(32);
     window.on_window_should_close(cx, |_, cx| {
         let controller = cx.global::<Controller>();
@@ -122,15 +178,19 @@ pub fn install(
         enum Input {
             Request(Result<Request, async_channel::RecvError>),
             Native(Result<native::Event, async_channel::RecvError>),
+            Media(Result<(), async_channel::RecvError>),
         }
         loop {
             let input = futures_lite::future::race(
                 async { Input::Request(requests.recv().await) },
-                async { Input::Native(events.recv().await) },
+                futures_lite::future::race(async { Input::Native(events.recv().await) }, async {
+                    Input::Media(media_updates.recv().await)
+                }),
             )
             .await;
             let request = match input {
                 Input::Request(Ok(request)) => request,
+                Input::Media(Ok(())) => Request::RefreshMedia,
                 Input::Native(Ok(native::Event::Show)) => Request::Show(None),
                 Input::Native(Ok(native::Event::TaskbarCreated)) => {
                     if let Err(error) = host.recreate_tray() {
@@ -143,7 +203,19 @@ pub fn install(
                     cx.update(|cx| popup::open(state, x, y, cx));
                     continue;
                 }
-                Input::Request(Err(_)) | Input::Native(Err(_)) => break,
+                Input::Native(Ok(native::Event::Media(event))) => {
+                    cx.update(|cx| {
+                        let enabled = cx
+                            .global::<crate::preferences::Preferences>()
+                            .system_media_controls;
+                        let generation = cx.global::<Controller>().media_generation;
+                        if let Some(action) = event.action(generation, enabled) {
+                            actions::dispatch(action, cx);
+                        }
+                    });
+                    continue;
+                }
+                Input::Request(Err(_)) | Input::Native(Err(_)) | Input::Media(Err(_)) => break,
             };
             match request {
                 Request::Show(after) => {
@@ -204,12 +276,43 @@ pub fn install(
                         log::error!("Cannot update tray title: {error:#}");
                     }
                 }
+                Request::RefreshMedia => {
+                    let state = cx.update(|cx| {
+                        let owner = cx.try_global::<actions::Controller>()?;
+                        let playback = owner
+                            .client
+                            .playback
+                            .lock()
+                            .expect("playback state poisoned")
+                            .clone();
+                        let artwork = owner
+                            .client
+                            .artwork
+                            .lock()
+                            .expect("artwork state poisoned")
+                            .clone();
+                        Some((
+                            cx.global::<Controller>().media_generation,
+                            cx.global::<crate::preferences::Preferences>()
+                                .system_media_controls,
+                            playback,
+                            artwork,
+                        ))
+                    });
+                    if let Some((generation, enabled, playback, artwork)) = state
+                        && let Err(error) =
+                            host.sync_media(generation, enabled, &playback, &artwork)
+                    {
+                        log::error!("Cannot synchronize system media controls: {error:#}");
+                    }
+                }
                 Request::Quit => {
                     cx.update(|cx| {
                         popup::close(cx);
                         let controller = cx.global_mut::<Controller>();
                         controller.quitting = true;
                         controller.updates = None;
+                        controller.preferences = None;
                         crate::visibility::set(false, cx);
                         if cx.try_global::<actions::Controller>().is_some() {
                             crate::desktop_lyrics::release(cx);
@@ -229,6 +332,9 @@ pub fn install(
         focus: None,
         _worker: worker,
         updates: None,
+        preferences: None,
+        media_wake,
+        media_generation: 0,
     });
     Ok(())
 }

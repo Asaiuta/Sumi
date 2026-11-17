@@ -314,7 +314,7 @@ impl PlayerView {
             .lock()
             .ok()
             .filter(|a| a.revision != self.artwork_revision)
-            .map(|mut a| (a.revision, std::mem::take(&mut a.bytes)));
+            .map(|a| (a.revision, a.bytes.clone()));
         if let Some((revision, bytes)) = art {
             self.artwork_revision = revision;
             self.artwork.clear(cx);

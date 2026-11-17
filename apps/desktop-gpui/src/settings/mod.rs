@@ -34,6 +34,8 @@ mod online;
 mod playback;
 pub(crate) mod remote;
 mod search;
+#[cfg(windows)]
+mod services;
 mod slider;
 
 struct SettingRow {
@@ -415,6 +417,8 @@ impl Render for SettingsView {
             (3, self.lyrics(window, cx)),
             (4, self.external_lyrics(window, cx)),
             (5, self.hotkeys(cx)),
+            #[cfg(windows)]
+            (6, self.services(window, cx)),
             (8, self.media_source_settings(window, cx)),
             (10, self.cache(window, cx)),
             (13, self.about(cx)),

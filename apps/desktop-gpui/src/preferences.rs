@@ -49,6 +49,7 @@ pub struct Preferences {
     pub remember_window_state: bool,
     pub close_action: CloseAction,
     pub remember_close_choice: bool,
+    pub system_media_controls: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -83,6 +84,7 @@ impl Default for Preferences {
             remember_window_state: true,
             close_action: CloseAction::default(),
             remember_close_choice: false,
+            system_media_controls: true,
         }
     }
 }

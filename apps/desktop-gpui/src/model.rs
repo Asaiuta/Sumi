@@ -42,6 +42,7 @@ pub struct LyricLine {
 #[derive(Clone, Debug)]
 pub struct Playback {
     pub playing: bool,
+    pub paused: bool,
     pub duration: f64,
     pub position: f64,
     pub anchor: Instant,
@@ -73,6 +74,7 @@ impl Default for Playback {
     fn default() -> Self {
         Self {
             playing: false,
+            paused: false,
             duration: 0.,
             position: 0.,
             anchor: Instant::now(),
@@ -143,6 +145,7 @@ impl Playback {
         self.duration = state.duration.max(0.);
         self.position = state.current_time.clamp(0., self.duration);
         self.playing = state.is_playing;
+        self.paused = state.is_paused;
         // A reported revision above ours is the engine saying it applied a
         // seek; that is the only signal that retires a pending target.
         let confirmed = state.seek_revision > self.seek_revision;
@@ -234,6 +237,7 @@ impl Playback {
             || self.shuffle != next.shuffle;
         let content = !same_track
             || self.playing != next.playing
+            || self.paused != next.paused
             || self.duration != next.duration
             || self.title != next.title
             || self.artist != next.artist
@@ -322,10 +326,17 @@ impl Playback {
                 self.position = position.min(self.duration);
                 self.anchor = now;
                 match event {
-                    Event::Play { .. } => self.playing = true,
-                    Event::Pause { .. } => self.playing = false,
+                    Event::Play { .. } => {
+                        self.playing = true;
+                        self.paused = false;
+                    }
+                    Event::Pause { .. } => {
+                        self.playing = false;
+                        self.paused = true;
+                    }
                     Event::Stop { .. } | Event::PlaybackEnded(_) => {
                         self.playing = false;
+                        self.paused = false;
                         // The target belongs to the track that just ended.
                         self.confirm_seek();
                     }
@@ -341,6 +352,7 @@ impl Playback {
             Event::LoadError(error) => {
                 self.error = Some(error.clone());
                 self.playing = false;
+                self.paused = false;
                 self.confirm_seek();
                 self.transport_revision += 1;
             }
