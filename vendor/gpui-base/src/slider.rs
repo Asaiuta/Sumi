@@ -2,16 +2,18 @@
 // slider values and prevents a late release from committing a cancelled drag.
 // Local modification (2026-11-16): distinguish touch cancellation from release
 // and complete discrete accessibility changes with one release event.
+// Local modification (2026-11-17): missing-button mouse moves cancel active
+// track/thumb drags instead of changing a value for a later stale release.
 use crate::TestSupportExt as _;
 use std::ops::Range;
 
 use gpui::{
     AccessibleAction, Along, AnyElement, App, AppContext as _, Axis, Bounds, Context, Div,
     DragMoveEvent, Empty, Entity, EntityId, EventEmitter, FocusHandle, HitboxBehavior,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, Orientation, ParentElement,
-    Pixels, Point, Render, RenderOnce, Role, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, TouchDragEvent, TouchPhase, Window, div, prelude::FluentBuilder as _,
-    px,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, Orientation,
+    ParentElement, Pixels, Point, Render, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement, StyleRefinement, Styled, TouchDragEvent, TouchPhase, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use crate::{a11y_disabled::A11yDisabledExt as _, element_ext::ElementExt, geometry::AxisExt};
@@ -22,7 +24,7 @@ pub enum SliderEvent {
     Change(SliderValue),
     /// Emitted once after a drag, click, or discrete accessibility change completes.
     Release(SliderValue),
-    /// Emitted when a live touch gesture is cancelled instead of committed.
+    /// Emitted when a live gesture is cancelled instead of committed.
     Cancel,
 }
 
@@ -410,6 +412,28 @@ impl SliderState {
         self.update_thumb_pos();
         cx.emit(SliderEvent::Change(self.value));
         cx.notify();
+    }
+
+    fn handle_mouse_drag(
+        &mut self,
+        axis: Axis,
+        event: &MouseMoveEvent,
+        is_start: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.pressed_button == Some(MouseButton::Left) {
+            self.update_value_by_position(axis, event.position, is_start, window, cx);
+        } else {
+            let editing = self.dragging;
+            self.cancel_drag();
+            cx.stop_active_drag(window);
+            window.release_pointer();
+            if editing {
+                cx.emit(SliderEvent::Cancel);
+                cx.notify();
+            }
+        }
     }
 
     /// Moves the end thumb or, with `start`, a range's start thumb by `delta`, as an
@@ -843,13 +867,7 @@ impl RenderOnce for SliderTrack {
                         move |state, event: &DragMoveEvent<DragSlider>, window, cx| {
                             let DragSlider(id) = event.drag(cx);
                             if *id == entity_id {
-                                state.update_value_by_position(
-                                    axis,
-                                    event.event.position,
-                                    false,
-                                    window,
-                                    cx,
-                                );
+                                state.handle_mouse_drag(axis, &event.event, false, window, cx);
                             }
                         },
                     ))
@@ -992,13 +1010,7 @@ impl RenderOnce for SliderThumb {
                         move |state, event: &DragMoveEvent<DragThumb>, window, cx| {
                             let DragThumb((id, start)) = event.drag(cx);
                             if *id == entity_id {
-                                state.update_value_by_position(
-                                    axis,
-                                    event.event.position,
-                                    *start,
-                                    window,
-                                    cx,
-                                );
+                                state.handle_mouse_drag(axis, &event.event, *start, window, cx);
                             }
                         },
                     ))
@@ -1376,6 +1388,86 @@ mod tests {
             visual.simulate_mouse_up(at(0.4), MouseButton::Left, gpui::Modifiers::default());
             assert_eq!(releases.get(), 1);
             assert!(!state.read_with(visual, |state, _| state.dragging));
+        }
+    }
+
+    #[gpui::test]
+    fn mouse_button_loss_cancels_track_and_thumb_without_late_commit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::{cell::RefCell, rc::Rc};
+        for thumb in [false, true] {
+            let (view, visual) = cx.add_window_view(InteractionSlider::new);
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+            let state = view.read_with(visual, |view, _| view.state.clone());
+            let bounds = state.read_with(visual, |state, _| state.bounds());
+            let at =
+                |ratio| gpui::point(bounds.left() + bounds.size.width * ratio, bounds.center().y);
+            let events = Rc::new(RefCell::new(Vec::new()));
+            let _events = visual.update(|_, cx| {
+                let events = events.clone();
+                cx.subscribe(&state, move |_, event, _| {
+                    events.borrow_mut().push(match event {
+                        SliderEvent::Change(_) => "change",
+                        SliderEvent::Release(_) => "release",
+                        SliderEvent::Cancel => "cancel",
+                    })
+                })
+            });
+            visual.simulate_mouse_down(
+                at(if thumb { 0.5 } else { 0.1 }),
+                MouseButton::Left,
+                gpui::Modifiers::default(),
+            );
+            visual.simulate_mouse_move(
+                at(0.6),
+                Some(MouseButton::Left),
+                gpui::Modifiers::default(),
+            );
+            visual.simulate_mouse_move(
+                at(0.7),
+                Some(MouseButton::Left),
+                gpui::Modifiers::default(),
+            );
+            assert!(visual.update(|_, cx| cx.has_active_drag()));
+            assert!(state.read_with(visual, |state, _| state.dragging));
+            let before = state.read_with(visual, |state, _| state.value());
+            events.borrow_mut().clear();
+            visual.simulate_mouse_move(at(1.2), None, gpui::Modifiers::default());
+            visual.simulate_mouse_move(at(0.2), None, gpui::Modifiers::default());
+            visual.simulate_mouse_up(at(0.9), MouseButton::Left, gpui::Modifiers::default());
+            assert_eq!(*events.borrow(), ["cancel"]);
+            assert_eq!(state.read_with(visual, |state, _| state.value()), before);
+            assert!(!visual.update(|_, cx| cx.has_active_drag()));
+            assert!(!state.read_with(visual, |state, _| state.dragging));
+            visual.simulate_mouse_down(at(0.2), MouseButton::Left, gpui::Modifiers::default());
+            visual.simulate_mouse_move(
+                at(0.3),
+                Some(MouseButton::Left),
+                gpui::Modifiers::default(),
+            );
+            visual.simulate_mouse_move(
+                at(0.4),
+                Some(MouseButton::Left),
+                gpui::Modifiers::default(),
+            );
+            visual.simulate_mouse_up(at(0.4), MouseButton::Left, gpui::Modifiers::default());
+            assert_eq!(
+                events
+                    .borrow()
+                    .iter()
+                    .filter(|&&event| event == "release")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                events
+                    .borrow()
+                    .iter()
+                    .filter(|&&event| event == "cancel")
+                    .count(),
+                1
+            );
         }
     }
 

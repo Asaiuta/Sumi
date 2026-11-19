@@ -127,6 +127,11 @@ is not a verified source match. See the active task's PRD and coverage matrix.
   Regressions must establish a live track/thumb drag, then cancel/hide/restore,
   move without a button before late MouseUp, and prove a fresh gesture still works.
   A synthetic MouseUp is a commit, not cancellation.
+- Transport sliders observe window activation too. Mouse DragMove without the
+  left button cancels local and GPUI drag/pointer ownership at the shared vendor
+  slider boundary. It must not change the value or emit Release. Test both track
+  and thumb, late MouseUp, and a fresh successful gesture. A release coordinate
+  does not repair an intervening stale drag; prevent that update at its source.
 - Numeric EQ sliders also retain `observe_window_activation`; loss of activation
   calls `cancel_with_window(Some(window), cx)`. Visibility alone does not change
   on Alt+Tab, and pinned GPUI's activation callback does not stop active drags.

@@ -16,9 +16,19 @@ This directory contains the complete crates.io publication of `gpui-base` 0.9.1,
 
 The package was provisioned from the verified archive, with path validation and no registry writes. All original publication files are retained. Cargo's installation-only `.cargo-ok` marker is not part of the archive and is not vendored. The normalized `Cargo.toml` is retained: it has no external relative path/workspace dependency or build script. `Cargo.toml.orig` is provenance only and must not replace it.
 
-## Local changes (2026-11-15)
+## Local changes (2026-11-17)
 
 Only four published source files differ from the source manifest:
+
+The slider delta now also centralizes track/thumb mouse drag handling. Loss of
+the held left button cancels local and GPUI ownership, emits Cancel once and
+rejects a late MouseUp without committing. Transport sliders additionally cancel
+on window deactivation. The complete slider module passes 23/23 tests on
+2026-11-17, including button-loss cancellation followed by a fresh successful
+gesture. This test result does not establish native physical-input acceptance;
+the prior 4:12-preview/23:33-release failure remains in the toolbox evidence.
+The run uses the documented profile/feature flags with the existing
+`target/gpui-base-tests` cache. Publication hashes remain original, not patched.
 
 1. `gpui-base/src/input/base/state.rs`: cancel transient selection dragging on blur, window deactivation and loss of visibility. Cancel AutoScroll and drag anchors without changing text, selections, scroll offset or undo history. Gate all production caret-start paths on visible + active + input/editor-menu logical focus. Preserve the editor completion/code-action menu's existing logical-focus behavior, but do not allow it to keep timers running in a hidden window. The visibility observer uses GPUI's cache after `Window::refresh_visibility` updates it. Five regressions live in the same file under `p2_input_lifecycle_tests`. Two existing caret input tests now activate their test window through the real platform callback before dispatching input; their visible-state assertions and clock advances are unchanged.
 2. `gpui-base/src/input/base/blink_cursor.rs`: add the crate-private `start_if_stopped` lifecycle operation, using the existing `last_activity` ownership state. A running or idle-timeout caret keeps its phase and activity deadline; a truly stopped caret resumes. The input state's single presentation/focus gate calls this for lifecycle notifications and keeps `start` for explicit input focus. A timer regression checks repeated resume during a 300 ms pause without delaying its deadline, preserves a live hidden phase, and resumes after stop. No duplicated running flag or public API is introduced.
