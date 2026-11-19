@@ -50,6 +50,8 @@ pub struct Preferences {
     pub close_action: CloseAction,
     pub remember_close_choice: bool,
     pub system_media_controls: bool,
+    pub sleep_timer_minutes: u16,
+    pub sleep_timer_wait_track_end: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -85,6 +87,8 @@ impl Default for Preferences {
             close_action: CloseAction::default(),
             remember_close_choice: false,
             system_media_controls: true,
+            sleep_timer_minutes: 30,
+            sleep_timer_wait_track_end: false,
         }
     }
 }
@@ -109,6 +113,7 @@ impl CloseAction {
 impl Global for Preferences {}
 impl Preferences {
     pub fn normalize(&mut self) {
+        self.sleep_timer_minutes = self.sleep_timer_minutes.clamp(1, 180);
         self.cover_ratio = if self.cover_ratio.is_finite() {
             self.cover_ratio.clamp(0.3, 0.6)
         } else {

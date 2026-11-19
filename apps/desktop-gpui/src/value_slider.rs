@@ -1,8 +1,10 @@
 //! Native slider behavior with local previews and one service command on release.
 mod numeric;
 mod primitive;
+mod range_overlay;
 
 pub use numeric::{NumericSlider, NumericSliderEvent};
+pub use primitive::Fill as SliderFill;
 
 use crate::{
     client::{Client, Command},
@@ -71,6 +73,7 @@ impl ValueSlider {
                                 old.duration != next.duration
                                     || old.seek_revision != next.seek_revision
                                     || old.playing != next.playing
+                                    || old.ab_loop != next.ab_loop
                             });
                             let width =
                                 f64::from(f32::from(this.bounds.size.width) * this.scale).max(1.);
@@ -245,6 +248,16 @@ impl ValueSlider {
                     cx.notify();
                 }
             });
+            self._visibility
+                .push(cx.observe_window_activation(window, |this, window, cx| {
+                    if !window.is_window_active() {
+                        this.cancel_drag(cx);
+                        cx.stop_active_drag(window);
+                        window.release_pointer();
+                        this.schedule(cx);
+                        cx.notify();
+                    }
+                }));
         }
         if self.style != style {
             self.style = style;
@@ -357,6 +370,14 @@ impl Render for ValueSlider {
                     }
                     .into(),
                     vertical_bleed: 2.,
+                    overlay: self.playback.as_ref().and_then(|p| {
+                        range_overlay::RangeOverlay::from_seconds(
+                            p.ab_loop.a,
+                            p.ab_loop.b,
+                            p.duration,
+                            p.ab_loop.enabled,
+                        )
+                    }),
                 },
                 cx.listener(|this, hovered, _, cx| {
                     this.thumb_hovered = *hovered;

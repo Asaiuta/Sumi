@@ -43,6 +43,12 @@ impl<T: Configuration> Remote<T> {
     pub fn disabled(&self) -> bool {
         self.busy() || self.value.is_none() || self.error.is_some()
     }
+    /// Stop observation without cancelling an already accepted mutation. Reopen
+    /// calls refresh on the same lane, so a hidden dialog cannot duplicate work.
+    pub fn suspend(&mut self) {
+        self.subscription = None;
+        self.refresh_pending = false;
+    }
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.subscription.is_none() {
             let updates = self.client.updates.subscribe(T::TOPIC);

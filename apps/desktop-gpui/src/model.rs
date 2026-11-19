@@ -63,6 +63,7 @@ pub struct Playback {
     pub ancillary_revision: u64,
     /// Explicit seek identity, independent of periodic clock corrections.
     pub seek_revision: u64,
+    pub ab_loop: lyne_app::application::playback::AbLoopSnapshot,
     /// The pending seek target. Shared by every clone: each surface keeps its
     /// own projection of the same playback state, and they must agree on the
     /// target or one of them rewinds the others.
@@ -94,6 +95,7 @@ impl Default for Playback {
             clock_revision: 0,
             ancillary_revision: 0,
             seek_revision: 0,
+            ab_loop: Default::default(),
             seek_intent: Arc::new(Mutex::new(None)),
             error: None,
         }
@@ -146,6 +148,7 @@ impl Playback {
         self.position = state.current_time.clamp(0., self.duration);
         self.playing = state.is_playing;
         self.paused = state.is_paused;
+        self.ab_loop = state.ab_loop.clone();
         // A reported revision above ours is the engine saying it applied a
         // seek; that is the only signal that retires a pending target.
         let confirmed = state.seek_revision > self.seek_revision;
@@ -234,7 +237,8 @@ impl Playback {
         }
         let ancillary = self.volume != next.volume
             || self.repeat != next.repeat
-            || self.shuffle != next.shuffle;
+            || self.shuffle != next.shuffle
+            || self.ab_loop != next.ab_loop;
         let content = !same_track
             || self.playing != next.playing
             || self.paused != next.paused

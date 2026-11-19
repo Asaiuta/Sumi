@@ -6,8 +6,8 @@ use gpui_kit::{
     *,
 };
 
-#[derive(Clone, Copy)]
-pub(super) enum Fill {
+#[derive(Clone, Copy, PartialEq)]
+pub enum Fill {
     Start,
     Center,
 }
@@ -21,6 +21,7 @@ pub(super) struct Appearance {
     pub label: SharedString,
     /// How far a vertical thumb may extend beyond the rail's ends.
     pub vertical_bleed: f32,
+    pub overlay: Option<super::range_overlay::RangeOverlay>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -112,6 +113,12 @@ pub(super) fn render(
                     }),
             )
         })
+        .children(
+            appearance
+                .overlay
+                .filter(|_| !style.vertical)
+                .map(|overlay| overlay.render(style)),
+        )
         .child(
             SliderThumb::new(state)
                 .disabled(appearance.disabled)
@@ -172,6 +179,7 @@ mod tests {
             disabled: false,
             label: "EQ".into(),
             vertical_bleed: 2. * scale,
+            overlay: None,
         }
     }
 

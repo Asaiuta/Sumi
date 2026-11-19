@@ -1,0 +1,509 @@
+//! Timer drafts are local; one typed commit arms the application-owned deadline.
+use crate::{
+    client::Client,
+    controls::{ActionButton, tint, toggle_scaled},
+    modal::Presentation,
+    preferences::{self, Preferences},
+    settings::remote::{Configuration, Remote},
+    typography::label,
+    value_slider::{NumericSlider, NumericSliderEvent, SliderFill, SliderStyle},
+};
+use anyhow::Result;
+use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
+use lyne_app::application::{
+    AppServices,
+    playback::{PlaybackSnapshot, SleepTimerSnapshot},
+};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+const PRESETS: [u16; 7] = [10, 20, 30, 45, 60, 90, 120];
+
+#[derive(Clone)]
+struct TimerData {
+    timer: SleepTimerSnapshot,
+    ab_enabled: bool,
+}
+impl From<PlaybackSnapshot> for TimerData {
+    fn from(value: PlaybackSnapshot) -> Self {
+        Self {
+            timer: value.sleep_timer,
+            ab_enabled: value.ab_loop.enabled,
+        }
+    }
+}
+#[derive(Clone, Copy)]
+enum Edit {
+    Start { minutes: u16, wait: bool },
+    Cancel,
+}
+impl Configuration for TimerData {
+    type Change = Edit;
+    const TOPIC: u16 = crate::updates::OUTPUT;
+    async fn load(app: &AppServices) -> Result<Self> {
+        Ok(app.playback().snapshot()?.result().await?.into())
+    }
+    async fn commit(&self, app: &AppServices, edit: Edit) -> Result<Self> {
+        let (duration, wait) = match edit {
+            Edit::Start { minutes, wait } => {
+                (Some(Duration::from_secs(u64::from(minutes) * 60)), wait)
+            }
+            Edit::Cancel => (None, false),
+        };
+        Ok(app
+            .playback()
+            .set_sleep_timer(self.timer.revision, duration, wait)?
+            .result()
+            .await?
+            .into())
+    }
+}
+
+pub(super) struct SleepTimerDialog {
+    open: bool,
+    visible: bool,
+    dismissed: bool,
+    applying: bool,
+    focus: FocusHandle,
+    restore: Option<FocusHandle>,
+    remote: Entity<Remote<TimerData>>,
+    slider: Entity<NumericSlider>,
+    minutes: u16,
+    wait: bool,
+    countdown: Option<Task<()>>,
+    _observation: Subscription,
+    _slider: Subscription,
+    _visibility: Vec<Subscription>,
+}
+impl SleepTimerDialog {
+    pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let remote = cx.new(|_| Remote::<TimerData>::new(client));
+        let slider = cx.new(|cx| {
+            let mut slider = NumericSlider::new(1. / 179., "定时关闭时长", cx);
+            slider.set_fill(SliderFill::Start, cx);
+            slider
+        });
+        let slider_events = cx.subscribe(&slider, |this, _, event, cx| {
+            if let NumericSliderEvent::Change(ratio) | NumericSliderEvent::Release(ratio) = event {
+                this.minutes = minutes_from_ratio(*ratio);
+                cx.notify();
+            }
+        });
+        let observation = cx.observe_in(&remote, window, |this, remote, window, cx| {
+            let remote = remote.read(cx);
+            if remote.value.as_ref().is_some_and(|value| value.ab_enabled) {
+                this.wait = false;
+            }
+            let completed = this.applying && !remote.busy();
+            let success = completed && remote.error.is_none();
+            if completed {
+                this.applying = false;
+            }
+            if success && this.open {
+                this.close(window, cx);
+            } else if this.open && this.visible {
+                this.schedule(cx);
+                cx.notify();
+            }
+        });
+        let visibility = crate::visibility::observe(window, cx, |this, visible, cx| {
+            this.visible = visible;
+            if this.open && visible {
+                this.remote.update(cx, |remote, cx| remote.refresh(cx));
+                this.schedule(cx);
+            } else {
+                this.suspend(cx);
+            }
+        });
+        Self {
+            open: false,
+            visible: crate::visibility::is_visible(window, cx),
+            dismissed: false,
+            applying: false,
+            focus: cx.focus_handle(),
+            restore: None,
+            remote,
+            slider,
+            minutes: 30,
+            wait: false,
+            countdown: None,
+            _observation: observation,
+            _slider: slider_events,
+            _visibility: visibility,
+        }
+    }
+    pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            return;
+        }
+        let prefs = cx.global::<Preferences>();
+        self.minutes = prefs.sleep_timer_minutes;
+        self.wait = prefs.sleep_timer_wait_track_end;
+        self.open = true;
+        self.dismissed = false;
+        self.applying = false;
+        self.visible = crate::visibility::is_visible(window, cx);
+        self.restore = window.focused(cx);
+        self.focus.focus(window, cx);
+        self.slider
+            .update(cx, |slider, cx| slider.set_active(true, cx));
+        self.remote.update(cx, |remote, cx| remote.refresh(cx));
+        self.schedule(cx);
+        cx.notify();
+    }
+    fn suspend(&mut self, cx: &mut Context<Self>) {
+        self.countdown = None;
+        self.remote.update(cx, |remote, _| remote.suspend());
+        self.slider
+            .update(cx, |slider, cx| slider.set_active(false, cx));
+    }
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = false;
+        self.applying = false;
+        self.suspend(cx);
+        if let Some(restore) = self.restore.take().filter(|_| self.visible) {
+            restore.focus(window, cx);
+        }
+        cx.notify();
+    }
+    pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            self.close(window, cx);
+        }
+        self.dismissed = true;
+        cx.notify();
+    }
+    fn schedule(&mut self, cx: &mut Context<Self>) {
+        let active = self.open
+            && self.visible
+            && self
+                .remote
+                .read(cx)
+                .value
+                .as_ref()
+                .is_some_and(|value| value.timer.deadline.is_some());
+        if !active {
+            self.countdown = None;
+            return;
+        }
+        if self.countdown.is_some() {
+            return;
+        }
+        self.countdown = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+    fn submit(&mut self, start: bool, cx: &mut Context<Self>) {
+        if self.remote.read(cx).disabled() || self.applying {
+            return;
+        }
+        let edit = if start {
+            let (minutes, wait) = (self.minutes, self.wait);
+            preferences::change(cx, |prefs| {
+                prefs.sleep_timer_minutes = minutes;
+                prefs.sleep_timer_wait_track_end = wait;
+            });
+            self.applying = true;
+            Edit::Start { minutes, wait }
+        } else {
+            Edit::Cancel
+        };
+        self.remote.update(cx, |remote, cx| remote.change(edit, cx));
+        cx.notify();
+    }
+    fn body(
+        &mut self,
+        p: &Presentation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = crate::theme::colors(cx);
+        let remote = self.remote.read(cx);
+        let value = remote.value.clone();
+        let disabled = remote.disabled() || self.applying;
+        let error = remote
+            .error
+            .clone()
+            .or_else(|| value.as_ref().and_then(|value| value.timer.error.clone()));
+        let mut body = div()
+            .px(p.unit(20.))
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(p.unit(20.));
+        if let Some(error) = error {
+            body = body.child(label(format!("定时关闭：{error}")));
+        }
+        let Some(value) = value else {
+            return body.child(label("正在读取定时状态…")).into_any_element();
+        };
+        if value.timer.enabled {
+            let remaining = if value.timer.pending_end {
+                "等待当前歌曲结束".into()
+            } else {
+                countdown(value.timer.deadline, Instant::now())
+            };
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .p(p.unit(12.))
+                    .rounded(p.unit(8.))
+                    .bg(tint(colors.accent, 0.08))
+                    .border_1()
+                    .border_color(tint(colors.accent, 0.15))
+                    .child(label("剩余时间"))
+                    .child(
+                        div()
+                            .text_size(p.unit(16.))
+                            .line_height(p.unit(24.))
+                            .text_color(rgb(colors.accent))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(remaining),
+                    ),
+            );
+        }
+        let mut presets = div().flex().gap(p.unit(6.));
+        for minutes in PRESETS {
+            presets = presets.child(
+                div().flex_1().min_w_0().child(
+                    ActionButton::labeled(
+                        ("timer-preset", usize::from(minutes)),
+                        &minutes.to_string(),
+                        "",
+                        32.,
+                    )
+                    .scaled(p.scale)
+                    .w_full()
+                    .fill(0.05)
+                    .when(self.minutes == minutes, |button| {
+                        button.tonal(colors.accent)
+                    })
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.minutes = minutes;
+                        cx.notify();
+                    })),
+                ),
+            );
+        }
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(p.unit(8.))
+                .child(
+                    div().flex().justify_between().child(label("时长")).child(
+                        div()
+                            .text_size(p.unit(12.))
+                            .text_color(rgb(colors.muted))
+                            .child(label("单位：分钟")),
+                    ),
+                )
+                .child(presets),
+        );
+        self.slider.update(cx, |slider, cx| {
+            slider.set_active(self.open && self.visible, cx);
+            slider.configure(
+                (f32::from(self.minutes) - 1.) / 179.,
+                SliderStyle {
+                    ink: colors.accent,
+                    track: tint(colors.ink, 0.15),
+                    height: 14. * p.scale,
+                    rail: 4. * p.scale,
+                    thumb: 14. * p.scale,
+                    vertical: false,
+                },
+                disabled,
+                window,
+                cx,
+            );
+        });
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(p.unit(8.))
+                .child(
+                    div().flex().justify_between().child(label("自定义")).child(
+                        div()
+                            .text_color(rgb(colors.accent))
+                            .child(label(format!("{} 分钟", self.minutes))),
+                    ),
+                )
+                .child(self.slider.clone()),
+        );
+        let wait_disabled = disabled || value.ab_enabled;
+        let owner = cx.entity().downgrade();
+        body.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(label("等待整首歌曲结束"))
+                        .child(
+                            div()
+                                .text_size(p.unit(12.))
+                                .line_height(p.unit(16.))
+                                .text_color(rgb(colors.muted))
+                                .child(label(if value.ab_enabled {
+                                    "AB 循环开启时不可使用"
+                                } else {
+                                    "到时间后等本曲播放完再停"
+                                })),
+                        ),
+                )
+                .child(
+                    toggle_scaled(
+                        "timer-wait-end",
+                        "等待整首歌曲结束",
+                        self.wait,
+                        p.scale,
+                        window,
+                        cx,
+                    )
+                    .disabled(wait_disabled)
+                    .when(wait_disabled, |el| el.opacity(0.5))
+                    .on_change(move |value, _, _, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            this.wait = value;
+                            cx.notify();
+                        });
+                    }),
+                ),
+        )
+        .into_any_element()
+    }
+}
+
+fn minutes_from_ratio(ratio: f32) -> u16 {
+    if ratio.is_finite() {
+        (1. + 179. * ratio.clamp(0., 1.)).round() as u16
+    } else {
+        30
+    }
+}
+fn countdown(deadline: Option<Instant>, now: Instant) -> String {
+    let seconds = deadline.map_or(0, |at| {
+        at.saturating_duration_since(now).as_secs_f64().ceil() as u64
+    });
+    if seconds >= 3600 {
+        format!(
+            "{}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+    } else {
+        format!("{:02}:{:02}", seconds / 60, seconds % 60)
+    }
+}
+impl Render for SleepTimerDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Presentation::sample("sleep-timer", self.open, window, cx);
+        if !p.visible || self.dismissed {
+            return div().absolute();
+        }
+        let remote = self.remote.read(cx);
+        let enabled = remote
+            .value
+            .as_ref()
+            .is_some_and(|value| value.timer.enabled);
+        let blocked = remote
+            .value
+            .as_ref()
+            .is_some_and(|value| value.ab_enabled && self.wait);
+        let disabled = remote.disabled() || self.applying;
+        let failed = remote.error.is_some();
+        let body = self.body(&p, window, cx);
+        let footer = p
+            .footer()
+            .when(failed, |el| {
+                el.child(
+                    ActionButton::labeled("timer-retry", "重试", "", 36.)
+                        .scaled(p.scale)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.remote.update(cx, |remote, cx| remote.refresh(cx))
+                        })),
+                )
+            })
+            .when(enabled, |el| {
+                el.child(
+                    ActionButton::labeled("timer-cancel", "关闭定时", "", 36.)
+                        .scaled(p.scale)
+                        .tonal(0xef4444)
+                        .fill(0.08)
+                        .hover_fill(0.12)
+                        .disabled(disabled)
+                        .on_click(cx.listener(|this, _, _, cx| this.submit(false, cx))),
+                )
+            })
+            .child(
+                ActionButton::labeled(
+                    "timer-apply",
+                    if enabled { "更新" } else { "启用" },
+                    "",
+                    36.,
+                )
+                .scaled(p.scale)
+                .primary()
+                .disabled(disabled || blocked)
+                .on_click(cx.listener(|this, _, _, cx| this.submit(true, cx))),
+            );
+        let owner = cx.entity().downgrade();
+        let open = self.open;
+        div().absolute().child(
+            Dialog::new(cx)
+                .focus_handle(self.focus.clone())
+                .on_ok(|_, _, _| false)
+                .on_cancel(move |_, _, _| open)
+                .request_close(move |_, window, cx| {
+                    let _ = owner.update(cx, |this, cx| this.close(window, cx));
+                })
+                .backdrop(p.backdrop())
+                .popup(
+                    p.frame("定时关闭", 420., false, window, cx)
+                        .child(body)
+                        .child(footer),
+                ),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{countdown, minutes_from_ratio};
+    use std::time::{Duration, Instant};
+    #[test]
+    fn duration_labels_keep_the_full_last_second_and_slider_minutes_are_bounded() {
+        let now = Instant::now();
+        assert_eq!(
+            countdown(Some(now + Duration::from_millis(59001)), now),
+            "01:00"
+        );
+        assert_eq!(countdown(Some(now - Duration::from_secs(1)), now), "00:00");
+        assert_eq!(
+            countdown(Some(now + Duration::from_secs(7200)), now),
+            "2:00:00"
+        );
+        for minutes in 1..=180 {
+            assert_eq!(
+                minutes_from_ratio((f32::from(minutes) - 1.) / 179.),
+                minutes
+            );
+        }
+        assert_eq!(minutes_from_ratio(f32::NAN), 30);
+    }
+}

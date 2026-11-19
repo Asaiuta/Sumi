@@ -4,6 +4,7 @@ use crate::{
     model::{Playback, active_line},
     theme::*,
 };
+mod ab_loop;
 mod actions;
 mod bar;
 mod copy_lyrics;
@@ -16,6 +17,7 @@ mod lyric_text;
 mod lyrics;
 mod offset;
 mod output_info;
+mod sleep_timer;
 mod timed_text;
 mod transport;
 mod volume;
@@ -49,6 +51,7 @@ pub struct PlayerView {
     bar_slider: Entity<crate::value_slider::ValueSlider>,
     time_bar: Entity<timed_text::TimedText>,
     time_full: Entity<timed_text::TimedText>,
+    _ab_open: Vec<Subscription>,
     subtitle: Entity<timed_text::TimedText>,
     lyric_view: Entity<lyrics::LyricView>,
     full_visuals: Entity<full::FullVisuals>,
@@ -88,6 +91,8 @@ pub struct PlayerView {
     copy_lyrics: Entity<copy_lyrics::CopyLyrics>,
     output_info: Entity<output_info::OutputDialog>,
     equalizer: Entity<equalizer::EqualizerDialog>,
+    ab_loop: Entity<ab_loop::AbLoopDialog>,
+    sleep_timer: Entity<sleep_timer::SleepTimerDialog>,
     settings: Entity<crate::settings::SettingsView>,
     _offset: Subscription,
 }
@@ -97,6 +102,14 @@ impl PlayerView {
             .update(cx, |output, cx| output.dismiss(window, cx));
         self.equalizer
             .update(cx, |equalizer, cx| equalizer.dismiss(window, cx));
+        self.ab_loop
+            .update(cx, |ab_loop, cx| ab_loop.dismiss(window, cx));
+        self.sleep_timer
+            .update(cx, |timer, cx| timer.dismiss(window, cx));
+    }
+    fn open_ab_loop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_toolbox(window, cx);
+        self.ab_loop.update(cx, |view, cx| view.open(window, cx));
     }
     pub fn new(
         client: Arc<Client>,
@@ -108,6 +121,9 @@ impl PlayerView {
         let copy_lyrics = cx.new(copy_lyrics::CopyLyrics::new);
         let output_info = cx.new(|cx| output_info::OutputDialog::new(client.clone(), window, cx));
         let equalizer = cx.new(|cx| equalizer::EqualizerDialog::new(client.clone(), window, cx));
+        let ab_loop = cx.new(|cx| ab_loop::AbLoopDialog::new(client.clone(), window, cx));
+        let sleep_timer =
+            cx.new(|cx| sleep_timer::SleepTimerDialog::new(client.clone(), window, cx));
         let offset_subscription = cx.observe(&offset, |_, _, cx| cx.notify());
         let bar_slider = cx.new(|cx| {
             crate::value_slider::ValueSlider::new(
@@ -129,6 +145,18 @@ impl PlayerView {
         let time_full = cx.new(|cx| {
             timed_text::TimedText::new(client.clone(), timed_text::Kind::FullTime, window, cx)
         });
+        let ab_open = [&time_bar, &time_full]
+            .into_iter()
+            .map(|time| {
+                cx.subscribe_in(
+                    time,
+                    window,
+                    |this, _, _: &timed_text::OpenAbLoop, window, cx| {
+                        this.open_ab_loop(window, cx);
+                    },
+                )
+            })
+            .collect();
         let subtitle = cx.new(|cx| {
             timed_text::TimedText::new(client.clone(), timed_text::Kind::Subtitle, window, cx)
         });
@@ -192,6 +220,7 @@ impl PlayerView {
             bar_slider,
             time_bar,
             time_full,
+            _ab_open: ab_open,
             subtitle,
             lyric_view,
             full_visuals: cx.new(|_| full::FullVisuals::default()),
@@ -237,6 +266,8 @@ impl PlayerView {
             copy_lyrics,
             output_info,
             equalizer,
+            ab_loop,
+            sleep_timer,
             settings,
             _offset: offset_subscription,
             _preferences: crate::preferences::observe(
@@ -657,6 +688,8 @@ impl PlayerView {
                         move |menu, _, _| {
                             let output = owner.clone();
                             let equalizer = owner.clone();
+                            let ab_loop = owner.clone();
+                            let sleep_timer = owner.clone();
                             menu.when(full, |menu| menu.cover(ink))
                                 .item(
                                     MenuItem::new("输出信息")
@@ -682,6 +715,32 @@ impl PlayerView {
                                             let _ = equalizer.update(cx, |this, cx| {
                                                 this.dismiss_toolbox(window, cx);
                                                 this.equalizer
+                                                    .update(cx, |view, cx| view.open(window, cx));
+                                            });
+                                        }),
+                                )
+                                .item(
+                                    MenuItem::new("AB 循环")
+                                        .icon(
+                                            gpui_kit::component::Icon::empty()
+                                                .path("icons/next/repeat-2.svg"),
+                                        )
+                                        .on_click(move |_, window, cx| {
+                                            let _ = ab_loop.update(cx, |this, cx| {
+                                                this.open_ab_loop(window, cx);
+                                            });
+                                        }),
+                                )
+                                .item(
+                                    MenuItem::new("定时关闭")
+                                        .icon(
+                                            gpui_kit::component::Icon::empty()
+                                                .path("icons/next/clock.svg"),
+                                        )
+                                        .on_click(move |_, window, cx| {
+                                            let _ = sleep_timer.update(cx, |this, cx| {
+                                                this.dismiss_toolbox(window, cx);
+                                                this.sleep_timer
                                                     .update(cx, |view, cx| view.open(window, cx));
                                             });
                                         }),
@@ -768,6 +827,8 @@ impl Render for PlayerView {
             .child(self.copy_lyrics.clone())
             .child(self.output_info.clone())
             .child(self.equalizer.clone())
+            .child(self.ab_loop.clone())
+            .child(self.sleep_timer.clone())
     }
 }
 
@@ -786,6 +847,7 @@ pub(crate) fn same_presentation(a: &Playback, b: &Playback) -> bool {
         && a.repeat == b.repeat
         && a.shuffle == b.shuffle
         && a.has_cover_art == b.has_cover_art
+        && a.ab_loop.enabled == b.ab_loop.enabled
         && a.connected == b.connected
 }
 
@@ -806,6 +868,11 @@ mod clock_tests {
         assert!(!same_presentation(&first, &next));
         next = first.clone();
         next.playing = true;
+        assert!(!same_presentation(&first, &next));
+        next = first.clone();
+        next.ab_loop.a = Some(12.);
+        assert!(same_presentation(&first, &next));
+        next.ab_loop.enabled = true;
         assert!(!same_presentation(&first, &next));
     }
 }

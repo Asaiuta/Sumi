@@ -291,12 +291,17 @@ impl PlayerView {
         let ink = self.ink;
         let progress_width = ((layout.width - 32.) * 0.35).clamp(360., 480.) - 88.;
         let left = (layout.width - progress_width) / 2.;
+        let tag_height = if self.playback.ab_loop.enabled {
+            20.
+        } else {
+            0.
+        };
         div()
             .absolute()
             .left_0()
             .bottom_0()
             .w_full()
-            .h(px(80.))
+            .h(px(80. + tag_height))
             .child(
                 div()
                     .absolute()
@@ -337,7 +342,7 @@ impl PlayerView {
                 div()
                     .absolute()
                     .left(px(left - 44.))
-                    .bottom(px(8.))
+                    .bottom(px(8. + tag_height))
                     .w(px(progress_width + 88.))
                     .h(px(20.))
                     .child(self.time_full.clone()),
@@ -357,7 +362,7 @@ impl PlayerView {
                 )
                 .absolute()
                 .left(px(left))
-                .bottom(px(8.)),
+                .bottom(px(8. + tag_height)),
             )
     }
     pub(super) fn seek_bar(

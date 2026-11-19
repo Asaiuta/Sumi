@@ -60,6 +60,7 @@ fn normalized(value: f32) -> f32 {
 pub struct NumericSlider {
     state: Entity<SliderState>,
     style: SliderStyle,
+    fill: super::SliderFill,
     label: SharedString,
     interaction: Interaction,
     active: bool,
@@ -111,6 +112,7 @@ impl NumericSlider {
                 vertical: true,
             },
             label: label.into(),
+            fill: super::SliderFill::Center,
             interaction: Interaction::default(),
             active: true,
             visible: false,
@@ -118,6 +120,13 @@ impl NumericSlider {
             window: None,
             _lifecycle: Vec::new(),
             _events: events,
+        }
+    }
+
+    pub fn set_fill(&mut self, fill: super::SliderFill, cx: &mut Context<Self>) {
+        if self.fill != fill {
+            self.fill = fill;
+            cx.notify();
         }
     }
 
@@ -225,10 +234,11 @@ impl Render for NumericSlider {
                     style: self.style,
                     ratio: self.state.read(cx).value().end(),
                     thumb: self.style.thumb,
-                    fill: primitive::Fill::Center,
+                    fill: self.fill,
                     disabled: self.disabled,
                     label: self.label.clone(),
                     vertical_bleed: self.style.rail * 0.4,
+                    overlay: None,
                 },
                 |_, _, _| {},
             ))

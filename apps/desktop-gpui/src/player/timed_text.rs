@@ -8,6 +8,8 @@ pub(super) enum Kind {
     Subtitle,
 }
 
+pub(super) struct OpenAbLoop;
+
 pub(super) struct TimedText {
     playback: Playback,
     lyrics: Arc<Vec<crate::model::LyricLine>>,
@@ -22,6 +24,8 @@ pub(super) struct TimedText {
     _visibility: Vec<Subscription>,
     _preferences: Subscription,
 }
+
+impl EventEmitter<OpenAbLoop> for TimedText {}
 
 impl TimedText {
     pub fn new(
@@ -39,7 +43,12 @@ impl TimedText {
                 let lyrics = client.lyrics.lock().unwrap().lines.clone();
                 if this
                     .update(cx, |this, cx| {
+                        let ab_changed = this.playback.ab_loop != playback.ab_loop;
                         this.playback = playback;
+                        if ab_changed && this.kind != Kind::Subtitle && this.active && this.visible
+                        {
+                            cx.notify();
+                        }
                         this.lyrics = lyrics;
                         this.refresh(cx);
                     })
@@ -84,6 +93,17 @@ impl TimedText {
             self.refresh(cx);
             cx.notify();
         }
+    }
+
+    fn ab_tag(&self, id: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+        ab_badge(self.ink)
+            .id(id)
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(OpenAbLoop);
+            }))
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -143,7 +163,7 @@ impl TimedText {
 }
 
 impl Render for TimedText {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cycle = |_: &ClickEvent, _: &mut Window, cx: &mut App| {
             crate::preferences::change(cx, |p| p.time_format = p.time_format.next());
         };
@@ -156,16 +176,38 @@ impl Render for TimedText {
                 .child(self.text[0].clone())
                 .into_any_element(),
             Kind::BarTime => div()
-                .id("bar-time-format")
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(if self.compact { 2. } else { 4. }))
                 .flex_shrink_0()
                 .text_size(px(12.))
                 .line_height(px(16.))
                 .text_color(rgb(self.ink))
-                .cursor_pointer()
-                .child(format!("{} / {}", self.text[0], self.text[1]))
-                .on_click(cycle)
+                .child(
+                    div()
+                        .id("bar-time-format")
+                        .cursor_pointer()
+                        .child(format!("{} / {}", self.text[0], self.text[1]))
+                        .on_click(cycle),
+                )
+                .when(self.playback.ab_loop.enabled, |el| {
+                    el.child(self.ab_tag("bar-ab-loop", cx))
+                })
                 .into_any_element(),
             Kind::FullTime => div()
+                .when(self.playback.ab_loop.enabled, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(24.))
+                            .left_0()
+                            .w(px(36.))
+                            .flex()
+                            .justify_center()
+                            .child(self.ab_tag("full-ab-loop", cx)),
+                    )
+                })
                 .size_full()
                 .relative()
                 .children([0, 1].map(|index| {
@@ -190,6 +232,19 @@ impl Render for TimedText {
                 .into_any_element(),
         }
     }
+}
+
+fn ab_badge(ink: u32) -> Div {
+    div()
+        .px(px(4.))
+        .rounded(px(3.))
+        .bg(tint(ink, 0.12))
+        .text_color(rgb(ink))
+        .text_size(px(10.))
+        .line_height(px(16.))
+        .font_weight(FontWeight::MEDIUM)
+        .truncate()
+        .child("AB")
 }
 
 fn next_second(

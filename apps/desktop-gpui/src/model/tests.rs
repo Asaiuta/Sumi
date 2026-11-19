@@ -27,6 +27,43 @@ fn snapshot() -> PlaybackSnapshot {
 }
 
 #[test]
+fn ab_receipts_publish_without_clock_changes_and_reject_stale_reads() {
+    use lyne_app::application::playback::{AbLoopMode, AbLoopSnapshot};
+    let now = Instant::now();
+    let mut state = snapshot();
+    state.duration = 100.;
+    state.current_time = 12.;
+    state.file_path = Some("a.wav".into());
+    state.ab_loop.generation = 4;
+    let mut p = Playback::default();
+    p.apply_snapshot(&state, now);
+    let stale = p.stamp();
+    let mut enabled = state.clone();
+    enabled.ab_loop = AbLoopSnapshot {
+        generation: 4,
+        a: Some(10.),
+        b: Some(20.),
+        enabled: true,
+        mode: AbLoopMode::Preparing,
+        ..Default::default()
+    };
+    assert!(p.apply_snapshot_reply(&enabled, &p.stamp(), ReplyScope::Snapshot, now));
+    assert_eq!(p.ab_loop, enabled.ab_loop);
+    assert_eq!((p.position, p.anchor), (12., now));
+    assert!(!p.apply_snapshot_reply(&state, &stale, ReplyScope::Snapshot, now));
+    assert!(!p.apply_snapshot_reply(&enabled, &p.stamp(), ReplyScope::Snapshot, now));
+    enabled.ab_loop.mode = AbLoopMode::SourceSeek;
+    enabled.ab_loop.error = Some("source unavailable".into());
+    assert!(p.apply_snapshot_reply(&enabled, &p.stamp(), ReplyScope::Snapshot, now));
+    assert_eq!(p.ab_loop.error.as_deref(), Some("source unavailable"));
+    state.ab_loop.generation = 5;
+    assert!(p.apply_snapshot_reply(&state, &p.stamp(), ReplyScope::Snapshot, now));
+    assert_eq!(p.ab_loop.generation, 5);
+    assert!(!p.ab_loop.enabled);
+    assert_eq!((p.ab_loop.a, p.ab_loop.b), (None, None));
+}
+
+#[test]
 fn snapshot_merge_preserves_newer_transport_and_command_fields() {
     let now = Instant::now();
     let state = |position, volume| PlaybackSnapshot {

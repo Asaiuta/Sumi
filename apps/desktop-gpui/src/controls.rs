@@ -203,6 +203,18 @@ pub fn toggle_scaled(
     window: &mut Window,
     cx: &mut App,
 ) -> gpui_kit::base::Switch {
+    toggle_scaled_with_off_track_opacity(id, label, checked, scale, 0.2, window, cx)
+}
+
+pub fn toggle_scaled_with_off_track_opacity(
+    id: &'static str,
+    label: &'static str,
+    checked: bool,
+    scale: f32,
+    off_track_opacity: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::base::Switch {
     let unit = |value| px(value * scale);
     let state = window.use_keyed_state((ElementId::from(id), "switch-state"), cx, |_, _| {
         Interaction::default()
@@ -225,7 +237,7 @@ pub fn toggle_scaled(
     );
     let color: Hsla = tint(
         crate::theme::colors(cx).ink,
-        if hovered { 0.3 } else { 0.2 },
+        if hovered { 0.3 } else { off_track_opacity },
     )
     .interpolate(
         &tint(

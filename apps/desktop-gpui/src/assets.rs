@@ -90,6 +90,7 @@ static ASSETS: &[(&str, &[u8])] = &[
     asset!("icons/next/rotate-ccw.svg"),
     asset!("icons/next/repeat.svg"),
     asset!("icons/next/repeat-1.svg"),
+    asset!("icons/next/repeat-2.svg"),
     asset!("icons/next/search.svg"),
     asset!("icons/next/search-x.svg"),
     asset!("icons/next/settings-2.svg"),
