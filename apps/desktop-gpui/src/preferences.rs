@@ -38,6 +38,9 @@ pub struct Preferences {
     pub time_format: TimeFormat,
     pub auto_center_cover: bool,
     pub auto_immersive: bool,
+    pub spectrum_enabled: bool,
+    pub spectrum_bar_width: u8,
+    pub spectrum_reverse: bool,
     pub player_background: PlayerBackground,
     pub fullscreen_cover: bool,
     pub cover_ratio: f32,
@@ -75,6 +78,9 @@ impl Default for Preferences {
             time_format: TimeFormat::default(),
             auto_center_cover: true,
             auto_immersive: false,
+            spectrum_enabled: false,
+            spectrum_bar_width: 4,
+            spectrum_reverse: false,
             player_background: PlayerBackground::default(),
             fullscreen_cover: false,
             cover_ratio: 0.45,
@@ -113,6 +119,7 @@ impl CloseAction {
 impl Global for Preferences {}
 impl Preferences {
     pub fn normalize(&mut self) {
+        self.spectrum_bar_width = self.spectrum_bar_width.clamp(1, 12);
         self.sleep_timer_minutes = self.sleep_timer_minutes.clamp(1, 180);
         self.cover_ratio = if self.cover_ratio.is_finite() {
             self.cover_ratio.clamp(0.3, 0.6)

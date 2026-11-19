@@ -208,13 +208,14 @@ async fn websocket(
                         continue;
                     }
                     let Some(spectrum) = telemetry.spectrum else { continue; };
-                    if spectrum.as_slice() == last_spectrum.as_slice() && !is_playing {
+                    let spectrum = spectrum.data.as_slice();
+                    if spectrum == last_spectrum.as_slice() && !is_playing {
                         continue;
                     }
                     last_spectrum.clear();
-                    last_spectrum.extend_from_slice(spectrum.as_slice());
+                    last_spectrum.extend_from_slice(spectrum);
 
-                    let msg = ws_events::spectrum_data(spectrum.as_slice());
+                    let msg = ws_events::spectrum_data(spectrum);
 
                     if session.text(msg.to_string()).await.is_err() {
                         break;

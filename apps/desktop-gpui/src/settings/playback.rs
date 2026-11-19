@@ -100,6 +100,52 @@ impl SettingsView {
             cx,
         ));
         sections.push(self.section("播放音源", sources, cx));
+        let enabled = cx.global::<Preferences>().spectrum_enabled;
+        let width = cx.global::<Preferences>().spectrum_bar_width as f32;
+        if self.spectrum_width.read(cx).value().end() != width {
+            self.spectrum_width
+                .update(cx, |slider, cx| slider.set_value(width, window, cx));
+        }
+        let mut spectrum = self.section(
+            "音乐频谱",
+            [
+                self.toggle(
+                    "spectrum-enabled",
+                    (
+                        "启用音乐频谱",
+                        "实时频谱分析会持续占用一定的 CPU，性能敏感设备建议关闭",
+                    ),
+                    |p| p.spectrum_enabled,
+                    |p, value| p.spectrum_enabled = value,
+                    window,
+                    cx,
+                ),
+                self.row(
+                    "频谱条宽度",
+                    "数值越小柱条越细越密",
+                    super::slider::SettingSlider::new(
+                        &self.spectrum_width,
+                        "频谱条宽度",
+                        &[1., 4., 8., 12.],
+                    )
+                    .scaled(self.scale),
+                    cx,
+                )
+                .child_of("启用音乐频谱", enabled),
+                self.toggle(
+                    "spectrum-reverse",
+                    ("频谱反向", "启用后频率从中间向两侧递减，否则递增"),
+                    |p| p.spectrum_reverse,
+                    |p, value| p.spectrum_reverse = value,
+                    window,
+                    cx,
+                )
+                .child_of("启用音乐频谱", enabled),
+            ],
+            cx,
+        );
+        spectrum.beta = true;
+        sections.push(spectrum);
         let model = self.audio.clone();
         let device =
             crate::select_field::SelectField::new("audio-device", "输出设备", &options, selected)

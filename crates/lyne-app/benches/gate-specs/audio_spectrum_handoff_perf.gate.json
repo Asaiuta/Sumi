@@ -12,7 +12,7 @@
   },
   "metrics": [
     {
-      "name": "analyzer_2048_bins64_ns_per_buffer",
+      "name": "analyzer_2048_bins256_ns_per_buffer",
       "budget_fraction_of_period": 0.5,
       "source": "measured best-in-trial FFT analyzer buffer, quick profile",
       "host_sensitive": true

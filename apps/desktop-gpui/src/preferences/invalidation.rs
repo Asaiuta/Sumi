@@ -51,6 +51,9 @@ impl Changes {
                     || a.time_format != b.time_format
                     || a.auto_center_cover != b.auto_center_cover
                     || a.auto_immersive != b.auto_immersive
+                    || a.spectrum_enabled != b.spectrum_enabled
+                    || a.spectrum_bar_width != b.spectrum_bar_width
+                    || a.spectrum_reverse != b.spectrum_reverse
                     || a.player_background != b.player_background
                     || a.fullscreen_cover != b.fullscreen_cover
                     || a.cover_ratio != b.cover_ratio

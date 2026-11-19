@@ -17,6 +17,14 @@ use std::sync::Arc;
 // accumulates batches into its 2048-sample FFT window regardless of batch size.
 pub const SPECTRUM_BATCH_CAPACITY: usize = 512;
 const WINDOW_SIZE: usize = 2048;
+pub(super) const SPECTRUM_BINS: usize = 256;
+
+/// One analyzed window; bins and their post-resample sample rate publish together.
+pub struct SpectrumFrame {
+    /// Zero until the first complete analysis window is published.
+    pub sample_rate: u32,
+    pub data: Vec<f32>,
+}
 
 /// Complete, non-overlapping windows preserve the original display contract.
 /// Rebuild bin geometry on rate changes; streaming defaults would add smoothing
@@ -30,7 +38,7 @@ impl WindowSpectrum {
     pub fn new(sample_rate: u32) -> Result<Self, crate::processor::ProcessError> {
         Ok(Self {
             analyzer: SpectrumAnalyzer::with_config(
-                SpectrumConfig::legacy(WINDOW_SIZE, 64),
+                SpectrumConfig::legacy(WINDOW_SIZE, SPECTRUM_BINS),
                 sample_rate,
             )?,
             sample_rate,
@@ -140,7 +148,10 @@ pub(super) fn spectrum_thread_main(
             let sr = sample_rate.max(1);
             match analyzer.analyze(&buffer, sr) {
                 Ok(Some(spectrum_data)) => {
-                    shared.spectrum_data.store(Arc::new(spectrum_data.to_vec()));
+                    shared.spectrum_data.store(Arc::new(SpectrumFrame {
+                        sample_rate: sr,
+                        data: spectrum_data.to_vec(),
+                    }));
                 }
                 Ok(None) => {}
                 Err(error) => {
@@ -171,9 +182,53 @@ mod tests {
     }
 
     #[test]
+    fn spectrum_snapshot_starts_with_256_silent_bins() {
+        let shared = SharedState::new();
+        let spectrum = shared.spectrum_data.load_full();
+        assert_eq!(spectrum.sample_rate, 0);
+        assert_eq!(spectrum.data.as_slice(), &[0.0; 256]);
+    }
+
+    #[test]
+    fn spectrum_worker_publishes_256_bins_and_callback_rate_together() {
+        let shared = Arc::new(SharedState::new());
+        for sample_rate in [48_000, 96_000] {
+            shared.request_spectrum();
+            let previous = shared.spectrum_data.load_full();
+            let (tx, rx) = crossbeam::channel::bounded(16);
+            for offset in (0..WINDOW_SIZE).step_by(SPECTRUM_BATCH_CAPACITY) {
+                let mut batch = SpectrumBatch::new();
+                batch.sample_rate = sample_rate;
+                batch.sequence = offset as u64;
+                for i in offset..offset + SPECTRUM_BATCH_CAPACITY {
+                    assert!(batch.push(
+                        (std::f64::consts::TAU * 997.0 * i as f64 / sample_rate as f64).sin() * 0.2
+                    ));
+                }
+                tx.send(batch).unwrap();
+            }
+            drop(tx);
+            spectrum_thread_main(rx, shared.clone(), WindowSpectrum::new(48_000).unwrap());
+            let spectrum = shared.spectrum_data.load_full();
+            assert!(!Arc::ptr_eq(&previous, &spectrum));
+            assert_eq!(spectrum.sample_rate, sample_rate);
+            assert_ne!(
+                u64::from(spectrum.sample_rate),
+                shared.sample_rate.load(Ordering::Relaxed)
+            );
+            assert_eq!(spectrum.data.len(), 256);
+            assert!(spectrum
+                .data
+                .iter()
+                .all(|value| value.is_finite() && (0.0..=1.0).contains(value)));
+            assert!(spectrum.data.iter().any(|value| *value > 0.0));
+        }
+    }
+
+    #[test]
     #[allow(deprecated)]
     fn window_spectrum_matches_legacy_across_signal_and_sample_rate_changes() {
-        let mut reference = SpectrumAnalyzer::new(WINDOW_SIZE, 64).unwrap();
+        let mut reference = SpectrumAnalyzer::new(WINDOW_SIZE, SPECTRUM_BINS).unwrap();
         let mut current = WindowSpectrum::new(48_000).unwrap();
         for sample_rate in [44_100, 48_000, 96_000, 44_100] {
             for frequency in [440.0, 997.0, 0.0] {
@@ -185,6 +240,7 @@ mod tests {
                     .collect();
                 let expected = reference.analyze(&samples, sample_rate).unwrap();
                 let actual = current.analyze(&samples, sample_rate).unwrap().unwrap();
+                assert_eq!(actual.len(), 256);
                 assert_eq!(actual, expected, "{sample_rate} Hz, {frequency} Hz tone");
             }
         }

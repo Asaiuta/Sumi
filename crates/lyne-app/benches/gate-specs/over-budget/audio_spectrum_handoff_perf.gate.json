@@ -12,7 +12,7 @@
   },
   "metrics": [
     {
-      "name": "analyzer_2048_bins64_ns_per_buffer",
+      "name": "analyzer_2048_bins256_ns_per_buffer",
       "budget_ns": 1,
       "source": "deliberately impossible budget to prove gate fails",
       "host_sensitive": true

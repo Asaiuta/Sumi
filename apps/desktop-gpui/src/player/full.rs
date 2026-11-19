@@ -197,6 +197,14 @@ impl PlayerView {
                     .cached(StyleRefinement::default().absolute().size_full()),
             )
             .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .w_full()
+                    .h(px(80.))
+                    .child(self.spectrum.clone()),
+            )
+            .child(
                 crate::window_chrome::drag_region()
                     .absolute()
                     .top_0()

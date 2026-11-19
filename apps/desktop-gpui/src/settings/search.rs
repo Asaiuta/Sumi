@@ -199,7 +199,20 @@ impl SettingsView {
                         .line_height(self.unit(28.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(crate::typography::label(section.title)),
-                );
+                )
+                .when(section.beta, |el| {
+                    el.child(
+                        div()
+                            .px(self.unit(6.))
+                            .py(self.unit(1.))
+                            .rounded(self.unit(4.))
+                            .text_size(self.unit(12.))
+                            .line_height(self.unit(18.))
+                            .text_color(rgb(colors.accent))
+                            .bg(tint(colors.accent, 0.1))
+                            .child("Beta"),
+                    )
+                });
             content.push(self.animate(heading, cx).flex_shrink_0());
             for (row_index, row) in section
                 .rows

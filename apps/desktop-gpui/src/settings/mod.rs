@@ -60,6 +60,7 @@ impl SettingRow {
 }
 struct Section {
     title: &'static str,
+    beta: bool,
     rows: Vec<SettingRow>,
 }
 
@@ -100,6 +101,7 @@ pub struct SettingsView {
     content_scroll: ScrollHandle,
     ratio: Entity<SliderState>,
     cache_size: Entity<SliderState>,
+    spectrum_width: Entity<SliderState>,
     cache_dragging: bool,
     category: usize,
     lyric_ranges: lyrics::Ranges,
@@ -173,8 +175,35 @@ impl SettingsView {
                 .step(1.)
                 .default_value(4.)
         });
+        let spectrum_width = cx.new(|cx| {
+            SliderState::new()
+                .min(1.)
+                .max(12.)
+                .step(1.)
+                .default_value(cx.global::<Preferences>().spectrum_bar_width as f32)
+        });
+        let mut original_spectrum_width = None;
         let mut original_ratio = None;
         let subscriptions = vec![
+            cx.subscribe(&spectrum_width, move |_, _, event, cx| {
+                match event {
+                    SliderEvent::Change(value) => {
+                        original_spectrum_width
+                            .get_or_insert(cx.global::<Preferences>().spectrum_bar_width);
+                        preferences::preview(cx, |p| p.spectrum_bar_width = value.end() as u8);
+                    }
+                    SliderEvent::Release(value) => {
+                        original_spectrum_width = None;
+                        preferences::change(cx, |p| p.spectrum_bar_width = value.end() as u8);
+                    }
+                    SliderEvent::Cancel => {
+                        if let Some(value) = original_spectrum_width.take() {
+                            preferences::preview(cx, |p| p.spectrum_bar_width = value);
+                        }
+                    }
+                }
+                cx.notify();
+            }),
             cx.subscribe(&cache_size, |this, _, event, cx| {
                 match event {
                     SliderEvent::Change(_) => this.cache_dragging = true,
@@ -253,6 +282,7 @@ impl SettingsView {
             content_scroll: ScrollHandle::new(),
             ratio,
             cache_size,
+            spectrum_width,
             cache_dragging: false,
             category: 1,
             lyric_ranges: lyrics::Ranges::new(cx),
@@ -382,6 +412,7 @@ impl SettingsView {
     ) -> Section {
         Section {
             title,
+            beta: false,
             rows: rows.into_iter().collect(),
         }
     }

@@ -528,7 +528,7 @@ pub struct SharedState {
     pub sample_rate: AtomicU64,
     pub channels: AtomicU64,
     pub total_frames: AtomicU64,
-    pub spectrum_data: ArcSwap<Vec<f32>>,
+    pub spectrum_data: ArcSwap<super::spectrum::SpectrumFrame>,
     pub spectrum_wanted: AtomicBool,
     pub spectrum_requested_at: AtomicU64,
     /// Audio sample buffer — lock-free via ArcSwap for realtime-safe reads
@@ -953,7 +953,10 @@ impl SharedState {
             sample_rate: AtomicU64::new(44100),
             channels: AtomicU64::new(2),
             total_frames: AtomicU64::new(0),
-            spectrum_data: ArcSwap::new(Arc::new(vec![0.0; 64])),
+            spectrum_data: ArcSwap::new(Arc::new(super::spectrum::SpectrumFrame {
+                sample_rate: 0,
+                data: vec![0.0; super::spectrum::SPECTRUM_BINS],
+            })),
             spectrum_wanted: AtomicBool::new(false),
             spectrum_requested_at: AtomicU64::new(0),
             audio_buffer: ArcSwap::new(Arc::new(Vec::new())),

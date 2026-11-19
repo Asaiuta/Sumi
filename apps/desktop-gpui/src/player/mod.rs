@@ -18,6 +18,7 @@ mod lyrics;
 mod offset;
 mod output_info;
 mod sleep_timer;
+mod spectrum;
 mod timed_text;
 mod transport;
 mod volume;
@@ -55,6 +56,7 @@ pub struct PlayerView {
     subtitle: Entity<timed_text::TimedText>,
     lyric_view: Entity<lyrics::LyricView>,
     full_visuals: Entity<full::FullVisuals>,
+    spectrum: Entity<spectrum::Spectrum>,
     compact: bool,
     _bounds: Subscription,
     _theme: Subscription,
@@ -208,7 +210,7 @@ impl PlayerView {
         let full_transport = cx.new(|_| transport::Transport::new(TransportLayout::Full));
         let heading = cx.new(|_| heading::Heading::new(client.clone()));
         let mut view = Self {
-            client,
+            client: client.clone(),
             playback: Playback::default(),
             lyrics: Lyrics::default(),
             full: false,
@@ -224,6 +226,7 @@ impl PlayerView {
             subtitle,
             lyric_view,
             full_visuals: cx.new(|_| full::FullVisuals::default()),
+            spectrum: cx.new(|cx| spectrum::Spectrum::new(&client, window, cx)),
             compact: compact_layout(window.viewport_size().width.into()),
             _bounds: cx.observe_window_bounds(window, |this, window, cx| {
                 let compact = compact_layout(window.viewport_size().width.into());
@@ -782,6 +785,15 @@ impl Render for PlayerView {
                 let _ = view.update(cx, |_, cx| cx.notify());
             });
         }
+        self.spectrum.update(cx, |view, cx| {
+            view.configure(
+                self.full,
+                self.playback.playing,
+                self.immersive,
+                self.ink,
+                cx,
+            );
+        });
         let preferences = cx.global::<crate::preferences::Preferences>();
         let needs_background = self.full_visible
             && (preferences.player_background == crate::preferences::PlayerBackground::Blur

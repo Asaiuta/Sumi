@@ -49,11 +49,16 @@ impl Runtime {
                         .blocking_recv()
                         .context("Application startup interrupted")??;
                     cancel.check()?;
-                    let client = Arc::new(Client::connect(services)?);
+                    let client = Client::connect(services)?;
                     #[cfg(all(windows, feature = "native-probe"))]
-                    if let Some(directory) = probe {
-                        client.start_probe(directory)?;
-                    }
+                    let client = {
+                        let mut client = client;
+                        if let Some(directory) = probe {
+                            client.start_probe(directory)?;
+                        }
+                        client
+                    };
+                    let client = Arc::new(client);
                     let mut slot = destination.lock().expect("application host poisoned");
                     if cancel.is_cancelled() {
                         client.request_shutdown();

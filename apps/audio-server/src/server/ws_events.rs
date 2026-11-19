@@ -250,9 +250,18 @@ pub(crate) fn needs_preload(remaining_secs: f64) -> Value {
 }
 
 pub(crate) fn spectrum_data(data: &[f32]) -> Value {
+    const WIRE_BINS: usize = 64;
+    let mut bins = [0.0; WIRE_BINS];
+    for (index, value) in bins.iter_mut().enumerate() {
+        let start = index * data.len() / WIRE_BINS;
+        let end = (index + 1) * data.len() / WIRE_BINS;
+        if start < end {
+            *value = data[start..end].iter().sum::<f32>() / (end - start) as f32;
+        }
+    }
     event_value(SpectrumDataEvent {
         event_type: event_type::SPECTRUM_DATA,
-        data,
+        data: &bins,
     })
 }
 
@@ -320,6 +329,37 @@ mod tests {
             );
         }
         assert_eq!(unique.len(), KNOWN_EVENT_TYPES.len());
+    }
+
+    #[test]
+    fn spectrum_data_downsamples_all_256_bins_to_64_wire_values() {
+        let mut internal = [0.0; 256];
+        internal[0] = 0.25;
+        internal[3] = 0.75;
+        internal[4] = 1.0;
+        internal[255] = 0.5;
+        let event = spectrum_data(&internal);
+        assert_eq!(event["type"], event_type::SPECTRUM_DATA);
+        let data = event["data"].as_array().unwrap();
+        assert_eq!(data.len(), 64);
+        assert_eq!(data[0], 0.25);
+        assert_eq!(data[1], 0.25);
+        assert_eq!(data[63], 0.125);
+        assert!(data[2..63].iter().all(|value| value == 0.0));
+    }
+
+    #[test]
+    fn spectrum_data_preserves_silence_constant_levels_and_legacy_bins() {
+        for input in [vec![], vec![0.0; 256], vec![0.5; 256]] {
+            let event = spectrum_data(&input);
+            let expected = input.first().copied().unwrap_or(0.0);
+            assert_eq!(event["data"], serde_json::json!(&[expected; 64][..]));
+        }
+        let legacy = std::array::from_fn::<_, 64, _>(|index| index as f32 / 64.0);
+        assert_eq!(
+            spectrum_data(&legacy)["data"],
+            serde_json::json!(legacy.as_slice())
+        );
     }
 
     #[test]

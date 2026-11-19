@@ -95,6 +95,8 @@ struct Desktop {
     focus: FocusHandle,
     _bounds: Subscription,
     _placement_errors: Task<()>,
+    #[cfg(all(windows, feature = "native-probe"))]
+    _probe_actions: Option<Task<()>>,
 }
 impl Desktop {
     fn new(client: Arc<client::Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -141,6 +143,14 @@ impl Desktop {
                 }
             }
         });
+        #[cfg(all(windows, feature = "native-probe"))]
+        let probe_actions = client.probe_actions.clone().map(|receiver| {
+            cx.spawn(async move |_, cx| {
+                while let Ok(action) = receiver.recv().await {
+                    cx.update(|cx| actions::dispatch(action, cx));
+                }
+            })
+        });
         Self {
             covers: client.covers.clone(),
             shell,
@@ -160,6 +170,8 @@ impl Desktop {
                 window_state::WindowState::capture(window, cx)
             }),
             _placement_errors: placement_errors,
+            #[cfg(all(windows, feature = "native-probe"))]
+            _probe_actions: probe_actions,
         }
     }
 }

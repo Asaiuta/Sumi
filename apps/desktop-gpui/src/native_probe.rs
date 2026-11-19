@@ -101,6 +101,10 @@ enum Command {
     },
     RenderCounts,
     ResetRenderCounts,
+    OpenPlayer,
+    ClosePlayer,
+    Hide,
+    Quit,
 }
 
 fn execute(app: &AppServices, command: Command) -> Result<Value> {
@@ -111,6 +115,9 @@ fn execute(app: &AppServices, command: Command) -> Result<Value> {
         Command::ResetRenderCounts => {
             crate::render_probe::reset();
             json!({"reset": true})
+        }
+        Command::OpenPlayer | Command::ClosePlayer | Command::Hide | Command::Quit => {
+            json!({"accepted": true})
         }
         Command::Diagnostics => {
             json!({"diagnostics": app.diagnostics().snapshot()?.blocking_result()?})
@@ -196,6 +203,7 @@ pub fn start(
     app: AppServices,
     workers: &crate::workers::Workers,
     directory: PathBuf,
+    actions: async_channel::Sender<crate::actions::Action>,
 ) -> Result<()> {
     std::fs::create_dir(&directory).context("Create fresh measurement directory")?;
     let nonce = rand::random::<u64>();
@@ -228,6 +236,17 @@ pub fn start(
                     .read_to_end(&mut bytes)?;
                 ensure!(bytes.len() <= 65536, "Measurement command too large");
                 let request: Request = serde_json::from_slice(&bytes)?;
+                let action = match &request.command {
+                    Command::OpenPlayer => Some(crate::actions::Action::Shortcut(
+                        crate::shortcuts::Action::OpenPlayer,
+                    )),
+                    Command::ClosePlayer => Some(crate::actions::Action::Shortcut(
+                        crate::shortcuts::Action::ClosePlayer,
+                    )),
+                    Command::Hide => Some(crate::actions::Action::HideWindow),
+                    Command::Quit => Some(crate::actions::Action::Quit),
+                    _ => None,
+                };
                 let response_value = match execute(&app, request.command) {
                     Ok(value) => json!({"id": request.id, "result": value}),
                     Err(error) => json!({"id": request.id, "error": error.to_string()}),
@@ -237,6 +256,11 @@ pub fn start(
                     serde_json::to_vec(&response_value)?,
                 )?;
                 response.notify();
+                if let Some(action) = action {
+                    actions
+                        .try_send(action)
+                        .context("Enqueue measured desktop action")?;
+                }
             }
             Ok(())
         };

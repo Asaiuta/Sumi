@@ -2,7 +2,7 @@
 use super::PlaybackService;
 use crate::{
     application::AppError,
-    player::{PlayerState, SharedState},
+    player::{PlayerState, SharedState, SpectrumFrame},
 };
 use std::sync::{atomic::Ordering, Arc, Weak};
 
@@ -14,7 +14,7 @@ pub struct Telemetry {
     pub load_progress: u64,
     pub needs_preload: bool,
     pub remaining_secs: f64,
-    pub spectrum: Option<Arc<Vec<f32>>>,
+    pub spectrum: Option<Arc<SpectrumFrame>>,
 }
 
 impl PlaybackService {
@@ -59,5 +59,38 @@ impl PlaybackMonitor {
             };
             counter.fetch_add(1, Ordering::Relaxed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spectrum_reads_keep_each_frames_bins_and_sample_rate_together() {
+        let shared = Arc::new(SharedState::new());
+        let monitor = PlaybackMonitor(Arc::downgrade(&shared));
+        assert!(monitor.read(false).unwrap().spectrum.is_none());
+        assert!(!shared.spectrum_wanted.load(Ordering::Acquire));
+        let first = Arc::new(SpectrumFrame {
+            sample_rate: 48_000,
+            data: vec![0.25; 256],
+        });
+        shared.spectrum_data.store(first.clone());
+        let read = monitor.read(true).unwrap().spectrum.unwrap();
+        assert!(Arc::ptr_eq(&first, &read));
+        assert!(shared.spectrum_wanted.load(Ordering::Acquire));
+        shared.sample_rate.store(96_000, Ordering::Relaxed);
+        let next = Arc::new(SpectrumFrame {
+            sample_rate: 192_000,
+            data: vec![0.5; 256],
+        });
+        shared.spectrum_data.store(next.clone());
+        let latest = monitor.read(true).unwrap().spectrum.unwrap();
+        assert!(Arc::ptr_eq(&next, &latest));
+        assert_eq!(latest.sample_rate, 192_000);
+        assert_eq!(latest.data.as_slice(), &[0.5; 256]);
+        assert_eq!(read.sample_rate, 48_000);
+        assert_eq!(read.data.as_slice(), &[0.25; 256]);
     }
 }

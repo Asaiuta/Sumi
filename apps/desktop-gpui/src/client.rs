@@ -101,11 +101,16 @@ pub struct Client {
     event_cancel: Cancellation,
     workers: crate::workers::Workers,
     online_generation: Arc<AtomicU64>,
+    #[cfg(all(windows, feature = "native-probe"))]
+    pub(crate) probe_actions: Option<async_channel::Receiver<crate::actions::Action>>,
 }
 impl Client {
     #[cfg(all(windows, feature = "native-probe"))]
-    pub fn start_probe(&self, directory: std::path::PathBuf) -> Result<()> {
-        crate::native_probe::start(self.services.clone(), &self.workers, directory)
+    pub fn start_probe(&mut self, directory: std::path::PathBuf) -> Result<()> {
+        let (actions, receiver) = async_channel::bounded(1);
+        crate::native_probe::start(self.services.clone(), &self.workers, directory, actions)?;
+        self.probe_actions = Some(receiver);
+        Ok(())
     }
     pub fn connect(services: AppServices) -> Result<Self> {
         let workers = crate::workers::Workers::default();
@@ -254,6 +259,8 @@ impl Client {
             tx,
             stop,
             online_generation,
+            #[cfg(all(windows, feature = "native-probe"))]
+            probe_actions: None,
             event_cancel,
             workers,
         };

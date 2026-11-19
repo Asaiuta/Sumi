@@ -845,8 +845,15 @@ calls and allocation traffic separately; neither proves Present/RSS acceptance.
   routes release their filter source; Recent stores at most the API's 1000 rows.
 - Recent quality lookup uses the existing `media_indices`, and current-row
   lookup runs on accepted visible/playback changes rather than in render.
-- GPUI does not subscribe to spectrum frames. Publish playback invalidation
-  only when a typed event changes the retained playback projection.
+- Full-player spectrum reads the shared `PlaybackMonitor` directly, not playback
+  invalidations or WebSocket frames. Keep its fixed-buffer `Spectrum` entity gated
+  by the full-player visibility, native window visibility, playing state, opt-in
+  preference and reduced-motion setting; sample at no more than 60 Hz. A child
+  notification may rebuild the uncached player shell, so keep `FullVisuals`
+  independently cached and draw bars in one allocation-free custom element.
+  Paused playback freezes the last frame without continuing monitor reads. The
+  worker may retain its demand flag while paused because no audio batch arrives to
+  clear it; it performs no spectrum work until playback resumes.
 
 - Native Windows ICU imports use the system ABI (`icuuc.dll!u_strlen`). Runtime
   staging treats Windows ICU as an OS dependency, just like DWrite/DXGI. Never

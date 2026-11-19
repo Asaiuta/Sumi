@@ -7,12 +7,12 @@ use std::time::{Duration, Instant};
 use crossbeam::channel;
 use lyne_app::analysis::SpectrumAnalyzer;
 use lyne_app::bench_gate::{self, GateContext, GateMetric, GateMode};
-use lyne_app::player::{SharedState, SpectrumBatch};
+use lyne_app::player::{SharedState, SpectrumBatch, SpectrumFrame};
 
 const CHANNELS: usize = 2;
 const SAMPLE_RATE: u32 = 48_000;
 const FFT_SIZE: usize = 2048;
-const NUM_BINS: usize = 64;
+const NUM_BINS: usize = 256;
 const BUFFER_FRAMES: [usize; 4] = [64, 128, 256, 512];
 
 struct Report {
@@ -106,7 +106,7 @@ fn main() {
 
     let analyze = best_analyzer_only(trials, background_iterations);
     println!(
-        "spectrum_analyzer scenario=analyze_2048_bins64 iterations={} trials={} ns_per_analyze={:.3} ns_per_mono_spectrum_sample={:.3} ns_per_stereo_output_sample_amortized={:.3} elapsed_ms={:.3}",
+        "spectrum_analyzer scenario=analyze_2048_bins256 iterations={} trials={} ns_per_analyze={:.3} ns_per_mono_spectrum_sample={:.3} ns_per_stereo_output_sample_amortized={:.3} elapsed_ms={:.3}",
         background_iterations,
         trials,
         analyze.ns_per_buffer,
@@ -117,7 +117,7 @@ fn main() {
 
     if matches!(gate_mode, GateMode::Check | GateMode::Gate) {
         let metric = GateMetric {
-            name: "analyzer_2048_bins64_ns_per_buffer",
+            name: "analyzer_2048_bins256_ns_per_buffer",
             value_ns: analyze.ns_per_buffer,
         };
         let ctx = GateContext {
@@ -260,7 +260,10 @@ fn consume_batch(
 
         analyzer.push(buffer);
         let spectrum = analyzer.spectrum().expect("complete spectrum window");
-        shared.spectrum_data.store(Arc::new(spectrum.to_vec()));
+        shared.spectrum_data.store(Arc::new(SpectrumFrame {
+            sample_rate: SAMPLE_RATE,
+            data: spectrum.to_vec(),
+        }));
         buffer.clear();
     }
 }

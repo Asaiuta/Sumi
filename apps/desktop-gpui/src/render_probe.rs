@@ -9,7 +9,7 @@
 //! never renumber an existing entry.
 
 #[cfg_attr(not(feature = "native-probe"), allow(dead_code))]
-pub const SURFACES: [&str; 12] = [
+pub const SURFACES: [&str; 14] = [
     "desktop",
     "shell",
     "header",
@@ -22,6 +22,8 @@ pub const SURFACES: [&str; 12] = [
     "settings",
     "recent",
     "row",
+    "spectrum",
+    "spectrum_read",
 ];
 
 pub const DESKTOP: usize = 0;
@@ -36,6 +38,9 @@ pub const SLIDER: usize = 8;
 pub const SETTINGS: usize = 9;
 pub const RECENT: usize = 10;
 pub const ROW: usize = 11;
+
+pub const SPECTRUM: usize = 12;
+pub const SPECTRUM_READ: usize = 13;
 
 #[cfg(feature = "native-probe")]
 mod counters {

@@ -38,7 +38,7 @@ pub use callback::{
 pub use gapless::GaplessManager;
 pub(crate) use playback_config::{pending_promotion_readiness, PendingPromotionReadiness};
 pub use source_access::MediaSourceAccess;
-pub use spectrum::SpectrumBatch;
+pub use spectrum::{SpectrumBatch, SpectrumFrame};
 pub(crate) use state::EVENT_OUTPUT_CHANGED;
 pub use state::{
     AtomicPlayerState, AudioCommand, AudioDeviceInfo, CachedLoudness, OutputInfo, PlayerState,
