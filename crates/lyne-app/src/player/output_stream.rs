@@ -475,7 +475,7 @@ fn build_output_stream_with_callback(
                 }
                 crate::runtime::audio_thread_init();
                 #[cfg(debug_assertions)]
-                debug_assert!(crate::runtime::audio_thread_float_mode_is_enabled());
+                debug_assert!(audio_engine_core::runtime::audio_thread_float_mode_is_enabled());
 
                 #[cfg(debug_assertions)]
                 assert_no_alloc(|| {
