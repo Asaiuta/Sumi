@@ -16,6 +16,7 @@ pub struct SaveSource {
 }
 
 pub struct BrowseResult {
+    pub source_key: String,
     pub path: String,
     pub entries: Vec<DavEntry>,
 }
@@ -52,6 +53,7 @@ impl WebDavService {
         let config = build_webdav_config(&input.base_url, &input.username, &input.password)
             .map_err(AppError::InvalidInput)?;
         self.mutate(move |state| {
+            ensure_source_editable(state, &key, false)?;
             state
                 .app_db
                 .upsert_webdav_source(&key, &name, &config, input.make_default)
@@ -82,32 +84,68 @@ impl WebDavService {
     pub fn delete(&self, key: String) -> Result<Ticket<()>, AppError> {
         let key = normalize_webdav_source_key(&key).map_err(AppError::InvalidInput)?;
         self.mutate(move |state| {
+            ensure_source_editable(state, &key, true)?;
+            find_source(state, &key)?;
             let fallback = state
                 .app_db
                 .delete_webdav_source(&key)
-                .map_err(AppError::Failed)?
-                .ok_or_else(|| AppError::NotFound("WebDAV source not found".into()))?;
-            *state.webdav_config.lock() = fallback;
+                .map_err(AppError::Failed)?;
+            if let Some(fallback) = fallback {
+                *state.webdav_config.lock() = fallback;
+            }
             Ok(())
         })
     }
 
     pub fn browse(&self, path: Option<String>) -> Result<Ticket<BrowseResult>, AppError> {
+        self.browse_configured(None, path)
+    }
+
+    pub fn browse_source(
+        &self,
+        source_key: String,
+        path: Option<String>,
+    ) -> Result<Ticket<BrowseResult>, AppError> {
+        let key = normalize_webdav_source_key(&source_key).map_err(AppError::InvalidInput)?;
+        self.browse_configured(Some(key), path)
+    }
+
+    fn browse_configured(
+        &self,
+        key: Option<String>,
+        path: Option<String>,
+    ) -> Result<Ticket<BrowseResult>, AppError> {
         let path = normalize_webdav_browse_path(path.as_deref()).map_err(AppError::InvalidInput)?;
         let state = self.0.state()?;
         let owned = state.clone();
         // Capture the default configuration in caller order with source writes.
         // Never hold control while awaiting the blocking HTTP request.
         let configuration = state.control.submit(move || {
-            let config = owned.webdav_config.lock().clone();
+            let key = match key {
+                Some(key) => key,
+                None => owned
+                    .app_db
+                    .list_webdav_sources()
+                    .map_err(AppError::Failed)?
+                    .into_iter()
+                    .find(|s| s.is_default)
+                    .map(|s| s.source_key)
+                    .ok_or_else(|| AppError::InvalidInput("WebDAV not configured".into()))?,
+            };
+            let config = owned
+                .app_db
+                .load_webdav_source_config(&key)
+                .map_err(AppError::Failed)?
+                .ok_or_else(|| AppError::NotFound("WebDAV source not found".into()))?
+                .config;
             if !config.is_configured() {
                 return Err(AppError::InvalidInput("WebDAV not configured".into()));
             }
-            Ok(config)
+            Ok((key, config))
         })?;
         let owned = state.clone();
         state.online.jobs.spawn_drain(async move {
-            let config = configuration.result().await?;
+            let (source_key, config) = configuration.result().await?;
             let request_path = path.clone();
             let started = Instant::now();
             let result = analysis::run_analysis_job(&owned, move |cancel| {
@@ -129,7 +167,11 @@ impl WebDavService {
                     AppError::Failed(error)
                 }
             })?;
-            Ok(BrowseResult { path, entries })
+            Ok(BrowseResult {
+                source_key,
+                path,
+                entries,
+            })
         })
     }
 
@@ -145,6 +187,28 @@ impl WebDavService {
             Ok(result)
         })
     }
+}
+
+fn ensure_source_editable(state: &AppState, key: &str, deleting: bool) -> Result<(), AppError> {
+    let roots = state
+        .app_db
+        .list_library_roots()
+        .map_err(AppError::Failed)?;
+    let scheduler = state.analysis.library_scans.lock();
+    if roots
+        .iter()
+        .any(|r| r.source_key.as_deref() == Some(key) && (deleting || scheduler.active(r.root_id)))
+    {
+        return Err(AppError::Conflict(
+            if deleting {
+                "请先移除此媒体源的曲库目录，再删除媒体源"
+            } else {
+                "此媒体源有扫描或排队任务，请完成或取消扫描后再修改"
+            }
+            .into(),
+        ));
+    }
+    Ok(())
 }
 
 fn find_source(state: &AppState, key: &str) -> Result<WebDavSourceRecord, AppError> {

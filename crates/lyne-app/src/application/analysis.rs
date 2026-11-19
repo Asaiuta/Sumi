@@ -30,14 +30,22 @@ pub(crate) fn is_analysis_cancelled_error(error: &str) -> bool {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct AnalysisCancelToken(Arc<AtomicBool>);
+pub(crate) struct AnalysisCancelToken(Arc<AtomicBool>, Arc<Mutex<()>>);
 
 impl AnalysisCancelToken {
     pub(crate) fn new() -> Self {
-        Self(Arc::new(AtomicBool::new(false)))
+        Self(Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(())))
     }
     pub(crate) fn cancel(&self) {
         self.0.store(true, Ordering::Release);
+        let _commit = self.1.lock();
+    }
+    /// Serialize the last cancellation check with persistent scan writes.
+    /// Once cancel returns, no worker can start a later database commit.
+    pub(crate) fn commit(&self) -> Result<parking_lot::MutexGuard<'_, ()>, String> {
+        let guard = self.1.lock();
+        self.check()?;
+        Ok(guard)
     }
     pub(crate) fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::Acquire)
@@ -185,12 +193,14 @@ impl AnalysisRuntime {
     }
 
     pub(crate) fn close(&self) {
-        let mut tokens = self.tokens.lock();
-        tokens.closed = true;
-        for token in tokens.active.values() {
+        let active = {
+            let mut tokens = self.tokens.lock();
+            tokens.closed = true;
+            tokens.active.values().cloned().collect::<Vec<_>>()
+        };
+        for token in active {
             token.cancel();
         }
-        drop(tokens);
         self.jobs.close();
     }
 
@@ -278,6 +288,41 @@ where
 mod tests {
     use super::*;
 
+    #[test]
+    fn close_drains_commit_without_holding_token_registry() {
+        let owner = Arc::new(AnalysisRuntime::start(1, 1).unwrap());
+        let token = AnalysisCancelToken::new();
+        let observed = token.clone();
+        let (entered, started) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let reply = owner
+            .submit(token, move |token| {
+                let _commit = token.commit()?;
+                entered.send(()).unwrap();
+                wait.recv().unwrap();
+                Ok(())
+            })
+            .unwrap();
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        let closing = owner.clone();
+        let joiner = std::thread::spawn(move || closing.close());
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !observed.is_cancelled() && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        let registry_released = owner.tokens.try_lock().is_some();
+        release.send(()).unwrap();
+        joiner.join().unwrap();
+        assert!(observed.is_cancelled());
+        assert!(
+            registry_released,
+            "close held the registry while draining a commit"
+        );
+        assert!(observed.commit().is_err());
+        drop(reply);
+        owner.shutdown().unwrap();
+    }
+
     #[tokio::test]
     async fn dropping_request_cancels_decode_but_retains_the_running_worker() {
         let directory =
@@ -352,6 +397,7 @@ mod tests {
 pub mod automix;
 pub mod library;
 pub(crate) mod library_root;
+pub(crate) mod library_scheduler;
 pub(crate) mod library_worker;
 mod loudness;
 mod service;

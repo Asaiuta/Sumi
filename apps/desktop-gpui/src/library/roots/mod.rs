@@ -15,6 +15,7 @@ pub struct RootManager {
     snapshot: data::Snapshot,
     error: Option<String>,
     work: Option<Task<()>>,
+    mutating: bool,
     picker: Option<Task<()>>,
     refresh_pending: bool,
     subscription: Option<Task<()>>,
@@ -33,6 +34,7 @@ impl RootManager {
             snapshot: Default::default(),
             error: None,
             work: None,
+            mutating: false,
             picker: None,
             refresh_pending: false,
             subscription: None,
@@ -73,7 +75,7 @@ impl RootManager {
         self.refresh(cx);
     }
     fn busy(&self) -> bool {
-        self.work.is_some() || self.picker.is_some()
+        self.mutating || self.picker.is_some()
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -97,7 +99,7 @@ impl RootManager {
         if !self.open {
             return;
         }
-        if self.busy() {
+        if self.work.is_some() || self.picker.is_some() {
             self.refresh_pending = true;
         } else {
             self.start(None, cx);
@@ -115,6 +117,10 @@ impl RootManager {
         self.start(Some(action), cx);
     }
     fn start(&mut self, action: Option<data::Action>, cx: &mut Context<Self>) {
+        // A user mutation supersedes a read-only refresh. Dropping its UI reply
+        // cannot cancel any admitted scan, and progress reads never lock actions.
+        self.work = None;
+        self.mutating = action.is_some();
         self.refresh_pending = false;
         let generation = self.generation;
         let app = self.client.services.clone();
@@ -127,9 +133,15 @@ impl RootManager {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.work = None;
+                this.mutating = false;
                 if this.open && this.generation == generation {
                     match result {
-                        Ok(snapshot) => this.snapshot = snapshot,
+                        Ok(snapshot) => {
+                            if !snapshot.failures.is_empty() {
+                                this.error = Some(snapshot.failures.join("\n"));
+                            }
+                            this.snapshot = snapshot;
+                        }
                         Err(error) => this.error = Some(error),
                     }
                 }
@@ -151,7 +163,7 @@ impl RootManager {
         let prompt = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
-            multiple: false,
+            multiple: true,
             prompt: Some("选择音乐目录".into()),
         });
         self.picker = Some(cx.spawn(async move |this, cx| {
@@ -163,9 +175,15 @@ impl RootManager {
                 }
                 match result {
                     Ok(Ok(Some(paths))) => {
-                        if let Some(path) = paths.into_iter().next() {
-                            this.change(data::Action::Add(path.to_string_lossy().into_owned()), cx);
-                        }
+                        this.change(
+                            data::Action::Add(
+                                paths
+                                    .into_iter()
+                                    .map(|path| path.to_string_lossy().into_owned())
+                                    .collect(),
+                            ),
+                            cx,
+                        );
                     }
                     Ok(Err(error)) => this.error = Some(error.to_string()),
                     _ => {}

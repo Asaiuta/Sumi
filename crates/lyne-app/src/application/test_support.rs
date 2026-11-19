@@ -55,7 +55,11 @@ pub(crate) fn test_app_state_for_analysis(
                 job_runtime.clone(),
                 analysis_concurrency.max(1),
             ),
-            scan_jobs: crate::application::jobs::Jobs::new(job_runtime.clone(), 1),
+            scan_jobs: crate::application::jobs::Jobs::new(
+                job_runtime.clone(),
+                1 + super::analysis::library_scheduler::MAX_PENDING_SCANS,
+            ),
+            library_scans: Mutex::default(),
             loudness_db: None,
             analysis_runtime,
             analysis_semaphore: Arc::new(Semaphore::new(analysis_concurrency.max(1))),
@@ -101,6 +105,7 @@ pub(crate) fn test_app_state_for_analysis(
                 runtime_paths.app_data_dir.join(FILE_ONLINE_SETTINGS),
             )),
         },
+        library_watch: super::library_watch::WatchState::load(&runtime_paths.app_data_dir),
         runtime_paths,
     })
 }
@@ -160,4 +165,28 @@ pub(crate) fn render_across_track_end(shared: &crate::player::SharedState) -> [f
         &mut scratch,
     );
     output
+}
+
+pub(crate) fn write_wave(path: &std::path::Path, seconds: u32) {
+    // Local 440 Hz PCM; library scans intentionally skip untagged clips under 30 seconds.
+    let frames = 48_000_u32 * seconds;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + frames * 2).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16_u32.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&48_000_u32.to_le_bytes());
+    bytes.extend_from_slice(&96_000_u32.to_le_bytes());
+    bytes.extend_from_slice(&2_u16.to_le_bytes());
+    bytes.extend_from_slice(&16_u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&(frames * 2).to_le_bytes());
+    for index in 0..frames {
+        let sample =
+            ((f64::from(index) * 440.0 * std::f64::consts::TAU / 48_000.0).sin() * 8192.0) as i16;
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    std::fs::write(path, bytes).unwrap();
 }

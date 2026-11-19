@@ -194,7 +194,6 @@
       "visual": "partial",
       "behavior": "partial",
       "remaining": [
-        "folder management",
         "sorting and multi-selection",
         "context menus and drag/drop",
         "paired visual acceptance"
@@ -522,6 +521,24 @@
       "implementation": "pending",
       "visual": "pending",
       "behavior": "pending"
+    },
+    {
+      "surface": "library-root-manager",
+      "implementation": "complete",
+      "behavior": "verified",
+      "visual": "aligned-with-extensions",
+      "evidence": ".trellis/tasks/archive/2026-11/11-13-library-scan-roots-residue/research",
+      "implemented_behaviors": [
+        "bounded/coalesced scans with visible running + queued state and menu cancellation verified against real task IDs",
+        "multi-directory picker and per-directory admission; full scan preserves media IDs",
+        "persisted startup and filesystem watching; root identity remains stable across migration and rescan",
+        "WebDAV folder browse and add-to-library uses explicit source identity",
+        "480px installed Next modal geometry, 16px folder icon, muted rows, full-width add action; added status/menu/toggles",
+        "removal confirmation names cascades, preserves overlapping ownership and disk bytes"
+      ],
+      "remaining": [
+        "Complete theme/DPI/accessibility matrix belongs to parent parity closure; current paired evidence is 1200x900/96 DPI light mode"
+      ]
     }
   ],
   "native_package": "apps/desktop-gpui",

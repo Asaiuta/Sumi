@@ -1,4 +1,4 @@
-use super::library::{finalize_scan, persist_library_scan_task};
+use super::library::{finalize_scan, persist_library_scan_task, LibraryScanMode};
 use super::AnalysisCancelToken;
 use crate::application::{state::AppState, state_view::record_webdav_probe};
 use crossbeam::channel::{bounded, Receiver, SendTimeoutError, Sender};
@@ -54,6 +54,7 @@ struct ParsedTrack {
     bitrate_bps: Option<f64>,
     bits_per_sample: Option<u32>,
     mtime: f64,
+    modified: Option<std::time::SystemTime>,
     size: u64,
 }
 
@@ -70,7 +71,8 @@ struct ExternalCoverFile {
 }
 
 struct LocalScanWriteSummary {
-    write_failures: Vec<String>,
+    failed_count: usize,
+    first_failure: Option<String>,
 }
 
 struct LocalScanBatchResult {
@@ -309,6 +311,7 @@ pub(super) fn scan_local_library(
     root_id: i64,
     root_path: &str,
     cancel_token: AnalysisCancelToken,
+    mode: LibraryScanMode,
 ) -> Result<(), String> {
     cancel_token.check()?;
     data.app_db
@@ -342,6 +345,7 @@ pub(super) fn scan_local_library(
         Arc::clone(&scanned_count),
         cancel_token.clone(),
         LocalCoverPolicy {
+            mode,
             max_bytes: cover_max_bytes,
             cache_dir: cover_cache_dir,
         },
@@ -369,12 +373,11 @@ pub(super) fn scan_local_library(
             return Err(e);
         }
     };
-    if !write_summary.write_failures.is_empty() {
+    if let Some(first_failure) = write_summary.first_failure {
         clear_library_scan_seen_set(data, scan_task_id);
         return Err(format!(
             "Failed to index {} local media item(s): {}",
-            write_summary.write_failures.len(),
-            write_summary.write_failures.join("; ")
+            write_summary.failed_count, first_failure
         ));
     }
 
@@ -422,6 +425,7 @@ fn walk_supported_local_media_paths(
 }
 
 struct LocalCoverPolicy {
+    mode: LibraryScanMode,
     max_bytes: u64,
     cache_dir: PathBuf,
 }
@@ -436,6 +440,7 @@ fn spawn_local_scan_workers(
     cover: LocalCoverPolicy,
 ) -> Vec<std::thread::JoinHandle<Result<(), String>>> {
     let LocalCoverPolicy {
+        mode,
         max_bytes: cover_max_bytes,
         cache_dir: cover_cache_dir,
     } = cover;
@@ -457,6 +462,7 @@ fn spawn_local_scan_workers(
                         &cancel_token,
                         cover_max_bytes,
                         &cover_cache_dir,
+                        mode,
                     )? {
                         send_with_cancel(&write_tx, item, &cancel_token)?;
                     }
@@ -474,6 +480,7 @@ fn process_local_scan_path(
     cancel_token: &AnalysisCancelToken,
     cover_max_bytes: u64,
     cover_cache_dir: &Path,
+    mode: LibraryScanMode,
 ) -> Result<Option<LocalScanWriteItem>, String> {
     cancel_token.check()?;
     scanned_count.fetch_add(1, Ordering::Relaxed);
@@ -493,7 +500,7 @@ fn process_local_scan_path(
     };
     let size = file_meta.len();
     if size < 1024 {
-        return Ok(None);
+        return Ok(existing_scan_media(&canonical_path, snapshot));
     }
     let mtime = file_meta
         .modified()
@@ -505,7 +512,8 @@ fn process_local_scan_path(
     if let Some(existing) = snapshot.get(&canonical_path) {
         let mtime_unchanged = existing.mtime.is_some_and(|old| (old - mtime).abs() < 1.0);
         let size_unchanged = existing.size_bytes == Some(size);
-        if mtime_unchanged
+        if mode == LibraryScanMode::Incremental
+            && mtime_unchanged
             && size_unchanged
             && cached_cover_file_is_available(existing.cover_file_path.as_deref())
         {
@@ -579,6 +587,7 @@ fn process_local_scan_path(
         bitrate_bps,
         bits_per_sample,
         mtime,
+        modified: file_meta.modified().ok(),
         size,
     }))))
 }
@@ -627,7 +636,8 @@ fn spawn_local_scan_writer(
         let mut batch = Vec::with_capacity(LOCAL_SCAN_CHANNEL_CAPACITY);
         let mut batch_bytes = 0_usize;
         let mut indexed_count = 0_u64;
-        let mut write_failures = Vec::new();
+        let mut failed_count = 0;
+        let mut first_failure = None;
         let mut last_progress_scanned = 0_u64;
 
         while let Ok(item) = rx.recv() {
@@ -648,7 +658,10 @@ fn spawn_local_scan_writer(
             cancel_token.check()?;
             let result = write_local_scan_batch(&db, scan_task_id, &batch, &cancel_token)?;
             indexed_count += result.indexed_delta;
-            write_failures.extend(result.failures);
+            failed_count += result.failures.len();
+            if first_failure.is_none() {
+                first_failure = result.failures.into_iter().next();
+            }
             batch.clear();
             batch_bytes = 0;
 
@@ -660,7 +673,10 @@ fn spawn_local_scan_writer(
         }
 
         cancel_token.check()?;
-        Ok(LocalScanWriteSummary { write_failures })
+        Ok(LocalScanWriteSummary {
+            failed_count,
+            first_failure,
+        })
     })
 }
 
@@ -670,6 +686,7 @@ fn write_local_scan_batch(
     batch: &[LocalScanWriteItem],
     cancel_token: &AnalysisCancelToken,
 ) -> Result<LocalScanBatchResult, String> {
+    let _commit = cancel_token.commit()?;
     let mut failures = Vec::new();
     let mut seen_media_ids = Vec::with_capacity(batch.len());
     let mut indexed_delta = 0_u64;
@@ -709,7 +726,22 @@ fn write_local_scan_batch(
     }
 
     cancel_token.check()?;
-    let parsed_report = db.record_local_scan_metadata_batch(&parsed_records)?;
+    let parsed_report = db.record_local_scan_metadata_batch_checked(&parsed_records, || {
+        cancel_token.check()?;
+        for item in batch {
+            if let LocalScanWriteItem::Parsed(track) = item {
+                let current = std::fs::metadata(&track.canonical_path)
+                    .map_err(|e| format!("Media changed during scan: {e}"))?;
+                if current.len() != track.size || current.modified().ok() != track.modified {
+                    return Err(format!(
+                        "Media changed during scan: {}",
+                        track.canonical_path
+                    ));
+                }
+            }
+        }
+        Ok(())
+    })?;
     if parsed_report.fallback_count > 0 {
         log::debug!(
             "Local scan metadata batch used safe identity fallback for {} of {} records",
@@ -949,8 +981,9 @@ pub(super) fn scan_webdav_library(
     )?;
     let mut scanned = 0_u64;
     let mut indexed = 0_u64;
-    let mut index_failures = Vec::new();
-    let mut seen_media_ids = Vec::new();
+    let mut failed_count = 0_u64;
+    let mut first_failure = None;
+    let mut seen_media_ids = Vec::with_capacity(LOCAL_SCAN_DB_BATCH_SIZE);
     let traversal = traverse_webdav_tree(
         root_path,
         &cancel_token,
@@ -978,8 +1011,8 @@ pub(super) fn scan_webdav_library(
                 Some(cancel_token.decode_token()),
             ) {
                 Ok(decoder) => {
-                    cancel_token.check()?;
                     let info = decoder.info().clone();
+                    let _commit = cancel_token.commit()?;
                     match data.app_db.record_media_metadata(
                         &entry.url,
                         &info.metadata,
@@ -993,7 +1026,8 @@ pub(super) fn scan_webdav_library(
                         }
                         Err(e) => {
                             log::warn!("Failed to index remote media '{}': {}", entry.url, e);
-                            index_failures.push(format!("{} ({})", entry.url, e));
+                            failed_count += 1;
+                            first_failure.get_or_insert_with(|| format!("{} ({})", entry.url, e));
                         }
                     }
                 }
@@ -1001,10 +1035,18 @@ pub(super) fn scan_webdav_library(
                     if let Some(existing) = snapshot.get(&entry.url) {
                         seen_media_ids.push(existing.media_id.clone());
                     }
+                    failed_count += 1;
+                    first_failure.get_or_insert_with(|| format!("{} ({})", entry.url, e));
                     log::warn!("Skipping remote media '{}': {}", entry.url, e);
                 }
             }
 
+            if seen_media_ids.len() >= LOCAL_SCAN_DB_BATCH_SIZE {
+                let _commit = cancel_token.commit()?;
+                data.app_db
+                    .mark_library_scan_seen_media_ids(scan_task_id, &seen_media_ids)?;
+                seen_media_ids.clear();
+            }
             if scanned.is_multiple_of(LOCAL_SCAN_PROGRESS_INTERVAL) {
                 persist_library_scan_task(data, scan_task_id, scanned, indexed);
             }
@@ -1019,29 +1061,28 @@ pub(super) fn scan_webdav_library(
         );
     }
 
-    if !index_failures.is_empty() {
-        return Err(format!(
-            "Failed to index {} remote media item(s): {}",
-            index_failures.len(),
-            index_failures.join("; ")
-        ));
+    let partial_reason = traversal.partial_reason.or_else(|| {
+        first_failure
+            .map(|failure| format!("{failed_count} remote file(s) could not be indexed: {failure}"))
+    });
+    {
+        let _commit = cancel_token.commit()?;
+        data.app_db
+            .mark_library_scan_seen_media_ids(scan_task_id, &seen_media_ids)
+            .map_err(|e| format!("Failed to persist WebDAV library scan seen set: {}", e))?;
     }
-
-    data.app_db
-        .mark_library_scan_seen_media_ids(scan_task_id, &seen_media_ids)
-        .map_err(|e| format!("Failed to persist WebDAV library scan seen set: {}", e))?;
     finalize_scan(
         data,
         root_id,
         scan_task_id,
         &cancel_token,
-        traversal.partial_reason.clone(),
+        partial_reason,
         scanned,
     )?;
     Ok(())
 }
 
-pub(super) fn is_supported_media_path(path: &std::path::Path) -> bool {
+pub(crate) fn is_supported_media_path(path: &std::path::Path) -> bool {
     const SUPPORTED_EXTENSIONS: &[&str] = &[
         "mp3", "flac", "wav", "aac", "m4a", "ogg", "opus", "wma", "ape", "wv", "alac", "aiff",
         "aif", "dsf", "dff", "mpc", "tak", "tta", "ac3", "dts", "thd", "truehd", "mka", "mkv",
@@ -1349,6 +1390,7 @@ mod tests {
             &token,
             1024,
             &temp_dir.join("cache"),
+            super::LibraryScanMode::Incremental,
         )
         .unwrap();
 
@@ -1401,6 +1443,34 @@ mod tests {
     }
 
     #[test]
+    fn queued_parse_cannot_overwrite_a_changed_file() {
+        let directory = unique_temp_dir("stale_parse");
+        fs::create_dir_all(&directory).unwrap();
+        let audio = directory.join("song.wav");
+        crate::application::test_support::write_wave(&audio, 31);
+        let cancel = AnalysisCancelToken::new();
+        let parsed = process_local_scan_path(
+            &audio,
+            &HashMap::new(),
+            &AtomicU64::new(0),
+            &cancel,
+            1024,
+            &directory.join("cache"),
+            super::LibraryScanMode::Full,
+        )
+        .unwrap()
+        .unwrap();
+        crate::application::test_support::write_wave(&audio, 32);
+        let database = std::sync::Arc::new(crate::app_database::AppDatabase::in_memory().unwrap());
+        database.begin_library_scan_seen_set(1).unwrap();
+        let result = super::write_local_scan_batch(&database, 1, &[parsed], &cancel);
+        assert!(result.err().unwrap().contains("Media changed during scan"));
+        assert!(database.list_media_items().unwrap().is_empty());
+        drop(database);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn metadata_refresh_failure_preserves_existing_library_membership() {
         let temp_dir = unique_temp_dir("cover_missing");
         fs::create_dir_all(&temp_dir).unwrap();
@@ -1438,6 +1508,7 @@ mod tests {
             &token,
             1024,
             &temp_dir.join("cache"),
+            super::LibraryScanMode::Incremental,
         )
         .unwrap();
 

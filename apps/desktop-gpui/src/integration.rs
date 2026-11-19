@@ -61,6 +61,7 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
             path: directory.join("music").to_string_lossy().into_owned(),
             display_name: None,
             source_key: None,
+            mode: Default::default(),
         })
         .unwrap()
         .blocking_result()
@@ -353,6 +354,7 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
             path: directory.join("music").to_string_lossy().into_owned(),
             display_name: None,
             source_key: None,
+            mode: Default::default(),
         })
         .unwrap()
         .blocking_result()

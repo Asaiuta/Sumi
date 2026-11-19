@@ -1,5 +1,28 @@
 # Database Guidelines
 
+## Scan root identity migration (019)
+
+Library roots use the unique expression index
+`(source_kind, COALESCE(source_key, ''), source_path)`; path alone is not identity.
+Lookup and upsert must use the same index. Migration 019 rebuilds roots and
+memberships in one transaction, retaining IDs, sqlite_sequence high-water mark,
+status, counts, timestamps, foreign keys and catalog revision triggers.
+Explicit column lists support older databases where source_key was appended.
+Test rollback/retry as well as successful reopen, membership and trigger parity.
+
+`record_local_scan_metadata_batch_checked` validates parsed file versions inside
+the writer lock before any batch changes. Failed validation rolls back the
+whole batch; never follow an incomplete traversal with destructive finalization.
+
+Scan admission owns at most 32 pending intents and one coalesced rerun per root;
+Full promotes Incremental. Automatic rescans resolve the existing root ID on the
+same control lane as removal, preserving legacy stored WebDAV path spellings.
+Late watcher events must never recreate a deleted root by path. Cancellation
+sets the flag before draining guarded writes; shutdown releases token-registry
+locks before waiting for the commit gate. Windows notify reports removed entry
+types as Any, so a missing directory with an extension still needs a root scan.
+Batch errors retain a count and first failure rather than all failed paths.
+
 > Database patterns and conventions for this project.
 
 ---

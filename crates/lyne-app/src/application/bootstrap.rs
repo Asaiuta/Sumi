@@ -134,8 +134,10 @@ pub(crate) fn create_state(
             background_jobs: Jobs::new(tokio::runtime::Handle::current(), analysis_parallelism),
             scan_jobs: Jobs::new(
                 tokio::runtime::Handle::current(),
-                config.server.library_scan_max_concurrency,
+                config.server.library_scan_max_concurrency
+                    + super::analysis::library_scheduler::MAX_PENDING_SCANS,
             ),
+            library_scans: Mutex::default(),
             loudness_db,
             analysis_runtime: Arc::new(analysis_runtime),
             analysis_semaphore: Arc::new(Semaphore::new(analysis_parallelism)),
@@ -181,6 +183,7 @@ pub(crate) fn create_state(
             )),
             online_settings,
         },
+        library_watch: super::library_watch::WatchState::load(&runtime_paths.app_data_dir),
         runtime_paths: runtime_paths.clone(),
     });
 

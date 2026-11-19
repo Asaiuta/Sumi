@@ -281,6 +281,7 @@ impl Owned {
                 playback::spawn_playback_supervisor(&state),
                 super::events::spawn_engine_event_bridge(&state),
                 super::settings::spawn_preview_supervisor(&state),
+                super::library_watch::spawn_supervisor(&state),
             ];
         }
         Ok(Self {
@@ -301,7 +302,15 @@ impl Owned {
         self.state.analysis.library_scan_semaphore.close();
         self.state.analysis.background_jobs.close();
         self.state.analysis.scan_jobs.close();
-        for cancel in self.state.analysis.scan_task_cancels.lock().values() {
+        let cancels = self
+            .state
+            .analysis
+            .scan_task_cancels
+            .lock()
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        for cancel in cancels {
             cancel.cancel();
         }
         let supervisors = std::mem::take(&mut self.supervisors);

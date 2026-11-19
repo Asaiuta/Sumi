@@ -82,6 +82,16 @@ impl AppDatabase {
         &self,
         records: &[MediaMetadataScanInput<'_>],
     ) -> Result<MediaMetadataBatchWriteReport, String> {
+        self.record_local_scan_metadata_batch_checked(records, || Ok(()))
+    }
+
+    /// Validate parsed file versions after acquiring the database writer, so
+    /// queued scan results cannot overwrite a completed metadata refresh.
+    pub(crate) fn record_local_scan_metadata_batch_checked(
+        &self,
+        records: &[MediaMetadataScanInput<'_>],
+        validate: impl FnOnce() -> Result<(), String>,
+    ) -> Result<MediaMetadataBatchWriteReport, String> {
         if records.is_empty() {
             return Ok(MediaMetadataBatchWriteReport {
                 results: Vec::new(),
@@ -90,6 +100,7 @@ impl AppDatabase {
         }
 
         let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        validate()?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| {

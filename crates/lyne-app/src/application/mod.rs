@@ -10,6 +10,7 @@ pub mod effects;
 pub(crate) mod events;
 pub mod jobs;
 pub mod library;
+pub(crate) mod library_watch;
 pub mod lyrics;
 pub mod messages;
 pub mod ncm;

@@ -113,6 +113,15 @@ pub(crate) fn run_migrations_with_webdav_fallback(
             include_str!("../migrations/018_online_track_sources.sql"),
         )?;
     }
+    if current < 19 {
+        apply_migration_tx(conn, 19, |tx| {
+            tx.execute_batch(include_str!("../migrations/019_library_root_identity.sql"))
+                .and_then(|_| tx.execute_batch(LIBRARY_ROOT_MEMBERSHIPS_SQL))
+                .and_then(|_| tx.execute_batch("INSERT INTO library_root_memberships SELECT * FROM saved_root_memberships; DROP TABLE saved_root_memberships;"))
+                .and_then(|_| tx.execute_batch(include_str!("../migrations/017_catalog_revision.sql")))
+                .map_err(|e| format!("Failed to migrate library root identity: {e}"))
+        })?;
+    }
     Ok(())
 }
 
@@ -401,6 +410,98 @@ fn now_epoch_secs_i64() -> i64 {
 mod tests {
     use super::*;
 
+    fn root_identity_v18() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(BASELINE_SQL).unwrap();
+        conn.execute_batch("ALTER TABLE media_items ADD COLUMN codec TEXT;
+            ALTER TABLE media_items ADD COLUMN mtime REAL;
+            ALTER TABLE media_items ADD COLUMN size_bytes INTEGER;
+            CREATE TABLE schema_version(version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
+            INSERT INTO schema_version VALUES (18, 1);
+            INSERT INTO library_roots(root_id, source_key, source_path, source_kind, display_name, scan_status, track_count, updated_at)
+                VALUES (17, 'nas', '/music', 'webdav', 'Music', 'completed', 1, 5);
+            UPDATE sqlite_sequence SET seq=200 WHERE name='library_roots';
+            INSERT INTO media_items(media_id, source_path, source_kind, added_at, updated_at)
+                VALUES ('song', 'https://nas.test/music/song.flac', 'webdav', 1, 1);").unwrap();
+        conn.execute_batch(LIBRARY_ROOT_MEMBERSHIPS_SQL).unwrap();
+        conn.execute_batch("INSERT INTO library_root_memberships VALUES (17, 'song', 2, 3)")
+            .unwrap();
+        conn.execute_batch(include_str!("../migrations/017_catalog_revision.sql"))
+            .unwrap();
+        conn
+    }
+
+    #[test]
+    fn root_identity_upgrade_preserves_ids_memberships_and_catalog_triggers() {
+        let mut conn = root_identity_v18();
+        run_migrations(&mut conn).unwrap();
+        run_migrations(&mut conn).unwrap();
+        let membership: (i64, String, i64, i64) = conn
+            .query_row("SELECT * FROM library_root_memberships", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .unwrap();
+        assert_eq!(membership, (17, "song".into(), 2, 3));
+        let revision: i64 = conn
+            .query_row("SELECT revision FROM catalog_revision", [], |r| r.get(0))
+            .unwrap();
+        conn.execute_batch("INSERT INTO library_roots(source_key, source_path, source_kind, display_name, updated_at)
+            VALUES ('other', '/music', 'webdav', 'Other', 6);").unwrap();
+        assert!(conn.last_insert_rowid() > 200);
+        assert!(conn.execute_batch("INSERT INTO library_roots(source_key, source_path, source_kind, display_name, updated_at)
+            VALUES ('nas', '/music', 'webdav', 'Duplicate', 6)").is_err());
+        conn.execute("DELETE FROM library_roots WHERE source_key = 'other'", [])
+            .unwrap();
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM library_root_memberships", [], |r| r
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+            1
+        );
+        assert!(
+            conn.query_row("SELECT revision FROM catalog_revision", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap()
+                > revision
+        );
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn root_identity_restore_failure_rolls_back_schema_data_and_version() {
+        let mut conn = root_identity_v18();
+        conn.execute_batch("PRAGMA foreign_keys=OFF; INSERT INTO library_root_memberships VALUES(999, 'song', 1, 1); PRAGMA foreign_keys=ON;").unwrap();
+        assert!(run_migrations(&mut conn).is_err());
+        assert_eq!(current_version(&conn).unwrap(), 18);
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM library_root_memberships", [], |r| r
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            conn.query_row("SELECT root_id FROM library_roots", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            17
+        );
+        conn.execute("DELETE FROM library_root_memberships WHERE root_id=999", [])
+            .unwrap();
+        run_migrations(&mut conn).unwrap();
+        assert_eq!(current_version(&conn).unwrap(), 19);
+    }
+
     #[test]
     fn codec_upgrade_preserves_known_encodings_and_invalidates_old_scan_metadata_once() {
         let mut conn = Connection::open_in_memory().unwrap();
@@ -470,7 +571,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 18);
+        assert_eq!(version, 19);
         let indexed: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM pragma_index_list('playback_queue_entries') WHERE name = 'idx_playback_queue_entries_source_key'",
@@ -581,7 +682,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 18);
+        assert_eq!(version, 19);
     }
 
     #[test]
@@ -1099,7 +1200,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 18);
+        assert_eq!(version, 19);
         let foreign_key_errors: i64 = conn
             .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
                 row.get(0)

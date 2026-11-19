@@ -1,11 +1,11 @@
-//! Thin local-root adapter: application services remain the mutation/scan owner.
+//! Thin root adapter: application services remain the mutation/scan owner.
 use anyhow::{Result, bail};
 use lyne_app::{
     app_database::LibraryRootRecord,
     application::{
         AppServices,
         analysis::{
-            library::LibraryScanRequest,
+            library::{LibraryScanMode, LibraryScanRequest},
             tasks::{LibraryScanProgress, TaskKind, TaskRecord, TaskResult},
         },
     },
@@ -15,8 +15,18 @@ use lyne_app::{
 pub(super) struct Snapshot {
     pub roots: Vec<LibraryRootRecord>,
     pub tasks: Vec<TaskRecord>,
+    pub failures: Vec<String>,
+    pub settings: lyne_app::application::library::LibraryScanSettings,
 }
 impl Snapshot {
+    pub fn cancellable(&self, root_id: i64) -> bool {
+        self.tasks.iter().any(|task| {
+            task.task_type == TaskKind::LibraryScan
+                && !task.status.is_terminal()
+                && matches!(&task.result, Some(TaskResult::Library(p)) if p.root_id == root_id)
+        })
+    }
+
     /// Latest admitted scan for one root: identity comes from the typed progress
     /// record, never from the display path or row order.
     pub fn task(&self, root_id: i64) -> Option<&TaskRecord> {
@@ -48,78 +58,95 @@ impl Snapshot {
 }
 
 pub(super) enum Action {
-    Add(String),
-    Rescan(i64),
+    Add(Vec<String>),
+    Rescan(i64, LibraryScanMode),
+    Settings(lyne_app::application::library::LibraryScanSettings),
     Remove(i64),
     Cancel(i64),
 }
 
 pub(super) async fn perform(app: &AppServices, action: Option<Action>) -> Result<Snapshot> {
+    let mut failures = Vec::new();
     if let Some(action) = action {
         match action {
-            Action::Add(path) => {
-                // A local directory picker must never become a remote-source adapter.
-                if path.contains("://") || path.trim().is_empty() {
-                    bail!("请选择本地音乐目录");
+            Action::Add(paths) => {
+                for path in paths {
+                    let result = add_local(app, path.clone()).await;
+                    if let Err(error) = result {
+                        failures.push(format!("{path}：{error}"));
+                    }
                 }
-                app.analysis()
-                    .scan_library(LibraryScanRequest {
-                        path,
-                        display_name: None,
-                        source_key: None,
-                    })?
-                    .result()
-                    .await?;
             }
-            Action::Rescan(id) => {
-                let root = local_root(app, id).await?;
-                app.analysis()
-                    .scan_library(LibraryScanRequest {
-                        path: root.source_path,
-                        display_name: Some(root.display_name),
-                        source_key: None,
-                    })?
-                    .result()
-                    .await?;
+            Action::Rescan(id, mode) => {
+                app.analysis().rescan_library(id, mode)?.result().await?;
+            }
+            Action::Settings(settings) => {
+                app.library().save_scan_settings(settings)?.result().await?;
             }
             Action::Remove(id) => {
-                local_root(app, id).await?;
+                root(app, id).await?;
                 app.library().delete_root(id)?.result().await?;
             }
             Action::Cancel(id) => {
-                local_root(app, id).await?;
-                let tasks = app
+                root(app, id).await?;
+                let mut tasks = app
                     .analysis()
                     .tasks(Some(TaskKind::LibraryScan), 500)?
                     .result()
                     .await?;
-                let snapshot = Snapshot {
-                    roots: Vec::new(),
-                    tasks,
-                };
-                let Some(task) = snapshot.task(id).filter(|task| !task.status.is_terminal()) else {
+                tasks.sort_by_key(|task| std::cmp::Reverse(task.task_id));
+                let mut canceled = false;
+                // Retire the pending rerun before canceling the running owner.
+                for task in tasks.iter().filter(|task| {
+                    !task.status.is_terminal()
+                        && matches!(&task.result, Some(TaskResult::Library(p)) if p.root_id == id)
+                }) {
+                    app.analysis()
+                        .cancel(task.task_id, TaskKind::LibraryScan)?
+                        .result()
+                        .await?;
+                    canceled = true;
+                }
+                if !canceled {
                     bail!("目录扫描已结束，请刷新后重试");
-                };
-                app.analysis()
-                    .cancel(task.task_id, TaskKind::LibraryScan)?
-                    .result()
-                    .await?;
+                }
             }
         }
     }
     let roots = app.library().roots()?;
     let tasks = app.analysis().tasks(Some(TaskKind::LibraryScan), 500)?;
-    let (mut roots, tasks) = tokio::try_join!(roots.result(), tasks.result())?;
-    roots.retain(|root| root.source_kind == "local");
-    Ok(Snapshot { roots, tasks })
+    let (roots, tasks) = tokio::try_join!(roots.result(), tasks.result())?;
+    let settings = app.library().scan_settings()?.result().await?;
+    Ok(Snapshot {
+        roots,
+        tasks,
+        failures,
+        settings,
+    })
 }
 
-async fn local_root(app: &AppServices, id: i64) -> Result<LibraryRootRecord> {
+async fn root(app: &AppServices, id: i64) -> Result<LibraryRootRecord> {
     app.library()
         .roots()?
         .result()
         .await?
         .into_iter()
-        .find(|root| root.root_id == id && root.source_kind == "local")
-        .ok_or_else(|| anyhow::anyhow!("本地目录不存在，请刷新后重试"))
+        .find(|root| root.root_id == id)
+        .ok_or_else(|| anyhow::anyhow!("目录不存在，请刷新后重试"))
+}
+
+async fn add_local(app: &AppServices, path: String) -> Result<()> {
+    if path.contains("://") || path.trim().is_empty() {
+        bail!("请选择本地音乐目录");
+    }
+    app.analysis()
+        .scan_library(LibraryScanRequest {
+            path,
+            display_name: None,
+            source_key: None,
+            mode: LibraryScanMode::Incremental,
+        })?
+        .result()
+        .await?;
+    Ok(())
 }

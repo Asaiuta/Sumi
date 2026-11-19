@@ -1358,7 +1358,7 @@ fn migrations_create_schema_version_and_expected_columns() {
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    assert_eq!(versions, (1..=18).collect::<Vec<_>>());
+    assert_eq!(versions, (1..=19).collect::<Vec<_>>());
 
     let index_count: i64 = conn
             .query_row(

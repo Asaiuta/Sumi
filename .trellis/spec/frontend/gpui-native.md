@@ -460,6 +460,19 @@ callbacks, and close through the current typed popup owner on real loss.
 - For library scans, observe terminal task status before fetching the final
   catalog, and retire the scan intent only after that fetch succeeds. A status
   read after a catalog read can otherwise miss the final committed rows.
+- Root management uses the shared 480px Next modal, 16px folder glyphs, muted
+  row backgrounds and a full-width 36px add action. The extra status line,
+  scan menu and persisted startup/watch toggles are explicit product extensions.
+  Folder selection enables multiple paths and reports each rejected directory
+  without dropping valid siblings. Derive queued/running/cancel state from typed
+  root/task identity; an already-canceled rerun must not hide its still-running
+  predecessor's cancel action. Removal confirmation describes exclusive-member
+  cascades and explicitly preserves disk files and overlapping-root members.
+  WebDAV folder admission captures source_key plus path after successful browse;
+  source/path invalidation clears old notices and admission eligibility.
+  Read-only root refreshes do not disable mutation controls. A user action may
+  supersede the pending UI read reply; accepted service mutations still retain
+  their completion. Continuous scan progress must never starve Cancel/Rescan.
 
 ## Volume interaction
 

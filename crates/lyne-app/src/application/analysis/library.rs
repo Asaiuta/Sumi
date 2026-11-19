@@ -1,6 +1,6 @@
 use super::{
     library_root::{classify_library_scan_root, LibraryScanRoot},
-    library_worker, tasks, AnalysisCancelToken, AnalysisService,
+    library_scheduler, library_worker, tasks, AnalysisCancelToken, AnalysisService,
 };
 use crate::application::{
     changes::Domain, jobs::Ticket, playback::now_epoch_secs, state::AppState, AppError,
@@ -8,11 +8,32 @@ use crate::application::{
 use std::sync::Arc;
 use tasks::{LibraryScanProgress, StartedTask, TaskKind, TaskOwner, TaskResult, TaskStatus};
 
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Deserialize,
+    serde::Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryScanMode {
+    #[default]
+    Incremental,
+    Full,
+}
+
 #[derive(Clone, serde::Deserialize)]
 pub struct LibraryScanRequest {
     pub path: String,
     pub display_name: Option<String>,
     pub source_key: Option<String>,
+    #[serde(default)]
+    pub mode: LibraryScanMode,
 }
 
 impl AnalysisService {
@@ -20,15 +41,6 @@ impl AnalysisService {
         let state = self.0.state()?;
         let owned = state.clone();
         state.control.submit(move || {
-            if owned.closing.is_cancelled() {
-                return Err(AppError::Closing);
-            }
-            let permit = owned
-                .analysis
-                .library_scan_semaphore
-                .clone()
-                .try_acquire_owned()
-                .map_err(|_| AppError::Busy)?;
             let root = classify_library_scan_root(
                 &input.path,
                 input.source_key.as_deref(),
@@ -36,203 +48,248 @@ impl AnalysisService {
                 crate::source_policy::validate_path,
             )
             .map_err(AppError::InvalidInput)?;
-            if let Some(key) = root.source_key() {
-                let source = owned
-                    .app_db
-                    .load_webdav_source_config(key)
-                    .map_err(AppError::Failed)?
-                    .ok_or_else(|| {
-                        AppError::InvalidInput(format!("WebDAV source '{key}' was not found"))
-                    })?;
-                if !source.config.is_configured() {
-                    return Err(AppError::InvalidInput(
-                        "WebDAV source is not configured".into(),
-                    ));
-                }
-            }
-            // A canceled task still owns its root until its worker actually exits.
-            let active = owned
-                .analysis
-                .scan_task_cancels
-                .lock()
-                .keys()
-                .copied()
-                .collect::<Vec<_>>();
-            if owned.analysis.scan_tasks.lock().values().any(|task| {
-                task.task_type == TaskKind::LibraryScan
-                    && active.contains(&task.task_id)
-                    && task.source_path == root.path()
-            }) {
-                return Err(AppError::Conflict(
-                    "Library root already has an active scan".into(),
-                ));
-            }
-            let display_name = input.display_name.unwrap_or_else(|| {
-                std::path::Path::new(root.path())
-                    .file_name()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or(root.path())
-                    .to_string()
-            });
-            let root_id = owned
+            admit_scan(&owned, root, input.display_name, input.mode)
+        })
+    }
+
+    /// Resolve and admit on the same control lane as root deletion. Automatic
+    /// rescans cannot resurrect a root removed while its event was debouncing.
+    pub fn rescan_library(
+        &self,
+        root_id: i64,
+        mode: LibraryScanMode,
+    ) -> Result<Ticket<StartedTask>, AppError> {
+        let state = self.0.state()?;
+        let owned = state.clone();
+        state.control.submit(move || {
+            let root = owned
                 .app_db
-                .upsert_library_root(
-                    root.source_key(),
-                    root.path(),
-                    root.source_kind(),
-                    &display_name,
-                    "scanning",
-                )
-                .map_err(AppError::Failed)?;
-            let started_at = now_epoch_secs();
-            owned
-                .app_db
-                .update_library_root_scan_status(root_id, "scanning", None, Some(started_at), None)
-                .map_err(AppError::Failed)?;
-            let progress = LibraryScanProgress {
-                root_id,
-                source_kind: root.source_kind().into(),
-                source_key: root.source_key().map(str::to_string),
-                display_name,
-                scanned_files: 0,
-                indexed_files: 0,
-                removed_files: 0,
-                scan_status: None,
-                partial_reason: None,
+                .library_root(root_id)
+                .map_err(AppError::Failed)?
+                .ok_or_else(|| AppError::NotFound("Library root not found".into()))?;
+            // Persisted identity is authoritative: reclassifying a stored DAV
+            // path could normalize an older spelling into a different root ID.
+            let identity = match root.source_kind.as_str() {
+                "local" => LibraryScanRoot::Local {
+                    path: root.source_path,
+                },
+                "webdav" => LibraryScanRoot::WebDav {
+                    path: root.source_path,
+                    source_key: root.source_key.ok_or_else(|| {
+                        AppError::InvalidInput("WebDAV root has no source".into())
+                    })?,
+                },
+                _ => return Err(AppError::InvalidInput("Unknown library root kind".into())),
             };
-            let token = AnalysisCancelToken::new();
-            let started = match tasks::create_task(
-                &owned,
-                TaskKind::LibraryScan,
-                root.path().into(),
-                true,
-                Some(TaskResult::Library(progress)),
-                token.clone(),
-            ) {
-                Ok(started) => started,
-                Err(error) => {
-                    let _ = owned.app_db.update_library_root_scan_status(
-                        root_id,
-                        "error",
-                        None,
-                        None,
-                        Some(now_epoch_secs()),
-                    );
-                    return Err(error);
-                }
-            };
-            let id = started.task_id;
-            let worker_state = owned.clone();
-            let owner = TaskOwner::new(owned.clone(), id);
-            let admitted = owned.analysis.scan_jobs.spawn_blocking(move |closing| {
-                let _owner = owner;
-                let _permit = permit;
-                let result = closing.check().and_then(|_| {
-                    token.check().map_err(|_| AppError::Cancelled)?;
-                    tasks::update(&worker_state, id, TaskStatus::Scanning, None, None)?;
-                    match &root {
-                        LibraryScanRoot::Local { path } => library_worker::scan_local_library(
-                            &worker_state,
-                            id,
-                            started_at,
-                            root_id,
-                            path,
-                            token,
-                        ),
-                        LibraryScanRoot::WebDav { path, source_key } => {
-                            library_worker::scan_webdav_library(
-                                &worker_state,
-                                id,
-                                started_at,
-                                root_id,
-                                path,
-                                source_key,
-                                token,
-                            )
-                        }
-                    }
-                    .map_err(super::service::analysis_error)
-                });
-                if let Err(error) = result {
-                    let terminal_state = worker_state.clone();
-                    tokio::runtime::Handle::current().block_on(async {
-                        worker_state
-                            .control
-                            .submit_wait(move || {
-                                let status = super::service::status_for_error(&error);
-                                terminal_state
-                                    .app_db
-                                    .update_library_root_scan_status(
-                                        root_id,
-                                        if status == TaskStatus::Canceled {
-                                            "canceled"
-                                        } else {
-                                            "error"
-                                        },
-                                        None,
-                                        None,
-                                        Some(now_epoch_secs()),
-                                    )
-                                    .map_err(AppError::Failed)?;
-                                tasks::update(
-                                    &terminal_state,
-                                    id,
-                                    status,
-                                    None,
-                                    Some(error.to_string()),
-                                )?;
-                                terminal_state.changes.publish(&[Domain::Catalog]);
-                                Ok(())
-                            })
-                            .await?
-                            .result()
-                            .await
-                    })?;
-                }
-                library_worker::clear_library_scan_seen_set(&worker_state, id);
-                Ok(())
-            });
-            if let Err(error) = admitted {
-                owned
-                    .app_db
-                    .update_library_root_scan_status(
-                        root_id,
-                        "error",
-                        None,
-                        None,
-                        Some(now_epoch_secs()),
-                    )
-                    .map_err(AppError::Failed)?;
-                return Err(error);
-            }
-            owned.changes.publish(&[Domain::Catalog]);
-            Ok(started)
+            admit_scan(&owned, identity, Some(root.display_name), mode)
         })
     }
 }
 
-pub(crate) fn library_root_has_active_scan(
-    state: &AppState,
-    root_id: i64,
-) -> Result<bool, AppError> {
-    let active = state
-        .analysis
-        .scan_task_cancels
-        .lock()
-        .keys()
-        .copied()
-        .collect::<Vec<_>>();
-    for id in active {
-        let task = tasks::read_task(state, id, TaskKind::LibraryScan);
-        match task {
-            Ok(task) if matches!(&task.result, Some(TaskResult::Library(progress)) if progress.root_id == root_id) => {
-                return Ok(true)
-            }
-            Ok(_) | Err(AppError::NotFound(_)) => {}
-            Err(error) => return Err(error),
+fn admit_scan(
+    owned: &Arc<AppState>,
+    root: LibraryScanRoot,
+    display_name: Option<String>,
+    mode: LibraryScanMode,
+) -> Result<StartedTask, AppError> {
+    if owned.closing.is_cancelled() {
+        return Err(AppError::Closing);
+    }
+    if let Some(key) = root.source_key() {
+        let source = owned
+            .app_db
+            .load_webdav_source_config(key)
+            .map_err(AppError::Failed)?
+            .ok_or_else(|| {
+                AppError::InvalidInput(format!("WebDAV source '{key}' was not found"))
+            })?;
+        if !source.config.is_configured() {
+            return Err(AppError::InvalidInput(
+                "WebDAV source is not configured".into(),
+            ));
         }
     }
-    Ok(false)
+    {
+        let mut scheduler = owned.analysis.library_scans.lock();
+        if let Some(started) = scheduler.coalesce(&root, mode) {
+            return Ok(started);
+        }
+        scheduler.check_capacity()?;
+    }
+    let display_name = display_name.unwrap_or_else(|| {
+        std::path::Path::new(root.path())
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or(root.path())
+            .to_string()
+    });
+    let existing = owned
+        .app_db
+        .library_root_by_identity(root.source_kind(), root.source_key(), root.path())
+        .map_err(AppError::Failed)?;
+    let scanning = existing.as_ref().is_some_and(|existing| {
+        owned
+            .analysis
+            .library_scans
+            .lock()
+            .running(existing.root_id)
+    });
+    let root_id = owned
+        .app_db
+        .upsert_library_root(
+            root.source_key(),
+            root.path(),
+            root.source_kind(),
+            &display_name,
+            if scanning { "scanning" } else { "queued" },
+        )
+        .map_err(AppError::Failed)?;
+    if existing.is_none() {
+        owned.library_watch.changed.notify_one();
+    }
+    let progress = LibraryScanProgress {
+        root_id,
+        source_kind: root.source_kind().into(),
+        source_key: root.source_key().map(str::to_string),
+        display_name,
+        scanned_files: 0,
+        indexed_files: 0,
+        removed_files: 0,
+        scan_status: None,
+        partial_reason: None,
+    };
+    let token = AnalysisCancelToken::new();
+    let started = match tasks::create_task(
+        owned,
+        TaskKind::LibraryScan,
+        root.path().into(),
+        true,
+        Some(TaskResult::Library(progress)),
+        token.clone(),
+    ) {
+        Ok(started) => started,
+        Err(error) => {
+            if !scanning {
+                owned
+                    .app_db
+                    .update_library_root_scan_status(root_id, "error", None, None, None)
+                    .map_err(AppError::Failed)?;
+            }
+            return Err(error);
+        }
+    };
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let worker_state = owned.clone();
+    let worker_root = root.clone();
+    let worker_task = started.clone();
+    let owner = TaskOwner::new(owned.clone(), started.task_id);
+    let admitted = owned.analysis.scan_jobs.spawn_drain(async move {
+        let permit = tokio::select! {
+            biased;
+            _ = worker_state.closing.cancelled() => None,
+            received = receive => received.ok(),
+        };
+        let (permit, mode) = permit.map_or(
+            (None, LibraryScanMode::Incremental),
+            |dispatch: library_scheduler::Dispatch| (Some(dispatch.permit), dispatch.mode),
+        );
+        let result = if permit.is_some() {
+            let state = worker_state.clone();
+            let id = worker_task.task_id;
+            // Only dispatched requests allocate a blocking worker. The supervisor
+            // always joins it, including during cancellation and runtime shutdown.
+            tokio::task::spawn_blocking(move || {
+                #[cfg(test)]
+                let before_scan = state.analysis.library_scans.lock().before_scan.take();
+                #[cfg(test)]
+                if let Some(before_scan) = before_scan {
+                    before_scan();
+                }
+                run_scan(&state, id, root_id, &worker_root, token, mode)
+            })
+            .await
+            .unwrap_or_else(|error| {
+                Err(AppError::Failed(format!(
+                    "Library scan worker failed: {error}"
+                )))
+            })
+        } else {
+            Err(AppError::Cancelled)
+        };
+        let result =
+            library_scheduler::finish(&worker_state, worker_task, root_id, result, permit, owner)
+                .await;
+        if let Err(error) = &result {
+            log::error!("Finish library scan: {error}");
+        }
+        result
+    });
+    if let Err(error) = admitted {
+        if !scanning {
+            owned
+                .app_db
+                .update_library_root_scan_status(root_id, "error", None, None, None)
+                .map_err(AppError::Failed)?;
+        }
+        return Err(error);
+    }
+    owned
+        .analysis
+        .library_scans
+        .lock()
+        .push(root, root_id, started.clone(), mode, send);
+    library_scheduler::dispatch(owned);
+    owned.changes.publish(&[Domain::Catalog]);
+    Ok(started)
+}
+
+fn run_scan(
+    state: &Arc<AppState>,
+    id: u64,
+    root_id: i64,
+    root: &LibraryScanRoot,
+    token: AnalysisCancelToken,
+    mode: LibraryScanMode,
+) -> Result<(), AppError> {
+    token.check().map_err(|_| AppError::Cancelled)?;
+    let owned = state.clone();
+    let admission_token = token.clone();
+    let started_at = now_epoch_secs();
+    tokio::runtime::Handle::current().block_on(async {
+        state
+            .control
+            .submit_wait(move || {
+                admission_token.check().map_err(|_| AppError::Cancelled)?;
+                if owned.closing.is_cancelled() {
+                    return Err(AppError::Closing);
+                }
+                owned
+                    .app_db
+                    .update_library_root_scan_status(
+                        root_id,
+                        "scanning",
+                        None,
+                        Some(started_at),
+                        None,
+                    )
+                    .map_err(AppError::Failed)?;
+                tasks::update(&owned, id, TaskStatus::Scanning, None, None)?;
+                owned.changes.publish(&[Domain::Catalog]);
+                Ok(())
+            })
+            .await?
+            .result()
+            .await
+    })?;
+    match root {
+        LibraryScanRoot::Local { path } => {
+            library_worker::scan_local_library(state, id, started_at, root_id, path, token, mode)
+        }
+        LibraryScanRoot::WebDav { path, source_key } => library_worker::scan_webdav_library(
+            state, id, started_at, root_id, path, source_key, token,
+        ),
+    }
+    .map_err(super::service::analysis_error)
 }
 
 pub(super) fn persist_library_scan_task(
@@ -273,7 +330,7 @@ pub(super) fn finalize_scan(
     let token = token.clone();
     tokio::runtime::Handle::current().block_on(async {
         state.control.submit_wait(move || {
-            token.check().map_err(|_| AppError::Cancelled)?;
+            let _commit = token.commit().map_err(|_| AppError::Cancelled)?;
             if owned.closing.is_cancelled() { return Err(AppError::Closing); }
             let mut task = tasks::read_task(&owned, id, TaskKind::LibraryScan)?;
             let finalize = if partial_reason.is_some() {

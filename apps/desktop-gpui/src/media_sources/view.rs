@@ -20,6 +20,9 @@ pub struct MediaSourcesView {
     error: Option<String>,
     lane: crate::latest_request::LatestRequest<String>,
     task: Option<Task<()>>,
+    adding: Option<Task<()>>,
+    notice: Option<String>,
+    browsed: bool,
     scroll: UniformListScrollHandle,
     _model: Subscription,
 }
@@ -41,6 +44,9 @@ impl MediaSourcesView {
             error: None,
             lane: Default::default(),
             task: None,
+            adding: None,
+            notice: None,
+            browsed: false,
             scroll: UniformListScrollHandle::new(),
             _model: subscription,
         }
@@ -65,6 +71,8 @@ impl MediaSourcesView {
             self.entries.clear();
             self.path = "/".into();
             self.error = None;
+            self.browsed = false;
+            self.notice = None;
             if self.active && self.source.is_some() {
                 self.load("/".into(), cx);
             }
@@ -72,6 +80,8 @@ impl MediaSourcesView {
     }
     fn load(&mut self, path: String, cx: &mut Context<Self>) {
         self.path = path.clone();
+        self.browsed = false;
+        self.notice = None;
         self.error = None;
         self.entries.clear();
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -83,17 +93,23 @@ impl MediaSourcesView {
         let Some((generation, path)) = self.lane.start() else {
             return;
         };
+        let source = self.source.clone().unwrap_or_default();
         let app = self.model.read(cx).client.services.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { browse(&app, &path).await.map_err(|e| format!("{e:#}")) });
+        let work = cx.background_executor().spawn(async move {
+            browse(&app, &source, &path)
+                .await
+                .map_err(|e| format!("{e:#}"))
+        });
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.task = None;
                 if this.lane.finish(generation) {
                     match result {
-                        Ok(entries) => this.entries = entries,
+                        Ok(entries) => {
+                            this.entries = entries;
+                            this.browsed = true;
+                        }
                         Err(error) => {
                             log::error!("Media source browsing failed: {error}");
                             this.error = Some("连接失败，请检查媒体源或稍后重试".into());
@@ -120,6 +136,43 @@ impl MediaSourcesView {
                     source_key: self.source.clone(),
                 });
         }
+    }
+    fn add_folder(&mut self, cx: &mut Context<Self>) {
+        if !self.browsed || self.adding.is_some() || self.model.read(cx).busy() {
+            return;
+        }
+        let Some(source_key) = self.source.clone() else {
+            return;
+        };
+        let path = self.path.clone();
+        let requested_path = path.clone();
+        let generation = self.source_revision;
+        let app = self.model.read(cx).client.services.clone();
+        let work = cx.background_executor().spawn(async move {
+            app.analysis()
+                .scan_library(lyne_app::application::analysis::LibraryScanRequest {
+                    path,
+                    source_key: Some(source_key),
+                    display_name: None,
+                    mode: Default::default(),
+                })?
+                .result()
+                .await
+        });
+        self.adding = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.adding = None;
+                if this.source_revision == generation && this.path == requested_path {
+                    this.notice = Some(match result {
+                        Ok(_) => "已加入扫描队列，可在音乐目录管理查看进度".into(),
+                        Err(error) => format!("加入曲库失败：{error}"),
+                    });
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
     fn empty(&self, cx: &mut Context<Self>) -> Div {
         let model = self.model.read(cx);
@@ -299,11 +352,25 @@ impl Render for MediaSourcesView {
                     .child(label(format!("{source} · {}", self.path)))
                     .child(div().flex_1())
                     .child(
+                        ActionButton::labeled("source-add-folder", "加入曲库", "", 32.)
+                            .disabled(!self.browsed || self.adding.is_some())
+                            .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx))),
+                    )
+                    .child(
                         crate::theme::circle("source-refresh", "刷新", 32., colors.ink).on_click(
                             cx.listener(|this, _, _, cx| this.load(this.path.clone(), cx)),
                         ),
                     ),
             );
+            if let Some(notice) = &self.notice {
+                page = page.child(
+                    div()
+                        .px(px(20.))
+                        .py(px(8.))
+                        .text_color(rgb(colors.muted))
+                        .child(label(notice.clone())),
+                );
+            }
             if self.entries.is_empty() {
                 return page.child(self.empty(cx));
             }

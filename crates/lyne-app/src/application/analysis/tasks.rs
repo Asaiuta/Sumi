@@ -217,26 +217,23 @@ impl AnalysisService {
             if task.status.is_terminal() {
                 return Ok(CancelResult::AlreadyFinished);
             }
-            if let Some(token) = owned.analysis.scan_task_cancels.lock().get(&id) {
+            let token = owned.analysis.scan_task_cancels.lock().get(&id).cloned();
+            if let Some(token) = token {
                 token.cancel();
             }
             task.status = TaskStatus::Canceled;
             task.error = Some("Canceled by client".into());
             task.updated_at_epoch_secs = now_epoch_secs();
             persist(&owned, &task)?;
-            if let Some(TaskResult::Library(progress)) = &task.result {
-                owned
-                    .app_db
-                    .update_library_root_scan_status(
-                        progress.root_id,
-                        "canceled",
-                        None,
-                        None,
-                        Some(task.updated_at_epoch_secs),
-                    )
-                    .map_err(AppError::Failed)?;
-            }
+            let root_id = match &task.result {
+                Some(TaskResult::Library(progress)) => Some(progress.root_id),
+                _ => None,
+            };
             records.insert(id, task);
+            drop(records);
+            if let Some(root_id) = root_id {
+                super::library_scheduler::cancel_scan(&owned, id, root_id)?;
+            }
             owned.changes.publish(&[Domain::Analysis, Domain::Catalog]);
             Ok(CancelResult::Canceled)
         })

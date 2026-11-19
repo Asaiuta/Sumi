@@ -170,8 +170,12 @@ struct Entry {
     content_length: Option<u64>,
     url: String,
 }
-async fn browse(app: &AppServices, path: &str) -> Result<Vec<Entry>> {
-    let result = app.webdav().browse(Some(path.into()))?.result().await?;
+async fn browse(app: &AppServices, source: &str, path: &str) -> Result<Vec<Entry>> {
+    let result = app
+        .webdav()
+        .browse_source(source.into(), Some(path.into()))?
+        .result()
+        .await?;
     let mut entries: Vec<_> = result
         .entries
         .into_iter()

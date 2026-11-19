@@ -4443,6 +4443,7 @@ dependencies = [
  "log",
  "loom",
  "ncm-api-rs",
+ "notify",
  "parking_lot",
  "percent-encoding",
  "quick-xml 0.36.2",

@@ -68,6 +68,24 @@ enum Command {
     Settings,
     Diagnostics,
     Catalog,
+    LibraryRoots,
+    WebdavSource {
+        base_url: String,
+    },
+    ScanSettings {
+        scan_on_startup: bool,
+        watch_folders: bool,
+    },
+    Rescan {
+        root_id: i64,
+        mode: lyne_app::application::analysis::library::LibraryScanMode,
+    },
+    CancelScan {
+        task_id: u64,
+    },
+    RemoveRoot {
+        root_id: i64,
+    },
     Lyrics,
     Scan {
         path: String,
@@ -98,6 +116,48 @@ fn execute(app: &AppServices, command: Command) -> Result<Value> {
             json!({"diagnostics": app.diagnostics().snapshot()?.blocking_result()?})
         }
         Command::Catalog => json!({"tracks": app.library().catalog()?.blocking_result()?.tracks}),
+        Command::LibraryRoots => json!({
+            "roots": app.library().roots()?.blocking_result()?,
+            "tasks": app.analysis().tasks(Some(lyne_app::application::analysis::tasks::TaskKind::LibraryScan), 500)?.blocking_result()?,
+            "settings": app.library().scan_settings()?.blocking_result()?,
+        }),
+        Command::WebdavSource { base_url } => {
+            let source = app
+                .webdav()
+                .save(lyne_app::application::webdav::SaveSource {
+                    source_key: "fixture".into(),
+                    display_name: Some("WebDAV fixture".into()),
+                    base_url,
+                    username: None,
+                    password: None,
+                    make_default: true,
+                })?
+                .blocking_result()?;
+            json!({"source": source})
+        }
+        Command::ScanSettings {
+            scan_on_startup,
+            watch_folders,
+        } => json!({
+            "settings": app.library().save_scan_settings(lyne_app::application::library::LibraryScanSettings { scan_on_startup, watch_folders })?.blocking_result()?,
+        }),
+        Command::Rescan { root_id, mode } => {
+            json!({"task": app.analysis().rescan_library(root_id, mode)?.blocking_result()?})
+        }
+        Command::CancelScan { task_id } => {
+            let canceled = app
+                .analysis()
+                .cancel(
+                    task_id,
+                    lyne_app::application::analysis::tasks::TaskKind::LibraryScan,
+                )?
+                .blocking_result()?;
+            json!({"canceled": canceled == lyne_app::application::analysis::tasks::CancelResult::Canceled})
+        }
+        Command::RemoveRoot { root_id } => {
+            app.library().delete_root(root_id)?.blocking_result()?;
+            json!({"removed": root_id})
+        }
         Command::Lyrics => {
             let lyrics = app
                 .assets()
@@ -112,7 +172,7 @@ fn execute(app: &AppServices, command: Command) -> Result<Value> {
             json!({"lyrics": lyrics.lyrics, "source": lyrics.source})
         }
         Command::Scan { path } => {
-            json!({"task": app.analysis().scan_library(LibraryScanRequest { path, display_name: None, source_key: None })?.blocking_result()?})
+            json!({"task": app.analysis().scan_library(LibraryScanRequest { path, display_name: None, source_key: None, mode: Default::default() })?.blocking_result()?})
         }
         Command::Queue {
             media_ids,

@@ -183,6 +183,38 @@ impl AppDatabase {
         .map_err(|e| format!("Failed to read queue snapshot: {}", e))
     }
 
+    /// Indexed lookup used by scan admission; does not materialize every root.
+    pub(crate) fn library_root(&self, id: i64) -> Result<Option<LibraryRootRecord>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT root_id, source_key, source_path, source_kind, display_name, scan_status,
+                    track_count, last_scan_started_at, last_scan_finished_at, updated_at
+             FROM library_roots WHERE root_id = ?1",
+            [id],
+            library_root_from_row,
+        )
+        .optional()
+        .map_err(|e| format!("Failed to read library root: {e}"))
+    }
+
+    pub(crate) fn library_root_by_identity(
+        &self,
+        kind: &str,
+        source_key: Option<&str>,
+        path: &str,
+    ) -> Result<Option<LibraryRootRecord>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT root_id, source_key, source_path, source_kind, display_name, scan_status,
+                    track_count, last_scan_started_at, last_scan_finished_at, updated_at
+             FROM library_roots WHERE source_kind = ?1 AND COALESCE(source_key, '') = ?2 AND source_path = ?3",
+            params![kind, source_key.unwrap_or(""), path],
+            library_root_from_row,
+        )
+        .optional()
+        .map_err(|e| format!("Failed to read library root: {e}"))
+    }
+
     pub fn upsert_library_root(
         &self,
         source_key: Option<&str>,
@@ -198,9 +230,7 @@ impl AppDatabase {
             INSERT INTO library_roots
                 (source_key, source_path, source_kind, display_name, scan_status, updated_at)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-            ON CONFLICT(source_path) DO UPDATE SET
-                source_key = excluded.source_key,
-                source_kind = excluded.source_kind,
+            ON CONFLICT(source_kind, COALESCE(source_key, ''), source_path) DO UPDATE SET
                 display_name = excluded.display_name,
                 scan_status = excluded.scan_status,
                 updated_at = excluded.updated_at
@@ -217,8 +247,8 @@ impl AppDatabase {
         .map_err(|e| format!("Failed to upsert library root: {}", e))?;
 
         conn.query_row(
-            "SELECT root_id FROM library_roots WHERE source_path = ?1",
-            params![source_path],
+            "SELECT root_id FROM library_roots WHERE source_kind = ?1 AND COALESCE(source_key, '') = ?2 AND source_path = ?3",
+            params![source_kind, source_key.unwrap_or(""), source_path],
             |row| row.get(0),
         )
         .map_err(|e| format!("Failed to fetch library root id: {}", e))

@@ -126,6 +126,7 @@ fn add_refresh_rescan_and_remove_use_real_scanner_without_deleting_audio() {
     let original = music.join("first.wav");
     write_wave(&original);
     let options = AppOptions::in_directory(directory.join("data"));
+    disable_automatic(&options);
     let (owner, app) = AppRuntime::start(options.clone()).unwrap();
 
     let (root_id, first_task_id) = bounded(async {
@@ -133,7 +134,7 @@ fn add_refresh_rescan_and_remove_use_real_scanner_without_deleting_audio() {
         assert!(empty.roots.is_empty() && empty.tasks.is_empty());
         let admitted = perform(
             &app,
-            Some(Action::Add(music.to_string_lossy().into_owned())),
+            Some(Action::Add(vec![music.to_string_lossy().into_owned()])),
         )
         .await
         .unwrap();
@@ -180,7 +181,7 @@ fn add_refresh_rescan_and_remove_use_real_scanner_without_deleting_audio() {
                 .len(),
             1
         );
-        let rescanned = after_scan_exit(&app, || Action::Rescan(root_id))
+        let rescanned = after_scan_exit(&app, || Action::Rescan(root_id, Default::default()))
             .await
             .unwrap();
         assert_eq!(rescanned.roots.len(), 1);
@@ -219,7 +220,7 @@ fn add_refresh_rescan_and_remove_use_real_scanner_without_deleting_audio() {
                 .is_empty()
         );
         for action in [
-            Action::Rescan(root_id),
+            Action::Rescan(root_id, Default::default()),
             Action::Remove(root_id),
             Action::Cancel(root_id),
         ] {
@@ -235,6 +236,7 @@ fn add_refresh_rescan_and_remove_use_real_scanner_without_deleting_audio() {
     assert_eq!(fs::metadata(&original).unwrap().len(), 44 + 44_100 * 40 * 2);
     owner.shutdown().unwrap();
 
+    disable_automatic(&options);
     let (owner, app) = AppRuntime::start(options).unwrap();
     bounded(async {
         let reopened = perform(&app, None).await.unwrap();
@@ -267,11 +269,12 @@ fn removing_overlapping_parent_preserves_child_membership_and_persists_it() {
     write_wave(&exclusive);
     fs::copy(&exclusive, &shared).unwrap();
     let options = AppOptions::in_directory(directory.join("data"));
+    disable_automatic(&options);
     let (owner, app) = AppRuntime::start(options.clone()).unwrap();
     let child_id = bounded(async {
         let parent = perform(
             &app,
-            Some(Action::Add(music.to_string_lossy().into_owned())),
+            Some(Action::Add(vec![music.to_string_lossy().into_owned()])),
         )
         .await
         .unwrap();
@@ -282,7 +285,7 @@ fn removing_overlapping_parent_preserves_child_membership_and_persists_it() {
         assert_eq!(parent.roots[0].track_count, 2);
         let added = perform(
             &app,
-            Some(Action::Add(child.to_string_lossy().into_owned())),
+            Some(Action::Add(vec![child.to_string_lossy().into_owned()])),
         )
         .await
         .unwrap();
@@ -330,6 +333,7 @@ fn removing_overlapping_parent_preserves_child_membership_and_persists_it() {
     owner.shutdown().unwrap();
     assert!(exclusive.is_file() && shared.is_file());
 
+    disable_automatic(&options);
     let (owner, app) = AppRuntime::start(options).unwrap();
     bounded(async {
         let reopened = perform(&app, None).await.unwrap();
@@ -363,7 +367,7 @@ fn removing_overlapping_parent_preserves_child_membership_and_persists_it() {
 }
 
 #[test]
-fn local_manager_rejects_nonlocal_and_missing_ids_without_mutation() {
+fn root_manager_keeps_remote_identity_and_rejects_unconfigured_rescan() {
     let directory = directory("identity");
     let music = directory.join("music");
     fs::create_dir(&music).unwrap();
@@ -389,25 +393,50 @@ fn local_manager_rejects_nonlocal_and_missing_ids_without_mutation() {
         )
         .unwrap();
     drop(database);
+    disable_automatic(&options);
     let (owner, app) = AppRuntime::start(options).unwrap();
     bounded(async {
         let initial = perform(&app, None).await.unwrap();
-        assert_eq!(initial.roots.len(), 1);
-        assert_eq!(initial.roots[0].root_id, local_id);
+        assert_eq!(initial.roots.len(), 2);
+        assert!(initial.roots.iter().any(|root| root.root_id == local_id));
         assert!(initial.tasks.is_empty());
-        for id in [remote_id, i64::MAX] {
-            for action in [Action::Rescan(id), Action::Remove(id), Action::Cancel(id)] {
+        assert!(
+            perform(&app, Some(Action::Rescan(remote_id, Default::default())))
+                .await
+                .is_err()
+        );
+        for id in [i64::MAX] {
+            for action in [
+                Action::Rescan(id, Default::default()),
+                Action::Remove(id),
+                Action::Cancel(id),
+            ] {
                 assert!(perform(&app, Some(action)).await.is_err());
             }
         }
         for path in ["", "   ", "https://fixture.invalid/music"] {
-            assert!(perform(&app, Some(Action::Add(path.into()))).await.is_err());
+            assert_eq!(
+                perform(&app, Some(Action::Add(vec![path.into()])))
+                    .await
+                    .unwrap()
+                    .failures
+                    .len(),
+                1
+            );
         }
         assert!(perform(&app, Some(Action::Cancel(local_id))).await.is_err());
         let unchanged = perform(&app, None).await.unwrap();
         assert!(unchanged.tasks.is_empty());
-        assert_eq!(unchanged.roots.len(), 1);
-        assert_eq!(unchanged.roots[0].display_name, "Custom local name");
+        assert_eq!(unchanged.roots.len(), 2);
+        assert_eq!(
+            unchanged
+                .roots
+                .iter()
+                .find(|r| r.root_id == local_id)
+                .unwrap()
+                .display_name,
+            "Custom local name"
+        );
         let all = app.library().roots().unwrap().result().await.unwrap();
         assert_eq!(all.len(), 2);
         let remote = all.iter().find(|root| root.root_id == remote_id).unwrap();
@@ -415,12 +444,21 @@ fn local_manager_rejects_nonlocal_and_missing_ids_without_mutation() {
         assert_eq!(remote.source_key.as_deref(), Some("fixture-source"));
         assert_eq!(remote.display_name, "Not a local root");
 
-        let admitted = perform(&app, Some(Action::Rescan(local_id))).await.unwrap();
+        let admitted = perform(&app, Some(Action::Rescan(local_id, Default::default())))
+            .await
+            .unwrap();
         let finished = completed_scan(&app, admitted.task(local_id).unwrap().task_id)
             .await
             .unwrap();
-        assert_eq!(finished.roots[0].root_id, local_id);
-        assert_eq!(finished.roots[0].display_name, "Custom local name");
+        assert_eq!(
+            finished
+                .roots
+                .iter()
+                .find(|r| r.root_id == local_id)
+                .unwrap()
+                .display_name,
+            "Custom local name"
+        );
         let task = finished.task(local_id).unwrap();
         assert_eq!(task.status, TaskStatus::Success);
         assert!(perform(&app, Some(Action::Cancel(local_id))).await.is_err());
@@ -490,6 +528,7 @@ fn snapshot_task_matches_typed_root_identity_and_latest_task_id_not_row_order() 
             wrong_kind,
             wrong_result,
         ],
+        ..Default::default()
     };
     let task = snapshot.task(42).unwrap();
     assert_eq!(task.task_id, 9);
@@ -525,6 +564,7 @@ fn scanning_lock_requires_the_owner_to_exit_not_just_a_terminal_task() {
         Snapshot {
             roots: Vec::new(),
             tasks: vec![cancelled],
+            ..Default::default()
         }
         .scanning(&root(7, "scanning"))
     );
@@ -534,15 +574,68 @@ fn scanning_lock_requires_the_owner_to_exit_not_just_a_terminal_task() {
     let live = Snapshot {
         roots: Vec::new(),
         tasks: vec![running],
+        ..Default::default()
     };
     assert!(live.scanning(&root(7, "scanning")));
     assert_eq!(live.progress(7).map(|progress| progress.root_id), Some(7));
+    let mut live = live;
+    let mut pending = library_task(6, 7);
+    pending.status = TaskStatus::Canceled;
+    live.tasks.push(pending);
+    assert!(
+        live.cancellable(7),
+        "a canceled rerun must not hide its running predecessor"
+    );
+    assert!(!live.cancellable(8));
 
     // A settled root with only a terminal record is free for rescan or removal.
     let settled = Snapshot {
         roots: Vec::new(),
         tasks: vec![library_task(5, 7)],
+        ..Default::default()
     };
     assert!(!settled.scanning(&root(7, "completed")));
+    assert!(!settled.cancellable(7));
     assert!(!Snapshot::default().scanning(&root(8, "completed")));
+}
+
+fn disable_automatic(options: &AppOptions) {
+    fs::create_dir_all(&options.paths.app_data_dir).unwrap();
+    fs::write(
+        options.paths.app_data_dir.join("library-scan.json"),
+        br#"{"scan_on_startup":false,"watch_folders":false}"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn batch_add_reports_each_failure_and_keeps_valid_directories() {
+    let directory = directory("batch");
+    let options = AppOptions::in_directory(directory.join("data"));
+    disable_automatic(&options);
+    let (owner, app) = AppRuntime::start(options).unwrap();
+    let a = directory.join("a");
+    let b = directory.join("b");
+    fs::create_dir(&a).unwrap();
+    fs::create_dir(&b).unwrap();
+    bounded(async {
+        let snapshot = perform(
+            &app,
+            Some(Action::Add(vec![
+                a.to_string_lossy().into_owned(),
+                "https://invalid.test".into(),
+                directory.join("absent").to_string_lossy().into_owned(),
+                b.to_string_lossy().into_owned(),
+            ])),
+        )
+        .await
+        .unwrap();
+        assert_eq!(snapshot.failures.len(), 2);
+        assert_eq!(snapshot.roots.len(), 2);
+        for task in snapshot.tasks {
+            completed_scan(&app, task.task_id).await.unwrap();
+        }
+    });
+    owner.shutdown().unwrap();
+    fs::remove_dir_all(directory).unwrap();
 }

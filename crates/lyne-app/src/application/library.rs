@@ -10,6 +10,7 @@ pub use crate::app_database::{
     MediaItemRecord, PlaybackHistoryEntry, PlaybackSessionRecord,
 };
 
+pub use super::library_watch::LibraryScanSettings;
 pub use crate::app_database::LibraryCatalogRecord as CatalogSnapshot;
 
 pub struct ExternalMetadata {
@@ -27,6 +28,20 @@ pub struct LibraryService(AppServices);
 impl LibraryService {
     pub(crate) fn new(services: AppServices) -> Self {
         Self(services)
+    }
+
+    pub fn scan_settings(&self) -> Result<Ticket<LibraryScanSettings>, AppError> {
+        self.read(|state| Ok(state.library_watch.settings()))
+    }
+
+    pub fn save_scan_settings(
+        &self,
+        settings: LibraryScanSettings,
+    ) -> Result<Ticket<LibraryScanSettings>, AppError> {
+        self.mutate(&[Domain::Catalog], move |state| {
+            state.library_watch.save(settings)?;
+            Ok(settings)
+        })
     }
 
     pub fn catalog(&self) -> Result<Ticket<Arc<CatalogSnapshot>>, AppError> {
@@ -116,11 +131,7 @@ impl LibraryService {
                 Domain::Analysis,
             ],
             move |state| {
-                if super::analysis::library::library_root_has_active_scan(state, root_id)? {
-                    return Err(AppError::Conflict(
-                        crate::app_database::LIBRARY_ROOT_SCAN_IN_PROGRESS_ERROR.into(),
-                    ));
-                }
+                super::analysis::library_scheduler::prepare_root_removal(state, root_id)?;
                 let deleted = state
                     .app_db
                     .delete_library_root(root_id)
@@ -136,6 +147,7 @@ impl LibraryService {
                     state,
                     &deleted.cleanup,
                 );
+                state.library_watch.changed.notify_one();
                 Ok(deleted)
             },
         )

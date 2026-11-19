@@ -1,7 +1,7 @@
 use super::{tasks::*, *};
 use crate::application::{jobs::Cancellation, queue::QueueSource, AppOptions, AppRuntime};
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -9,29 +9,7 @@ fn directory(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!("lyne-analysis-{label}-{}", rand::random::<u64>()))
 }
 
-fn write_wave(path: &Path, seconds: u32) {
-    // Local 440 Hz PCM; library scans intentionally skip untagged clips under 30 seconds.
-    let frames = 48_000_u32 * seconds;
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"RIFF");
-    bytes.extend_from_slice(&(36 + frames * 2).to_le_bytes());
-    bytes.extend_from_slice(b"WAVEfmt ");
-    bytes.extend_from_slice(&16_u32.to_le_bytes());
-    bytes.extend_from_slice(&1_u16.to_le_bytes());
-    bytes.extend_from_slice(&1_u16.to_le_bytes());
-    bytes.extend_from_slice(&48_000_u32.to_le_bytes());
-    bytes.extend_from_slice(&96_000_u32.to_le_bytes());
-    bytes.extend_from_slice(&2_u16.to_le_bytes());
-    bytes.extend_from_slice(&16_u16.to_le_bytes());
-    bytes.extend_from_slice(b"data");
-    bytes.extend_from_slice(&(frames * 2).to_le_bytes());
-    for index in 0..frames {
-        let sample =
-            ((f64::from(index) * 440.0 * std::f64::consts::TAU / 48_000.0).sin() * 8192.0) as i16;
-        bytes.extend_from_slice(&sample.to_le_bytes());
-    }
-    std::fs::write(path, bytes).unwrap();
-}
+use crate::application::test_support::write_wave;
 
 fn wait_task(service: &AnalysisService, id: u64, kind: TaskKind) -> TaskRecord {
     let end = Instant::now() + Duration::from_secs(15);
@@ -61,6 +39,7 @@ fn library_scan_publishes_typed_completion_without_subscribers_and_survives_rest
             path: music.to_string_lossy().into_owned(),
             display_name: None,
             source_key: None,
+            mode: Default::default(),
         })
         .unwrap()
         .blocking_result()
@@ -93,6 +72,7 @@ fn library_scan_publishes_typed_completion_without_subscribers_and_survives_rest
             path: music.to_string_lossy().into_owned(),
             display_name: None,
             source_key: None,
+            mode: Default::default(),
         })
         .unwrap()
         .blocking_result()

@@ -45,6 +45,7 @@ pub struct AppState {
     pub audio_settings: AudioSettingsCoordinator,
     /// Analysis and scan job state.
     pub analysis: AnalysisState,
+    pub(crate) library_watch: super::library_watch::WatchState,
     /// Playback-specific domain state.
     pub playback: PlaybackDomainState,
     /// NetEase Cloud Music integration state.
@@ -61,6 +62,7 @@ pub struct AnalysisState {
         Mutex<HashMap<super::analysis::automix::AutomixCacheKey, audio_automix::AutomixAnalysis>>,
     pub(crate) background_jobs: super::jobs::Jobs,
     pub(crate) scan_jobs: super::jobs::Jobs,
+    pub(crate) library_scans: Mutex<super::analysis::library_scheduler::LibraryScanScheduler>,
     /// Database for pre-computed loudness metadata
     pub loudness_db: Option<Arc<LoudnessDatabase>>,
     /// Dedicated runtime for CPU/IO-heavy analysis jobs

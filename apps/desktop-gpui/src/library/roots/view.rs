@@ -2,6 +2,7 @@
 //! this view derives display state from confirmed records and typed tasks only.
 use super::RootManager;
 use super::data::Action;
+use crate::menu::{DropdownMenu, MenuItem};
 use crate::{
     assets::icon,
     controls::{ActionButton, tint},
@@ -9,12 +10,13 @@ use crate::{
     typography::label,
 };
 use gpui_kit::{
-    base::{Dialog, Placement, actions::Cancel},
+    base::{Dialog, Placement},
     *,
 };
+use lyne_app::application::analysis::library::LibraryScanMode;
 use lyne_app::application::analysis::tasks::TaskStatus;
 
-const ROW_HEIGHT: f32 = 96.;
+const ROW_HEIGHT: f32 = 76.;
 const MAX_LIST_HEIGHT: f32 = 360.;
 const ERROR_INK: u32 = 0xef4444;
 const WARNING_INK: u32 = 0xf59e0b;
@@ -61,19 +63,38 @@ impl RootManager {
                 let task = self.snapshot.task(root.root_id);
                 let progress = self.snapshot.progress(root.root_id);
                 let scanning = self.snapshot.scanning(root);
-                let cancellable = task.is_some_and(|task| !task.status.is_terminal());
+                let cancellable = self.snapshot.cancellable(root.root_id);
                 let (status, tone) = match task {
                     Some(task) if task.status == TaskStatus::Error => ("扫描失败", ERROR_INK),
                     Some(task) if task.status == TaskStatus::Timeout => ("扫描超时", ERROR_INK),
-                    Some(task) if task.status == TaskStatus::Canceled => {
-                        ("已请求取消，等待后台收尾", WARNING_INK)
-                    }
+                    Some(task) if task.status == TaskStatus::Queued => (
+                        if root.scan_status == "scanning" {
+                            "扫描中 · 已排队"
+                        } else {
+                            "已排队"
+                        },
+                        colors.accent,
+                    ),
+                    Some(task) if task.status == TaskStatus::Canceled => (
+                        if scanning && cancellable {
+                            "扫描中"
+                        } else if scanning {
+                            "正在取消"
+                        } else {
+                            "已取消"
+                        },
+                        WARNING_INK,
+                    ),
                     _ if scanning => ("扫描中", colors.accent),
+                    _ if root.scan_status == "error" => ("目录不可用或扫描失败", ERROR_INK),
                     _ => ("已就绪", colors.muted),
                 };
                 let detail = match task {
                     Some(task) if task.status == TaskStatus::Error => {
                         task.error.clone().unwrap_or_default()
+                    }
+                    Some(task) if task.status == TaskStatus::Queued => {
+                        "等待当前扫描完成后执行".to_string()
                     }
                     _ if scanning => progress.map_or_else(
                         || "等待扫描进度".to_string(),
@@ -102,7 +123,11 @@ impl RootManager {
                 Row {
                     id: root.root_id,
                     name: root.display_name.clone().into(),
-                    path: display_path(&root.source_path).into(),
+                    path: if let Some(key) = &root.source_key {
+                        format!("WebDAV · {key} · {}", root.source_path).into()
+                    } else {
+                        display_path(&root.source_path).into()
+                    },
                     status: status.into(),
                     detail: detail.into(),
                     tone,
@@ -165,29 +190,42 @@ impl RootManager {
             window,
             cx,
         );
-        let action = if row.scanning {
-            ActionButton::labeled(
-                SharedString::from(format!("root-cancel-{id}")),
-                "取消扫描",
-                "",
-                32.,
+        let view = cx.entity().downgrade();
+        let cancellable = row.cancellable;
+        let action = crate::theme::circle(
+            SharedString::from(format!("root-more-{id}")),
+            "更多",
+            32.,
+            colors.ink,
+        )
+        .glyph(16.)
+        .disabled(busy)
+        .dropdown_menu(move |menu, _, _| {
+            let incremental = view.clone();
+            let full = view.clone();
+            let cancel = view.clone();
+            menu.item(MenuItem::new("重新扫描").on_click(move |_, _, cx| {
+                let _ = incremental.update(cx, |this, cx| {
+                    this.change(Action::Rescan(id, LibraryScanMode::Incremental), cx)
+                });
+            }))
+            .item(MenuItem::new("强制全量扫描").on_click(move |_, _, cx| {
+                let _ = full.update(cx, |this, cx| {
+                    this.change(Action::Rescan(id, LibraryScanMode::Full), cx)
+                });
+            }))
+            .item(
+                MenuItem::new("取消扫描及排队")
+                    .disabled(!cancellable)
+                    .on_click(move |_, _, cx| {
+                        let _ = cancel.update(cx, |this, cx| this.change(Action::Cancel(id), cx));
+                    }),
             )
-            .disabled(busy || !row.cancellable)
-            .on_click(cx.listener(move |this, _, _, cx| this.change(Action::Cancel(id), cx)))
-        } else {
-            ActionButton::labeled(
-                SharedString::from(format!("root-rescan-{id}")),
-                "重新扫描",
-                "",
-                32.,
-            )
-            .disabled(busy)
-            .on_click(cx.listener(move |this, _, _, cx| this.change(Action::Rescan(id), cx)))
-        };
+        });
         div()
             .h(px(ROW_HEIGHT))
             .w_full()
-            .px(px(4.))
+            .pb(px(8.))
             .child(
                 div()
                     .id(SharedString::from(format!("root-row-{id}")))
@@ -198,8 +236,9 @@ impl RootManager {
                     .flex()
                     .items_center()
                     .gap(px(12.))
+                    .bg(tint(colors.ink, 0.04))
                     .hover(|el| el.bg(tint(colors.accent, 0.06)))
-                    .child(icon("文件夹", 22., colors.muted))
+                    .child(icon("文件夹", 16., colors.muted))
                     .child(info)
                     .child(action)
                     .child(
@@ -229,7 +268,7 @@ impl Render for RootManager {
             .and_then(|id| self.snapshot.roots.iter().find(|root| root.root_id == id))
             .map_or_else(String::new, |root| {
                 format!(
-                    "确定移除「{}」吗？已索引的歌曲会从曲库移除，磁盘上的文件不会被删除。",
+                    "确定移除「{}」吗？仅属于此目录的歌曲及其歌单、喜欢、播放队列、历史和分析记录将一并清理。其他目录仍在使用的歌曲会保留。磁盘上的文件不会被删除。",
                     root.display_name
                 )
             });
@@ -258,33 +297,15 @@ impl Render for RootManager {
         let count = rows.len();
         let mut body = div()
             .px(p.unit(20.))
+            .pb(p.unit(20.))
             .flex()
             .flex_col()
             .gap(p.unit(12.))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(p.unit(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(p.unit(12.))
-                            .line_height(p.unit(16.))
-                            .text_color(rgb(colors.muted))
-                            .child(label(if count == 0 {
-                                "本地目录".to_string()
-                            } else {
-                                format!("{count} 个本地目录")
-                            })),
-                    )
-                    .child(
-                        ActionButton::labeled("root-add", "添加文件夹", "本地目录管理", 36.)
-                            .solid(colors.accent, colors.on_accent)
-                            .scaled(p.scale)
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.choose(cx))),
-                    ),
+                    .text_size(p.unit(12.))
+                    .text_color(rgb(colors.muted))
+                    .child(label(format!("{count} 个音乐目录"))),
             );
         if count == 0 {
             body = body.child(
@@ -299,7 +320,7 @@ impl Render for RootManager {
                     .text_color(tint(colors.muted, 0.5))
                     .child(icon("文件夹", 44., colors.muted))
                     .child(div().mt(p.unit(16.)).child(label(if busy {
-                        "正在读取本地目录"
+                        "正在读取音乐目录"
                     } else {
                         "尚未添加音乐目录"
                     })))
@@ -330,6 +351,55 @@ impl Render for RootManager {
                     .child(crate::controls::scrollbar(&self.scroll, colors.ink)),
             );
         }
+        body = body.child(
+            ActionButton::labeled("root-add", "添加文件夹", "本地目录管理", 36.)
+                .w_full()
+                .fill(0.12)
+                .hover_fill(0.16)
+                .scaled(p.scale)
+                .disabled(busy)
+                .on_click(cx.listener(|this, _, _, cx| this.choose(cx))),
+        );
+        let settings = self.snapshot.settings;
+        for (id, title, checked, startup) in [
+            (
+                "root-startup-scan",
+                "启动时扫描本地目录",
+                settings.scan_on_startup,
+                true,
+            ),
+            (
+                "root-watch-folders",
+                "自动监听文件变化",
+                settings.watch_folders,
+                false,
+            ),
+        ] {
+            let owner = cx.entity().downgrade();
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(p.unit(13.))
+                    .child(label(title))
+                    .child(
+                        crate::controls::toggle_scaled(id, title, checked, p.scale, window, cx)
+                            .disabled(busy)
+                            .on_change(move |value, _, _, cx| {
+                                let _ = owner.update(cx, |this, cx| {
+                                    let mut settings = this.snapshot.settings;
+                                    if startup {
+                                        settings.scan_on_startup = value;
+                                    } else {
+                                        settings.watch_folders = value;
+                                    }
+                                    this.change(Action::Settings(settings), cx);
+                                });
+                            }),
+                    ),
+            );
+        }
         if let Some(error) = self.error.clone() {
             body = body.child(
                 div()
@@ -347,17 +417,15 @@ impl Render for RootManager {
             );
         }
         let popup = p
-            .frame("本地目录管理", 560., false, window, cx)
-            .child(body)
-            .child(
-                p.footer().child(
-                    ActionButton::labeled("root-close", "关闭", "", 36.)
-                        .fill(0.05)
-                        .hover_fill(0.1)
-                        .scaled(p.scale)
-                        .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx)),
-                ),
-            );
+            .frame_with_description(
+                "音乐目录管理",
+                Some("管理扫描目录与自动同步".into()),
+                480.,
+                false,
+                window,
+                cx,
+            )
+            .child(body);
         let close_owner = cx.entity().downgrade();
         div()
             .absolute()

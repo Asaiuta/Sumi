@@ -45,7 +45,7 @@ pub(crate) fn classify_library_scan_root(
         };
         crate::webdav::validate_browse_path(path).map_err(|error| error.to_string())?;
         return Ok(LibraryScanRoot::WebDav {
-            path: path.to_string(),
+            path: format!("/{}", path.trim_matches('/')),
             source_key,
         });
     }
