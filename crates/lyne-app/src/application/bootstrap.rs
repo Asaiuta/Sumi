@@ -163,6 +163,8 @@ pub(crate) fn create_state(
             webdav_error_count: AtomicU64::new(0),
         },
         playback: PlaybackDomainState {
+            ab_loop: Default::default(),
+            sleep_timer: Default::default(),
             jobs: Jobs::new(tokio::runtime::Handle::current(), 8),
             intent: AtomicU64::new(0),
             ir_intent: AtomicU64::new(0),

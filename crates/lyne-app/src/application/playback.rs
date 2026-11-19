@@ -3,10 +3,12 @@
 
 use super::{jobs::Ticket, state::AppState, state_view, AppError, AppServices};
 use crate::player::{RepeatMode, ShuffleMode};
+pub(crate) mod ab_loop;
 pub(crate) mod listening;
 pub mod monitor;
 pub(crate) mod ncm_scrobble;
 pub(crate) mod queue_state;
+pub(crate) mod sleep_timer;
 pub(crate) mod source_access;
 
 use crate::player::SharedState;
@@ -15,6 +17,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use super::state_view::PlaybackSnapshot;
 pub use crate::player::OutputInfo;
+pub use ab_loop::{AbLoopAction, AbLoopMode, AbLoopSnapshot};
+pub use sleep_timer::SleepTimerSnapshot;
 
 #[derive(Clone, Debug)]
 pub struct LoadTrack {
@@ -63,7 +67,7 @@ impl PlaybackService {
                 state.audio_settings.expire_previews(&mut player);
                 state_view::get_player_state(&player)
             };
-            Ok(state_view::enrich_player_state(&state.app_db, snapshot))
+            Ok(state_view::enrich_player_state(state, snapshot))
         })
     }
 
@@ -186,7 +190,7 @@ fn apply_repeat(state: &Arc<AppState>, mode: RepeatMode) -> Result<PlaybackSnaps
         }
         state_view::get_player_state(&player)
     };
-    Ok(state_view::enrich_player_state(&state.app_db, snapshot))
+    Ok(state_view::enrich_player_state(state, snapshot))
 }
 
 fn apply_shuffle(state: &Arc<AppState>, mode: ShuffleMode) -> Result<PlaybackSnapshot, AppError> {
@@ -206,7 +210,7 @@ fn apply_shuffle(state: &Arc<AppState>, mode: ShuffleMode) -> Result<PlaybackSna
         super::changes::Domain::Transport,
         super::changes::Domain::Queue,
     ]);
-    Ok(state_view::enrich_player_state(&state.app_db, snapshot))
+    Ok(state_view::enrich_player_state(state, snapshot))
 }
 
 fn apply_transport(
@@ -236,7 +240,7 @@ fn apply_transport(
         };
         (runtime, path, state_view::get_player_state(&player), shared)
     };
-    let snapshot = state_view::enrich_player_state(&state.app_db, snapshot);
+    let snapshot = state_view::enrich_player_state(state, snapshot);
     let session = if matches!(command, Transport::Stop) {
         state.playback.active_session_id.lock().take()
     } else {
@@ -293,6 +297,7 @@ fn apply_transport(
     if matches!(command, Transport::Stop) {
         queue_state::sync_queue_snapshot_from_shared(state, &shared);
     }
+    ab_loop::reconcile(state);
     Ok(snapshot)
 }
 

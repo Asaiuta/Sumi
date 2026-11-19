@@ -223,6 +223,8 @@ struct ProducerControl {
     /// activation cannot interleave with a newer command. Never taken by a
     /// callback.
     seek_publication: Mutex<()>,
+    /// Latest geometry replacement, applied at a source-seek epoch boundary.
+    pending_window: Mutex<Option<super::pcm_window::PcmWindowParts>>,
     /// Runs on the worker after its last command/cancel check, immediately
     /// before it activates an applied source seek.
     #[cfg(test)]
@@ -242,6 +244,7 @@ impl ProducerControl {
             cancelled: AtomicBool::new(false),
             worker_thread: std::sync::OnceLock::new(),
             seek_publication: Mutex::new(()),
+            pending_window: Mutex::new(None),
             #[cfg(test)]
             before_source_seek_activation: Mutex::new(None),
         }
@@ -340,6 +343,11 @@ impl ProducerWorkerControl {
         }
     }
 
+    /// Caller holds seek_publication and has rechecked supersession.
+    pub(crate) fn take_pending_window(&self) -> Option<super::pcm_window::PcmWindowParts> {
+        self.control.pending_window.lock().take()
+    }
+
     pub(crate) fn publish_source_seek_applied(&self, serial: u64) {
         self.control
             .applied_source_seek_serial
@@ -385,6 +393,11 @@ impl PersistentProducerHandle {
 
     pub(crate) fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Caller holds seek_publication; the next source seek consumes this window.
+    pub(crate) fn replace_window_on_seek(&self, parts: super::pcm_window::PcmWindowParts) {
+        *self.control.pending_window.lock() = Some(parts);
     }
 
     pub(crate) fn request_source_seek(&self, target_frame: u64) -> u64 {

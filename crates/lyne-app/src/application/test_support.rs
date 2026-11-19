@@ -83,6 +83,8 @@ pub(crate) fn test_app_state_for_analysis(
             webdav_error_count: AtomicU64::new(0),
         },
         playback: PlaybackDomainState {
+            ab_loop: Default::default(),
+            sleep_timer: Default::default(),
             jobs: crate::application::jobs::Jobs::new(job_runtime.clone(), 8),
             intent: AtomicU64::new(0),
             ir_intent: AtomicU64::new(0),

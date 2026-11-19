@@ -242,6 +242,23 @@ impl AudioThreadRuntime {
                 self.clear_pending_streaming(true);
                 return ThreadControl::Continue;
             }
+            AudioCommand::SetAbLoopRegion(command) => {
+                self.sync_pending_swap();
+                let shared = Arc::clone(&self.shared_state);
+                if let Some(_publication) = shared.lock_load_publication(command.load_generation) {
+                    if let Some(session) = self.streaming_session.as_ref() {
+                        let active = shared.streaming_v2_rt.load_full();
+                        if Arc::ptr_eq(&session.rt, &command.rt)
+                            && active
+                                .as_ref()
+                                .is_some_and(|rt| Arc::ptr_eq(rt, &command.rt))
+                        {
+                            apply_ab_retention_command(session, *command);
+                        }
+                    }
+                }
+                return ThreadControl::Continue;
+            }
             AudioCommand::Seek(time) => {
                 log::info!(
                     "v2 src-seek: Seek cmd time={time} v2_session={}",
@@ -895,6 +912,30 @@ pub(crate) fn apply_streaming_session_state(
     );
     shared_state.is_loading.store(false, Ordering::Release);
     std::mem::take(autoplay_pending)
+}
+
+pub(crate) fn apply_ab_retention_command(
+    session: &PersistentStreamingSession,
+    command: super::ab_loop::AbLoopRegionCommand,
+) {
+    let _commit = session.producer.lock_seek_publication();
+    session.rt.set_retention_floor(command.floor);
+    // Refill once at A even if the old slot looks resident: the producer
+    // could have read the previous reclaim floor just before admission.
+    if let Some(parts) = command.replacement {
+        session.producer.replace_window_on_seek(parts);
+    }
+    // Disable also supersedes an in-flight preparation, including a region
+    // small enough to have used the ordinary window without resizing.
+    let identity = session.rt.identity();
+    session
+        .rt
+        .publish_identity(super::streaming::rt_view::WindowIdentitySnapshot {
+            active: false,
+            ..identity
+        });
+    session.rt.record_source_seek_request();
+    session.producer.request_source_seek(command.target);
 }
 
 pub(crate) fn request_resident_window_seek(

@@ -23,6 +23,8 @@ pub struct PlaybackSnapshot {
     pub duration: f64,
     pub current_time: f64,
     pub seek_revision: u64,
+    pub ab_loop: super::playback::AbLoopSnapshot,
+    pub sleep_timer: super::playback::SleepTimerSnapshot,
     pub file_path: Option<String>,
     pub media_id: Option<String>,
     pub track_id: Option<crate::TrackId>,
@@ -126,6 +128,8 @@ pub(crate) fn get_player_state(player: &AudioPlayer) -> PlaybackSnapshot {
         duration: shared.duration_secs(),
         current_time: shared.current_time_secs(),
         seek_revision: shared.seek_revision.load(Ordering::Acquire),
+        ab_loop: player.ab_loop_snapshot(),
+        sleep_timer: Default::default(),
         file_path,
         media_id,
         track_id: None,
@@ -185,11 +189,9 @@ pub(crate) fn get_player_state(player: &AudioPlayer) -> PlaybackSnapshot {
     }
 }
 
-pub(crate) fn enrich_player_state(
-    app_db: &AppDatabase,
-    mut state: PlaybackSnapshot,
-) -> PlaybackSnapshot {
-    enrich_state_from_media_database(app_db, &mut state);
+pub(crate) fn enrich_player_state(app: &AppState, mut state: PlaybackSnapshot) -> PlaybackSnapshot {
+    state.sleep_timer = app.playback.sleep_timer.snapshot();
+    enrich_state_from_media_database(&app.app_db, &mut state);
     state
 }
 
@@ -329,6 +331,8 @@ mod tests {
             duration: 0.0,
             current_time: 0.0,
             seek_revision: 0,
+            ab_loop: Default::default(),
+            sleep_timer: Default::default(),
             file_path: Some(path.to_string()),
             media_id: None,
             track_id: None,
@@ -396,7 +400,8 @@ mod tests {
         )
         .unwrap();
 
-        let state = enrich_player_state(&db, raw_state_for_path(path));
+        let mut state = raw_state_for_path(path);
+        enrich_state_from_media_database(&db, &mut state);
 
         assert_eq!(state.title.as_deref(), Some("NCM Song"));
         assert_eq!(state.artist.as_deref(), Some("NCM Artist"));

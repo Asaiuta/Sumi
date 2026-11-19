@@ -107,6 +107,8 @@ pub struct AnalysisState {
 
 /// Playback-domain state that is shared by handlers and the playback supervisor.
 pub struct PlaybackDomainState {
+    pub(crate) ab_loop: playback::ab_loop::AbLoopSupervisor,
+    pub(crate) sleep_timer: playback::sleep_timer::SleepTimer,
     pub(crate) ir_intent: AtomicU64,
     pub(crate) jobs: super::jobs::Jobs,
     pub(crate) intent: AtomicU64,

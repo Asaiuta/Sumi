@@ -37,7 +37,7 @@ pub struct PcmWindowGeometry {
     slot_samples: usize,
     slot_payload_bytes: usize,
     slot_count: usize,
-    slot_count_mask: usize,
+    slot_count_mask: Option<usize>,
     slot_frame_shift: u32,
     payload_samples: usize,
     payload_bytes: usize,
@@ -50,19 +50,7 @@ impl PcmWindowGeometry {
         channels: usize,
         requested_capacity_bytes: usize,
     ) -> Result<Self, PcmWindowError> {
-        if channels == 0 {
-            return Err(PcmWindowError::InvalidChannelCount { channels });
-        }
-        if channels > usize::from(u16::MAX) {
-            return Err(PcmWindowError::InvalidChannelCount { channels });
-        }
-
-        let bytes_per_frame = channels
-            .checked_mul(size_of::<f64>())
-            .ok_or(PcmWindowError::ArithmeticOverflow("bytes per frame"))?;
-        let raw_slot_frames = TARGET_SLOT_PAYLOAD_BYTES / bytes_per_frame;
-        let clamped_slot_frames = raw_slot_frames.clamp(MIN_SLOT_FRAMES, MAX_SLOT_FRAMES);
-        let slot_frames = floor_power_of_two(clamped_slot_frames);
+        let slot_frames = Self::slot_frames_for_channels(channels)?;
         let slot_samples = slot_frames
             .checked_mul(channels)
             .ok_or(PcmWindowError::ArithmeticOverflow("samples per slot"))?;
@@ -77,7 +65,54 @@ impl PcmWindowGeometry {
                 minimum_bytes: slot_payload_bytes,
             });
         }
-        let slot_count = floor_power_of_two(requested_slot_count);
+        Self::with_slot_count(
+            channels,
+            slot_frames,
+            floor_power_of_two(requested_slot_count),
+        )
+    }
+
+    pub fn for_slot_count(
+        channels: usize,
+        requested_slot_count: usize,
+    ) -> Result<Self, PcmWindowError> {
+        if requested_slot_count == 0 {
+            return Err(PcmWindowError::InvalidSlotCount {
+                requested: requested_slot_count,
+            });
+        }
+
+        Self::with_slot_count(
+            channels,
+            Self::slot_frames_for_channels(channels)?,
+            requested_slot_count,
+        )
+    }
+
+    fn slot_frames_for_channels(channels: usize) -> Result<usize, PcmWindowError> {
+        if channels == 0 || channels > usize::from(u16::MAX) {
+            return Err(PcmWindowError::InvalidChannelCount { channels });
+        }
+        let bytes_per_frame = channels
+            .checked_mul(size_of::<f64>())
+            .ok_or(PcmWindowError::ArithmeticOverflow("bytes per frame"))?;
+        let raw_slot_frames = TARGET_SLOT_PAYLOAD_BYTES / bytes_per_frame;
+        Ok(floor_power_of_two(
+            raw_slot_frames.clamp(MIN_SLOT_FRAMES, MAX_SLOT_FRAMES),
+        ))
+    }
+
+    fn with_slot_count(
+        channels: usize,
+        slot_frames: usize,
+        slot_count: usize,
+    ) -> Result<Self, PcmWindowError> {
+        let slot_samples = slot_frames
+            .checked_mul(channels)
+            .ok_or(PcmWindowError::ArithmeticOverflow("samples per slot"))?;
+        let slot_payload_bytes = slot_samples
+            .checked_mul(size_of::<f64>())
+            .ok_or(PcmWindowError::ArithmeticOverflow("bytes per slot"))?;
         let payload_samples = slot_samples
             .checked_mul(slot_count)
             .ok_or(PcmWindowError::ArithmeticOverflow("payload samples"))?;
@@ -100,44 +135,13 @@ impl PcmWindowGeometry {
             slot_samples,
             slot_payload_bytes,
             slot_count,
-            slot_count_mask: slot_count - 1,
+            slot_count_mask: slot_count.is_power_of_two().then_some(slot_count - 1),
             slot_frame_shift: slot_frames.trailing_zeros(),
             payload_samples,
             payload_bytes,
             metadata_bytes,
             reservation_bytes,
         })
-    }
-
-    pub fn for_slot_count(
-        channels: usize,
-        requested_slot_count: usize,
-    ) -> Result<Self, PcmWindowError> {
-        if requested_slot_count == 0 {
-            return Err(PcmWindowError::InvalidSlotCount {
-                requested: requested_slot_count,
-            });
-        }
-
-        let bytes_per_frame = channels
-            .checked_mul(size_of::<f64>())
-            .ok_or(PcmWindowError::ArithmeticOverflow("bytes per frame"))?;
-        if channels == 0 || channels > usize::from(u16::MAX) {
-            return Err(PcmWindowError::InvalidChannelCount { channels });
-        }
-        let raw_slot_frames = TARGET_SLOT_PAYLOAD_BYTES / bytes_per_frame;
-        let slot_frames =
-            floor_power_of_two(raw_slot_frames.clamp(MIN_SLOT_FRAMES, MAX_SLOT_FRAMES));
-        let slot_samples = slot_frames
-            .checked_mul(channels)
-            .ok_or(PcmWindowError::ArithmeticOverflow("samples per slot"))?;
-        let slot_payload_bytes = slot_samples
-            .checked_mul(size_of::<f64>())
-            .ok_or(PcmWindowError::ArithmeticOverflow("bytes per slot"))?;
-        let requested_capacity_bytes = slot_payload_bytes
-            .checked_mul(requested_slot_count)
-            .ok_or(PcmWindowError::ArithmeticOverflow("requested window bytes"))?;
-        Self::for_capacity_bytes(channels, requested_capacity_bytes)
     }
 
     pub fn channels(self) -> usize {
@@ -186,7 +190,10 @@ impl PcmWindowGeometry {
     }
 
     fn slot_index(self, sequence: u64) -> usize {
-        sequence as usize & self.slot_count_mask
+        match self.slot_count_mask {
+            Some(mask) => sequence as usize & mask,
+            None => (sequence % self.slot_count as u64) as usize,
+        }
     }
 
     fn frame_location(
@@ -1271,12 +1278,52 @@ mod tests {
     }
 
     #[test]
+    fn explicit_slot_count_is_exact() {
+        let geometry = PcmWindowGeometry::for_slot_count(2, 7).expect("valid geometry");
+        assert_eq!(geometry.slot_count(), 7);
+        assert_eq!(geometry.capacity_frames(), 7 * geometry.slot_frames());
+        assert!(!geometry.slot_count().is_power_of_two());
+    }
+
+    #[test]
     fn payload_is_aligned_without_eager_initialization() {
         let parts = PcmWindow::create(geometry(2, 4), 7, 100, DecodedMemoryOwner::ActiveWindow)
             .expect("window allocation");
         assert_eq!(parts.window.storage.address() % PCM_ALIGNMENT, 0);
         assert_eq!(std::mem::align_of::<PcmSlotMeta>(), PCM_ALIGNMENT);
         assert_eq!(size_of::<PcmSlotMeta>() % PCM_ALIGNMENT, 0);
+    }
+
+    #[test]
+    fn non_power_of_two_ring_reuses_slots_across_multiple_wraps() {
+        let epoch = 3;
+        let slot_count = 3;
+        let mut parts = PcmWindow::create(
+            geometry(1, slot_count),
+            epoch,
+            0,
+            DecodedMemoryOwner::ActiveWindow,
+        )
+        .expect("window allocation");
+
+        for sequence in 0..(slot_count * 4) as u64 {
+            let reclaim_before = sequence.saturating_sub(slot_count as u64).saturating_add(1);
+            let mut write = parts
+                .writer
+                .try_claim(epoch, sequence, reclaim_before)
+                .expect("claim wrapped slot for write");
+            write
+                .append_interleaved(&[sequence as f64])
+                .expect("write wrapped slot");
+            write.publish().expect("publish wrapped slot");
+
+            let read = parts
+                .reader
+                .try_claim_sequence(epoch, sequence)
+                .expect("claim wrapped slot for read");
+            assert_eq!(read.samples(), &[sequence as f64]);
+            read.release();
+        }
     }
 
     #[test]

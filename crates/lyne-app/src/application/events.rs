@@ -104,6 +104,10 @@ async fn handle_control_events(
         payloads.push(Event::QueueUpdated);
     }
 
+    if events & (EVENT_TRACK_CHANGED | EVENT_LOAD_COMPLETE | EVENT_PLAYBACK_STOPPED) != 0 {
+        super::playback::ab_loop::reconcile(data);
+    }
+
     let transport_flags = EVENT_PLAYBACK_STARTED
         | EVENT_PLAYBACK_PAUSED
         | EVENT_PLAYBACK_STOPPED
@@ -195,7 +199,7 @@ async fn handle_track_changed_event(
         let player = data.player.lock();
         get_player_state(&player)
     };
-    let state = enrich_player_state(&data.app_db, raw_state);
+    let state = enrich_player_state(data, raw_state);
     Event::TrackChanged(Arc::new(state))
 }
 

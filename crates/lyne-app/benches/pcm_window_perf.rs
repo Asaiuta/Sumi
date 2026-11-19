@@ -15,6 +15,7 @@ use serde::Serialize;
 
 const CHANNELS: usize = 2;
 const SLOT_COUNT: usize = 64;
+const NON_POWER_OF_TWO_SLOT_COUNT: usize = SLOT_COUNT + 1;
 const EPOCH: u64 = 1;
 
 struct CountingAllocator;
@@ -98,11 +99,13 @@ struct BenchmarkReport {
     mode: &'static str,
     channels: usize,
     slot_count: usize,
+    non_power_of_two_slot_count: usize,
     slot_frames: usize,
     slot_samples: usize,
     slot_payload_bytes: usize,
     current_queue: TransportReport,
     pcm_window: TransportReport,
+    non_power_of_two_pcm_window: TransportReport,
     provenance: Provenance,
 }
 
@@ -125,10 +128,19 @@ fn main() {
 
     let geometry = PcmWindowGeometry::for_slot_count(CHANNELS, SLOT_COUNT)
         .expect("benchmark geometry must be valid");
+    let non_power_geometry =
+        PcmWindowGeometry::for_slot_count(CHANNELS, NON_POWER_OF_TWO_SLOT_COUNT)
+            .expect("non-power-of-two benchmark geometry must be valid");
     let source = Arc::new(synthetic_slot(geometry.slot_frames(), CHANNELS));
 
     let current_queue = benchmark_current_queue(iterations, &source);
-    let pcm_window = benchmark_pcm_window(iterations, &source, geometry);
+    let pcm_window = benchmark_pcm_window(iterations, "preallocated_pcm_window", &source, geometry);
+    let non_power_of_two_pcm_window = benchmark_pcm_window(
+        iterations,
+        "preallocated_pcm_window_non_power_of_two",
+        &source,
+        non_power_geometry,
+    );
 
     println!(
         "pcm_window_perf mode={mode} channels={CHANNELS} slots={SLOT_COUNT} slot_frames={} slot_bytes={} iterations={iterations}",
@@ -137,6 +149,7 @@ fn main() {
     );
     print_transport(&current_queue);
     print_transport(&pcm_window);
+    print_transport(&non_power_of_two_pcm_window);
 
     if enforce {
         assert!(
@@ -150,6 +163,14 @@ fn main() {
         assert_eq!(
             pcm_window.warm_allocations.bytes, 0,
             "PCM window must allocate zero bytes per published slot after construction"
+        );
+        assert_eq!(
+            non_power_of_two_pcm_window.warm_allocations.count, 0,
+            "non-power-of-two PCM window must allocate zero objects per published slot after construction"
+        );
+        assert_eq!(
+            non_power_of_two_pcm_window.warm_allocations.bytes, 0,
+            "non-power-of-two PCM window must allocate zero bytes per published slot after construction"
         );
     }
 
@@ -168,11 +189,13 @@ fn main() {
                 mode,
                 channels: CHANNELS,
                 slot_count: SLOT_COUNT,
+                non_power_of_two_slot_count: NON_POWER_OF_TWO_SLOT_COUNT,
                 slot_frames: geometry.slot_frames(),
                 slot_samples: geometry.slot_samples(),
                 slot_payload_bytes: geometry.slot_payload_bytes(),
                 current_queue,
                 pcm_window,
+                non_power_of_two_pcm_window,
                 provenance,
             },
         );
@@ -232,6 +255,7 @@ fn benchmark_current_queue(iterations: usize, source: &Arc<Vec<f64>>) -> Transpo
 
 fn benchmark_pcm_window(
     iterations: usize,
+    name: &'static str,
     source: &Arc<Vec<f64>>,
     geometry: PcmWindowGeometry,
 ) -> TransportReport {
@@ -239,7 +263,13 @@ fn benchmark_pcm_window(
         let mut parts = create_pcm_window_for_bench(geometry, EPOCH, 0).expect("window allocation");
         let started_at = Instant::now();
         for sequence in 0..iterations as u64 {
-            publish_and_consume(&mut parts.writer, &mut parts.reader, sequence, source);
+            publish_and_consume(
+                &mut parts.writer,
+                &mut parts.reader,
+                sequence,
+                geometry.slot_count(),
+                source,
+            );
         }
         started_at.elapsed().as_nanos() as f64 / iterations as f64
     };
@@ -249,7 +279,13 @@ fn benchmark_pcm_window(
         let mut samples = Vec::with_capacity(iterations);
         for sequence in 0..iterations as u64 {
             let started_at = Instant::now();
-            publish_and_consume(&mut parts.writer, &mut parts.reader, sequence, source);
+            publish_and_consume(
+                &mut parts.writer,
+                &mut parts.reader,
+                sequence,
+                geometry.slot_count(),
+                source,
+            );
             samples.push(elapsed_ns(started_at));
         }
         summarize_latency(samples)
@@ -259,14 +295,20 @@ fn benchmark_pcm_window(
         let mut parts = create_pcm_window_for_bench(geometry, EPOCH, 0).expect("window allocation");
         count_allocations(|| {
             for sequence in 0..iterations as u64 {
-                publish_and_consume(&mut parts.writer, &mut parts.reader, sequence, source);
+                publish_and_consume(
+                    &mut parts.writer,
+                    &mut parts.reader,
+                    sequence,
+                    geometry.slot_count(),
+                    source,
+                );
             }
         })
     };
 
     let cross_thread = pcm_window_cross_thread(iterations, source, geometry);
     TransportReport {
-        name: "preallocated_pcm_window",
+        name,
         iterations,
         sequential_ns_per_slot,
         cross_thread_ns_per_slot: cross_thread.ns_per_slot,
@@ -280,9 +322,10 @@ fn publish_and_consume(
     writer: &mut lyne_app::player::bench_support::PcmWindowWriter,
     reader: &mut lyne_app::player::bench_support::PcmWindowReader,
     sequence: u64,
+    slot_count: usize,
     source: &[f64],
 ) {
-    let reclaim_before = sequence.saturating_sub(SLOT_COUNT as u64).saturating_add(1);
+    let reclaim_before = sequence.saturating_sub(slot_count as u64).saturating_add(1);
     let mut slot = writer
         .try_claim(EPOCH, sequence, reclaim_before)
         .expect("sequential slot claim");

@@ -71,7 +71,6 @@ enum WorkerError {
 
 pub struct PersistentStreamingSession {
     pub(crate) rt: Arc<StreamingRtView>,
-    pub(crate) window: Arc<PcmWindow>,
 
     pub(crate) identity: StreamSourceIdentity,
     pub(crate) capabilities: StreamSourceCapabilities,
@@ -100,7 +99,9 @@ impl PersistentStreamingSession {
     /// Promote the session's primary window to the active memory owner. Called
     /// by the audio thread when a preloaded session becomes the active one.
     pub(crate) fn reown_window(&self, owner: super::memory::DecodedMemoryOwner) {
-        self.window.reown(owner);
+        if let Some(window) = self.rt.load_window_after_generation_change() {
+            window.reown(owner);
+        }
     }
 
     pub(crate) fn start_local_with_capacity(
@@ -265,7 +266,6 @@ impl PersistentStreamingSession {
 
         Ok(Self {
             rt,
-            window,
             identity,
             capabilities,
             recovery,
@@ -561,15 +561,25 @@ fn apply_source_seek(
         .checked_add(1)
         .ok_or_else(|| WorkerError::Decoder("streaming epoch overflow".to_string()))?;
     *origin_frame = target_frame;
-    {
+    let replacement = {
         let _commit = control.lock_seek_publication();
+        if control.is_superseded() {
+            return Ok(());
+        }
         rt.publish_identity(WindowIdentitySnapshot {
             generation: command.generation,
             epoch: *epoch,
             active: false,
         });
+        control.take_pending_window()
+    };
+    if let Some(parts) = replacement {
+        *publisher = WindowSlotPublisher::new(parts.writer, 0, 0);
+        reset_window_after_readers(publisher, *epoch, target_frame, control)?;
+        rt.install_window(Some(parts.window));
+    } else {
+        reset_window_after_readers(publisher, *epoch, target_frame, control)?;
     }
-    reset_window_after_readers(publisher, *epoch, target_frame, control)?;
     rt.publish_render_cursor(target_frame);
     rt.publish_producer(ProducerSnapshot {
         retained_start_frame: target_frame,
@@ -685,6 +695,11 @@ fn update_reclaim_boundary(
             {
                 reclaim_before = reclaim_before.min(target_sequence);
             }
+        }
+    }
+    if let Some(floor) = rt.retention_floor() {
+        if let Ok(sequence) = geometry.sequence_for_frame(origin_frame, floor) {
+            reclaim_before = reclaim_before.min(sequence);
         }
     }
     publisher.set_reclaim_before_sequence(reclaim_before);
@@ -814,6 +829,173 @@ mod tests {
         assert_eq!(ordinary.payload_bytes(), 4 * 1024 * 1024);
         let capped = session_window_geometry(2, 192_000, capabilities, 1024 * 1024).unwrap();
         assert!(capped.payload_bytes() <= 1024 * 1024);
+    }
+
+    #[test]
+    fn ab_region_retains_a_then_releases_grown_window_on_disable() {
+        use crate::player::ab_loop::AbLoopRegionCommand;
+        use crate::player::audio_thread::{
+            apply_ab_retention_command, request_resident_window_seek,
+        };
+        use std::sync::atomic::Ordering;
+
+        let _guard = session_test_guard();
+        let baseline = PcmWindowGeometry::for_slot_count(1, 4).unwrap();
+        let grown = PcmWindowGeometry::for_slot_count(1, 32).unwrap();
+        let fixture = TempWav::pcm16(1, 8_000, &vec![16_384; 160_000]);
+        let parts = PcmWindow::create(baseline, 3, 17, DecodedMemoryOwner::ActiveWindow).unwrap();
+        let session =
+            PersistentStreamingSession::start_local(fixture.open(41), parts, config(8_000))
+                .unwrap();
+        wait_until(Duration::from_secs(2), || {
+            session.rt.producer().produced_end_frame > 8_000
+        });
+        let original = Arc::downgrade(&session.rt.load_window_after_generation_change().unwrap());
+        apply_ab_retention_command(
+            &session,
+            AbLoopRegionCommand {
+                load_generation: 41,
+                rt: Arc::clone(&session.rt),
+                floor: Some(2_000),
+                target: 2_000,
+                replacement: Some(
+                    PcmWindow::create(grown, 0, 0, DecodedMemoryOwner::ActiveWindow).unwrap(),
+                ),
+            },
+        );
+        wait_until(Duration::from_secs(3), || {
+            session.rt.identity().active && session.rt.producer().produced_end_frame >= 100_000
+        });
+        assert!(original.upgrade().is_none());
+        let grown_weak = Arc::downgrade(&session.rt.load_window_after_generation_change().unwrap());
+        session.rt.publish_render_cursor(100_000);
+        let shared = crate::player::SharedState::new();
+        shared
+            .playback_clock
+            .callback
+            .position_frames
+            .store(100_000, Ordering::Release);
+        for _ in 0..5 {
+            assert!(request_resident_window_seek(&shared, &session, 0.25).is_some());
+        }
+        assert_eq!(session.rt.seek_telemetry().source_seek_requests, 1);
+        assert!(session.rt.producer().retained_start_frame <= 2_000);
+        {
+            let mut reader = PcmWindowReader::from_window(
+                session.rt.load_window_after_generation_change().unwrap(),
+            );
+            let claim = reader
+                .try_claim_frame(session.rt.identity().epoch, 2_000)
+                .unwrap();
+            assert!((claim.samples()[0] - 0.5).abs() < 0.000_001);
+        }
+        apply_ab_retention_command(
+            &session,
+            AbLoopRegionCommand {
+                load_generation: 41,
+                rt: Arc::clone(&session.rt),
+                floor: None,
+                target: 90_000,
+                replacement: Some(
+                    PcmWindow::create(baseline, 0, 0, DecodedMemoryOwner::ActiveWindow).unwrap(),
+                ),
+            },
+        );
+        wait_until(Duration::from_secs(3), || {
+            let window = session.rt.load_window_after_generation_change().unwrap();
+            session.rt.identity().active
+                && window.origin_frame() == 90_000
+                && window.geometry() == baseline
+        });
+        assert!(grown_weak.upgrade().is_none());
+        assert_eq!(session.rt.retention_floor(), None);
+    }
+
+    #[test]
+    fn ab_disable_supersedes_a_late_preparation_activation() {
+        use crate::player::ab_loop::AbLoopRegionCommand;
+        use crate::player::audio_thread::apply_ab_retention_command;
+
+        let _guard = session_test_guard();
+        let baseline = PcmWindowGeometry::for_slot_count(1, 4).unwrap();
+        let fixture = TempWav::pcm16(1, 8_000, &vec![1; 80_000]);
+        let parts = PcmWindow::create(baseline, 3, 17, DecodedMemoryOwner::ActiveWindow).unwrap();
+        let session =
+            PersistentStreamingSession::start_local(fixture.open(42), parts, config(8_000))
+                .unwrap();
+        wait_until(Duration::from_secs(2), || {
+            session.rt.producer().produced_end_frame > 8_000
+        });
+        let gate = CommitGate::default();
+        let worker_gate = gate.clone();
+        let mut held = false;
+        session.producer.set_before_source_seek_activation(move || {
+            if !std::mem::replace(&mut held, true) {
+                worker_gate.hold(Duration::from_secs(5));
+            }
+        });
+        apply_ab_retention_command(
+            &session,
+            AbLoopRegionCommand {
+                load_generation: 42,
+                rt: Arc::clone(&session.rt),
+                floor: Some(2_000),
+                target: 2_000,
+                replacement: Some(
+                    PcmWindow::create(
+                        PcmWindowGeometry::for_slot_count(1, 16).unwrap(),
+                        0,
+                        0,
+                        DecodedMemoryOwner::ActiveWindow,
+                    )
+                    .unwrap(),
+                ),
+            },
+        );
+        wait_until(Duration::from_secs(2), || gate.is_reached());
+        apply_ab_retention_command(
+            &session,
+            AbLoopRegionCommand {
+                load_generation: 42,
+                rt: Arc::clone(&session.rt),
+                floor: None,
+                target: 40_000,
+                replacement: Some(
+                    PcmWindow::create(baseline, 0, 0, DecodedMemoryOwner::ActiveWindow).unwrap(),
+                ),
+            },
+        );
+        gate.release();
+        wait_until(Duration::from_secs(3), || {
+            let window = session.rt.load_window_after_generation_change().unwrap();
+            session.rt.identity().active
+                && window.origin_frame() == 40_000
+                && window.geometry() == baseline
+        });
+        assert_eq!(session.rt.retention_floor(), None);
+        assert_eq!(session.rt.seek_request().unwrap().target_frame, 40_000);
+        assert_eq!(session.rt.seek_telemetry().requests, 1);
+    }
+
+    #[test]
+    fn ab_reclaim_floor_pins_a_and_releases_without_a_seek_request() {
+        let geometry = PcmWindowGeometry::for_slot_count(1, 4).unwrap();
+        let parts = PcmWindow::create(geometry, 1, 0, DecodedMemoryOwner::ActiveWindow).unwrap();
+        let mut publisher = WindowSlotPublisher::new(parts.writer, 1, 0);
+        let rt = StreamingRtView::new();
+        rt.publish_render_cursor(geometry.slot_frames() as u64 * 20);
+        rt.set_retention_floor(Some(geometry.slot_frames() as u64));
+        update_reclaim_boundary(&mut publisher, &rt, 0);
+        assert_eq!(
+            rt.producer().retained_start_frame,
+            geometry.slot_frames() as u64
+        );
+        rt.set_retention_floor(None);
+        update_reclaim_boundary(&mut publisher, &rt, 0);
+        assert_eq!(
+            rt.producer().retained_start_frame,
+            geometry.slot_frames() as u64 * 18
+        );
     }
 
     #[test]
@@ -990,7 +1172,8 @@ mod tests {
         let session =
             PersistentStreamingSession::start_local(fixture.open(7), parts, config(44_100))
                 .expect("start session");
-        let mut reader = PcmWindowReader::from_window(Arc::clone(&session.window));
+        let mut reader =
+            PcmWindowReader::from_window(session.rt.load_window_after_generation_change().unwrap());
 
         wait_until(Duration::from_secs(2), || {
             session.rt.producer().decode_state == StreamingDecodeState::EndOfStream
@@ -1193,7 +1376,8 @@ mod tests {
         let session =
             PersistentStreamingSession::start_local(fixture.open(10), parts, config(48_000))
                 .expect("start resampled session");
-        let mut reader = PcmWindowReader::from_window(Arc::clone(&session.window));
+        let mut reader =
+            PcmWindowReader::from_window(session.rt.load_window_after_generation_change().unwrap());
 
         wait_until(Duration::from_secs(2), || {
             session.rt.producer().produced_end_frame >= 17 + geometry.slot_frames() as u64
@@ -1207,7 +1391,14 @@ mod tests {
         session.producer.request_source_seek(8_000);
         wait_until(Duration::from_secs(2), || {
             let identity = session.rt.identity();
-            identity.epoch > 3 && identity.active && session.window.origin_frame() == 8_000
+            identity.epoch > 3
+                && identity.active
+                && session
+                    .rt
+                    .load_window_after_generation_change()
+                    .unwrap()
+                    .origin_frame()
+                    == 8_000
         });
         assert_eq!(session.producer.generation(), generation);
         let slot = reader
@@ -1247,7 +1438,8 @@ mod tests {
         let session =
             PersistentStreamingSession::start_local(fixture.open(11), parts, config(44_100))
                 .expect("start session");
-        let mut reader = PcmWindowReader::from_window(Arc::clone(&session.window));
+        let mut reader =
+            PcmWindowReader::from_window(session.rt.load_window_after_generation_change().unwrap());
 
         wait_until(Duration::from_secs(2), || {
             session.rt.producer().produced_end_frame >= 17 + geometry.slot_frames() as u64
@@ -1280,12 +1472,27 @@ mod tests {
                 "source seek timed out: identity={:?} producer={:?} window_epoch={} origin={}",
                 session.rt.identity(),
                 session.rt.producer(),
-                session.window.epoch(),
-                session.window.origin_frame(),
+                session
+                    .rt
+                    .load_window_after_generation_change()
+                    .unwrap()
+                    .epoch(),
+                session
+                    .rt
+                    .load_window_after_generation_change()
+                    .unwrap()
+                    .origin_frame(),
             );
             std::thread::yield_now();
         }
-        assert_eq!(session.window.origin_frame(), 8_000);
+        assert_eq!(
+            session
+                .rt
+                .load_window_after_generation_change()
+                .unwrap()
+                .origin_frame(),
+            8_000
+        );
         assert_eq!(session.producer.generation(), generation);
         assert_eq!(session.producer.applied_source_seek_serial(), latest_serial);
         let telemetry = session.rt.seek_telemetry();
@@ -1309,7 +1516,14 @@ mod tests {
                 && identity.active
                 && session.rt.producer().decode_state == StreamingDecodeState::EndOfStream
         });
-        assert_eq!(session.window.origin_frame(), near_eof_target);
+        assert_eq!(
+            session
+                .rt
+                .load_window_after_generation_change()
+                .unwrap()
+                .origin_frame(),
+            near_eof_target
+        );
         assert_eq!(
             session.rt.producer().produced_end_frame,
             samples.len() as u64
@@ -1687,7 +1901,12 @@ mod tests {
         wait_until(Duration::from_secs(2), || {
             session.producer.applied_source_seek_serial() == latest_serial
                 && session.rt.identity().active
-                && session.window.origin_frame() == LATEST_FRAME
+                && session
+                    .rt
+                    .load_window_after_generation_change()
+                    .unwrap()
+                    .origin_frame()
+                    == LATEST_FRAME
         });
 
         assert_eq!(

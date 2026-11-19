@@ -24,7 +24,10 @@ impl CallbackWindowCache {
         // Rebind the reader on generation change OR when a swap reset it
         // (gapless promotes a preload session with the same generation; the
         // cache must drop the old track's window and adopt the promoted one).
-        if identity.generation != self.generation || (identity.active && self.reader.is_none()) {
+        if identity.generation != self.generation
+            || identity.epoch != self.epoch
+            || (identity.active && self.reader.is_none())
+        {
             if let Some(reader) = self.reader.take() {
                 retire(reader.into_window());
             }
@@ -202,6 +205,84 @@ mod tests {
         assert_eq!(second_progress.rendered_frames, 4);
 
         assert_eq!(second, [4.0, -4.0, 5.0, -5.0, 6.0, -6.0, 7.0, -7.0]);
+    }
+
+    #[test]
+    fn non_power_of_two_ring_wraps_in_callback_without_allocating() {
+        let geometry = PcmWindowGeometry::for_slot_count(2, 3).expect("geometry");
+        let mut parts =
+            PcmWindow::create(geometry, 5, 100, DecodedMemoryOwner::ActiveWindow).expect("window");
+        for sequence in 0..=3 {
+            let mut slot = parts
+                .writer
+                .try_claim_owned(5, sequence, sequence)
+                .expect("claim wrapped slot");
+            let frame_base = sequence as usize * geometry.slot_frames();
+            let mut samples = vec![0.0; geometry.slot_samples()];
+            for (frame, pair) in samples.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                pair[0] = (frame_base + frame) as f64;
+                pair[1] = -((frame_base + frame) as f64);
+            }
+            slot.append_interleaved(&samples).expect("append slot");
+            slot.publish().expect("publish slot");
+        }
+
+        let mut output = [0.0; 4];
+        let mut rendered_frames = 0;
+        assert_no_alloc::assert_no_alloc(|| {
+            rendered_frames = render_window_frames(
+                &mut parts.reader,
+                5,
+                100 + (geometry.slot_frames() * 3) as u64,
+                &mut output,
+            )
+            .rendered_frames;
+        });
+
+        assert_eq!(rendered_frames, 2);
+        let frame = (geometry.slot_frames() * 3) as f64;
+        assert_eq!(output, [frame, -frame, frame + 1.0, -(frame + 1.0)]);
+    }
+
+    #[test]
+    fn ab_resize_rebinds_same_generation_on_epoch_without_allocating() {
+        let first = PcmWindow::create(
+            PcmWindowGeometry::for_slot_count(2, 1).unwrap(),
+            1,
+            0,
+            DecodedMemoryOwner::ActiveWindow,
+        )
+        .unwrap();
+        let second = PcmWindow::create(
+            PcmWindowGeometry::for_slot_count(2, 4).unwrap(),
+            2,
+            100,
+            DecodedMemoryOwner::ActiveWindow,
+        )
+        .unwrap();
+        let rt = StreamingRtView::new();
+        rt.install_window(Some(Arc::clone(&first.window)));
+        rt.publish_identity(WindowIdentitySnapshot {
+            generation: 7,
+            epoch: 1,
+            active: true,
+        });
+        let mut cache = CallbackWindowCache::default();
+        cache.refresh(&rt, |_| unreachable!());
+        rt.install_window(Some(Arc::clone(&second.window)));
+        rt.publish_identity(WindowIdentitySnapshot {
+            generation: 7,
+            epoch: 2,
+            active: true,
+        });
+        let mut retired = None;
+        assert_no_alloc::assert_no_alloc(|| cache.refresh(&rt, |window| retired = Some(window)));
+        assert!(Arc::ptr_eq(retired.as_ref().unwrap(), &first.window));
+        assert_eq!(cache.generation(), 7);
+        assert_eq!(
+            cache.reader_mut().unwrap().geometry(),
+            second.window.geometry()
+        );
     }
 
     #[test]

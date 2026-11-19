@@ -279,6 +279,8 @@ impl Owned {
             closing.check()?;
             supervisors = vec![
                 playback::spawn_playback_supervisor(&state),
+                playback::ab_loop::spawn_supervisor(&state),
+                playback::sleep_timer::spawn_supervisor(&state),
                 super::events::spawn_engine_event_bridge(&state),
                 super::settings::spawn_preview_supervisor(&state),
                 super::library_watch::spawn_supervisor(&state),

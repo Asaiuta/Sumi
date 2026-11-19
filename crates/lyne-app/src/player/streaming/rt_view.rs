@@ -176,12 +176,15 @@ pub(crate) struct StreamingRtView {
     callback: CallbackPublished,
     seek: WindowSeekMailbox,
     telemetry: StreamingSeekTelemetry,
+    /// Producer reclaim floor; never consulted by the realtime callback.
+    retention_floor: AtomicU64,
 }
 
 impl StreamingRtView {
     pub(crate) fn new() -> Self {
         Self {
             window: ArcSwapOption::empty(),
+            retention_floor: AtomicU64::new(u64::MAX),
             identity: WindowIdentity {
                 generation: AtomicU64::new(0),
                 epoch: AtomicU64::new(0),
@@ -227,6 +230,16 @@ impl StreamingRtView {
 
     /// Off-RT installation boundary. Replaced windows must be retired off the
     /// callback thread by the eventual session integration.
+    pub(crate) fn set_retention_floor(&self, frame: Option<u64>) {
+        self.retention_floor
+            .store(frame.unwrap_or(u64::MAX), Ordering::Release);
+    }
+
+    pub(crate) fn retention_floor(&self) -> Option<u64> {
+        let frame = self.retention_floor.load(Ordering::Acquire);
+        (frame != u64::MAX).then_some(frame)
+    }
+
     pub(crate) fn install_window(&self, window: Option<Arc<PcmWindow>>) {
         self.window.store(window);
     }

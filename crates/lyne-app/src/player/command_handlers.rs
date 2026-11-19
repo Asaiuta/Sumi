@@ -270,7 +270,8 @@ pub(super) fn handle_audio_command<B: AudioCommandBackend>(
     match command {
         AudioCommand::InstallStreamingV2Session { .. }
         | AudioCommand::InstallPendingStreamingV2Session { .. }
-        | AudioCommand::CancelPendingStreamingV2Session => {
+        | AudioCommand::CancelPendingStreamingV2Session
+        | AudioCommand::SetAbLoopRegion(_) => {
             log::error!("streaming v2 session install bypassed the audio runtime owner");
             AudioCommandFlow::Continue
         }

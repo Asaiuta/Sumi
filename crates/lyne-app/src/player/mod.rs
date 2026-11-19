@@ -3,6 +3,7 @@
 //! Native audio playback using cpal with lock-free DSP processing.
 //! Uses f64 full-stack path for maximum transparency.
 
+mod ab_loop;
 mod audio_thread;
 #[doc(hidden)]
 pub mod bench_support;
@@ -26,6 +27,8 @@ mod track_loudness;
 #[cfg(windows)]
 mod wasapi_loop;
 mod workers;
+
+pub use ab_loop::{AbLoopAction, AbLoopError, AbLoopMode, AbLoopSnapshot};
 
 // Re-exports
 pub use callback::{
@@ -128,6 +131,8 @@ pub struct AudioPlayer {
     current_load_cancel: Option<Arc<AtomicBool>>,
     loudness_db: Option<Arc<LoudnessDatabase>>,
     cache: loading::CachePolicy,
+    ab_loop: Mutex<ab_loop::AbLoopState>,
+    pub(crate) stop_after_current: bool,
 }
 
 fn is_remote_http_path(path: &str) -> bool {
@@ -343,6 +348,8 @@ impl AudioPlayer {
             lockfree_eq_params,
             lockfree_eq_preamp_params,
             eq_runtime_configuration: None,
+            ab_loop: Mutex::new(ab_loop::AbLoopState::default()),
+            stop_after_current: false,
             lockfree_saturation_params,
             lockfree_crossfeed_params,
             lockfree_limiter_params,
@@ -463,6 +470,7 @@ impl AudioPlayer {
         let load_cancel = reservation.cancellation();
         let generation = {
             let _commit = commit;
+            self.clear_ab_loop_for_load();
             self.stop_for_track_load();
             GaplessManager::discard_preload(&shared);
             self.retire_current_load();
@@ -776,6 +784,8 @@ impl AudioPlayer {
     }
 
     pub fn stop(&mut self) {
+        let _ = self.apply_ab_loop(self.ab_loop_snapshot().generation, AbLoopAction::Clear);
+        self.clear_ab_loop_for_load();
         self.cancel_current_load();
         self.shared_state.reset_streaming_state();
         // Slot-published reset: also invalidates any unconsumed seek request.
@@ -902,7 +912,10 @@ impl AudioPlayer {
     }
 
     pub(crate) fn can_preload_next_track(&self) -> bool {
-        self.config.use_next_prefetch && !self.shared_state.settings_runtime.requires_fresh_load()
+        self.config.use_next_prefetch
+            && !self.shared_state.settings_runtime.requires_fresh_load()
+            && !self.ab_loop_snapshot().enabled
+            && !self.stop_after_current
     }
 }
 

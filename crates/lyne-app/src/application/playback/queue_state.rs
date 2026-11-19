@@ -375,7 +375,7 @@ fn finish_queue_entry_playback_start(
     shared_state: Arc<SharedState>,
 ) -> Result<(PlaybackSnapshot, Arc<SharedState>), String> {
     shared_state.set_current_queue_entry_id(Some(entry.entry_id));
-    let state_response = enrich_player_state(&data.app_db, state_response);
+    let state_response = enrich_player_state(data, state_response);
 
     let media_id = data.app_db.record_media_stub(&entry.source_path);
     if let Err(e) = &media_id {
@@ -476,7 +476,7 @@ fn load_resolved_media_source_for_playback(
         }
         (get_player_state(&player), player.shared_state())
     };
-    let state_response = enrich_player_state(&data.app_db, state_response);
+    let state_response = enrich_player_state(data, state_response);
 
     let media_id = data.app_db.record_media_stub(&path);
     if let Err(e) = &media_id {
@@ -598,6 +598,16 @@ fn finish_active_session_on_natural_end(data: &Arc<AppState>) {
 }
 
 pub(crate) fn handle_natural_playback_end(data: &Arc<AppState>) {
+    if super::sleep_timer::take_pending_end(data) {
+        if let Err(error) = super::listening::finish(data) {
+            log::error!("Listening finalization failed: {error}");
+        }
+        finish_active_session_on_natural_end(data);
+        return;
+    }
+    if super::ab_loop::handle_natural_end(data) {
+        return;
+    }
     // Repeat-one creates a separate listening record for each completed lap.
     if let Err(error) = super::listening::finish(data) {
         log::error!("Listening finalization failed: {error}");
@@ -731,6 +741,41 @@ pub(crate) fn append_queue_entries_with_sources_to_persistent_queue(
         .append_queue_entries_with_sources("active", entries)?;
     emit_queue_updated(data);
     data.app_db.list_queue_entries("active")
+}
+
+pub(crate) fn preload_was_cancelled(shared: &SharedState, entry: i64) -> bool {
+    shared.pending_queue_entry_id() != Some(entry)
+        && shared.current_queue_entry_id() != Some(entry)
+        && !shared.preload_swap_claimed()
+}
+
+pub(crate) fn requeue_cancelled_preload(
+    data: &Arc<AppState>,
+    entry: i64,
+) -> Result<(), super::AppError> {
+    data.app_db
+        .mark_queue_entry_status("active", entry, "queued")
+        .map_err(super::AppError::Failed)?;
+    let shared = data.player.lock().shared_state();
+    sync_queue_snapshot_from_shared(data, &shared);
+    emit_queue_updated_from_shared(&shared);
+    data.changes
+        .publish(&[crate::application::changes::Domain::Queue]);
+    Ok(())
+}
+
+pub(crate) fn resume_preload(state: &Arc<AppState>) {
+    queue_order_changed(state);
+    let player = state.player.lock();
+    let shared = player.shared_state();
+    let remaining = shared.duration_secs() - shared.current_time_secs();
+    if player.can_preload_next_track()
+        && shared.state.load() == crate::player::PlayerState::Playing
+        && remaining > 0.0
+        && remaining < 5.0
+    {
+        shared.needs_preload.store(true, Ordering::Release);
+    }
 }
 
 #[cfg(test)]

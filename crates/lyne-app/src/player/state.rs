@@ -291,6 +291,7 @@ pub enum AudioCommand {
     StopForLoad,
     Shutdown,
     Seek(f64),
+    SetAbLoopRegion(Box<super::ab_loop::AbLoopRegionCommand>),
     EnsurePlaybackProgress {
         generation: u64,
         replay_attempted: bool,
@@ -867,6 +868,10 @@ impl SharedState {
     /// of which the callback can exclude with a lock. After it succeeds the
     /// pending path, queue entry and metadata belong to the promoted track
     /// until the post-swap publication consumes them.
+    pub(crate) fn preload_swap_claimed(&self) -> bool {
+        self.preload_claim.load(Ordering::Acquire) == PRELOAD_SWAPPED
+    }
+
     pub(crate) fn claim_staged_preload(&self) -> bool {
         self.preload_claim
             .compare_exchange(
