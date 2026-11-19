@@ -1178,6 +1178,158 @@ Scoped probe implementation complete. Engine, system/toolbox acceptance and the 
 - Keep UI/physical-input acceptance open and continue AB/timer only after the existing P2 gates.
 
 
+## Session 22: Commit slider cancellation fix and accept scoped installed EQ visuals
+
+**Date**: 2026-11-16
+**Task**: Commit slider cancellation fix and accept scoped installed EQ visuals
+**Branch**: `master`
+
+### Summary
+
+User approved the nine-file fix; e7676fd preserves the pre-existing staged performance report. User-assisted installed reference yielded 11 verified raw captures. Accepted only 1280x800/96DPI/light implemented menu rows and enabled-flat EQ. Reference quit normally; native collector stopped after valid captures on external geometry change and cleaned its owned process. Full P2 remains open. User chose to leave coverage.json metadata uncommitted; no archive, push, or additional commit.
+
+### Main Changes
+
+# 安装版与原生工具箱 / EQ 有界视觉对照
+
+日期：2026-11-16。用户亲自完成安装版欢迎页后，同一实例继续采集。结论：**关闭 1280×800、96 DPI、浅色、普通播放器下，已实现的两项菜单与启用 Flat EQ 的静态视觉子集**；整个 P2 仍为 in_progress。本轮没有发现需要修改生产界面的新问题。
+
+## 身份与环境
+
+- 安装版 SPlayer-Next 1.2.0：`F:/Splayer-Next/SPlayer-Next.exe`；EXE 与 app.asar 哈希见 `manifest.json`。实际 renderer 为 `file:///F:/Splayer-Next/resources/app.asar/out/renderer/index.html`。
+- 新建 fixture 路径隔离，Chromium 代理和代理环境限制；不宣称 OS 级网络隔离。用户完成欢迎流程，没有复用其现有 profile。
+- 原生二进制：`target/release/lyne-desktop-gpui.exe`，SHA-256 `5b73f4ea0c45a38fa695d3bd07418039ea0eb8f2980977e224f408f77bacccc1`；源码修复已提交 `e7676fd`。二进制在该提交前完成构建，提交只收录相同已验证源码。
+- 两边加载同一份生成的 `silence.wav`：48 kHz、单声道、16 bit、30 分钟。安装版经 `config.set(library.scanDirs)`、真实 `library.scan(false)` 与“播放全部”按钮载入。
+- 截图为 owned HWND 的 PrintWindow 原始 client 像素，均 1280×800 / 96 DPI。比较图只裁剪拼接，没有缩放或修改控件像素。播放时间、标题扩展名、歌词、品质标注和曲库工具栏不在本轮验收范围。
+
+## 对照结果
+
+| 对象 | 安装版 | 原生 | 结论 |
+| --- | --- | --- | --- |
+| 更多菜单 | 五项，右下锚定、宽 128、行高 32 | 已实现两项，保持相同锚点/宽度/行高 | 已实现项视觉子集通过；播放速度、AB、定时关闭仍按各阶段规划 |
+| EQ 启用 Flat | 540×402，左上 (370,199) | 540×448，左上 (370,176) | 同中心、同宽度；原生增加已约定的 46 px IIR/FIR 模式行 |
+| 前级与十段 | 前级单列分隔；31/62/125/250/500/1k/2k/4k/8k/16k；全 0 dB | 相同列数、顺序与中心位置关系 | 通过本轮静态对照 |
+| 预设与底部按钮 | 默认选择框、启用开关、重置/关闭 | 布局及样式相符 | 通过启用 Flat 子集 |
+| 初始启用状态 | fresh profile 为 false | 当前原生 fixture 默认 true | 配置差异，明确保留；不擅改旧配置缺字段兼容默认 |
+| 关闭态 / 预设弹层 | 已采参考 05 和 08；完整文案见 029 回执 | 本轮未取得成对截图 | 保持未关闭，不从参考单边截图推断原生通过 |
+
+安装版预设 DOM 文案：默认、流行、摇滚、古典、电子、重低音、人声、舞曲、轻音乐、自定义。弹层截图显示滚动区域上半段，不声称所有项目同时在视口内。
+
+## 原始证据
+
+- 菜单：`captures/03-menu.png` 对 `../p2-native-paired-20261116/captures/000001.png`。
+- 启用 Flat：`captures/06-eq-enabled.png` 对 `../p2-native-paired-20261116/captures/000002.png`。
+- 安装版默认关闭：`captures/05-eq-disabled.png`；实际展开预设：`captures/08-eq-presets-open.png`。
+- `eq-paired-comparison.png` 是等比例裁剪后的展示图；验收依据仍为原始截图和 sidecar。
+- `evidence-index.json` 列出全部 11 张原始截图哈希；`finalize.py` 独立校验 PNG 哈希、尺寸与清理结果。
+- 023 启用的即时 DOM 回读早于框架更新，`aria-checked` 尚为 false；持久化为 true。025 回执再次确认 DOM 为 true、持久化为 true，且 06 图显示启用态。
+
+## 失败与清理边界
+
+- 原生采集器在 000002 截图之后检测到外部改变窗口几何，按既有保护停止；仅清理它自己启动的 PID 34784，退出码 1，`terminated_by_harness=true`。前三张截图在几何变化前生成且哈希有效，但**本轮原生采集不是完整正常退出流程**。此前手势回归的正常退出证据仍独立保留。
+- 安装版菜单因外部操作关闭，016 请求匹配不到菜单项而失败；观察当前状态后 020 从实际界面重新打开 EQ。没有用失效坐标盲点。
+- 025 的 synthetic click 未展开预设，07 图仅是关闭弹层的 EQ。随后使用 scoped CDP pointer press/release，029 文案和 08 图共同证明实际展开。两张图不混用。
+- 安装版通过 `window.api.window.quit()` 正常退出，退出码 0，无剩余已知子进程。collector 的通用 `quit.method` 字段仍写着 `Browser.close`；真实请求以 `commands/031-quit.json` 的 expression 为准，索引明确注明该标签缺陷。
+- 两个后台 job 已回收。本轮不声称物理鼠标、触摸、焦点捕获、UIA、可听性能或生命周期矩阵通过。
+
+## 审查和剩余门
+
+root 逐图核对，eq-review 只读复核同一组原图，最终结论同样限定为 96 DPI / 浅色 / 两项菜单 / 启用 Flat。无需生产界面修复。
+
+剩余：成对禁用/预设/紧凑/全屏/深色/其他 DPI/动画、物理输入/焦点/UIA、完整性能与共享/独占/回退听感；release doctest 既有调试符号导入失败。AB 循环与定时关闭没有开始实现。
+
+本目录和其他 `.trellis/tasks/` 证据按当前仓库规则被忽略，仅保留在工作区；不得声称原始图片已随 `e7676fd` 入 Git。跟踪状态更新位于 `apps/desktop-gpui/reference/coverage.json`。
+
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `e7676fd` | (see git log) |
+
+### Testing
+
+- Validation was not recorded for this session.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 23: Resume toolbox P3/P4 implementation and scoped native acceptance
+
+**Date**: 2026-11-17
+**Task**: Resume toolbox P3/P4 implementation and scoped native acceptance
+**Branch**: `master`
+
+### Summary
+
+P3 slider cancellation and P4 sleep timer implemented uncommitted; 640 backend/135 desktop/23 vendor tests and strict checks pass; two native runs normal Quit with 76 responses and 97 PNG hashes. Manual Next pending-end, hidden expiry, update/cancel pass; final countdown typography awaits rebuild. Continue queue P0 and remove duplicate service reloads. No commit/push/archive.
+
+### Main Changes
+
+- Detailed change bullets were not supplied; see the summary above.
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- Validation was not recorded for this session.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 24: Native spectrum implementation and scoped lifecycle validation
+
+**Date**: 2026-11-17
+**Task**: 11-12-native-spectrum-visual
+**Branch**: `master`
+
+### Summary
+
+Implemented opt-in GPUI spectrum using the existing FFT and weak monitor; fixed buffers and gated 60Hz sampling. Source-aligned reference geometry includes corrected oversampling neighbors. Task remains in_progress; no commit/push/archive.
+
+### Main Changes
+
+- Atomically pair 256 bins and actual output sample rate; preserve64-value WebSocket payload on a stack array.
+- Native spectrum entity, existing preference/toggle/slider reuse, Beta settings and scoped invalidation.
+- Probe-only production OpenPlayer/ClosePlayer/Hide/Quit action dispatch; no new application worker.
+- Executable frontend/backend contracts and coverage updated; existing unrelated dirty code preserved.
+
+### Git Commits
+
+(No commits — working implementation, acceptance incomplete.)
+
+### Testing
+
+- Serial backend643/server54/desktop145 pass; final focused release5/5 and canonical release desktop146/2ignored; real-output integration1; strict ordinary/probe Clippy and fmt pass. Canonical build-desktop -Check exit0 includes ordinary release build and runtime staging;20 scoped source hashes show no drift.
+- Frozen final candidate20101907f4c… on/off exit0; pause/off/full-exit/minimize/production tray Hide have zero read/paint increments.20PNG hashes and12-frame GIF/11 pixel-changing transitions audited.
+- Follow-up: spectrum backup defaults/bounds/roundtrip release tests2/2 and strict release all-target Clippy pass. Reduced-motion real playback15.195→20.23s has zero read/paint over5s and normal Quit0; older failed/skipped attempts retained.
+- CPU pair invalid below2GiB RAM; quiet retries restore memory but cursor rules still reject the pair. ETW denied, benchmark local unsupported, model image input unavailable across multiple continuation rounds. Reference worker launched no process/produced no evidence. Automatic goal blocked on acceptance; no accepted performance/paired visual claim.
+- Evidence: `.trellis/tasks/11-12-native-spectrum-visual/research/implementation-validation-20261117.md` and `final-verification-20261117.json`.
+
+### Status
+
+**In progress — implementation and scoped lifecycle verified; acceptance open.**
+
+### Next Steps
+
+- Eligible visible CPU/RSS/frame workload pair on an approved machine; native settings interactions and image-capable installed-reference review. Reduced-motion functional and backup persistence gates are closed.
+- Commit only this task's owned changes after reviewed scope, then archive once acceptance is complete.
+
+
 ## Session 25: Complete library scan roots and native acceptance
 
 **Date**: 2026-11-19

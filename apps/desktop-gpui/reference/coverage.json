@@ -148,8 +148,12 @@
         "native batch selection, playlist picker and confirmed deletion",
         "isolated fixture deletion cancel, failure and success verified",
         "account-bound cloud reads and deletion",
-        "retained confirmation exit and shared no-match search state"
+        "retained confirmation exit and shared no-match search state",
+        "single-song matching via cloud row menu, keyword search or NCM ID detail preview",
+        "revision-bound match confirmation, retained rejection and non-retryable unknown outcome",
+        "bounded deduplicated virtual candidates and one authoritative refresh after matching"
       ],
+      "matching_evidence": ".trellis/tasks/11-13-cloud-match-entry/research/implementation-20261117.md",
       "remaining": [
         "file upload pipeline and progress dialog",
         "queue insertion after current track",
@@ -273,7 +277,7 @@
     {
       "surface": "playback-toolbox",
       "implementation": "partial",
-      "visual": "pending",
+      "visual": "partial",
       "behavior": "partial",
       "evidence": ".trellis/tasks/11-12-playback-toolbox/research",
       "implemented_behaviors": [
@@ -288,15 +292,25 @@
         "FIR previews coalesce and preserve verified effective state while pending or failed; external room IR survives EQ disable and mode changes",
         "EQ owned-HWND captures verify normal/compact/full entry, positive and negative center fill, Pop values, FIR selection, disable/re-enable, Escape and reset against settings readback; second isolated round quit normally",
         "new IIR chains retain their initial target without a unity block; exact-epoch seed grants cannot bypass later FIR handoff",
-        "bar-more placeholder hidden pending 11-12-player-entry-actions"
+        "bar-more placeholder hidden pending 11-12-player-entry-actions",
+        "AB track-token control service and joined idle/50ms supervisor; atomic point capture, adjustment, individual clear, enable/disable; stale identities and preload claims rejected",
+        "AB bounded PCM expansion and A retention, epoch-aware callback rebind, baseline release on disable and same-session entry change; oversized regions expose SourceSeek and decode failure",
+        "AB native shared 440px panel, reference m:ss.d flooring and repeat-2 icon, passive seek markers, clickable label below time; normal menu and 440x370 empty panel captured at 1280x800/96DPI/light",
+        "AB frozen output matrix has six scoped passes (18 laps) across eight retained attempts; directed normal point capture/adjust/individual clear, normal/compact/full tag reopen and full rail click seek passed; run04 normal Quit exit0; 51 PNGs and 52 responses verified; docs/performance/toolbox-ab-validation-20261116.md",
+        "shared slider button-loss and transport deactivation cancel drag ownership; bounded normal/full/AB full rail gestures pass with matching preview and final seek, retained older failure is not erased",
+        "application-owned revision-checked sleep timer uses a joined deadline supervisor; no idle polling or callback work; wait-end reuses preload CAS and is mutually exclusive with AB",
+        "sleep timer normal/compact controls, public one-minute pause, hidden-to-tray expiry/restore, pending-end manual Next and real second-track EOF, draft/update/cancel verified in two normally exited frozen runs; 76 responses and 97 PNGs (including stage PNGs), hashes checked; p4-validation-20261117.md",
+        "paired installed 1.2.0/native static visuals accepted only at 1280x800, 96 DPI, light: the two implemented toolbox rows and enabled flat EQ; native's extra 46px IIR/FIR row is intentional; p2-reference-assisted-20261116/report.md and 11 verified raw captures remain local ignored evidence",
+        "reference onboarding completed by user; disabled EQ and preset popup captured as reference only; installed instance quit normally; paired native collector stopped after valid captures on external geometry change and terminated only its owned instance"
       ],
       "remaining": [
-        "native input and paired installed-reference acceptance in normal, compact and full layouts",
+        "native input and remaining paired installed-reference states: disabled/preset, compact/full, dark/other DPI and motion; normal light enabled-flat subset is accepted",
         "cover menu backdrop blur and saturation",
         "EQ physical drag/cancel/late-release and focus acceptance, complete callback performance and audible headroom; existing 12 steady-state samples are descriptive only; nonlinear IIR/FIR preamp placement differs",
         "directed native gesture follow-up passed: inactive cancels track preview before TTL, demonstrated thumb drag cancels, late hover/up do not persist, fresh edit commits once; p2-gesture-validation.md records 15 chained receipts and 14 PNGs; this is not physical or UIA acceptance",
-        "paired installed-reference visuals remain pending: 2026-11-16 isolated installed 1.2.0 capture stalled on an onboarding frame; bounded failure and normal exit are retained in p2-reference-20261116",
-        "AB loop and timer ownership, controls and native acceptance",
+        "fresh initial EQ-enabled state differs: installed reference false, current native fixture true; no configuration-default or legacy missing-field migration change made by the visual acceptance; prior failed onboarding capture remains in p2-reference-20261116",
+        "AB old run04 preview4:12/commit23:33 remains retained failure evidence; corrected shared drag boundary passes new bounded same-location reproduction, without proving the original cause; other paired states, physical/focus/UIA, audible transitions and full performance stay open",
+        "sleep timer disabled420x300 and enabled420x370 frames match installed reference at96DPI/light, including16px/24px countdown; run03 normal Quit and11 receipts/10 PNG hash audit passed; other paired states, physical/focus/UIA/listening/full performance remain open",
         "playback speed entry belongs to 11-12-speed-pitch-time-stretch"
       ]
     },
@@ -305,14 +319,24 @@
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
+      "implemented_behaviors": [
+        "opt-in GPUI spectrum consumes sample-rate-coherent 256-bin monitor frames only while visible and playing; fixed buffers, 60Hz timer, paused freeze and reduced-motion gate",
+        "SPlayer-Next geometry and processing: 80-2000Hz mirrored/reversed bands, variable bar width, time-based smoothing, edge fade and 0.15/0.65 opacity transition",
+        "music-spectrum Beta settings with persisted enable, bar-width and reverse preferences; five focused numeric/geometry tests including oversampled bilateral neighborhoods",
+        "frozen candidate production OpenPlayer/ClosePlayer/Hide/Quit: actual local PCM, zero read/paint increments after pause/off/exit/minimize/tray Hide, normal on/off process exits0 and 20 PNG hashes; 12-frame native GIF has 11 changing bottom-strip transitions",
+        "reduced-motion native functional pass: advancing playback15.195->20.23s, zero spectrum reads/paints over5s and normal Quit0; versioned spectrum backup defaults/bounds/roundtrip release tests2/2 and strict release Clippy pass"
+      ],
       "remaining": [
         "complete metadata/control geometry",
         "hover tools",
         "AMLL and motion",
         "settings and mode matrix",
-        "paired visual acceptance"
+        "eligible visible-audio on/off CPU/RSS pair: final samples rejected for low RAM; quiet retries have cross-run cursor mismatch and timed in-interval movement",
+        "native settings physical interaction and remaining width/reverse/immersive state matrix",
+        "paired runtime visual review against installed SPlayer-Next",
+        "ETW frame-time and GPU acceptance (PresentMon access denied)"
       ],
-      "evidence": "tmp/gpui-rewrite/continuation-qa"
+      "evidence": ".trellis/tasks/11-12-native-spectrum-visual/research"
     },
     {
       "surface": "lyrics",

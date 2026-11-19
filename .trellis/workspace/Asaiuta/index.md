@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1217 | Active |
+| `journal-1.md` | ~1369 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -30,6 +30,9 @@
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
 | 25 | 2026-11-19 | Complete library scan roots and native acceptance | `109ab42` | `master` |
+| 24 | 2026-11-17 | Native spectrum implementation and scoped lifecycle validation | - | `master` |
+| 23 | 2026-11-17 | Resume toolbox P3/P4 implementation and scoped native acceptance | - | `master` |
+| 22 | 2026-11-16 | Commit slider cancellation fix and accept scoped installed EQ visuals | `e7676fd` | `master` |
 | 21 | 2026-11-16 | Bounded shared resume probe and 800 real-output cycles | `2ed229e`, `b875ec9` | `master` |
 | 20 | 2026-11-16 | 播放工具箱菜单输出信息与EQ阶段提交 | `cdf2aa0`, `5b9d2ce` | `master` |
 | 19 | 2026-11-15 | P2托盘生命周期与原生输入验收交付 | `31637bb`, `d43fcab` | `master` |
