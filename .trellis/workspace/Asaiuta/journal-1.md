@@ -1176,3 +1176,42 @@ Scoped probe implementation complete. Engine, system/toolbox acceptance and the 
 - Continue the untested device/source/duration/listening matrix without conflating it with unit tests.
 - Retry paired toolbox performance only when the unchanged 2 GiB free-memory gate is met; latest check was 1,957,941,248 bytes.
 - Keep UI/physical-input acceptance open and continue AB/timer only after the existing P2 gates.
+
+
+## Session 25: Complete library scan roots and native acceptance
+
+**Date**: 2026-11-19
+**Task**: Complete library scan roots and native acceptance
+**Branch**: `master`
+
+### Summary
+
+Completed R1-R6, scoped checks and real release acceptance; archived library-scan-roots-residue. Parallel work preserved.
+
+### Main Changes
+
+- Completed R1-R6 in existing library-scan-roots task: bounded coalesced queue, Full, multi-directory admission, persisted startup/watch settings, WebDAV folder admission and source identity migration, explicit removal cascades.
+- Reused existing service/control/jobs/scan pipeline; one event-driven watcher, bounded per-root dirty state, 500-item remote batches and joined cancellation/shutdown.
+- Aligned directory dialog with installed SPlayer-Next 1.2.0; verified real release queue/cancel, 4,800-track Full and empty local WebDAV admission.
+
+### Testing
+
+- Analysis 38/38, watcher 2/2, migration 2/2, native roots 6/6, desktop integration 2/2; strict app Clippy passes.
+- Isolated HEAD plus only 35 task paths passes workspace all-target/all-feature cargo check; staged tree exactly matched the checked tree.
+- Native-06 release acceptance exit 0, normal Quit, no foreground changes or surviving descendants. Add/modify/rename/delete 0.689-0.704s; 2,000 renames became one scan; removal preserved file SHA and rejected late recreation.
+- Tray 21 samples per interval: watch off/on/post-burst one-core CPU 0.531/0.912/0.533 percent, maximum RSS 84.46/84.64/84.84 MiB. Low-RAM on/post-burst observations excluded from comparisons; no performance improvement claim.
+- Historical whole-workspace queue/provider/Clippy failures and source drift from parallel work are retained in the report; no whole-workspace green claim.
+
+### Status
+
+Completed and archived: `.trellis/tasks/archive/2026-11/11-13-library-scan-roots-residue/`.
+Report: `research/acceptance-20261119.md`. Unrelated dirty work remains intact.
+
+### Next Steps
+
+None for this task. Additional media-server playback, CUE parsing and full parity matrices retain their own task scopes.
+
+
+### Git Commits
+
+- `109ab42` — feat(library): complete queued scans and automatic root maintenance
