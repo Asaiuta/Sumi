@@ -29,6 +29,7 @@ impl Runtime {
         Self::launch_with_options(options)
     }
     fn launch_with_options(options: AppOptions) -> Result<(Self, Readiness)> {
+        let mcp_directory = options.paths.app_data_dir.clone();
         #[cfg(all(windows, feature = "native-probe"))]
         let probe = if cfg!(test) {
             None
@@ -50,6 +51,7 @@ impl Runtime {
                         .context("Application startup interrupted")??;
                     cancel.check()?;
                     let client = Client::connect(services)?;
+                    client.mcp.open(mcp_directory)?;
                     #[cfg(all(windows, feature = "native-probe"))]
                     let client = {
                         let mut client = client;

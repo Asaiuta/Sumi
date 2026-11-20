@@ -425,7 +425,7 @@
       "behavior": "partial",
       "evidence": "tmp/gpui-rewrite/continuation-qa",
       "remaining": [
-        "network/services, AI integration, download, plugins and other categories",
+        "network/services, AI model management and MCP reference extensions, download, plugins and other categories",
         "complete settings modes and physical shortcut/IME matrix",
         "expanded motion and DPI acceptance"
       ],
@@ -439,7 +439,29 @@
         "bounded versioned presentation backup, restore and reset confirmation",
         "separate persisted normal/maximized window geometry",
         "real cache enable/capacity with failure retention",
-        "media source settings and native about page"
+        "media source settings and native about page",
+        "default-off bounded loopback MCP, opaque local search/play, typed playback controls, encrypted independent key and confirmed client configuration"
+      ]
+    },
+    {
+      "surface": "settings-ai-mcp",
+      "implementation": "complete",
+      "visual": "partial",
+      "behavior": "complete",
+      "scope": "owner-approved original MCP PRD local control loop",
+      "evidence": ".trellis/tasks/11-12-mcp-control-service/research/completion-20261120.md",
+      "implemented_behaviors": [
+        "official SDK exercised all ten tools against optimized native application and silent local PCM",
+        "authentication, bounded request/result/work ownership and write audit",
+        "default-off switch, desired port edit, explicit restart and released listener on disable/quit",
+        "configuration cancellation and confirmed merge preserving unknown client fields",
+        "paired installed-reference and optimized native controls at 1200x1040 DPI96"
+      ],
+      "remaining": [
+        "reference expansion: eight additional tools and two resources, individually recorded in task design",
+        "AI model management and distributed VCP transport are separate tasks",
+        "config key wrapping and client brand icons; full theme, motion and DPI matrix",
+        "clean host performance comparison; captured idle numbers are affected by parallel builds"
       ]
     },
     {

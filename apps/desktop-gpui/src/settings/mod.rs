@@ -18,6 +18,7 @@ use gpui_kit::{
 };
 use std::{cell::Cell, time::Instant};
 mod about;
+mod ai;
 mod appearance;
 mod audio;
 mod cache;
@@ -46,6 +47,16 @@ struct SettingRow {
     visible: bool,
 }
 impl SettingRow {
+    fn block(label: &'static str, content: Div) -> Self {
+        Self {
+            label,
+            description: label.into(),
+            content,
+            parent: None,
+            visible: true,
+        }
+    }
+
     fn child_of(mut self, parent: &'static str, visible: bool) -> Self {
         self.parent = Some(parent);
         self.visible = visible;
@@ -82,6 +93,7 @@ const CATEGORIES: [(&str, &str); 14] = [
 ];
 
 pub struct SettingsView {
+    ai: Entity<ai::Ai>,
     scale: f32,
     entered: Instant,
     motion_index: Cell<usize>,
@@ -152,6 +164,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Self {
         let audio = cx.new(|_| audio::AudioSettings::new(client.clone()));
+        let ai = cx.new(|cx| ai::Ai::new(client.mcp.clone(), window, cx));
         let sources = cx.new(|_| crate::media_sources::Sources::new(client.clone()));
         let source_editor = cx
             .new(|cx| crate::media_sources::editor::SourceEditor::new(sources.clone(), window, cx));
@@ -226,6 +239,7 @@ impl SettingsView {
             cx.observe(&sources, |_, _, cx| cx.notify()),
             cx.observe(&audio, |_, _, cx| cx.notify()),
             cx.observe(&online, |_, _, cx| cx.notify()),
+            cx.observe(&ai, |_, _, cx| cx.notify()),
             cx.subscribe(&input, |this, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.search_scroll.set_offset(point(px(0.), px(0.)));
@@ -264,6 +278,7 @@ impl SettingsView {
         });
         Self {
             scale: 1.,
+            ai,
             entered: Instant::now(),
             motion_index: Cell::new(0),
             open: false,
@@ -298,6 +313,7 @@ impl SettingsView {
         }
     }
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ai.update(cx, |model, cx| model.refresh(cx));
         self.sources.update(cx, |model, cx| model.refresh(cx));
         self.audio.update(cx, |model, cx| model.refresh(cx));
         self.online.update(cx, |model, cx| model.refresh(cx));
@@ -317,6 +333,7 @@ impl SettingsView {
         self.open(window, cx);
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ai.update(cx, |model, cx| model.suspend(window, cx));
         self.open = false;
         if let Some(focus) = self.restore_focus.take() {
             window.focus(&focus, cx);
@@ -451,6 +468,7 @@ impl Render for SettingsView {
             #[cfg(windows)]
             (6, self.services(window, cx)),
             (8, self.media_source_settings(window, cx)),
+            (7, self.ai(window, cx)),
             (10, self.cache(window, cx)),
             (13, self.about(cx)),
         ];
@@ -612,6 +630,7 @@ impl Render for SettingsView {
             .absolute()
             .child(
                 Dialog::new(cx)
+                    .layer(0, !self.ai.read(cx).is_open())
                     .focus_handle(self.focus.clone())
                     .request_close(move |_, window, cx| {
                         let _ = view.update(cx, |this, cx| this.close(window, cx));
@@ -622,6 +641,7 @@ impl Render for SettingsView {
             .child(self.fonts.clone())
             .child(self.audio_confirmation(cx))
             .child(self.data_settings.clone())
+            .child(self.ai.clone())
             .child(self.source_editor.clone())
             .into_any_element()
     }

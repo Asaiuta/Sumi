@@ -1,4 +1,5 @@
 //! Local catalog, playlists, likes and listening data, independent of transport.
+mod control;
 use super::{changes::Domain, jobs::Ticket, state::AppState, AppError, AppServices};
 use std::sync::{atomic::Ordering, Arc};
 

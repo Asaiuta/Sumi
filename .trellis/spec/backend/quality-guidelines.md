@@ -6,6 +6,17 @@
 
 ## Overview
 
+### Project filesystem boundary
+
+Follow the repository-root `AGENTS.md` filesystem rule: do not operate on other
+drives. Keep build targets, caches, temporary files, test profiles and evidence
+under `D:\AI\AudioPlayer`. Scope `TEMP`, `TMP` and any target-directory overrides
+to the child process and this workspace; do not change global environment values.
+Disk exhaustion does not authorize copying or relocating artifacts to another
+drive. Only consider known, reproducible outputs owned by this task for local
+cleanup; preserve parallel work and report a blocker if the boundary prevents
+further progress.
+
 This is a real-time audio engine where the audio callback runs on a dedicated thread with strict timing constraints. Code quality directly affects audio stability — a single allocation or lock in the wrong place causes audible glitches.
 
 ---

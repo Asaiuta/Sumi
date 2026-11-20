@@ -85,6 +85,7 @@ pub struct Artwork {
     pub revision: u64,
 }
 pub struct Client {
+    pub mcp: Arc<crate::mcp::Mcp>,
     pub likes: crate::likes::Likes,
     pub online_likes: crate::online_likes::OnlineLikes,
     pub services: AppServices,
@@ -245,6 +246,7 @@ impl Client {
             }
         }))?;
         let client = Self {
+            mcp: Arc::new(crate::mcp::Mcp::new(services.clone())),
             likes,
             online_likes,
             services,
@@ -330,6 +332,7 @@ impl Client {
 impl Client {
     /// Signal on close, then join from the host after the GPUI event loop exits.
     pub fn request_shutdown(&self) {
+        self.mcp.request_shutdown();
         self.workers.request_shutdown();
         self.stop.store(true, Ordering::Release);
         self.event_cancel.cancel();
@@ -342,9 +345,10 @@ impl Client {
     }
     pub fn shutdown(&self) -> Result<()> {
         self.request_shutdown();
+        let mcp = self.mcp.shutdown();
         let workers = self.workers.join();
         let covers = self.covers.join();
-        workers.and(covers)
+        mcp.and(workers).and(covers)
     }
 }
 impl Drop for Client {

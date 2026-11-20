@@ -43,6 +43,10 @@ impl TextInput {
         self.input = self.input.prefix(prefix);
         self
     }
+    pub fn suffix(mut self, suffix: impl IntoElement) -> Self {
+        self.input = self.input.suffix(suffix);
+        self
+    }
     pub fn clearable(mut self, clearable: bool) -> Self {
         self.input = self.input.cleanable(clearable);
         self

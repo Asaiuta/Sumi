@@ -1,0 +1,270 @@
+{
+  "binary": "D:\\AI\\AudioPlayer\\tmp\\mcp-native-release\\lyne-desktop-gpui.exe",
+  "sha256": "e935e6ba97d7af8cde06be99308fa6f9f2cb3d7f5f23286777467f2d16c95225",
+  "dpi": 96.0,
+  "viewport": [
+    1200,
+    1040
+  ],
+  "cold": {
+    "first": {
+      "pid": 20884,
+      "cpu_seconds": 2.84375,
+      "rss_bytes": 113168384,
+      "private_bytes": 127426560,
+      "threads": 69,
+      "handles": 601
+    },
+    "last": {
+      "pid": 20884,
+      "cpu_seconds": 3.09375,
+      "rss_bytes": 113197056,
+      "private_bytes": 127455232,
+      "threads": 69,
+      "handles": 601
+    },
+    "seconds": 15.061210299987579,
+    "resident": {
+      "resident_bytes": 113135616,
+      "private_working_set_bytes": 40878080,
+      "shareable_working_set_bytes": 72257536
+    },
+    "host": {
+      "available_bytes": 1179734016,
+      "build_processes": [
+        {
+          "pid": 23236,
+          "name": "cargo.exe"
+        },
+        {
+          "pid": 24504,
+          "name": "rustc.exe"
+        }
+      ]
+    },
+    "host_end": {
+      "available_bytes": 1231077376,
+      "build_processes": [
+        {
+          "pid": 23236,
+          "name": "cargo.exe"
+        },
+        {
+          "pid": 24504,
+          "name": "rustc.exe"
+        },
+        {
+          "pid": 37092,
+          "name": "cargo.exe"
+        }
+      ]
+    },
+    "one_core_cpu_percent": 1.659893162770632
+  },
+  "disabled": {
+    "first": {
+      "pid": 20884,
+      "cpu_seconds": 10.15625,
+      "rss_bytes": 48279552,
+      "private_bytes": 136187904,
+      "threads": 68,
+      "handles": 784
+    },
+    "last": {
+      "pid": 20884,
+      "cpu_seconds": 10.421875,
+      "rss_bytes": 48263168,
+      "private_bytes": 136167424,
+      "threads": 68,
+      "handles": 784
+    },
+    "seconds": 15.011513900011778,
+    "resident": {
+      "resident_bytes": 48263168,
+      "private_working_set_bytes": 23035904,
+      "shareable_working_set_bytes": 25227264
+    },
+    "host": {
+      "available_bytes": 1918795776,
+      "build_processes": [
+        {
+          "pid": 23236,
+          "name": "cargo.exe"
+        },
+        {
+          "pid": 24504,
+          "name": "rustc.exe"
+        },
+        {
+          "pid": 36204,
+          "name": "rustc.exe"
+        },
+        {
+          "pid": 36840,
+          "name": "cargo.exe"
+        }
+      ]
+    },
+    "host_end": {
+      "available_bytes": 2218762240,
+      "build_processes": [
+        {
+          "pid": 23236,
+          "name": "cargo.exe"
+        },
+        {
+          "pid": 24504,
+          "name": "rustc.exe"
+        },
+        {
+          "pid": 36204,
+          "name": "rustc.exe"
+        },
+        {
+          "pid": 36840,
+          "name": "cargo.exe"
+        }
+      ]
+    },
+    "one_core_cpu_percent": 1.7694750960447208
+  },
+  "enabled": {
+    "first": {
+      "pid": 20884,
+      "cpu_seconds": 11.640625,
+      "rss_bytes": 50302976,
+      "private_bytes": 138571776,
+      "threads": 69,
+      "handles": 797
+    },
+    "last": {
+      "pid": 20884,
+      "cpu_seconds": 12.03125,
+      "rss_bytes": 50216960,
+      "private_bytes": 138543104,
+      "threads": 69,
+      "handles": 797
+    },
+    "seconds": 15.009802899992792,
+    "resident": {
+      "resident_bytes": 50286592,
+      "private_working_set_bytes": 24555520,
+      "shareable_working_set_bytes": 25731072
+    },
+    "host": {
+      "available_bytes": 1392758784,
+      "build_processes": [
+        {
+          "pid": 23236,
+          "name": "cargo.exe"
+        },
+        {
+          "pid": 24504,
+          "name": "rustc.exe"
+        },
+        {
+          "pid": 36204,
+          "name": "rustc.exe"
+        },
+        {
+          "pid": 36840,
+          "name": "cargo.exe"
+        }
+      ]
+    },
+    "host_end": {
+      "available_bytes": 1647960064,
+      "build_processes": [
+        {
+          "pid": 23236,
+          "name": "cargo.exe"
+        },
+        {
+          "pid": 24504,
+          "name": "rustc.exe"
+        },
+        {
+          "pid": 36204,
+          "name": "rustc.exe"
+        },
+        {
+          "pid": 36840,
+          "name": "cargo.exe"
+        }
+      ]
+    },
+    "one_core_cpu_percent": 2.6024658858124483
+  },
+  "released_after_playback": {
+    "first": {
+      "pid": 20884,
+      "cpu_seconds": 14.546875,
+      "rss_bytes": 64679936,
+      "private_bytes": 147283968,
+      "threads": 72,
+      "handles": 836
+    },
+    "last": {
+      "pid": 20884,
+      "cpu_seconds": 14.96875,
+      "rss_bytes": 64663552,
+      "private_bytes": 147267584,
+      "threads": 72,
+      "handles": 836
+    },
+    "seconds": 15.022223600011785,
+    "resident": {
+      "resident_bytes": 64663552,
+      "private_working_set_bytes": 26824704,
+      "shareable_working_set_bytes": 37838848
+    },
+    "host": {
+      "available_bytes": 1191714816,
+      "build_processes": [
+        {
+          "pid": 23236,
+          "name": "cargo.exe"
+        },
+        {
+          "pid": 24504,
+          "name": "rustc.exe"
+        },
+        {
+          "pid": 36204,
+          "name": "rustc.exe"
+        },
+        {
+          "pid": 36840,
+          "name": "cargo.exe"
+        }
+      ]
+    },
+    "host_end": {
+      "available_bytes": 2082344960,
+      "build_processes": [
+        {
+          "pid": 23236,
+          "name": "cargo.exe"
+        },
+        {
+          "pid": 24504,
+          "name": "rustc.exe"
+        },
+        {
+          "pid": 36840,
+          "name": "cargo.exe"
+        },
+        {
+          "pid": 42368,
+          "name": "cl.exe"
+        }
+      ]
+    },
+    "one_core_cpu_percent": 2.808339239469642
+  },
+  "disable_released_port": true,
+  "config_cancel_preserved": true,
+  "config_confirm_preserved_unknown_fields": true,
+  "port_edit_requires_restart": true,
+  "quit_released_port": true
+}

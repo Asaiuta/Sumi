@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn eventually(mut check: impl FnMut() -> bool, message: &str) {
+pub(crate) fn eventually(mut check: impl FnMut() -> bool, message: &str) {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(20) {
         if check() {
@@ -17,19 +17,9 @@ fn eventually(mut check: impl FnMut() -> bool, message: &str) {
     panic!("Timed out: {message}");
 }
 
-#[test]
-#[ignore = "requires a real output device; isolated embedded audio runtime"]
-fn embedded_scan_queue_play_pause_seek_and_lyrics() {
-    let directory =
-        std::env::temp_dir().join(format!("lyne-native-contract-{}", rand::random::<u64>()));
-    assert!(
-        !directory.exists(),
-        "Refuse to overwrite existing test data"
-    );
-    fs::create_dir_all(directory.join("music")).expect("create test music directory");
-    let audio = directory.join("music/silence.wav");
+pub(crate) fn write_wave(audio: &std::path::Path, seconds: u32) {
     let sample_rate = 48000u32;
-    let pcm_bytes = sample_rate * 40 * 2;
+    let pcm_bytes = sample_rate * seconds * 2;
     let mut wave = Vec::new();
     wave.extend_from_slice(b"RIFF");
     wave.extend_from_slice(&(36 + pcm_bytes).to_le_bytes());
@@ -44,7 +34,21 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
     wave.extend_from_slice(b"data");
     wave.extend_from_slice(&pcm_bytes.to_le_bytes());
     wave.resize(44 + pcm_bytes as usize, 0);
-    fs::write(&audio, wave).expect("write silent audio");
+    fs::write(audio, wave).expect("write silent audio");
+}
+
+#[test]
+#[ignore = "requires a real output device; isolated embedded audio runtime"]
+fn embedded_scan_queue_play_pause_seek_and_lyrics() {
+    let directory =
+        std::env::temp_dir().join(format!("lyne-native-contract-{}", rand::random::<u64>()));
+    assert!(
+        !directory.exists(),
+        "Refuse to overwrite existing test data"
+    );
+    fs::create_dir_all(directory.join("music")).expect("create test music directory");
+    let audio = directory.join("music/silence.wav");
+    write_wave(&audio, 40);
     fs::write(
         audio.with_extension("lrc"),
         "[00:00.00]开始\n[00:04.00]继续\n",

@@ -1,0 +1,28 @@
+{
+  "id": "mcp-control-service",
+  "name": "mcp-control-service",
+  "title": "MCP 控制服务",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P3",
+  "creator": "Asaiuta",
+  "assignee": "Asaiuta",
+  "createdAt": "2026-11-12",
+  "completedAt": "2026-11-20",
+  "branch": null,
+  "base_branch": "master",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "11-12-splayer-next-parity-closure",
+  "relatedFiles": [],
+  "notes": "Original PRD local control scope completed and verified. Full desktop check exit 0; official SDK exercised all ten tools on optimized native application. See research/completion-20261120.md. Owner authorized the scoped commit; AGENTS.md must remain uncommitted.",
+  "meta": {
+    "completion_evidence": "research/completion-20261120.md"
+  }
+}

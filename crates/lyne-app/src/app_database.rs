@@ -11,6 +11,8 @@ use std::sync::Mutex;
 use crate::migration;
 
 mod analysis_tasks;
+mod control_query;
+pub use control_query::ControlTrack;
 mod library_media;
 mod library_memberships;
 mod listening;

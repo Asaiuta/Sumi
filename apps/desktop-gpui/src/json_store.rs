@@ -70,18 +70,22 @@ impl<T> Drop for JsonStore<T> {
     }
 }
 fn read<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {
+    Ok(read_optional(path, MAX_BYTES)?.unwrap_or_default())
+}
+
+pub(crate) fn read_optional<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<Option<T>> {
     let file = match fs::File::open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    file.take(limit + 1).read_to_end(&mut bytes)?;
     ensure!(
-        bytes.len() as u64 <= MAX_BYTES,
+        bytes.len() as u64 <= limit,
         "JSON preferences exceed size limit"
     );
-    Ok(serde_json::from_slice(&bytes)?)
+    Ok(Some(serde_json::from_slice(&bytes)?))
 }
 pub(crate) fn write<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let bytes = serde_json::to_vec(value)?;

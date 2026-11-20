@@ -32,6 +32,7 @@ mod likes;
 mod local_catalog;
 mod lyric_clock;
 mod lyric_content;
+mod mcp;
 mod media_sources;
 mod menu;
 mod modal;

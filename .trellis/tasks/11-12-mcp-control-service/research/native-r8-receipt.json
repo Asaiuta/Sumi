@@ -1,0 +1,46 @@
+{
+  "status": "completed",
+  "command": [
+    "python",
+    ".trellis/tasks/11-12-mcp-control-service/research/capture_mcp.py",
+    "native",
+    "--binary",
+    "D:/AI/AudioPlayer/tmp/mcp-native-debug/lyne-desktop-gpui.exe",
+    "--out",
+    "D:/AI/AudioPlayer/.trellis/tasks/11-12-mcp-control-service/research/native-r8"
+  ],
+  "switched_to_desktop": false,
+  "exit_code": 0,
+  "foreground_monitor": {
+    "check_count": 3837,
+    "first": {
+      "hwnd": 6164594,
+      "pid": 14480,
+      "thread": 23760
+    },
+    "last": {
+      "hwnd": 6164594,
+      "pid": 14480,
+      "thread": 23760
+    },
+    "changes": [],
+    "dropped_changes": 0
+  },
+  "remaining_descendants": [],
+  "error": null,
+  "desktop": "CodexAcceptance-aa6d512e1410456a807f52e06d70df7c",
+  "launch_foreground": {
+    "hwnd": 6164594,
+    "pid": 14480,
+    "thread": 23760
+  },
+  "input_desktop_before": "Default",
+  "pid": 35212,
+  "input_desktop_last": "Default",
+  "foreground_after": {
+    "hwnd": 6164594,
+    "pid": 14480,
+    "thread": 23760
+  },
+  "input_desktop_after": "Default"
+}

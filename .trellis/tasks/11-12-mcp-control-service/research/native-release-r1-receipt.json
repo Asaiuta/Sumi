@@ -1,0 +1,255 @@
+{
+  "status": "completed",
+  "command": [
+    "python",
+    ".trellis/tasks/11-12-mcp-control-service/research/capture_mcp.py",
+    "native",
+    "--binary",
+    "D:/AI/AudioPlayer/tmp/mcp-native-release/lyne-desktop-gpui.exe",
+    "--out",
+    "D:/AI/AudioPlayer/.trellis/tasks/11-12-mcp-control-service/research/native-release-r1"
+  ],
+  "switched_to_desktop": false,
+  "exit_code": 0,
+  "foreground_monitor": {
+    "check_count": 3757,
+    "first": {
+      "hwnd": 7080354,
+      "pid": 31364,
+      "thread": 22460
+    },
+    "last": {
+      "hwnd": 6164594,
+      "pid": 14480,
+      "thread": 23760
+    },
+    "changes": [
+      {
+        "before": {
+          "hwnd": 7080354,
+          "pid": 31364,
+          "thread": 22460
+        },
+        "after": {
+          "hwnd": 6164594,
+          "pid": 14480,
+          "thread": 23760
+        },
+        "elapsed": 14.841868599993177
+      },
+      {
+        "before": {
+          "hwnd": 6164594,
+          "pid": 14480,
+          "thread": 23760
+        },
+        "after": {
+          "hwnd": 66268,
+          "pid": 10248,
+          "thread": 10280
+        },
+        "elapsed": 39.00718460002099
+      },
+      {
+        "before": {
+          "hwnd": 66268,
+          "pid": 10248,
+          "thread": 10280
+        },
+        "after": {
+          "hwnd": 3213682,
+          "pid": 10248,
+          "thread": 29396
+        },
+        "elapsed": 39.24334820001968
+      },
+      {
+        "before": {
+          "hwnd": 3213682,
+          "pid": 10248,
+          "thread": 29396
+        },
+        "after": {
+          "hwnd": 6164594,
+          "pid": 14480,
+          "thread": 23760
+        },
+        "elapsed": 43.80165800001123
+      },
+      {
+        "before": {
+          "hwnd": 6164594,
+          "pid": 14480,
+          "thread": 23760
+        },
+        "after": {
+          "hwnd": 7080354,
+          "pid": 31364,
+          "thread": 22460
+        },
+        "elapsed": 58.971015300019644
+      },
+      {
+        "before": {
+          "hwnd": 7080354,
+          "pid": 31364,
+          "thread": 22460
+        },
+        "after": {
+          "hwnd": 6164594,
+          "pid": 14480,
+          "thread": 23760
+        },
+        "elapsed": 59.90248290001182
+      },
+      {
+        "before": {
+          "hwnd": 6164594,
+          "pid": 14480,
+          "thread": 23760
+        },
+        "after": {
+          "hwnd": 3082588,
+          "pid": 4184,
+          "thread": 39032
+        },
+        "elapsed": 125.70366060000379
+      },
+      {
+        "before": {
+          "hwnd": 3082588,
+          "pid": 4184,
+          "thread": 39032
+        },
+        "after": {
+          "hwnd": 6164594,
+          "pid": 14480,
+          "thread": 23760
+        },
+        "elapsed": 140.77845589999924
+      },
+      {
+        "before": {
+          "hwnd": 6164594,
+          "pid": 14480,
+          "thread": 23760
+        },
+        "after": {
+          "hwnd": 3082588,
+          "pid": 4184,
+          "thread": 39032
+        },
+        "elapsed": 146.3230140999949
+      },
+      {
+        "before": {
+          "hwnd": 3082588,
+          "pid": 4184,
+          "thread": 39032
+        },
+        "after": {
+          "hwnd": 6164594,
+          "pid": 14480,
+          "thread": 23760
+        },
+        "elapsed": 170.83946360001573
+      },
+      {
+        "before": {
+          "hwnd": 6164594,
+          "pid": 14480,
+          "thread": 23760
+        },
+        "after": {
+          "hwnd": 7080354,
+          "pid": 31364,
+          "thread": 22460
+        },
+        "elapsed": 173.89216350001516
+      },
+      {
+        "before": {
+          "hwnd": 7080354,
+          "pid": 31364,
+          "thread": 22460
+        },
+        "after": {
+          "hwnd": 6164594,
+          "pid": 14480,
+          "thread": 23760
+        },
+        "elapsed": 190.33234730002005
+      },
+      {
+        "before": {
+          "hwnd": 6164594,
+          "pid": 14480,
+          "thread": 23760
+        },
+        "after": {
+          "hwnd": 7080354,
+          "pid": 31364,
+          "thread": 22460
+        },
+        "elapsed": 246.9230291999993
+      },
+      {
+        "before": {
+          "hwnd": 7080354,
+          "pid": 31364,
+          "thread": 22460
+        },
+        "after": {
+          "hwnd": 6164594,
+          "pid": 14480,
+          "thread": 23760
+        },
+        "elapsed": 250.41795560001628
+      },
+      {
+        "before": {
+          "hwnd": 6164594,
+          "pid": 14480,
+          "thread": 23760
+        },
+        "after": {
+          "hwnd": 7080354,
+          "pid": 31364,
+          "thread": 22460
+        },
+        "elapsed": 310.0300280000083
+      },
+      {
+        "before": {
+          "hwnd": 7080354,
+          "pid": 31364,
+          "thread": 22460
+        },
+        "after": {
+          "hwnd": 6164594,
+          "pid": 14480,
+          "thread": 23760
+        },
+        "elapsed": 311.1215315000154
+      }
+    ],
+    "dropped_changes": 0
+  },
+  "remaining_descendants": [],
+  "error": null,
+  "desktop": "CodexAcceptance-740b02b683644f4889746cfcdf7ff58c",
+  "launch_foreground": {
+    "hwnd": 7080354,
+    "pid": 31364,
+    "thread": 22460
+  },
+  "input_desktop_before": "Default",
+  "pid": 7184,
+  "input_desktop_last": "Default",
+  "foreground_after": {
+    "hwnd": 6164594,
+    "pid": 14480,
+    "thread": 23760
+  },
+  "input_desktop_after": "Default"
+}

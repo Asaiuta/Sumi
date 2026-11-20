@@ -1,0 +1,34 @@
+use super::*;
+
+impl LibraryService {
+    pub fn search_control_tracks(
+        &self,
+        query: String,
+        limit: usize,
+    ) -> Result<Ticket<Vec<crate::app_database::ControlTrack>>, AppError> {
+        if query.trim().is_empty() || query.chars().count() > 200 || !(1..=100).contains(&limit) {
+            return Err(AppError::InvalidInput(
+                "Search requires 1–200 characters and a limit of 1–100".into(),
+            ));
+        }
+        self.read(move |state| {
+            state
+                .app_db
+                .search_control_tracks(&query, limit)
+                .map_err(AppError::Failed)
+        })
+    }
+
+    pub fn resolve_control_track(&self, id: String) -> Result<Ticket<String>, AppError> {
+        if id.is_empty() || id.len() > 128 {
+            return Err(AppError::InvalidInput("Invalid catalog identity".into()));
+        }
+        self.read(move |state| {
+            state
+                .app_db
+                .resolve_control_track(&id)
+                .map_err(AppError::Failed)?
+                .ok_or_else(|| AppError::NotFound("Local catalog track not found".into()))
+        })
+    }
+}

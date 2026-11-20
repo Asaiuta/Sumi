@@ -1,0 +1,8 @@
+    Finished `release` profile [optimized] target(s) in 31.45s
+     Running unittests src\main.rs (tmp/mcp-target\release\deps\lyne_desktop_gpui-b1a9bda576dd8753.exe)
+
+running 2 tests
+test integration::cache_clear_preserves_playback_preload_seek_and_replay ... ok
+test integration::embedded_scan_queue_play_pause_seek_and_lyrics ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 188 filtered out; finished in 4.79s

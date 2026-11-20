@@ -1,0 +1,40 @@
+{
+  "source": "git index, isolated with git checkout-index",
+  "command": "cargo check --manifest-path tmp/mcp-commit/tree/Cargo.toml -p lyne-desktop-gpui --release --all-targets --locked --offline",
+  "process_environment": {
+    "TEMP": "D:/AI/AudioPlayer/tmp/mcp-build-temp",
+    "TMP": "D:/AI/AudioPlayer/tmp/mcp-build-temp",
+    "CARGO_TARGET_DIR": "D:/AI/AudioPlayer/tmp/mcp-target",
+    "CARGO_BUILD_JOBS": "1",
+    "CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL": "0"
+  },
+  "check_exit": 0,
+  "format_command": "cargo fmt --manifest-path tmp/mcp-commit/tree/Cargo.toml -p lyne-desktop-gpui -p lyne-app -- --check",
+  "format_exit": 0,
+  "collector_python_ast": "passed",
+  "sdk_node_check": "passed",
+  "sources_sha256_lf": {
+    "Cargo.lock": "00d9cbfbe879c8ede3147339ad4fcccebeb13cb31bf2195c20642e3bf0319f23",
+    "apps/desktop-gpui/Cargo.toml": "31fa0a6f056786726f2ff67a5c07c77af8d8150139034ba60095830be2622fcb",
+    "apps/desktop-gpui/src/client.rs": "e4991747373db3462b66475d01caea9e40abb7deac6d73482ad8189e153bd42c",
+    "apps/desktop-gpui/src/integration.rs": "28d72fcffb7f2d03b1c79ee6eaab39a69b29e5a445a46ee554edde05b758d79d",
+    "apps/desktop-gpui/src/json_store.rs": "8cf719d98b86416b407ebf9e3a067e87d7cc6c7b4731dcf5c3e02f60773a7655",
+    "apps/desktop-gpui/src/main.rs": "6c332ab9a563126a1b05273af42c74b35c0e04cf5fe291fec02da2580c9387be",
+    "apps/desktop-gpui/src/mcp/config.rs": "492c3a040919ebab1258c6c49160aa2fdf08ed83ce2ae8880afdee91cfad059d",
+    "apps/desktop-gpui/src/mcp/http.rs": "bf99d32e290acd42049263b70901c0bc6045f31bc2af7474a600818bdd670d58",
+    "apps/desktop-gpui/src/mcp/mod.rs": "3afaa003b2f2f121674280fa07e4f5b746a3967087b653e774d66c7142aad4b4",
+    "apps/desktop-gpui/src/mcp/secret.rs": "141d9c9aa5fc53b5d6267dbf321cdc030d56ad0cc68a8ffc0fcf1755c49830d0",
+    "apps/desktop-gpui/src/mcp/tests.rs": "04a39d2592fb205f78b83d1371f8411b1d5e2e389cfb1e913529463b1bfe970c",
+    "apps/desktop-gpui/src/mcp/tools.rs": "b6c1f284d2e1d38cc7ffbce8ae272f67b677c070fcf4b1d3547767a5935aab9e",
+    "apps/desktop-gpui/src/runtime.rs": "23a5328d003a129374c075a15fe8257d268f78ab0b887c54adcf60fbe6e92bed",
+    "apps/desktop-gpui/src/settings/ai.rs": "9894e4e819f85198a69e278706355c46fd0fd218796247bef2d6570afa2a3a25",
+    "apps/desktop-gpui/src/settings/mod.rs": "c93e3e4f8b07048042978c419755f9001add9cd5ea4d028408c01e3b832aa05c",
+    "apps/desktop-gpui/src/settings/navigation.rs": "fd56b6f06e50f61d6af0a605cf5fbd699714fb1d156da85ccff5d2c7ade2e0d1",
+    "apps/desktop-gpui/src/text_input.rs": "adac23adf3a04b6e31620f56fc041593d76566b4084f1deb519c1d5242ed0b64",
+    "crates/lyne-app/src/app_database.rs": "2a5671b297421dc09611abd7b44560c6187233a908b1310e08b06b2309c90879",
+    "crates/lyne-app/src/app_database/control_query.rs": "c9025a60ce3800be59495a3550468cbda632b6b5f35b60b7bd1a6af9a1300994",
+    "crates/lyne-app/src/application/library.rs": "de17eced44d2457fc873eec98c2c9caa44054fd6132c604fc067043e0155b2ac",
+    "crates/lyne-app/src/application/library/control.rs": "a4e9b613486e2984aa594612898f83ac7c68747dff6b5690f533922a83abf059"
+  },
+  "note": "Build-time tool optimization overridden to reuse the validated working-tree cache; runtime optimization unchanged. Initial default build-override=3 attempt was interrupted, not counted as a pass. Existing acceptance logs have only trailing blank-line and newline normalization."
+}

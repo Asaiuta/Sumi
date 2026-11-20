@@ -1,0 +1,34 @@
+{
+  "head": "a6538b4afaf9c3d07e5c93e9d0fd92a562ea92c8",
+  "files": {
+    "AGENTS.md": "b26a968ed2aceae626348bba758b3307dda669d3f355e3223c77ae74fb227304",
+    "apps/desktop-gpui/Cargo.toml": "b344147c737b2d704bf21f88e43a5bf6926c55637aeaf6a4223db3b7a802250a",
+    "apps/desktop-gpui/src/settings/ai.rs": "9894e4e819f85198a69e278706355c46fd0fd218796247bef2d6570afa2a3a25",
+    "crates/lyne-app/src/app_database/control_query.rs": "c9025a60ce3800be59495a3550468cbda632b6b5f35b60b7bd1a6af9a1300994",
+    "crates/lyne-app/src/application/library/control.rs": "a4e9b613486e2984aa594612898f83ac7c68747dff6b5690f533922a83abf059",
+    "apps/desktop-gpui/src/mcp/config.rs": "492c3a040919ebab1258c6c49160aa2fdf08ed83ce2ae8880afdee91cfad059d",
+    "apps/desktop-gpui/src/mcp/http.rs": "bf99d32e290acd42049263b70901c0bc6045f31bc2af7474a600818bdd670d58",
+    "apps/desktop-gpui/src/mcp/mod.rs": "3afaa003b2f2f121674280fa07e4f5b746a3967087b653e774d66c7142aad4b4",
+    "apps/desktop-gpui/src/mcp/secret.rs": "141d9c9aa5fc53b5d6267dbf321cdc030d56ad0cc68a8ffc0fcf1755c49830d0",
+    "apps/desktop-gpui/src/mcp/tests.rs": "04a39d2592fb205f78b83d1371f8411b1d5e2e389cfb1e913529463b1bfe970c",
+    "apps/desktop-gpui/src/mcp/tools.rs": "b6c1f284d2e1d38cc7ffbce8ae272f67b677c070fcf4b1d3547767a5935aab9e"
+  },
+  "shared_registration": [
+    "apps/desktop-gpui/src/main.rs",
+    "apps/desktop-gpui/src/client.rs",
+    "apps/desktop-gpui/src/runtime.rs",
+    "apps/desktop-gpui/src/settings/mod.rs",
+    "apps/desktop-gpui/src/settings/navigation.rs",
+    "apps/desktop-gpui/src/text_input.rs",
+    "crates/lyne-app/src/app_database.rs",
+    "crates/lyne-app/src/application/library.rs",
+    "Cargo.lock"
+  ],
+  "parallel_lint_only": [
+    "apps/desktop-gpui/src/cloud/view.rs",
+    "apps/desktop-gpui/src/liked/view.rs",
+    "apps/desktop-gpui/src/list_actions.rs",
+    "apps/desktop-gpui/src/local_actions.rs"
+  ],
+  "note": "Shared files contain unrelated parallel edits. Stage only MCP registration/dependency hunks. Never stage temporary profiles or keys. Final projection check normalized control_query.rs whitespace for the lyne-app Rust edition; behavior unchanged."
+}
