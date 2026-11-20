@@ -449,7 +449,7 @@
       "visual": "partial",
       "behavior": "complete",
       "scope": "owner-approved original MCP PRD local control loop",
-      "evidence": ".trellis/tasks/11-12-mcp-control-service/research/completion-20261120.md",
+      "evidence": ".trellis/tasks/archive/2026-11/11-12-mcp-control-service/research/completion-20261120.md",
       "implemented_behaviors": [
         "official SDK exercised all ten tools against optimized native application and silent local PCM",
         "authentication, bounded request/result/work ownership and write audit",
