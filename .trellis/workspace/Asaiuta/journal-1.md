@@ -1367,3 +1367,36 @@ None for this task. Additional media-server playback, CUE parsing and full parit
 ### Git Commits
 
 - `109ab42` — feat(library): complete queued scans and automatic root maintenance
+
+
+## Session 26: Complete bounded MCP control and scoped acceptance
+
+**Date**: 2026-11-20
+**Task**: Complete bounded MCP control and scoped acceptance
+**Branch**: `master`
+
+### Summary
+
+Completed the approved original MCP PRD: official stateless loopback transport, ten bounded local tools, DPAPI key, native settings and confirmed client configuration. Full desktop check, 184 tests, real audio, optimized SDK/UI acceptance and isolated staged all-target check passed. Archived only this task; AGENTS.md remains a local edit by explicit instruction. Preserved parallel changes. Next candidate: the unstarted metadata-editor task; Q01-Q03 decisions were verified before intake.
+
+### Main Changes
+
+- Detailed change bullets were not supplied; see the summary above.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `9180386` | (see git log) |
+
+### Testing
+
+- Validation was not recorded for this session.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
