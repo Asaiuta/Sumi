@@ -468,7 +468,9 @@ Completed 08-07-realtime-benchmark-gate-contract (PERF-001+PERF-004): shared src
 
 ### Main Changes
 
-- Detailed change bullets were not supplied; see the summary above.
+- Added the account-bound serial upload queue, streamed file preparation and transfer, cancellation, retry, and capacity checks.
+- Added the purpose-scoped HTTPS transfer policy and native cloud upload picker/dialog with localized status rows.
+- Recorded the upload boundaries in backend spec and updated cloud route coverage.
 
 ### Git Commits
 
@@ -478,7 +480,10 @@ Completed 08-07-realtime-benchmark-gate-contract (PERF-001+PERF-004): shared src
 
 ### Testing
 
-- Validation was not recorded for this session.
+- Existing Release fixture acceptance passed 5 tests with 0 failures. It covered full upload, instant import/business errors, account changes, and cancellation.
+- Started the existing Release desktop binary with an isolated profile and captured the logged-out cloud page with background `PrintWindow` while the game remained foreground.
+- `git diff --check` passed and `coverage.json` parsed successfully. No test or build was rerun during this acceptance turn.
+- Real upstream protocol traffic and the authenticated upload dialog runtime were not exercised.
 
 ### Status
 
@@ -1488,6 +1493,41 @@ Built the cached Release probe and passed local fixture downloads, catalog index
 | `71ebbe63d4a7854273e8fbb04e306dc52fc0a622` | (see git log) |
 | `487561559d927c450becc11e99771006ff3fde1b` | (see git log) |
 | `f1d47f78bfc184b08525896211571de64013e8ce` | (see git log) |
+
+### Testing
+
+- Validation was not recorded for this session.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 30: Cloud upload Release acceptance
+
+**Date**: 2026-11-22
+**Task**: Cloud upload Release acceptance
+**Branch**: `master`
+
+### Summary
+
+Completed the 11-12-cloud-upload implementation. Release fixture acceptance passed 5 tests in the prior run; isolated Release desktop startup and background cloud-page capture passed. Recorded source-only SPlayer-Next UI comparison and the no-upstream-traffic limits. Archived the Trellis task as completed.
+
+### Main Changes
+
+- Detailed change bullets were not supplied; see the summary above.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `1a4d965` | (see git log) |
+| `1a4e915` | (see git log) |
+| `f844c72` | (see git log) |
 
 ### Testing
 
