@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 28
-- **Last Active**: 2026-11-21
+- **Total Sessions**: 29
+- **Last Active**: 2026-11-22
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1464 | Active |
+| `journal-1.md` | ~1502 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 29 | 2026-11-22 | Download manager Release acceptance | `d29aacc29e53159857c16817fa13327c7904c566`, `df74d342830bda1dd32d736dc4b1d5c60dc63aa8`, `1fc57120a89de5af527455409014f9338d020a0b`, `71ebbe63d4a7854273e8fbb04e306dc52fc0a622`, `487561559d927c450becc11e99771006ff3fde1b`, `f1d47f78bfc184b08525896211571de64013e8ce` | `master` |
 | 28 | 2026-11-21 | 共享 UI 颜色定义收束完成 | - | `master` |
 | 27 | 2026-11-21 | Complete native UI localization acceptance | - | `master` |
 | 26 | 2026-11-20 | Complete bounded MCP control and scoped acceptance | `9180386` | `master` |

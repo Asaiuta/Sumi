@@ -1462,3 +1462,41 @@ Implemented zh-CN/en-US runtime localization with 1284 catalog keys, stable iden
 ### Next Steps
 
 - None - task complete
+
+
+## Session 29: Download manager Release acceptance
+
+**Date**: 2026-11-22
+**Task**: Download manager Release acceptance
+**Branch**: `master`
+
+### Summary
+
+Built the cached Release probe and passed local fixture downloads, catalog indexing, deduplication, failure-row deletion, disabled-entry visibility, and SPlayer-Next screenshot comparison. Archived the download-manager Trellis task.
+
+### Main Changes
+
+- Detailed change bullets were not supplied; see the summary above.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d29aacc29e53159857c16817fa13327c7904c566` | (see git log) |
+| `df74d342830bda1dd32d736dc4b1d5c60dc63aa8` | (see git log) |
+| `1fc57120a89de5af527455409014f9338d020a0b` | (see git log) |
+| `71ebbe63d4a7854273e8fbb04e306dc52fc0a622` | (see git log) |
+| `487561559d927c450becc11e99771006ff3fde1b` | (see git log) |
+| `f1d47f78bfc184b08525896211571de64013e8ce` | (see git log) |
+
+### Testing
+
+- Validation was not recorded for this session.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
