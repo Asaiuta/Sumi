@@ -13,7 +13,7 @@ pub struct RootManager {
     open: bool,
     generation: u64,
     snapshot: data::Snapshot,
-    error: Option<String>,
+    error: Option<crate::i18n::Message>,
     work: Option<Task<()>>,
     mutating: bool,
     picker: Option<Task<()>>,
@@ -70,7 +70,7 @@ impl RootManager {
                     }
                 }));
             }
-            Err(error) => self.error = Some(error.to_string()),
+            Err(error) => self.error = Some(crate::i18n::error(&error)),
         }
         self.refresh(cx);
     }
@@ -127,7 +127,7 @@ impl RootManager {
         let work = cx.background_executor().spawn(async move {
             data::perform(&app, action)
                 .await
-                .map_err(|error| format!("{error:#}"))
+                .map_err(|error| crate::i18n::error(&error))
         });
         self.work = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -138,11 +138,11 @@ impl RootManager {
                     match result {
                         Ok(snapshot) => {
                             if !snapshot.failures.is_empty() {
-                                this.error = Some(snapshot.failures.join("\n"));
+                                this.error = Some(snapshot.failures.join("\n").into());
                             }
                             this.snapshot = snapshot;
                         }
-                        Err(error) => this.error = Some(error),
+                        Err(error) => this.error = Some(crate::i18n::error(&error)),
                     }
                 }
                 if this.open
@@ -164,7 +164,7 @@ impl RootManager {
             files: false,
             directories: true,
             multiple: true,
-            prompt: Some("选择音乐目录".into()),
+            prompt: Some(crate::tr!("library.choose_music_folder").into()),
         });
         self.picker = Some(cx.spawn(async move |this, cx| {
             let result = prompt.await;
@@ -185,7 +185,7 @@ impl RootManager {
                             cx,
                         );
                     }
-                    Ok(Err(error)) => this.error = Some(error.to_string()),
+                    Ok(Err(error)) => this.error = Some(crate::i18n::error(&error)),
                     _ => {}
                 }
                 if this.refresh_pending && !this.busy() {

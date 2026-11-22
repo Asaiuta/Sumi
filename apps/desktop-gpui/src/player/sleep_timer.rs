@@ -1,4 +1,5 @@
 //! Timer drafts are local; one typed commit arms the application-owned deadline.
+use crate::theme::tokens;
 use crate::{
     client::Client,
     controls::{ActionButton, tint, toggle_scaled},
@@ -81,7 +82,8 @@ impl SleepTimerDialog {
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let remote = cx.new(|_| Remote::<TimerData>::new(client));
         let slider = cx.new(|cx| {
-            let mut slider = NumericSlider::new(1. / 179., "定时关闭时长", cx);
+            let mut slider =
+                NumericSlider::new(1. / 179., crate::tr!("player.sleep_timer_duration"), cx);
             slider.set_fill(SliderFill::Start, cx);
             slider
         });
@@ -228,10 +230,11 @@ impl SleepTimerDialog {
         let remote = self.remote.read(cx);
         let value = remote.value.clone();
         let disabled = remote.disabled() || self.applying;
-        let error = remote
-            .error
-            .clone()
-            .or_else(|| value.as_ref().and_then(|value| value.timer.error.clone()));
+        let error = remote.error.clone().or_else(|| {
+            value
+                .as_ref()
+                .and_then(|value| value.timer.error.as_ref().map(crate::i18n::error))
+        });
         let mut body = div()
             .px(p.unit(20.))
             .min_h_0()
@@ -239,14 +242,16 @@ impl SleepTimerDialog {
             .flex_col()
             .gap(p.unit(20.));
         if let Some(error) = error {
-            body = body.child(label(format!("定时关闭：{error}")));
+            body = body.child(label(crate::tf!("player.sleep_timer_523", error = error)));
         }
         let Some(value) = value else {
-            return body.child(label("正在读取定时状态…")).into_any_element();
+            return body
+                .child(label(crate::tr!("player.reading_timer_status")))
+                .into_any_element();
         };
         if value.timer.enabled {
             let remaining = if value.timer.pending_end {
-                "等待当前歌曲结束".into()
+                crate::tr!("player.waiting_for_the_current_track_to_end").into()
             } else {
                 countdown(value.timer.deadline, Instant::now())
             };
@@ -260,7 +265,7 @@ impl SleepTimerDialog {
                     .bg(tint(colors.accent, 0.08))
                     .border_1()
                     .border_color(tint(colors.accent, 0.15))
-                    .child(label("剩余时间"))
+                    .child(label(crate::tr!("player.time_left")))
                     .child(
                         div()
                             .text_size(p.unit(16.))
@@ -301,12 +306,16 @@ impl SleepTimerDialog {
                 .flex_col()
                 .gap(p.unit(8.))
                 .child(
-                    div().flex().justify_between().child(label("时长")).child(
-                        div()
-                            .text_size(p.unit(12.))
-                            .text_color(rgb(colors.muted))
-                            .child(label("单位：分钟")),
-                    ),
+                    div()
+                        .flex()
+                        .justify_between()
+                        .child(label(crate::tr!("assets.duration")))
+                        .child(
+                            div()
+                                .text_size(p.unit(12.))
+                                .text_color(rgb(colors.muted))
+                                .child(label(crate::tr!("player.minutes"))),
+                        ),
                 )
                 .child(presets),
         );
@@ -333,11 +342,15 @@ impl SleepTimerDialog {
                 .flex_col()
                 .gap(p.unit(8.))
                 .child(
-                    div().flex().justify_between().child(label("自定义")).child(
-                        div()
-                            .text_color(rgb(colors.accent))
-                            .child(label(format!("{} 分钟", self.minutes))),
-                    ),
+                    div()
+                        .flex()
+                        .justify_between()
+                        .child(label(crate::tr!("player.custom")))
+                        .child(
+                            div()
+                                .text_color(rgb(colors.accent))
+                                .child(label(crate::tf!("player.min", a0 = self.minutes))),
+                        ),
                 )
                 .child(self.slider.clone()),
         );
@@ -352,23 +365,23 @@ impl SleepTimerDialog {
                     div()
                         .flex()
                         .flex_col()
-                        .child(label("等待整首歌曲结束"))
+                        .child(label(crate::tr!("player.wait_for_current_song_to_finish")))
                         .child(
                             div()
                                 .text_size(p.unit(12.))
                                 .line_height(p.unit(16.))
                                 .text_color(rgb(colors.muted))
                                 .child(label(if value.ab_enabled {
-                                    "AB 循环开启时不可使用"
+                                    crate::tr!("player.unavailable_while_ab_loop_is_on")
                                 } else {
-                                    "到时间后等本曲播放完再停"
+                                    crate::tr!("player.when_time_is_up_finish_the_current_track_before_stopping")
                                 })),
                         ),
                 )
                 .child(
                     toggle_scaled(
                         "timer-wait-end",
-                        "等待整首歌曲结束",
+                        crate::tr!("player.wait_for_current_song_to_finish"),
                         self.wait,
                         p.scale,
                         window,
@@ -432,7 +445,7 @@ impl Render for SleepTimerDialog {
             .footer()
             .when(failed, |el| {
                 el.child(
-                    ActionButton::labeled("timer-retry", "重试", "", 36.)
+                    ActionButton::labeled("timer-retry", crate::tr!("cloud.retry"), "", 36.)
                         .scaled(p.scale)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.remote.update(cx, |remote, cx| remote.refresh(cx))
@@ -441,9 +454,9 @@ impl Render for SleepTimerDialog {
             })
             .when(enabled, |el| {
                 el.child(
-                    ActionButton::labeled("timer-cancel", "关闭定时", "", 36.)
+                    ActionButton::labeled("timer-cancel", crate::tr!("player.turn_off"), "", 36.)
                         .scaled(p.scale)
-                        .tonal(0xef4444)
+                        .tonal(tokens::ERROR)
                         .fill(0.08)
                         .hover_fill(0.12)
                         .disabled(disabled)
@@ -453,7 +466,11 @@ impl Render for SleepTimerDialog {
             .child(
                 ActionButton::labeled(
                     "timer-apply",
-                    if enabled { "更新" } else { "启用" },
+                    if enabled {
+                        crate::tr!("player.update")
+                    } else {
+                        crate::tr!("player.enable")
+                    },
                     "",
                     36.,
                 )
@@ -474,7 +491,7 @@ impl Render for SleepTimerDialog {
                 })
                 .backdrop(p.backdrop())
                 .popup(
-                    p.frame("定时关闭", 420., false, window, cx)
+                    p.frame(crate::tr!("player.sleep_timer"), 420., false, window, cx)
                         .child(body)
                         .child(footer),
                 ),

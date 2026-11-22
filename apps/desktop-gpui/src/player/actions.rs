@@ -33,7 +33,7 @@ impl PlayerView {
             .opacity(alpha)
             .when(!visible && alpha < 0.001, |el| el.invisible())
             .child(
-                circle("lyric-copy", "复制歌词", 40., ink)
+                circle("lyric-copy", "assets.copy_lyrics", 40., ink)
                     .glyph(20.)
                     .hover_fill(0.1)
                     .disabled(self.lyrics.lines.is_empty())
@@ -45,21 +45,21 @@ impl PlayerView {
             )
             .child(separator())
             .child(
-                circle("lyric-advance", "歌词调整 +500ms", 40., ink)
+                circle("lyric-advance", "assets.lyrics_500_ms_105", 40., ink)
                     .glyph(20.)
                     .hover_fill(0.1)
                     .on_click(cx.listener(|this, _, _, cx| this.shift_lyrics(500, cx))),
             )
             .child(self.offset.clone())
             .child(
-                circle("lyric-delay", "歌词调整 -500ms", 40., ink)
+                circle("lyric-delay", "assets.lyrics_500_ms", 40., ink)
                     .glyph(20.)
                     .hover_fill(0.1)
                     .on_click(cx.listener(|this, _, _, cx| this.shift_lyrics(-500, cx))),
             )
             .child(separator())
             .child(
-                circle("lyric-settings", "歌词设置", 40., ink)
+                circle("lyric-settings", "assets.lyrics", 40., ink)
                     .glyph(20.)
                     .hover_fill(0.1)
                     .on_click(cx.listener(|this, _, window, cx| {

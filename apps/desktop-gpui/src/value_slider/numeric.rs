@@ -1,6 +1,7 @@
 //! Normalized numeric slider events; consumers own preview sessions and persistence.
 use super::{SliderStyle, primitive};
 use crate::controls::tint;
+use crate::theme::tokens;
 use gpui_kit::{
     base::slider::{SliderEvent, SliderState},
     prelude::FluentBuilder,
@@ -105,7 +106,7 @@ impl NumericSlider {
             state,
             style: SliderStyle {
                 ink: 0,
-                track: tint(0, 0.25),
+                track: tint(tokens::BLACK, 0.25),
                 height: 160.,
                 rail: 5.,
                 thumb: 16.,

@@ -1,11 +1,10 @@
 //! Cover sampling and HCT foreground derivation used by SPlayer-Next 1.2.0.
+use crate::theme::tokens;
 use material_colors::{
     color::Argb,
     hct::Hct,
     quantize::{Quantizer, QuantizerCelebi},
 };
-
-pub const FALLBACK: u32 = 0xefefef;
 
 #[cfg(test)]
 pub fn from_artwork(bytes: &[u8]) -> anyhow::Result<Option<u32>> {
@@ -72,7 +71,7 @@ pub fn from_pixels(pixels: &image::RgbaImage) -> Option<u32> {
 
 pub fn foreground(base: Option<u32>) -> u32 {
     let Some(base) = base else {
-        return FALLBACK;
+        return tokens::player::FALLBACK_INK;
     };
     let hct = Hct::new(Argb::new(
         255,

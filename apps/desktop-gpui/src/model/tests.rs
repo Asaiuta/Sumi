@@ -27,6 +27,47 @@ fn snapshot() -> PlaybackSnapshot {
 }
 
 #[test]
+fn duplicate_queue_entries_use_cursor_identity_and_reject_the_old_snapshot() {
+    let now = Instant::now();
+    let mut state = snapshot();
+    state.file_path = Some("same.wav".into());
+    state.media_id = Some("same".into());
+    state.current_queue_entry_id = Some(11);
+    let row = |entry_id| QueueEntry {
+        external_artwork_url: None,
+        entry_id,
+        order_index: entry_id as i64,
+        source_path: "same.wav".into(),
+        status: "queued".into(),
+        title: None,
+        artist: None,
+        album: None,
+        media_id: Some("same".into()),
+        duration_secs: None,
+    };
+    let first = row(11);
+    let second = row(12);
+    let mut playback = Playback::default();
+    playback.apply_snapshot(&state, now);
+    let stale = playback.stamp();
+    assert!(first.is_current(&playback));
+    assert!(!second.is_current(&playback));
+
+    let mut next = state.clone();
+    next.current_queue_entry_id = Some(12);
+    assert!(playback.apply_snapshot_reply(&next, &playback.stamp(), ReplyScope::Snapshot, now));
+    assert!(!first.is_current(&playback));
+    assert!(second.is_current(&playback));
+    assert!(!playback.apply_snapshot_reply(&state, &stale, ReplyScope::Snapshot, now));
+    assert!(!playback.apply_snapshot_reply(&state, &stale, ReplyScope::Volume, now));
+
+    next.current_queue_entry_id = None;
+    assert!(playback.apply_snapshot_reply(&next, &playback.stamp(), ReplyScope::Snapshot, now));
+    assert!(!first.is_current(&playback));
+    assert!(!second.is_current(&playback));
+}
+
+#[test]
 fn ab_receipts_publish_without_clock_changes_and_reject_stale_reads() {
     use lyne_app::application::playback::{AbLoopMode, AbLoopSnapshot};
     let now = Instant::now();

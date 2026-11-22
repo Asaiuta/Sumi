@@ -10,6 +10,8 @@ pub struct TrayState {
     pub repeat: RepeatMode,
     pub shuffle: ShuffleMode,
     pub desktop_lyrics: bool,
+    pub fm: bool,
+    pub heartbeat: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,7 +70,7 @@ pub(super) enum MenuEntry {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct MenuItem {
-    pub label: String,
+    pub label: crate::i18n::Message,
     pub icon: Icon,
     pub enabled: bool,
     pub checked: bool,
@@ -77,7 +79,7 @@ pub(super) struct MenuItem {
     pub children: Vec<MenuEntry>,
 }
 
-fn item(label: impl Into<String>, icon: Icon, action: MenuAction) -> MenuItem {
+fn item(label: impl Into<crate::i18n::Message>, icon: Icon, action: MenuAction) -> MenuItem {
     MenuItem {
         label: label.into(),
         icon,
@@ -89,7 +91,7 @@ fn item(label: impl Into<String>, icon: Icon, action: MenuAction) -> MenuItem {
     }
 }
 
-fn radio(label: &str, icon: Icon, action: MenuAction, checked: bool) -> MenuEntry {
+fn radio(label: crate::i18n::Message, icon: Icon, action: MenuAction, checked: bool) -> MenuEntry {
     MenuEntry::Item(MenuItem {
         radio: true,
         checked,
@@ -122,9 +124,9 @@ pub(super) fn menu_model(state: &TrayState) -> Vec<MenuEntry> {
         enabled: has_track,
         ..item(
             if state.liked {
-                "从我喜欢中移除"
+                crate::tm!("platform.remove_from_liked_tracks")
             } else {
-                "添加到我喜欢"
+                crate::tm!("platform.add_to_liked_tracks")
             },
             if state.liked {
                 Icon::Like
@@ -135,31 +137,25 @@ pub(super) fn menu_model(state: &TrayState) -> Vec<MenuEntry> {
         )
     };
     let (shuffle_label, shuffle_icon) = match state.shuffle {
-        ShuffleMode::Off => ("顺序播放", Icon::Sequential),
-        ShuffleMode::On => ("随机播放", Icon::Shuffle),
-        ShuffleMode::Heartbeat => ("心动模式", Icon::Like),
-        ShuffleMode::Unknown => ("未知随机模式", Icon::Shuffle),
+        ShuffleMode::Off => (crate::tm!("platform.shuffle_off"), Icon::Sequential),
+        ShuffleMode::On => (crate::tm!("platform.shuffle_on"), Icon::Shuffle),
+        ShuffleMode::Unknown => (crate::tm!("assets.unknown_shuffle_mode"), Icon::Shuffle),
     };
     let shuffle = MenuItem {
+        enabled: !state.fm && !state.heartbeat,
         action: None,
         children: vec![
             radio(
-                "随机播放",
+                crate::tm!("platform.shuffle_on"),
                 Icon::Shuffle,
                 MenuAction::SetShuffle(ShuffleMode::On),
                 state.shuffle == ShuffleMode::On,
             ),
             radio(
-                "顺序播放",
+                crate::tm!("platform.shuffle_off"),
                 Icon::Sequential,
                 MenuAction::SetShuffle(ShuffleMode::Off),
                 state.shuffle == ShuffleMode::Off,
-            ),
-            radio(
-                "心动模式",
-                Icon::Like,
-                MenuAction::SetShuffle(ShuffleMode::Heartbeat),
-                state.shuffle == ShuffleMode::Heartbeat,
             ),
         ],
         ..item(shuffle_label, shuffle_icon, MenuAction::Show)
@@ -170,36 +166,52 @@ pub(super) fn menu_model(state: &TrayState) -> Vec<MenuEntry> {
         RepeatMode::All | RepeatMode::Unknown => Icon::Repeat,
     };
     let repeat = MenuItem {
+        enabled: !state.fm,
         action: None,
         children: vec![
             radio(
-                "列表循环",
+                crate::tm!("assets.repeat_all"),
                 Icon::Repeat,
                 MenuAction::SetRepeat(RepeatMode::All),
                 state.repeat == RepeatMode::All,
             ),
             radio(
-                "单曲循环",
+                crate::tm!("assets.repeat_one"),
                 Icon::RepeatOnce,
                 MenuAction::SetRepeat(RepeatMode::One),
                 state.repeat == RepeatMode::One,
             ),
             radio(
-                "不循环",
+                crate::tm!("assets.repeat_off"),
                 Icon::Sequential,
                 MenuAction::SetRepeat(RepeatMode::Off),
                 state.repeat == RepeatMode::Off,
             ),
         ],
-        ..item(state.repeat.label(), repeat_icon, MenuAction::Show)
+        ..item(
+            crate::i18n::Message::Key(state.repeat.label_key()),
+            repeat_icon,
+            MenuAction::Show,
+        )
     };
     vec![
         Item(title),
         Item(like),
         Separator,
-        Item(item("上一曲", Icon::Previous, MenuAction::Previous)),
+        Item(MenuItem {
+            enabled: !state.fm,
+            ..item(
+                crate::tm!("platform.previous_track"),
+                Icon::Previous,
+                MenuAction::Previous,
+            )
+        }),
         Item(item(
-            if state.playing { "暂停" } else { "播放" },
+            if state.playing {
+                crate::tm!("assets.pause")
+            } else {
+                crate::tm!("assets.play")
+            },
             if state.playing {
                 Icon::Pause
             } else {
@@ -207,22 +219,30 @@ pub(super) fn menu_model(state: &TrayState) -> Vec<MenuEntry> {
             },
             MenuAction::TogglePlay,
         )),
-        Item(item("下一曲", Icon::Next, MenuAction::Next)),
+        Item(item(
+            crate::tm!("platform.next_track"),
+            Icon::Next,
+            MenuAction::Next,
+        )),
         Separator,
         Item(shuffle),
         Item(repeat),
         Separator,
         Item(item(
             if state.desktop_lyrics {
-                "关闭桌面歌词"
+                crate::tm!("platform.close_desktop_lyrics")
             } else {
-                "开启桌面歌词"
+                crate::tm!("platform.enable_desktop_lyric")
             },
             Icon::Lyric,
             MenuAction::DesktopLyrics,
         )),
         Separator,
-        Item(item("退出", Icon::Power, MenuAction::Quit)),
+        Item(item(
+            crate::tm!("batch_toolbar.exit"),
+            Icon::Power,
+            MenuAction::Quit,
+        )),
     ]
 }
 
@@ -265,6 +285,8 @@ mod tests {
             repeat: RepeatMode::Off,
             shuffle: ShuffleMode::Off,
             desktop_lyrics: false,
+            fm: false,
+            heartbeat: false,
         }
     }
 
@@ -278,11 +300,11 @@ mod tests {
     #[test]
     fn empty_snapshot_matches_reference_order_and_availability() {
         let menu = menu_model(&state());
-        let labels: Vec<&str> = menu
+        let labels: Vec<String> = menu
             .iter()
             .map(|entry| match entry {
-                MenuEntry::Separator => "---",
-                MenuEntry::Item(item) => item.label.as_str(),
+                MenuEntry::Separator => "---".to_owned(),
+                MenuEntry::Item(item) => item.label.render(crate::i18n::Locale::Chinese),
             })
             .collect();
         assert_eq!(
@@ -317,8 +339,10 @@ mod tests {
             playing: true,
             liked: true,
             repeat: RepeatMode::One,
-            shuffle: ShuffleMode::Heartbeat,
+            shuffle: ShuffleMode::On,
             desktop_lyrics: true,
+            fm: false,
+            heartbeat: false,
         });
         for (index, label, icon, action) in [
             (0, "当前曲目", Icon::Music, MenuAction::Show),
@@ -328,7 +352,12 @@ mod tests {
         ] {
             let item = as_item(&menu[index]);
             assert_eq!(
-                (&*item.label, item.icon, item.action, item.enabled),
+                (
+                    &*item.label.render(crate::i18n::Locale::Chinese),
+                    item.icon,
+                    item.action,
+                    item.enabled
+                ),
                 (label, icon, Some(action), true)
             );
         }
@@ -342,12 +371,7 @@ mod tests {
             RepeatMode::One,
             RepeatMode::Unknown,
         ] {
-            for shuffle in [
-                ShuffleMode::Off,
-                ShuffleMode::On,
-                ShuffleMode::Heartbeat,
-                ShuffleMode::Unknown,
-            ] {
+            for shuffle in [ShuffleMode::Off, ShuffleMode::On, ShuffleMode::Unknown] {
                 let menu = menu_model(&TrayState {
                     repeat,
                     shuffle,
@@ -358,7 +382,7 @@ mod tests {
                     (8, MenuAction::SetRepeat(repeat)),
                 ] {
                     let children = &as_item(&menu[index]).children;
-                    assert_eq!(children.len(), 3);
+                    assert_eq!(children.len(), if index == 7 { 2 } else { 3 });
                     for child in children {
                         let child = as_item(child);
                         assert!(child.radio && child.enabled);
@@ -366,6 +390,26 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn recommendation_modes_lock_only_their_supported_controls() {
+        let fm = menu_model(&TrayState {
+            fm: true,
+            ..state()
+        });
+        for index in [3, 7, 8] {
+            assert!(!as_item(&fm[index]).enabled);
+        }
+        assert!(as_item(&fm[5]).enabled);
+        let heartbeat = menu_model(&TrayState {
+            heartbeat: true,
+            ..state()
+        });
+        assert!(!as_item(&heartbeat[7]).enabled);
+        for index in [3, 5, 8] {
+            assert!(as_item(&heartbeat[index]).enabled);
         }
     }
 

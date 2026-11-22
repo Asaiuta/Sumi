@@ -27,27 +27,71 @@ impl Range {
     ];
     fn spec(self) -> (&'static str, &'static str, f32, f32, f32) {
         match self {
-            Self::Size => ("歌词字号", "主行文字大小", 12., 80., 1.),
-            Self::Secondary => ("翻译/音译字号", "关闭跟随主行后生效", 12., 48., 1.),
-            Self::Weight => ("歌词字重", "歌词文字粗细", 100., 900., 100.),
+            Self::Size => (
+                crate::tr!("settings.font_size_924"),
+                crate::tr!("settings.main_lyric_text_size"),
+                12.,
+                80.,
+                1.,
+            ),
+            Self::Secondary => (
+                crate::tr!("settings.translation_font_size"),
+                crate::tr!("settings.used_when_following_main_size_is_off"),
+                12.,
+                48.,
+                1.,
+            ),
+            Self::Weight => (
+                crate::tr!("settings.font_weight_928"),
+                crate::tr!("settings.lyric_text_weight"),
+                100.,
+                900.,
+                100.,
+            ),
             Self::Position => (
-                "对齐位置",
-                "当前行在歌词区域中的垂直位置（0 = 顶部，1 = 底部）",
+                crate::tr!("settings.align_position"),
+                crate::tr!("settings.vertical_position_of_active_line_0_top_1_bottom"),
                 0.1,
                 0.9,
                 0.01,
             ),
             Self::Opacity => (
-                "非激活行透明度",
-                "非当前行的基础透明度，同时影响翻译和音译的透明度",
+                crate::tr!("settings.inactive_opacity"),
+                crate::tr!(
+                    "settings.base_opacity_for_non_active_lines_also_applied_to_translations"
+                ),
                 0.,
                 1.,
                 0.01,
             ),
-            Self::Mass => ("质量", "值越大运动越迟钝，惯性越大", 0.1, 5., 0.1),
-            Self::Damping => ("阻尼", "值越大振荡衰减越快，运动越平滑", 1., 50., 0.5),
-            Self::FadeWidth => ("渐变宽度", "逐字高亮掩码的渐变宽度比例", 0.1, 1., 0.1),
-            Self::Stiffness => ("刚度", "值越大弹簧回弹越快，频率越高", 10., 300., 5.),
+            Self::Mass => (
+                crate::tr!("settings.mass"),
+                crate::tr!("settings.higher_values_make_motion_sluggish_with_more_inertia"),
+                0.1,
+                5.,
+                0.1,
+            ),
+            Self::Damping => (
+                crate::tr!("settings.damping"),
+                crate::tr!("settings.higher_values_decay_oscillation_faster_smoother_motion"),
+                1.,
+                50.,
+                0.5,
+            ),
+            Self::FadeWidth => (
+                crate::tr!("settings.fade_width"),
+                crate::tr!("settings.gradient_width_ratio_for_word_highlight_mask"),
+                0.1,
+                1.,
+                0.1,
+            ),
+            Self::Stiffness => (
+                crate::tr!("settings.stiffness"),
+                crate::tr!("settings.higher_values_make_spring_snap_back_faster"),
+                10.,
+                300.,
+                5.,
+            ),
         }
     }
     fn value(self, p: &LyricStyle) -> f32 {
@@ -175,11 +219,14 @@ impl SettingsView {
     }
     pub(super) fn lyrics(&self, window: &mut Window, cx: &mut App) -> Vec<Section> {
         let content = self.section(
-            "内容样式",
+            "settings.content_style",
             [
                 self.toggle(
                     "lyric-adaptive",
-                    ("自适应字号", "歌词字号随窗口高度调整"),
+                    (
+                        "settings.adaptive_font_size",
+                        crate::tr!("settings.adjust_lyric_size_with_window_height"),
+                    ),
                     |p| p.lyrics.adaptive_size,
                     |p, v| p.lyrics.adaptive_size = v,
                     window,
@@ -188,7 +235,10 @@ impl SettingsView {
                 self.lyric_range(Range::Size, cx),
                 self.toggle(
                     "lyric-follow",
-                    ("副行字号跟随主行", "副行字号为主行的一半"),
+                    (
+                        "settings.follow_main_lyric_font_size",
+                        crate::tr!("settings.use_half_the_main_lyric_font_size"),
+                    ),
                     |p| p.lyrics.secondary_follows,
                     |p, v| p.lyrics.secondary_follows = v,
                     window,
@@ -198,7 +248,10 @@ impl SettingsView {
                 self.lyric_range(Range::Weight, cx),
                 self.toggle(
                     "lyric-translation",
-                    ("显示翻译", "显示歌词的翻译文本"),
+                    (
+                        "settings.show_translation",
+                        crate::tr!("settings.display_translated_lyrics"),
+                    ),
                     |p| p.lyrics.translation,
                     |p, v| p.lyrics.translation = v,
                     window,
@@ -206,7 +259,10 @@ impl SettingsView {
                 ),
                 self.toggle(
                     "lyric-romanization",
-                    ("显示逐行音译", "显示歌词行的音译文本"),
+                    (
+                        "settings.show_line_romanization",
+                        crate::tr!("settings.display_romanized_lyrics_for_each_line"),
+                    ),
                     |p| p.lyrics.romanization,
                     |p, v| p.lyrics.romanization = v,
                     window,
@@ -216,12 +272,17 @@ impl SettingsView {
             cx,
         );
         let alignment = self.row(
-            "歌词水平对齐",
-            "自动按演唱声部分左右显示，也可统一靠左、居中或靠右",
+            "settings.lyric_alignment",
+            crate::tr!("settings.automatically_place_singers_on_opposite_sides_or_align_all_lin"),
             crate::select_field::SelectField::new(
                 "lyric-align",
-                "歌词水平对齐",
-                &["自动", "左对齐", "居中", "右对齐"],
+                crate::tr!("settings.lyric_alignment"),
+                &[
+                    crate::tr!("settings.auto"),
+                    crate::tr!("settings.left_aligned"),
+                    crate::tr!("settings.center"),
+                    crate::tr!("settings.right_aligned"),
+                ],
                 cx.global::<Preferences>().lyrics.alignment,
             )
             .scaled(self.scale)
@@ -229,12 +290,17 @@ impl SettingsView {
             cx,
         );
         let effects = self.section(
-            "显示效果",
+            "settings.display_effects",
             [
                 alignment,
                 self.toggle(
                     "lyric-scale",
-                    ("歌词缩放", "聚焦播放行，非激活行轻微缩小"),
+                    (
+                        "settings.lyric_scale",
+                        crate::tr!(
+                            "settings.scale_down_inactive_lines_slightly_to_highlight_current_line"
+                        ),
+                    ),
                     |p| p.lyrics.scale,
                     |p, v| p.lyrics.scale = v,
                     window,
@@ -242,7 +308,10 @@ impl SettingsView {
                 ),
                 self.toggle(
                     "lyric-word",
-                    ("逐字高亮", "逐字显示歌词高亮进度"),
+                    (
+                        "settings.word_highlight",
+                        crate::tr!("settings.show_word_by_word_lyric_highlight_progress"),
+                    ),
                     |p| p.lyrics.word_highlight,
                     |p, v| p.lyrics.word_highlight = v,
                     window,
@@ -250,7 +319,10 @@ impl SettingsView {
                 ),
                 self.toggle(
                     "lyric-hide",
-                    ("隐藏已播放行", "播放过的歌词行自动隐藏"),
+                    (
+                        "settings.hide_passed_lines",
+                        crate::tr!("settings.auto_hide_lyrics_lines_that_have_been_played"),
+                    ),
                     |p| p.lyrics.hide_played,
                     |p, v| p.lyrics.hide_played = v,
                     window,
@@ -260,22 +332,22 @@ impl SettingsView {
             cx,
         );
         let spring = self.section(
-            "弹簧动画",
+            "settings.spring_animation",
             [
                 self.row(
-                    "弹簧预设",
-                    "歌词滚动动画的弹簧物理参数预设",
+                    "settings.spring_preset",
+                    crate::tr!("settings.physics_preset_for_lyric_scroll_spring_animation"),
                     crate::select_field::SelectField::new(
                         "lyric-spring",
-                        "弹簧预设",
+                        crate::tr!("settings.spring_preset"),
                         &[
-                            "默认",
-                            "更平滑",
-                            "快速跟手",
-                            "果冻感",
-                            "厚重缓慢",
-                            "无弹跳",
-                            "自定义",
+                            crate::tr!("collections.default"),
+                            crate::tr!("settings.smoother"),
+                            crate::tr!("settings.fast_responsive"),
+                            crate::tr!("settings.jello"),
+                            crate::tr!("settings.heavy_slow"),
+                            crate::tr!("settings.no_bounce"),
+                            crate::tr!("player.custom"),
                         ],
                         cx.global::<Preferences>().lyrics.spring_preset,
                     )
@@ -292,7 +364,7 @@ impl SettingsView {
             cx,
         );
         let layout = self.section(
-            "布局与透明度",
+            "settings.layout_opacity",
             [
                 self.lyric_range(Range::Position, cx),
                 self.lyric_range(Range::FadeWidth, cx),
@@ -300,6 +372,12 @@ impl SettingsView {
             ],
             cx,
         );
-        vec![content, effects, spring, layout]
+        vec![
+            self.lyric_repository(window, cx),
+            content,
+            effects,
+            spring,
+            layout,
+        ]
     }
 }

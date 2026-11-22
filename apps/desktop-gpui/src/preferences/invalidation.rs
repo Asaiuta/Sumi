@@ -7,21 +7,23 @@ pub enum Scope {
     Player,
     DesktopLyrics,
     Shortcuts,
+    LyricLibrary,
 }
 
 #[derive(Default)]
-pub(super) struct Revisions([u64; 4]);
+pub(super) struct Revisions([u64; 5]);
 impl Global for Revisions {}
 
 pub(super) struct Changes {
     pub refresh: bool,
     pub theme: bool,
-    scopes: [bool; 4],
+    scopes: [bool; 5],
 }
 
 impl Changes {
     pub fn between(a: &Preferences, b: &Preferences) -> Self {
         let fonts = a.fonts != b.fonts;
+        let locale = a.locale != b.locale;
         let motion = a.reduce_motion != b.reduce_motion;
         let theme = fonts
             || a.color_mode != b.color_mode
@@ -31,16 +33,18 @@ impl Changes {
             || (a.follow_cover_color != b.follow_cover_color
                 && b.theme_source == ThemeSource::Cover);
         Self {
-            refresh: theme || fonts || motion,
+            refresh: theme || fonts || motion || locale,
             theme,
             scopes: [
-                a.route_fade != b.route_fade
+                locale
+                    || a.route_fade != b.route_fade
                     || a.collapsed_sidebar != b.collapsed_sidebar
                     || a.media_sources_enabled != b.media_sources_enabled
                     || a.online_playlists != b.online_playlists
                     || a.sidebar_playlist_cover != b.sidebar_playlist_cover
                     || a.compact_tracks != b.compact_tracks,
-                fonts
+                locale
+                    || fonts
                     || motion
                     || theme
                     || a.follow_cover_color != b.follow_cover_color
@@ -60,11 +64,16 @@ impl Changes {
                     || a.lyrics != b.lyrics
                     || a.lyric_offsets != b.lyric_offsets
                     || a.desktop_lyric.enabled != b.desktop_lyric.enabled,
-                fonts
+                locale
+                    || fonts
                     || motion
                     || a.desktop_lyric != b.desktop_lyric
                     || a.lyric_offsets != b.lyric_offsets,
-                a.shortcuts != b.shortcuts,
+                locale
+                    || a.shortcuts != b.shortcuts
+                    || a.global_shortcuts != b.global_shortcuts
+                    || a.global_enabled != b.global_enabled,
+                a.local_lyrics != b.local_lyrics,
             ],
         }
     }
@@ -116,23 +125,49 @@ mod tests {
     use super::{Changes, ColorMode, Preferences, Scope, ThemeSource};
 
     #[test]
+    fn language_invalidates_all_text_scopes_without_changing_theme() {
+        let before = Preferences::default();
+        let after = Preferences {
+            locale: crate::i18n::Locale::English,
+            ..before.clone()
+        };
+        let changes = Changes::between(&before, &after);
+        assert_eq!(changes.scopes, [true, true, true, true, false]);
+        assert!(changes.refresh);
+        assert!(!changes.theme);
+        let unchanged = Changes::between(&after, &after);
+        assert_eq!(unchanged.scopes, [false; 5]);
+        assert!(!unchanged.refresh);
+    }
+
+    #[test]
+    fn repository_changes_only_wake_the_lyric_owner() {
+        let original = Preferences::default();
+        let mut next = original.clone();
+        next.local_lyrics.enabled = true;
+        let changes = Changes::between(&original, &next);
+        assert_eq!(changes.scopes, [false, false, false, false, true]);
+        assert!(!changes.theme && !changes.refresh);
+    }
+
+    #[test]
     fn local_preview_does_not_refresh_unrelated_surfaces() {
         let original = Preferences::default();
         let mut next = original.clone();
         next.cover_ratio = 0.6;
         let changes = Changes::between(&original, &next);
         assert!(!changes.refresh);
-        assert_eq!(changes.scopes, [false, true, false, false]);
+        assert_eq!(changes.scopes, [false, true, false, false, false]);
         next = original.clone();
         next.desktop_lyric.weight = 900.;
         let changes = Changes::between(&original, &next);
         assert!(!changes.refresh);
-        assert_eq!(changes.scopes, [false, false, true, false]);
+        assert_eq!(changes.scopes, [false, false, true, false, false]);
         next = original.clone();
         next.compact_tracks = !next.compact_tracks;
         assert_eq!(
             Changes::between(&original, &next).scopes,
-            [true, false, false, false]
+            [true, false, false, false, false]
         );
         next = original.clone();
         next.follow_cover_color = !next.follow_cover_color;
@@ -146,7 +181,7 @@ mod tests {
         let original = Preferences::default();
         let unchanged = Changes::between(&original, &original);
         assert!(!unchanged.refresh);
-        assert_eq!(unchanged.scopes, [false; 4]);
+        assert_eq!(unchanged.scopes, [false; 5]);
         let mut next = original.clone();
         next.color_mode = ColorMode::Dark;
         assert!(Changes::between(&original, &next).theme);

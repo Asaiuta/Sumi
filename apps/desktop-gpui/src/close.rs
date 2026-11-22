@@ -85,7 +85,7 @@ impl Render for CloseDialog {
             options = options.child(
                 controls::radio(
                     ("close-option", index),
-                    CloseAction::LABELS[index],
+                    CloseAction::labels()[index],
                     self.choice == choice,
                     presentation.scale,
                     window,
@@ -116,8 +116,8 @@ impl Render for CloseDialog {
             .popup(
                 presentation
                     .frame_with_description(
-                        "关闭窗口",
-                        Some("选择本次关闭要执行的操作".into()),
+                        crate::tr!("close.close_window"),
+                        Some(crate::tr!("close.choose_what_to_do_this_time").into()),
                         420.,
                         false,
                         window,
@@ -138,7 +138,7 @@ impl Render for CloseDialog {
                                     .child(
                                         controls::checkbox(
                                             "remember-close",
-                                            "记住我的选择，不再询问",
+                                            crate::tr!("close.remember_my_choice_don_t_ask_again"),
                                             self.remember,
                                             false,
                                             window,
@@ -154,7 +154,9 @@ impl Render for CloseDialog {
                                             },
                                         ),
                                     )
-                                    .child(crate::typography::label("记住我的选择，不再询问")),
+                                    .child(crate::typography::label(crate::tr!(
+                                        "close.remember_my_choice_don_t_ask_again"
+                                    ))),
                             ),
                     )
                     .child(
@@ -162,15 +164,18 @@ impl Render for CloseDialog {
                             .footer()
                             .child(presentation.cancel(false))
                             .child(
-                                ActionButton::labeled("confirm-close", "确认", "", 36.)
-                                    .solid(colors.ink, colors.bright)
-                                    .scaled(presentation.scale)
-                                    .on_click(|_, window, cx| {
-                                        window.dispatch_action(
-                                            Box::new(Confirm { secondary: false }),
-                                            cx,
-                                        )
-                                    }),
+                                ActionButton::labeled(
+                                    "confirm-close",
+                                    crate::tr!("close.confirm"),
+                                    "",
+                                    36.,
+                                )
+                                .solid(colors.ink, colors.bright)
+                                .scaled(presentation.scale)
+                                .on_click(|_, window, cx| {
+                                    window
+                                        .dispatch_action(Box::new(Confirm { secondary: false }), cx)
+                                }),
                             ),
                     ),
             )

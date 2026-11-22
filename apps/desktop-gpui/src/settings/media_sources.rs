@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::tokens;
 use crate::{controls::ActionButton, media_sources::Change, typography::label};
 
 impl SettingsView {
@@ -15,14 +16,21 @@ impl SettingsView {
         let editor = self.source_editor.clone();
         let mut rows = vec![
             self.row(
-                "连接到媒体源",
-                "添加个人 WebDAV 服务器，凭据仅保存在本机",
-                ActionButton::labeled("source-add", "添加媒体源", "添加媒体源", 32.)
-                    .scaled(self.scale)
-                    .disabled(busy)
-                    .on_click(move |_, window, cx| {
-                        editor.update(cx, |editor, cx| editor.open(window, cx))
-                    }),
+                "settings.connect_to_media_source",
+                crate::tr!(
+                    "settings.add_a_personal_webdav_server_credentials_are_stored_only_on_th"
+                ),
+                ActionButton::labeled(
+                    "source-add",
+                    crate::tr!("assets.add_media_source"),
+                    "assets.add_media_source",
+                    32.,
+                )
+                .scaled(self.scale)
+                .disabled(busy)
+                .on_click(move |_, window, cx| {
+                    editor.update(cx, |editor, cx| editor.open(window, cx))
+                }),
                 cx,
             ),
         ];
@@ -45,15 +53,17 @@ impl SettingsView {
                             .text_color(tint(colors.muted, 0.2)),
                     )
                     .child(div().mt(self.unit(16.)).child(label(if busy {
-                        "正在加载"
+                        crate::tr!("cloud.loading")
                     } else {
-                        "尚未配置流媒体服务器"
+                        crate::tr!("media_sources.no_streaming_server_configured")
                     })))
                     .child(
                         div()
                             .mt(self.unit(4.))
                             .text_size(self.unit(12.))
-                            .child(label("点击右上角添加一个开始使用")),
+                            .child(label(crate::tr!(
+                                "media_sources.click_the_button_at_the_top_right_to_add_one"
+                            ))),
                     ),
             );
         }
@@ -93,9 +103,9 @@ impl SettingsView {
                         ActionButton::labeled(
                             SharedString::from(format!("source-select-{key}")),
                             if source.is_default {
-                                "已连接"
+                                crate::tr!("settings.connected")
                             } else {
-                                "连接"
+                                crate::tr!("settings.connect")
                             },
                             "",
                             32.,
@@ -111,7 +121,7 @@ impl SettingsView {
                     .child(
                         crate::theme::circle(
                             SharedString::from(format!("source-delete-{}", source.source_key)),
-                            "删除媒体源",
+                            "assets.delete_media_source",
                             32.,
                             colors.ink,
                         )
@@ -126,26 +136,32 @@ impl SettingsView {
         if let Some(error) = error {
             let sources = self.sources.clone();
             body = body
-                .child(div().text_color(rgb(0xef4444)).child(label(error)))
+                .child(div().text_color(rgb(tokens::ERROR)).child(label(error)))
                 .child(
-                    ActionButton::labeled("source-settings-retry", "重试", "", 32.)
-                        .disabled(busy)
-                        .on_click(move |_, _, cx| sources.update(cx, |s, cx| s.refresh(cx))),
+                    ActionButton::labeled(
+                        "source-settings-retry",
+                        crate::tr!("cloud.retry"),
+                        "",
+                        32.,
+                    )
+                    .disabled(busy)
+                    .on_click(move |_, _, cx| sources.update(cx, |s, cx| s.refresh(cx))),
                 );
         }
         rows.push(SettingRow {
-            label: "已配置的媒体源",
-            description: "管理 WebDAV 连接".into(),
+            id: "settings.configured_media_sources",
+            label: crate::tr!("settings.configured_media_sources"),
+            description: crate::tr!("settings.manage_webdav_connections").into(),
             content: body,
             parent: None,
             visible: true,
         });
         vec![
             self.section(
-                "媒体源配置",
+                "settings.media_sources",
                 [self.toggle(
                     "enable-media-sources",
-                    ("启用流媒体", "关闭后将隐藏侧边栏的媒体源入口"),
+                    ("settings.enable_streaming", crate::tr!("settings.when_disabled_the_media_sources_entry_is_hidden_from_the_sideb")),
                     |p| p.media_sources_enabled,
                     |p, v| p.media_sources_enabled = v,
                     window,
@@ -153,7 +169,7 @@ impl SettingsView {
                 )],
                 cx,
             ),
-            self.section("媒体源管理", rows, cx),
+            self.section("settings.media_source_management", rows, cx),
         ]
     }
 }

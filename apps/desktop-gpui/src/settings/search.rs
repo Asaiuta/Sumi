@@ -5,7 +5,7 @@ use gpui_kit::base::motion::{self, Transition};
 use std::time::Duration;
 
 pub(super) struct Locate {
-    label: &'static str,
+    id: &'static str,
     entered: Instant,
     scroll: Option<(Instant, f32, f32)>,
     finished: bool,
@@ -51,7 +51,7 @@ impl SettingsView {
                 {
                     continue;
                 }
-                let id = ElementId::from(SharedString::from(format!("{category}-{}", row.label)));
+                let id = ElementId::from(SharedString::from(format!("{category}-{}", row.id)));
                 let hover = window.use_keyed_state((id.clone(), "search-hover"), cx, |_, _| false);
                 let fill = motion::transition(
                     (id.clone(), "search-fill"),
@@ -61,10 +61,10 @@ impl SettingsView {
                     cx,
                 );
                 let category = *category;
-                let label = if row.visible {
-                    row.label
+                let target_id = if row.visible {
+                    row.id
                 } else {
-                    row.parent.unwrap_or(row.label)
+                    row.parent.unwrap_or(row.id)
                 };
                 results.push(
                     div()
@@ -89,12 +89,10 @@ impl SettingsView {
                             MouseButton::Left,
                             cx.listener(move |this, _, window, cx| {
                                 if this.category != category {
-                                    this.category = category;
-                                    this.entered = Instant::now();
-                                    this.content_scroll.set_offset(point(px(0.), px(0.)));
+                                    this.select_category(category, cx);
                                 }
                                 this.locate = Some(Locate {
-                                    label,
+                                    id: target_id,
                                     entered: Instant::now(),
                                     scroll: None,
                                     finished: false,
@@ -110,7 +108,7 @@ impl SettingsView {
                                 .text_size(self.unit(12.))
                                 .line_height(self.unit(16.))
                                 .text_color(tint(colors.muted, 0.4))
-                                .child(crate::typography::label(CATEGORIES[category].1)),
+                                .child(crate::typography::label(super::categories()[category].1)),
                         )
                         .child(
                             div()
@@ -138,7 +136,7 @@ impl SettingsView {
                     .py(self.unit(16.))
                     .text_center()
                     .text_color(tint(colors.muted, 0.5))
-                    .child(crate::typography::label("暂无数据"))
+                    .child(crate::typography::label(crate::tr!("library.no_data")))
                     .into_any_element(),
             );
         }
@@ -198,7 +196,7 @@ impl SettingsView {
                         .text_size(self.unit(18.))
                         .line_height(self.unit(28.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(crate::typography::label(section.title)),
+                        .child(crate::typography::label(crate::i18n::text(section.title))),
                 )
                 .when(section.beta, |el| {
                     el.child(
@@ -220,10 +218,7 @@ impl SettingsView {
                 .filter(|row| row.visible)
                 .enumerate()
             {
-                let selected = self
-                    .locate
-                    .as_ref()
-                    .filter(|target| target.label == row.label);
+                let selected = self.locate.as_ref().filter(|target| target.id == row.id);
                 if selected.is_some() {
                     target = Some(content.len());
                 }

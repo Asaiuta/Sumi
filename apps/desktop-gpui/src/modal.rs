@@ -1,5 +1,6 @@
 //! Shared Next modal geometry and presentation; callers own content and decisions.
 use crate::controls::{ActionButton, reveal, tint};
+use crate::theme::tokens;
 use gpui_kit::{
     base::{
         actions::Cancel,
@@ -49,7 +50,9 @@ impl Presentation {
         px(value * self.scale)
     }
     pub fn backdrop(&self) -> Div {
-        div().size_full().bg(tint(0, 0.4 * self.backdrop))
+        div()
+            .size_full()
+            .bg(tint(tokens::BLACK, 0.4 * self.backdrop))
     }
 
     pub fn frame(
@@ -117,7 +120,7 @@ impl Presentation {
             )
             .child(
                 div().absolute().right(unit(12.)).top(unit(12.)).child(
-                    crate::theme::circle("modal-dismiss", "关闭", 32., colors.ink)
+                    crate::theme::circle("modal-dismiss", "account.close", 32., colors.ink)
                         .glyph(16.)
                         .scaled(self.scale)
                         .disabled(busy)
@@ -136,7 +139,7 @@ impl Presentation {
             .gap(self.unit(8.))
     }
     pub fn cancel(&self, busy: bool) -> ActionButton {
-        ActionButton::labeled("modal-cancel", "取消", "", 36.)
+        ActionButton::labeled("modal-cancel", crate::tr!("account.cancel"), "", 36.)
             .fill(0.05)
             .hover_fill(0.1)
             .scaled(self.scale)

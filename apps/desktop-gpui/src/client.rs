@@ -1,5 +1,5 @@
 use crate::{
-    local_catalog::{Collections, TrackFilter},
+    local_catalog::Collections,
     model::{Library, LyricLine, Playback, QueueEntry, validate_lyrics},
 };
 use anyhow::{Context, Result, ensure};
@@ -30,7 +30,7 @@ pub enum Command {
     PlayOnline(lyne_app::TrackId),
     ResolvedOnline {
         intent: online::Intent,
-        result: std::result::Result<String, String>,
+        result: std::result::Result<String, crate::i18n::Message>,
     },
     PreparedOnline {
         generation: u64,
@@ -49,33 +49,40 @@ pub enum Command {
     Refresh,
     Library,
 
-    Filter(TrackFilter),
     PlayLibrary {
         ids: Vec<String>,
         start: String,
     },
     PlayQueue(u64),
     RemoveQueue(u64),
+    MoveQueue {
+        entry_id: u64,
+        placement: lyne_app::app_database::QueueMovePlacement,
+    },
     ClearQueue,
     EnqueueMedia(Vec<String>),
+    EnqueueNextMedia(Vec<String>),
 }
 #[derive(Clone, Default)]
 pub struct Catalog {
     pub library: Arc<Library>,
     pub collections: Arc<Collections>,
-    pub filter: TrackFilter,
     pub visible: Arc<Vec<usize>>,
-    pub queue: Arc<Vec<QueueEntry>>,
+    pub queue: Arc<Vec<Arc<QueueEntry>>>,
+    pub queue_domain_revision: u64,
+    pub queue_loaded: bool,
     pub revision: u64,
     pub loading: bool,
-    pub error: Option<String>,
+    pub error: Option<crate::i18n::Message>,
 }
 #[derive(Clone, Default)]
 pub struct Lyrics {
+    pub format: Option<&'static str>,
+    pub source: Option<String>,
     pub track: Option<String>,
     pub lines: Arc<Vec<LyricLine>>,
     pub revision: u64,
-    pub error: Option<String>,
+    pub error: Option<crate::i18n::Message>,
 }
 #[derive(Clone, Default)]
 pub struct Artwork {
@@ -106,10 +113,32 @@ pub struct Client {
     pub(crate) probe_actions: Option<async_channel::Receiver<crate::actions::Action>>,
 }
 impl Client {
+    pub fn configure_lyrics(&self, config: &crate::preferences::LocalLyricLibrary) {
+        self.reads.lyrics_changed(Some(if config.enabled {
+            config.directories.clone()
+        } else {
+            vec![]
+        }));
+    }
+    pub fn refresh_lyrics(&self) {
+        if let Err(error) = self.services.assets().refresh_local_lyrics() {
+            log::warn!("Could not refresh local lyrics: {error}");
+        }
+        self.reads.lyrics_changed(None);
+    }
     #[cfg(all(windows, feature = "native-probe"))]
     pub fn start_probe(&mut self, directory: std::path::PathBuf) -> Result<()> {
         let (actions, receiver) = async_channel::bounded(1);
-        crate::native_probe::start(self.services.clone(), &self.workers, directory, actions)?;
+        crate::native_probe::start(
+            self.services.clone(),
+            &self.workers,
+            directory,
+            actions,
+            crate::native_probe::Metadata {
+                lyrics: self.lyrics.clone(),
+                artwork: self.artwork.clone(),
+            },
+        )?;
         self.probe_actions = Some(receiver);
         Ok(())
     }
@@ -123,7 +152,11 @@ impl Client {
             connected: true,
             ..Playback::default()
         }));
-        let catalog = Arc::new(Mutex::new(Catalog::default()));
+        let initial_catalog = Catalog {
+            queue_domain_revision: subscription.initial.queue,
+            ..Catalog::default()
+        };
+        let catalog = Arc::new(Mutex::new(initial_catalog));
         let lyrics = Arc::new(Mutex::new(Lyrics::default()));
         let artwork = Arc::new(Mutex::new(Artwork::default()));
         let stop = Arc::new(AtomicBool::new(false));
@@ -223,7 +256,8 @@ impl Client {
                     changed = subscription.changed() => {
                         let Ok(next) = changed else { break };
                         if next.catalog != revisions.catalog { event_reads.library(); }
-                        if next.queue != revisions.queue { event_reads.queue(); }
+                        if next.metadata != revisions.metadata { event_reads.tags_changed(); }
+                        if next.queue != revisions.queue { event_reads.queue_at_revision(next.queue); }
                         if next.transport != revisions.transport || next.settings != revisions.settings { event_reads.refresh(); }
                         if next.likes != revisions.likes { event_likes.refresh(); }
                         if next.history != revisions.history || next.listening != revisions.listening { event_updates.publish(crate::updates::HISTORY); }
@@ -231,6 +265,7 @@ impl Client {
                         if next.accounts != revisions.accounts { event_reads.account_changed(); event_updates.publish(crate::updates::ACCOUNTS); }
                         if next.providers != revisions.providers { event_online_likes.refresh(); event_updates.publish(crate::updates::PROVIDERS); }
                         if next.settings != revisions.settings { event_updates.publish(crate::updates::SETTINGS); }
+                        if next.downloads != revisions.downloads { event_updates.publish(crate::updates::DOWNLOADS); }
                         if next.transport != revisions.transport { event_updates.publish(crate::updates::OUTPUT); }
                         revisions = next;
                     }
@@ -289,13 +324,8 @@ impl Client {
                 self.reads.library();
                 return;
             }
-            Command::Filter(query) => {
-                self.reads.filter(query);
-                return;
-            }
             _ => {}
         }
-
         if matches!(
             command,
             Command::Load { .. }
@@ -309,14 +339,16 @@ impl Client {
                 | Command::Seek(_)
                 | Command::ClearQueue
                 | Command::RemoveQueue(_)
+                | Command::MoveQueue { .. }
                 | Command::EnqueueMedia(_)
+                | Command::EnqueueNextMedia(_)
         ) {
             self.online_generation.fetch_add(1, Ordering::AcqRel);
         }
         if self.tx.try_send(command).is_err()
             && let Ok(mut p) = self.playback.lock()
         {
-            p.error = Some("操作过快，请稍后重试".into());
+            p.error = Some(crate::tm!("client.too_many_requests_try_again_shortly"));
             p.revision += 1;
         }
         self.updates.publish(crate::updates::PLAYBACK);

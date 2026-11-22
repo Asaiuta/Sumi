@@ -1,3 +1,4 @@
+use crate::theme::tokens;
 use crate::{
     assets::icon,
     client::{Client, Command, Lyrics},
@@ -7,8 +8,10 @@ use crate::{
 mod ab_loop;
 mod actions;
 mod bar;
+mod comments;
 mod copy_lyrics;
 mod equalizer;
+mod fm;
 mod full;
 mod heading;
 mod images;
@@ -20,6 +23,7 @@ mod output_info;
 mod sleep_timer;
 mod spectrum;
 mod timed_text;
+pub(crate) mod track_menu;
 mod transport;
 mod volume;
 use crate::controls::{ease, spring_cover, tint};
@@ -91,15 +95,24 @@ pub struct PlayerView {
     full_hovered: bool,
     offset: Entity<offset::OffsetControl>,
     copy_lyrics: Entity<copy_lyrics::CopyLyrics>,
+    playlist_picker: Entity<crate::playlist_picker::PlaylistPicker>,
+    comments: Entity<comments::CommentsDialog>,
+    delete_target: Option<(String, String)>,
+    delete_work: Option<Task<()>>,
     output_info: Entity<output_info::OutputDialog>,
     equalizer: Entity<equalizer::EqualizerDialog>,
     ab_loop: Entity<ab_loop::AbLoopDialog>,
     sleep_timer: Entity<sleep_timer::SleepTimerDialog>,
+    fm: Entity<fm::FmDialog>,
     settings: Entity<crate::settings::SettingsView>,
     _offset: Subscription,
+    _downloads: Subscription,
 }
+impl EventEmitter<crate::navigation::Navigate> for PlayerView {}
+
 impl PlayerView {
     pub fn dismiss_toolbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.fm.update(cx, |dialog, cx| dialog.dismiss(window, cx));
         self.output_info
             .update(cx, |output, cx| output.dismiss(window, cx));
         self.equalizer
@@ -113,6 +126,73 @@ impl PlayerView {
         self.dismiss_toolbox(window, cx);
         self.ab_loop.update(cx, |view, cx| view.open(window, cx));
     }
+    fn open_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_toolbox(window, cx);
+        self.comments.update(cx, |dialog, cx| {
+            dialog.open(&self.playback, window, cx);
+        });
+    }
+    fn confirm_delete_file(&mut self, cx: &mut Context<Self>) {
+        if self.delete_work.is_none()
+            && let (Some(media_id), Some(path)) = (
+                self.playback.media_id.clone(),
+                self.playback.file_path.as_ref(),
+            )
+            && !path.starts_with("http://")
+            && !path.starts_with("https://")
+        {
+            self.delete_target = Some((media_id, self.playback.title.clone()));
+            cx.notify();
+        }
+    }
+    fn delete_confirmation(&self, cx: &mut Context<Self>) -> crate::confirmation::Confirmation {
+        let view = cx.entity().downgrade();
+        crate::confirmation::Confirmation::new(
+            "player-delete-file",
+            self.delete_target.is_some(),
+            crate::tr!("assets.delete_file"),
+            crate::tf!(
+                "liked.delete_from_disk_this_cannot_be_undone",
+                a0 = self
+                    .delete_target
+                    .as_ref()
+                    .map(|(_, title)| title.as_str())
+                    .unwrap_or_default()
+            ),
+            self.focus.clone(),
+            move |confirmed, _, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    let target = this.delete_target.take();
+                    if confirmed
+                        && this.delete_work.is_none()
+                        && let Some((media_id, _)) = target
+                    {
+                        let app = this.client.services.clone();
+                        let work = cx.background_executor().spawn(async move {
+                            app.library()
+                                .delete_file(media_id)?
+                                .result()
+                                .await
+                                .map_err(anyhow::Error::from)
+                        });
+                        this.delete_work = Some(cx.spawn(async move |this, cx| {
+                            let result = work.await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.delete_work = None;
+                                if let Err(error) = result {
+                                    crate::feedback::show(crate::i18n::error(&error), true, cx);
+                                }
+                                cx.notify();
+                            });
+                        }));
+                    }
+                    cx.notify();
+                });
+            },
+        )
+        .layer(3, true)
+        .confirm_label(crate::tr!("downloads.delete"))
+    }
     pub fn new(
         client: Arc<Client>,
         settings: Entity<crate::settings::SettingsView>,
@@ -121,6 +201,9 @@ impl PlayerView {
     ) -> Self {
         let offset = cx.new(|cx| offset::OffsetControl::new(window, cx));
         let copy_lyrics = cx.new(copy_lyrics::CopyLyrics::new);
+        let playlist_picker =
+            cx.new(|cx| crate::playlist_picker::PlaylistPicker::new(client.clone(), window, cx));
+        let comments = cx.new(|cx| comments::CommentsDialog::new(client.clone(), cx));
         let output_info = cx.new(|cx| output_info::OutputDialog::new(client.clone(), window, cx));
         let equalizer = cx.new(|cx| equalizer::EqualizerDialog::new(client.clone(), window, cx));
         let ab_loop = cx.new(|cx| ab_loop::AbLoopDialog::new(client.clone(), window, cx));
@@ -166,6 +249,7 @@ impl PlayerView {
         let bar_volume = cx.new(|cx| volume::VolumeControl::new(client.clone(), false, cx));
         let full_volume = cx.new(|cx| volume::VolumeControl::new(client.clone(), true, cx));
         let queue_view = cx.new(|cx| crate::queue::QueueView::new(client.clone(), cx));
+        let fm = cx.new(|cx| fm::FmDialog::new(window, cx));
         let queue_close = cx.subscribe_in(
             &queue_view,
             window,
@@ -194,6 +278,7 @@ impl PlayerView {
         });
         let updates = client.updates.subscribe(
             crate::updates::PLAYBACK
+                | crate::updates::QUEUE
                 | crate::updates::CATALOG
                 | crate::updates::LYRICS
                 | crate::updates::ARTWORK
@@ -210,6 +295,7 @@ impl PlayerView {
         let full_transport = cx.new(|_| transport::Transport::new(TransportLayout::Full));
         let heading = cx.new(|_| heading::Heading::new(client.clone()));
         let mut view = Self {
+            _downloads: cx.observe(&crate::downloads::owner(cx), |_, _, cx| cx.notify()),
             client: client.clone(),
             playback: Playback::default(),
             lyrics: Lyrics::default(),
@@ -246,7 +332,7 @@ impl PlayerView {
             scene: None,
             previous_scene: None,
             scene_changed: Instant::now(),
-            ink: crate::palette::FALLBACK,
+            ink: tokens::player::FALLBACK_INK,
             queue_len: 0,
             quality: "SQ",
             likes_revision: (0, 0),
@@ -267,10 +353,15 @@ impl PlayerView {
             full_hovered: false,
             offset,
             copy_lyrics,
+            playlist_picker,
+            comments,
+            delete_target: None,
+            delete_work: None,
             output_info,
             equalizer,
             ab_loop,
             sleep_timer,
+            fm,
             settings,
             _offset: offset_subscription,
             _preferences: crate::preferences::observe(
@@ -657,13 +748,25 @@ impl PlayerView {
             .flex()
             .items_center()
             .gap(px(4.))
+            .when(self.playback.fm.is_some(), |el| {
+                el.child(
+                    button("fm-options", "assets.fm_mode_scene").on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.dismiss_toolbox(window, cx);
+                            let options = this.playback.fm.clone().unwrap_or_default();
+                            this.fm
+                                .update(cx, |dialog, cx| dialog.open(options, window, cx));
+                        },
+                    )),
+                )
+            })
             .child(if full {
                 self.full_volume.clone()
             } else {
                 self.bar_volume.clone()
             })
             .child(
-                button("desktop-lyrics", "桌面歌词")
+                button("desktop-lyrics", "assets.desktop_lyric")
                     .fill(
                         if cx
                             .global::<crate::preferences::Preferences>()
@@ -678,14 +781,14 @@ impl PlayerView {
                     .on_click(|_, _, cx| crate::desktop_lyrics::toggle(cx)),
             )
             .child(
-                button("queue", "播放队列")
+                button("queue", "account.play_queue")
                     .fill(if self.queue { 0.08 } else { 0. })
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.set_queue(!this.queue, window, cx);
                     })),
             )
             .child(
-                button("more-controls", "更多控制")
+                button("more-controls", "assets.more_controls")
                     .dropdown_menu({
                         let owner = cx.entity().downgrade();
                         move |menu, _, _| {
@@ -695,7 +798,7 @@ impl PlayerView {
                             let sleep_timer = owner.clone();
                             menu.when(full, |menu| menu.cover(ink))
                                 .item(
-                                    MenuItem::new("输出信息")
+                                    MenuItem::new(crate::tr!("assets.output_information"))
                                         .icon(
                                             gpui_kit::component::Icon::empty()
                                                 .path("icons/next/audio-waveform.svg"),
@@ -709,7 +812,7 @@ impl PlayerView {
                                         }),
                                 )
                                 .item(
-                                    MenuItem::new("均衡器")
+                                    MenuItem::new(crate::tr!("assets.equalizer"))
                                         .icon(
                                             gpui_kit::component::Icon::empty()
                                                 .path("icons/next/sliders-horizontal.svg"),
@@ -723,7 +826,7 @@ impl PlayerView {
                                         }),
                                 )
                                 .item(
-                                    MenuItem::new("AB 循环")
+                                    MenuItem::new(crate::tr!("player.a_b_loop"))
                                         .icon(
                                             gpui_kit::component::Icon::empty()
                                                 .path("icons/next/repeat-2.svg"),
@@ -735,7 +838,7 @@ impl PlayerView {
                                         }),
                                 )
                                 .item(
-                                    MenuItem::new("定时关闭")
+                                    MenuItem::new(crate::tr!("player.sleep_timer"))
                                         .icon(
                                             gpui_kit::component::Icon::empty()
                                                 .path("icons/next/clock.svg"),
@@ -841,6 +944,10 @@ impl Render for PlayerView {
             .child(self.equalizer.clone())
             .child(self.ab_loop.clone())
             .child(self.sleep_timer.clone())
+            .child(self.fm.clone())
+            .child(self.playlist_picker.clone())
+            .child(self.comments.clone())
+            .child(self.delete_confirmation(cx))
     }
 }
 
@@ -858,6 +965,8 @@ pub(crate) fn same_presentation(a: &Playback, b: &Playback) -> bool {
         && a.volume == b.volume
         && a.repeat == b.repeat
         && a.shuffle == b.shuffle
+        && a.heartbeat == b.heartbeat
+        && a.fm == b.fm
         && a.has_cover_art == b.has_cover_art
         && a.ab_loop.enabled == b.ab_loop.enabled
         && a.connected == b.connected
@@ -867,6 +976,7 @@ pub(crate) fn same_presentation(a: &Playback, b: &Playback) -> bool {
 mod clock_tests {
     use super::same_presentation;
     use crate::model::Playback;
+    use crate::selection::TrackRef;
     #[test]
     fn position_corrections_do_not_rebuild_stable_player_fields() {
         let first = Playback::default();
@@ -886,5 +996,33 @@ mod clock_tests {
         assert!(same_presentation(&first, &next));
         next.ab_loop.enabled = true;
         assert!(!same_presentation(&first, &next));
+    }
+
+    #[test]
+    fn add_to_playlist_is_available_for_local_and_ncm_tracks_only() {
+        let mut playback = Playback {
+            file_path: Some("C:/music/local.flac".into()),
+            media_id: Some("local-id".into()),
+            ..Playback::default()
+        };
+        assert!(matches!(
+            super::full::playlist_target(&playback),
+            Some(TrackRef::Local(id)) if id == "local-id"
+        ));
+
+        playback.track_id = Some(lyne_app::TrackId::Ncm(42));
+        assert!(matches!(
+            super::full::playlist_target(&playback),
+            Some(TrackRef::Online(lyne_app::TrackId::Ncm(42)))
+        ));
+
+        playback.track_id = Some(lyne_app::TrackId::Qq([b'a'; 14]));
+        assert!(super::full::playlist_target(&playback).is_none());
+        playback.track_id = Some(lyne_app::TrackId::Kugou([0; 16]));
+        assert!(super::full::playlist_target(&playback).is_none());
+
+        playback.track_id = None;
+        playback.file_path = Some("https://example.invalid/audio".into());
+        assert!(super::full::playlist_target(&playback).is_none());
     }
 }

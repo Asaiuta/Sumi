@@ -1,4 +1,5 @@
 use crate::menu::{ContextMenuExt, DropdownMenu, MenuItem};
+use crate::theme::tokens;
 use crate::{
     assets::icon,
     client::{Catalog, Client, Command},
@@ -14,20 +15,32 @@ use gpui_kit::{
     *,
 };
 use std::sync::Arc;
+mod batch;
 mod detail;
+mod drag;
 mod folders;
 mod playlist;
 mod roots;
 pub struct LibraryView {
+    row_actions: Entity<crate::list_actions::ListActions>,
     client: Arc<Client>,
     catalog: Catalog,
     active: bool,
     playlist_duration: f64,
     playlist_index: Arc<crate::track_filter::SearchIndex>,
     playlist_filter: Entity<crate::track_filter::TrackFilter>,
+    album_layout: Arc<crate::track_filter::album::Layout>,
     _playlist_filter: Subscription,
     scroll: crate::paged_list::PagedList,
-    selected: Option<usize>,
+    selection: crate::selection::Selection<u64>,
+    picker: Entity<crate::playlist_picker::PlaylistPicker>,
+    mutation: Option<Task<()>>,
+    confirm: Vec<(String, String)>,
+    confirm_operation: Option<crate::local_actions::Operation>,
+    confirm_focus: FocusHandle,
+    restore_focus: Option<FocusHandle>,
+    refresh: Option<Task<()>>,
+    drag: drag::State,
     cover_revision: u64,
     likes_revision: u64,
     current: Option<String>,
@@ -58,11 +71,10 @@ impl LibraryView {
         let playlist_filter_sub = cx.subscribe(
             &playlist_filter,
             |this, filter, _: &crate::track_filter::Changed, cx| {
-                if this.active
-                    && this.playlist.is_some()
-                    && matches!(this.route, Route::Playlist(_))
-                {
+                if this.active {
                     this.catalog.visible = filter.read(cx).visible.clone();
+                    this.album_layout = filter.read(cx).album.clone();
+                    this.summarize_selection();
                     this.current_row = this.current.as_ref().and_then(|id| {
                         this.catalog
                             .visible
@@ -73,24 +85,12 @@ impl LibraryView {
                 }
             },
         );
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索"));
-        let search_subscription = cx.subscribe(&search, |this, state, event, cx| {
+        let search = cx.new(|cx| crate::text_input::localized_state("assets.search", window, cx));
+        let search_subscription = cx.subscribe(&search, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
-                if matches!(this.route, Route::Playlist(_)) {
-                    this.filter_playlist(cx);
-                    this.scroll.reset();
-                    cx.notify();
-                    return;
-                }
-                this.client.send(Command::Filter(TrackFilter {
-                    query: state.read(cx).value().to_string(),
-                    route: this.route.clone(),
-                    folder_path: if this.route == Route::Folders {
-                        this.folder_path.clone()
-                    } else {
-                        None
-                    },
-                }));
+                this.filter_playlist(cx);
+                this.scroll.reset();
+                cx.notify();
             }
         });
         let updates = client.updates.subscribe(
@@ -132,15 +132,27 @@ impl LibraryView {
             cx.emit(Navigate(event.0.clone()))
         });
         Self {
-            client,
+            row_actions: cx
+                .new(|cx| crate::list_actions::ListActions::new(client.clone(), window, cx)),
+            client: client.clone(),
             catalog: Catalog::default(),
             active: true,
             playlist_duration: 0.,
             playlist_index: Arc::default(),
             playlist_filter,
+            album_layout: Arc::default(),
             _playlist_filter: playlist_filter_sub,
             scroll: crate::paged_list::PagedList::default(),
-            selected: None,
+            selection: Default::default(),
+            picker: cx
+                .new(|cx| crate::playlist_picker::PlaylistPicker::new(client.clone(), window, cx)),
+            mutation: None,
+            confirm: vec![],
+            confirm_operation: None,
+            confirm_focus: cx.focus_handle(),
+            restore_focus: None,
+            refresh: None,
+            drag: Default::default(),
             cover_revision: 0,
             likes_revision: 0,
             current: None,
@@ -190,7 +202,6 @@ impl LibraryView {
         }
         if let Some(mut next) = next
             && next.revision != self.catalog.revision
-            && (next.filter.route == self.route || matches!(self.route, Route::Playlist(_)))
         {
             let mut folders_changed = !Arc::ptr_eq(&self.catalog.collections, &next.collections);
             if self.route == Route::Folders {
@@ -206,18 +217,17 @@ impl LibraryView {
                     self.folder_path = first;
                     self.folder_tree.reset(folders);
                     if changed {
-                        self.client.send(Command::Filter(self.filter(cx)));
+                        self.playlist_index = Arc::default();
                     }
                 }
             }
-            if next.filter != self.filter(cx) {
-                next.visible = Arc::new(Vec::new());
-            }
             current_row_changed |= !Arc::ptr_eq(&self.catalog.visible, &next.visible)
                 || !Arc::ptr_eq(&self.catalog.library, &next.library);
-            if matches!(self.route, Route::Playlist(_)) {
-                next.loading = self.catalog.loading;
-                next.error = self.catalog.error.clone();
+            {
+                if matches!(self.route, Route::Playlist(_)) {
+                    next.loading = self.catalog.loading;
+                    next.error = self.catalog.error.clone();
+                }
                 next.visible = if Arc::ptr_eq(&self.catalog.library, &next.library) {
                     self.catalog.visible.clone()
                 } else {
@@ -225,13 +235,12 @@ impl LibraryView {
                 };
             }
             let library_changed = !Arc::ptr_eq(&self.catalog.library, &next.library);
+            self.retain_selection(&next);
             self.catalog = next;
-            if matches!(self.route, Route::Playlist(_)) {
-                if library_changed {
-                    self.update_playlist_duration();
-                }
-                self.filter_playlist(cx);
+            if library_changed || folders_changed {
+                self.rebuild_index(cx);
             }
+            self.filter_playlist(cx);
             if folders_changed {
                 self.folder_tree.refresh(&self.catalog.collections.folders);
             }
@@ -260,7 +269,11 @@ impl LibraryView {
         self.playlist_duration = 0.;
         self.catalog = Catalog::default();
         self.current_row = None;
-        self.selected = None;
+        self.selection.exit();
+        self.drag.auto.stop();
+        self.drag.gap = None;
+        self.confirm.clear();
+        self.confirm_operation = None;
         self.folder_tree = Default::default();
     }
     pub fn configure(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
@@ -271,7 +284,8 @@ impl LibraryView {
                 if matches!(route, Route::Playlist(_)) {
                     self.load_playlist(cx);
                 } else {
-                    self.client.send(Command::Filter(self.filter(cx)));
+                    self.rebuild_index(cx);
+                    self.filter_playlist(cx);
                 }
                 cx.notify();
             }
@@ -299,7 +313,11 @@ impl LibraryView {
         self.playlist_filter
             .update(cx, |filter, cx| filter.configure(Arc::default(), "", cx));
         self.playlist_duration = 0.;
-        self.selected = None;
+        self.selection.exit();
+        self.drag.auto.stop();
+        self.drag.gap = None;
+        self.confirm.clear();
+        self.confirm_operation = None;
         self.catalog.visible = Arc::new(Vec::new());
         self.current_row = None;
         self.scroll.reset();
@@ -315,14 +333,15 @@ impl LibraryView {
             self.load_playlist(cx);
         } else {
             self.sync_catalog(cx);
-            self.client.send(Command::Filter(self.filter(cx)));
+            self.rebuild_index(cx);
+            self.filter_playlist(cx);
         }
         cx.notify();
     }
-    fn filter(&self, cx: &App) -> TrackFilter {
+    fn filter(&self, _cx: &App) -> TrackFilter {
         TrackFilter {
             route: self.route.clone(),
-            query: self.search.read(cx).value().to_string(),
+            query: String::new(),
             folder_path: if self.route == Route::Folders {
                 self.folder_path.clone()
             } else {
@@ -376,9 +395,11 @@ impl LibraryView {
             .cursor_pointer()
             .hover(|el| el.opacity(0.7))
             .child(crate::typography::label(text))
-            .on_click(cx.listener(move |_, _, _, cx| {
-                cx.stop_propagation();
-                cx.emit(Navigate(route.clone()));
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.selection.active {
+                    cx.stop_propagation();
+                    cx.emit(Navigate(route.clone()));
+                }
             }))
     }
     fn heading(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -401,7 +422,7 @@ impl LibraryView {
                             .text_size(px(30.))
                             .line_height(px(36.))
                             .font_weight(FontWeight::BOLD)
-                            .child(crate::typography::label("音乐库")),
+                            .child(crate::typography::label(crate::tr!("assets.library"))),
                     )
                     .when(count > 0, |el| {
                         el.child(
@@ -418,10 +439,14 @@ impl LibraryView {
                                         .items_center()
                                         .gap(px(4.))
                                         .child(
-                                            icon("曲目数量", 14., crate::theme::colors(cx).muted)
-                                                .opacity(0.5),
+                                            icon(
+                                                "assets.tracks",
+                                                14.,
+                                                crate::theme::colors(cx).muted,
+                                            )
+                                            .opacity(0.5),
                                         )
-                                        .child(format!("共 {count} 首")),
+                                        .child(crate::tf!("daily.songs", count = count)),
                                 )
                                 .child(
                                     div()
@@ -429,8 +454,12 @@ impl LibraryView {
                                         .items_center()
                                         .gap(px(4.))
                                         .child(
-                                            icon("资料库大小", 14., crate::theme::colors(cx).muted)
-                                                .opacity(0.5),
+                                            icon(
+                                                "assets.library_size",
+                                                14.,
+                                                crate::theme::colors(cx).muted,
+                                            )
+                                            .opacity(0.5),
                                         )
                                         .child(format!("{size:.1} MB")),
                                 ),
@@ -452,31 +481,48 @@ impl LibraryView {
             .items_center()
             .gap(px(12.))
             .child(
-                crate::controls::ActionButton::labeled("play-all", "播放全部", "播放", 36.)
-                    .tonal(crate::theme::colors(cx).accent)
-                    .round()
-                    .glyph(18.)
-                    .disabled(disabled)
-                    .on_click(cx.listener(|this, _, _, _| {
-                        if let Some(index) = this.catalog.visible.first() {
-                            this.play(*index);
-                        }
-                    })),
+                crate::controls::ActionButton::labeled(
+                    "play-all",
+                    crate::tr!("cloud.play_all"),
+                    "assets.play",
+                    36.,
+                )
+                .tonal(crate::theme::colors(cx).accent)
+                .round()
+                .glyph(18.)
+                .disabled(disabled)
+                .on_click(cx.listener(|this, _, _, _| {
+                    if let Some(index) = this.catalog.visible.first() {
+                        this.play(*index);
+                    }
+                })),
             )
+            .when(self.refresh.is_some(), |el| {
+                el.child(crate::typography::label(crate::tr!("library.scanning_312")))
+            })
             .when(is_library, |el| {
                 el.child(
-                    circle("refresh", "刷新", 36., crate::theme::colors(cx).ink)
-                        .glyph(18.)
-                        .fill(0.12)
-                        .hover_fill(0.18)
-                        .disabled(self.catalog.loading)
-                        .on_click(cx.listener(|this, _, _, _| this.client.send(Command::Library))),
+                    circle(
+                        "refresh",
+                        if self.refresh.is_some() {
+                            "library.refreshing"
+                        } else {
+                            "assets.refresh"
+                        },
+                        36.,
+                        crate::theme::colors(cx).ink,
+                    )
+                    .glyph(18.)
+                    .fill(0.12)
+                    .hover_fill(0.18)
+                    .disabled(self.refresh.is_some())
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_library(cx))),
                 )
                 .child(
                     crate::controls::ActionButton::labeled(
                         "library-roots",
-                        "目录管理",
-                        "本地目录管理",
+                        crate::tr!("library.manage_folders"),
+                        "assets.manage_music_folders",
                         36.,
                     )
                     .fill(0.12)
@@ -485,55 +531,80 @@ impl LibraryView {
                 )
             })
             .child(
-                circle("library-more", "更多", 36., crate::theme::colors(cx).ink)
-                    .disabled(disabled && !is_playlist)
-                    .glyph(18.)
-                    .fill(0.12)
-                    .hover_fill(0.18)
-                    .dropdown_menu(move |menu, _, _| {
-                        let enqueue = view.clone();
-                        let mut menu =
-                            menu.item(MenuItem::new("加入播放队列").disabled(disabled).on_click(
-                                move |_, _, cx| {
-                                    let _ = enqueue.update(cx, |this, _| {
-                                        this.enqueue_visible();
-                                    });
+                circle(
+                    "library-more",
+                    "assets.more",
+                    36.,
+                    crate::theme::colors(cx).ink,
+                )
+                .disabled(disabled && !is_playlist)
+                .glyph(18.)
+                .fill(0.12)
+                .hover_fill(0.18)
+                .dropdown_menu(move |menu, _, _| {
+                    let enqueue = view.clone();
+                    let batch = view.clone();
+                    let menu = menu.item(
+                        MenuItem::new(crate::tr!("cloud.batch_manage"))
+                            .disabled(disabled)
+                            .on_click(move |_, _, cx| {
+                                let _ = batch.update(cx, |this, cx| {
+                                    this.selection.enter();
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                    let mut menu = menu.item(
+                        MenuItem::new(crate::tr!("library.add_to_play_queue"))
+                            .disabled(disabled)
+                            .on_click(move |_, _, cx| {
+                                let _ = enqueue.update(cx, |this, _| {
+                                    this.enqueue_visible();
+                                });
+                            }),
+                    );
+                    if is_library {
+                        let view = view.clone();
+                        menu = menu.separator().item(
+                            MenuItem::new(crate::tr!("assets.manage_music_folders")).on_click(
+                                move |_, window, cx| {
+                                    let _ =
+                                        view.update(cx, |this, cx| this.manage_roots(window, cx));
                                 },
-                            ));
-                        if is_library {
-                            let view = view.clone();
-                            menu = menu
-                                .separator()
-                                .item(MenuItem::new("本地目录管理").on_click(
-                                    move |_, window, cx| {
-                                        let _ = view
-                                            .update(cx, |this, cx| this.manage_roots(window, cx));
-                                    },
-                                ));
-                        }
-                        if is_playlist {
-                            let refresh = view.clone();
-                            let edit = view.clone();
-                            let delete = view.clone();
-                            menu = menu
-                                .separator()
-                                .item(MenuItem::new("编辑歌单").on_click(move |_, window, cx| {
+                            ),
+                        );
+                    }
+                    if is_playlist {
+                        let refresh = view.clone();
+                        let edit = view.clone();
+                        let delete = view.clone();
+                        menu = menu
+                            .separator()
+                            .item(MenuItem::new(crate::tr!("library.edit_playlist")).on_click(
+                                move |_, window, cx| {
                                     let _ = edit.update(cx, |this, cx| {
                                         this.edit_playlist(false, window, cx)
                                     });
-                                }))
-                                .item(MenuItem::new("删除歌单").on_click(move |_, window, cx| {
-                                    let _ = delete.update(cx, |this, cx| {
-                                        this.edit_playlist(true, window, cx)
-                                    });
-                                }))
-                                .separator()
-                                .item(MenuItem::new("刷新").on_click(move |_, _, cx| {
+                                },
+                            ))
+                            .item(
+                                MenuItem::new(crate::tr!("library.delete_playlist")).on_click(
+                                    move |_, window, cx| {
+                                        let _ = delete.update(cx, |this, cx| {
+                                            this.edit_playlist(true, window, cx)
+                                        });
+                                    },
+                                ),
+                            )
+                            .separator()
+                            .item(MenuItem::new(crate::tr!("assets.refresh")).on_click(
+                                move |_, _, cx| {
                                     let _ = refresh.update(cx, |this, cx| this.load_playlist(cx));
-                                }));
-                        }
-                        menu
-                    }),
+                                },
+                            ));
+                    }
+                    menu
+                }),
             )
             .child(div().flex_1())
             .child(crate::filter_input::filter_input(
@@ -549,97 +620,92 @@ impl LibraryView {
         let index = *self.catalog.visible.get(row)?;
         let track = self.catalog.library.tracks.get(index)?;
         let current = self.current.as_ref() == Some(&track.media_id);
-        let artwork = self
-            .client
-            .covers
-            .get(&track.media_id, crate::track_row::cover_edge(cx), window)
-            .map(|image| img(image).size_full().rounded(px(8.)).into_any_element())
-            .unwrap_or_else(|| cover(crate::track_row::cover_edge(cx), 8.).into_any_element());
         let client = self.client.clone();
-        let library = self.catalog.library.clone();
+        let mut target = crate::list_actions::Target::local(track);
+        if let Route::Playlist(id) = &self.route {
+            target.playlist = Some(id.clone());
+        }
+        let actions = self.row_actions.downgrade();
         let view = cx.entity().downgrade();
-        let subtitle = div()
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .when_some(track.quality(), |el, quality| {
-                el.child(crate::track_row::quality_tag(
-                    quality,
-                    crate::theme::colors(cx).muted,
-                ))
-            })
-            .child(self.metadata_link(
+        let artist = self
+            .metadata_link(
                 ("track-artist", track.track_key),
-                track.artist.clone().unwrap_or_else(|| "未知歌手".into()),
+                crate::local_catalog::artist(track).into(),
                 Route::Artist(crate::local_catalog::artist(track).into()),
                 cx,
-            ));
+            )
+            .into_any_element();
         let album = (!matches!(self.route, Route::Album(_))).then(|| {
             self.metadata_link(
                 ("track-album", track.track_key),
-                track.album.clone().unwrap_or_else(|| "未知专辑".into()),
+                track
+                    .album
+                    .clone()
+                    .unwrap_or_else(|| crate::tr!("library.unknown_album").into()),
                 Route::Album(crate::local_catalog::album(track).into()),
                 cx,
             )
             .into_any_element()
         });
-        let play = cx.listener(move |this, _, _, _| this.play(index));
-        Some(
-            crate::track_row::TrackRow {
-                like: crate::likes::button(
-                    ("local-like", track.track_key),
-                    &self.client,
-                    Some(&track.media_id),
-                    28.,
-                    20.,
-                    crate::theme::colors(cx).accent,
-                )
-                .into_any_element(),
-                id: ("track", track.track_key).into(),
-                number: row + 1,
-                current,
-                title: crate::typography::label(track.label().to_owned()).into_any_element(),
-                subtitle: subtitle.into_any_element(),
-                album,
-                artwork,
-                duration: timestamp(track.duration_secs.unwrap_or(0.)),
-                size: (self.route != Route::Folders).then(|| {
-                    track
-                        .size_bytes
-                        .map(|n| format!("{:.1} MB", n as f64 / 1048576.))
-                        .unwrap_or_default()
-                }),
-            }
-            .render(window, cx, play)
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                this.selected = Some(index);
-                if event.click_count() == 2 {
-                    this.play(index);
-                }
+        let key = track.track_key;
+        let play = cx.listener(move |this, _, _, cx| {
+            if this.selection.active {
+                this.selection.toggle_visible(key);
                 cx.notify();
-            }))
-            .context_menu(move |menu, _, _| {
-                let track = &library.tracks[index];
+            } else {
+                this.play(index);
+            }
+        });
+        Some(
+            self.drag_row(
+                crate::local_track::presentation(
+                    track,
+                    &self.client,
+                    crate::local_track::Options {
+                        id: ("track", track.track_key).into(),
+                        number: self
+                            .album_layout
+                            .numbers
+                            .get(row)
+                            .copied()
+                            .unwrap_or(row + 1),
+                        current,
+                        size: self.route != Route::Folders,
+                    },
+                    artist,
+                    album,
+                    window,
+                    cx,
+                )
+                .render_selection(
+                    self.selection.active.then(|| self.selection.contains(key)),
+                    window,
+                    cx,
+                    play,
+                )
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    if this.selection.active {
+                        this.selection.toggle_visible(key);
+                    } else if event.click_count() == 2 {
+                        this.play(index);
+                    }
+                    cx.notify();
+                })),
+                index,
+                cx,
+            )
+            .context_menu(move |menu, _, cx| {
                 let view = view.clone();
-                let client = client.clone();
-                let media_id = track.media_id.clone();
-                let text = format!(
-                    "{} - {}",
-                    track.label(),
-                    track.artist.as_deref().unwrap_or("未知艺术家")
-                );
-                menu.min_w(px(130.))
-                    .label(track.label().to_owned())
-                    .item(MenuItem::new("播放").on_click(move |_, _, cx| {
-                        let _ = view.update(cx, |this, _| this.play(index));
-                    }))
-                    .item(MenuItem::new("加入播放队列").on_click(move |_, _, _| {
-                        client.send(Command::EnqueueMedia(vec![media_id.clone()]));
-                    }))
-                    .separator()
-                    .item(MenuItem::new("复制歌曲信息").on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                    }))
+                crate::list_actions::menu(menu, target.clone(), client.clone(), actions.clone(), cx)
+                    .item(MenuItem::new(crate::tr!("library.batch_actions")).on_click(
+                        move |_, _, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.selection.enter();
+                                this.selection.toggle_visible(key);
+                                cx.notify();
+                            });
+                        },
+                    ))
             })
             .into_any_element(),
         )
@@ -647,7 +713,14 @@ impl LibraryView {
 }
 
 impl LibraryView {
-    fn track_list(&mut self, cx: &mut Context<Self>) -> Div {
+    fn track_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        if !cx.has_active_drag() {
+            self.drag.gap = None;
+            self.drag.auto.stop();
+        }
+        let drop_top = self.drag.gap.map(|gap| {
+            px(gap as f32 * crate::track_row::row_height(cx)) + self.scroll.handle.offset().y
+        });
         let empty = self.catalog.library.tracks.is_empty();
         let count = self.catalog.visible.len();
         if matches!(self.route, Route::Playlist(_)) && count == 0 {
@@ -663,8 +736,8 @@ impl LibraryView {
                     .child(
                         crate::controls::ActionButton::labeled(
                             "playlist-detail-retry",
-                            "重试",
-                            "刷新",
+                            crate::tr!("cloud.retry"),
+                            "assets.refresh",
                             32.,
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.load_playlist(cx))),
@@ -676,8 +749,11 @@ impl LibraryView {
                 crate::surface::no_matching_songs(cx)
             };
         }
-        self.scroll
-            .sync(count, 1, px(crate::track_row::row_height(cx)));
+        self.scroll.sync_sections(
+            count,
+            px(crate::track_row::row_height(cx)),
+            &self.album_layout.headers,
+        );
         let observer = self.scroll.observe(cx, |this, y, cx| {
             if matches!(
                 this.route,
@@ -698,7 +774,12 @@ impl LibraryView {
             .flex()
             .flex_col()
             .when_some(self.catalog.error.as_ref(), |el, error| {
-                el.child(div().p_3().text_color(rgb(0xb33636)).child(error.clone()))
+                el.child(
+                    div()
+                        .p_3()
+                        .text_color(rgb(tokens::ERROR))
+                        .child(error.clone()),
+                )
             })
             .when(empty && !self.show_albums(), |el| {
                 el.child(
@@ -709,21 +790,21 @@ impl LibraryView {
                             .items_center()
                             .text_color(tint(crate::theme::colors(cx).muted, 0.5))
                             .child(
-                                icon("曲目数量", 48., crate::theme::colors(cx).muted)
+                                icon("assets.tracks", 48., crate::theme::colors(cx).muted)
                                     .opacity(0.15)
                                     .mb(px(12.)),
                             )
                             .child(div().mb(px(4.)).child(if self.catalog.loading {
-                                "正在读取音乐库…"
+                                crate::tr!("collections.reading_your_music_library")
                             } else {
-                                "音乐库为空"
+                                crate::tr!("library.library_is_empty")
                             }))
                             .child(
                                 div()
                                     .text_size(px(12.))
                                     .opacity(0.7)
                                     .mb(px(16.))
-                                    .child("添加音乐文件夹开始使用"),
+                                    .child(crate::tr!("library.add_a_music_folder_to_get_started")),
                             )
                             .child(
                                 gpui_kit::base::Button::new("scan")
@@ -737,11 +818,11 @@ impl LibraryView {
                                     .gap(px(6.))
                                     .cursor_pointer()
                                     .child(icon(
-                                        "本地目录管理",
+                                        "assets.manage_music_folders",
                                         18.,
                                         crate::theme::colors(cx).accent,
                                     ))
-                                    .child("添加文件夹")
+                                    .child(crate::tr!("library.add_folder"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.manage_roots(window, cx)
                                     })),
@@ -750,29 +831,35 @@ impl LibraryView {
                 )
             })
             .when(!empty && !self.show_albums(), |el| {
-                el.child(
-                    div()
-                        .h(px(40.))
-                        .px(px(26.))
-                        .pr(px(44.))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .text_color(tint(crate::theme::colors(cx).muted, 0.6))
-                        .child(div().w(px(32.)).text_center().child("#"))
-                        .child(div().flex_1().child("标题"))
-                        .when(!matches!(self.route, Route::Album(_)), |el| {
-                            el.child(div().flex_1().child("专辑"))
-                        })
-                        .child(div().w(px(48.)).text_center().child("操作"))
-                        .child(div().w(px(64.)).text_center().child("时长"))
-                        .when(self.route != Route::Folders, |el| {
-                            el.child(div().w(px(64.)).text_center().child("大小"))
-                        }),
-                )
+                el.child(if self.selection.active {
+                    self.batch_toolbar(window, cx)
+                } else {
+                    crate::track_row::heading_with(
+                        !matches!(self.route, Route::Album(_)),
+                        self.route != Route::Folders,
+                        crate::track_sort::trigger(
+                            self.sort_scope(),
+                            false,
+                            Self::sort_changed,
+                            cx,
+                        ),
+                        cx,
+                    )
+                })
                 .child(
                     div()
+                        .id("playlist-drop-surface")
+                        .on_drag_move(cx.listener(
+                            |this, event: &DragMoveEvent<drag::Drag>, _, cx| {
+                                this.drag_move(event, cx)
+                            },
+                        ))
+                        .on_drop(
+                            cx.listener(|this, event: &drag::Drag, _, cx| {
+                                this.drop_track(event, cx)
+                            }),
+                        )
+                        .capture_any_mouse_up(cx.listener(|this, _, _, _| this.drag.auto.stop()))
                         .flex_1()
                         .min_h_0()
                         .relative()
@@ -781,16 +868,29 @@ impl LibraryView {
                             self.scroll
                                 .render("library-list", cx, move |this, row, window, cx| {
                                     if row == count {
-                                        crate::paged_list::footer("没有更多了 ~", cx)
+                                        crate::paged_list::footer(crate::tr!("cloud.no_more"), cx)
                                             .into_any_element()
                                     } else {
-                                        this.row(row, window, cx)
-                                            .unwrap_or_else(|| div().into_any_element())
+                                        let track = this
+                                            .row(row, window, cx)
+                                            .unwrap_or_else(|| div().into_any_element());
+                                        this.album_layout.wrap(row, track, cx)
                                     }
                                 })
                                 .h_full()
                                 .min_h_0(),
                         )
+                        .when_some(drop_top, |el, top| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .top(top)
+                                    .left(px(14.))
+                                    .right(px(14.))
+                                    .h(px(2.))
+                                    .bg(rgb(crate::theme::colors(cx).accent)),
+                            )
+                        })
                         .child(crate::controls::scrollbar(
                             &self.scroll.handle,
                             crate::theme::colors(cx).ink,
@@ -804,15 +904,15 @@ impl LibraryView {
                                     .items_center()
                                     .justify_center()
                                     .text_color(tint(crate::theme::colors(cx).muted, 0.5))
-                                    .child("暂无数据"),
+                                    .child(crate::tr!("library.no_data")),
                             )
                         })
-                        .when(self.current_row.is_some(), |el| {
+                        .when(self.current_row.is_some() && !self.selection.active, |el| {
                             el.child(
                                 div().absolute().right(px(26.)).bottom(px(20.)).child(
                                     circle(
                                         "library-locate",
-                                        "定位当前",
+                                        "assets.locate_current_track",
                                         40.,
                                         crate::theme::colors(cx).accent,
                                     )
@@ -857,7 +957,7 @@ impl Render for LibraryView {
                             .flex()
                             .flex_col()
                             .child(self.folder_toolbar(cx))
-                            .child(self.track_list(cx)),
+                            .child(self.track_list(window, cx)),
                     ),
             );
         } else {
@@ -871,10 +971,13 @@ impl Render for LibraryView {
             page = if self.show_albums() {
                 page.child(self.albums.clone())
             } else {
-                page.child(self.track_list(cx))
+                page.child(self.track_list(window, cx))
             };
         }
-        page.child(self.playlist_editor.clone())
+        page.child(self.row_actions.clone())
+            .child(self.picker.clone())
+            .child(self.deletion_dialog(cx))
+            .child(self.playlist_editor.clone())
             .child(self.roots.clone())
     }
 }

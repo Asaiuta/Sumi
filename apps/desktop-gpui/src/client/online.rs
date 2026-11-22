@@ -51,7 +51,7 @@ impl OnlineResolver {
                             intent.song,
                             intent.failed_source.as_deref(),
                         ))
-                        .map_err(|error| error.to_string());
+                        .map_err(|error| crate::i18n::error(&error));
                     if stop.load(Ordering::Acquire)
                         || generation.load(Ordering::Acquire) != intent.generation
                     {
@@ -64,7 +64,8 @@ impl OnlineResolver {
                         && let Ok(mut state) = playback.lock()
                         && generation.load(Ordering::Acquire) == intent_generation
                     {
-                        state.error = Some("操作过快，请稍后重试".into());
+                        state.error =
+                            Some(crate::tm!("client.too_many_requests_try_again_shortly"));
                         state.revision += 1;
                         updates.publish(crate::updates::PLAYBACK);
                     }

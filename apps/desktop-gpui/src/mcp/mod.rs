@@ -93,7 +93,10 @@ impl Mcp {
         match crate::json_store::read_optional::<Saved>(&path, 16 * 1024) {
             Ok(saved) => state.saved = saved.unwrap_or_default(),
             Err(error) => {
-                state.error = Some(format!("读取 MCP 配置失败：{error:#}"));
+                state.error = Some(crate::tf!(
+                    "settings.could_not_read_mcp_configuration",
+                    error = format!("{:#}", error)
+                ));
                 return Ok(());
             }
         }
@@ -115,7 +118,7 @@ impl Mcp {
             port: state.saved.port,
             listening_port: state.running.as_ref().filter(|_| !failed).map(|r| r.port),
             error: if failed {
-                Some("MCP 服务已停止，请重启服务".into())
+                Some(crate::tr!("mcp.stopped").into())
             } else {
                 state.error.clone()
             },
@@ -135,7 +138,10 @@ impl Mcp {
         match change {
             Change::Enabled(value) => saved.enabled = value,
             Change::Port(port) => {
-                ensure!(port >= 1024, "端口应为 1024–65535");
+                ensure!(
+                    port >= 1024,
+                    crate::tr!("settings.enter_a_port_from_1024_to_65535")
+                );
                 saved.port = port;
             }
             Change::Restart => {}
@@ -178,10 +184,13 @@ impl Mcp {
             !self.closing.load(Ordering::Acquire),
             "Application is closing"
         );
-        ensure!(state.saved.port >= 1024, "端口应为 1024–65535");
+        ensure!(
+            state.saved.port >= 1024,
+            crate::tr!("settings.enter_a_port_from_1024_to_65535")
+        );
         let key = Self::key(state)?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, state.saved.port))
-            .context("无法监听 MCP 端口，可能已被占用")?;
+            .context(crate::tm!("mcp.port_unavailable"))?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;

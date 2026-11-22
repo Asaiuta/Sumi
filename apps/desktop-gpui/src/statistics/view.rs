@@ -1,4 +1,5 @@
 use super::StatisticsView;
+use crate::theme::tokens;
 use gpui_kit::{prelude::FluentBuilder, *};
 impl Render for StatisticsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -28,7 +29,7 @@ impl Render for StatisticsView {
                             .flex_col()
                             .gap(px(20.))
                             .when_some(self.error.clone(), |el, error| {
-                                el.child(div().text_color(rgb(0xc04c4c)).child(error))
+                                el.child(div().text_color(rgb(tokens::ERROR)).child(error))
                             })
                             .child(self.overview(width, window, cx))
                             .child(div().flex().gap(px(20.)).child(heatmap).child(hourly).when(

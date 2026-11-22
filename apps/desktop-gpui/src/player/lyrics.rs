@@ -4,6 +4,7 @@ use super::{
 };
 use crate::desktop_lyrics::timing::Wake;
 use crate::model::LyricLine;
+use crate::theme::tokens;
 
 #[derive(Default)]
 struct Hover {
@@ -642,7 +643,7 @@ fn layout_rows(
             text,
             fonts,
             px(size),
-            rgb(0xffffff).into(),
+            rgb(tokens::WHITE).into(),
             px(width),
             window,
         )

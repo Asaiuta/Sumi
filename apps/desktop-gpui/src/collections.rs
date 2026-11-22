@@ -1,4 +1,5 @@
 //! Virtual artist/album grids shared by local destinations and artist details.
+use crate::theme::tokens;
 use crate::{
     assets::icon,
     client::Client,
@@ -22,9 +23,9 @@ impl Sort {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Default => "默认",
-            Self::Name => "按名称",
-            Self::Count => "按歌曲数量",
+            Self::Default => crate::tr!("collections.default"),
+            Self::Name => crate::tr!("collections.sort_by_name"),
+            Self::Count => crate::tr!("collections.sort_by_song_count"),
         }
     }
 }
@@ -33,10 +34,13 @@ pub struct CollectionsView {
     client: Arc<Client>,
     collections: Arc<crate::local_catalog::Collections>,
     loading: bool,
-    error: Option<String>,
+    error: Option<crate::i18n::Message>,
     route: Route,
     sort: Sort,
     indices: Vec<usize>,
+    requests:
+        crate::latest_request::LatestRequest<(Arc<crate::local_catalog::Collections>, Route, Sort)>,
+    work: Option<Task<()>>,
     scroll: crate::paged_list::PagedList,
     cover_revision: u64,
     width: Pixels,
@@ -64,7 +68,7 @@ impl CollectionsView {
                         if let Some((collections, loading, error)) = next {
                             if !Arc::ptr_eq(&collections, &this.collections) {
                                 this.collections = collections;
-                                this.reindex();
+                                this.reindex(cx);
                                 changed = true;
                             }
                             changed |= loading != this.loading || error != this.error;
@@ -89,6 +93,8 @@ impl CollectionsView {
             route: Route::Artists,
             sort: Sort::Default,
             indices: Vec::new(),
+            requests: Default::default(),
+            work: None,
             scroll: crate::paged_list::PagedList::default(),
             cover_revision: 0,
             width: px(0.),
@@ -102,7 +108,7 @@ impl CollectionsView {
         self.route = route;
         self.sort = Sort::Default;
         self.scroll.reset();
-        self.reindex();
+        self.reindex(cx);
         cx.notify();
     }
     fn artists(&self) -> bool {
@@ -115,21 +121,53 @@ impl CollectionsView {
             &self.collections.albums
         }
     }
-    fn reindex(&mut self) {
-        let items = self.items();
-        let names = self.collections.detail(&self.route).map(|c| &c.albums);
-        let mut indices: Vec<_> = (0..items.len())
-            .filter(|&i| names.is_none_or(|n| n.contains(&items[i].name)))
-            .collect();
-        if self.sort == Sort::Count {
-            indices.sort_by(|&a, &b| {
-                items[b]
-                    .count
-                    .cmp(&items[a].count)
-                    .then_with(|| items[a].name.cmp(&items[b].name))
+    fn reindex(&mut self, cx: &mut Context<Self>) {
+        self.indices.clear();
+        self.requests
+            .replace((self.collections.clone(), self.route.clone(), self.sort));
+        self.pump(cx);
+    }
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        let Some((generation, (collections, route, sort))) = self.requests.start() else {
+            return;
+        };
+        let work = cx.background_executor().spawn(async move {
+            let items = if route == Route::Artists {
+                &collections.artists
+            } else {
+                &collections.albums
+            };
+            let names = collections.detail(&route).map(|c| &c.albums);
+            let mut indices: Vec<_> = (0..items.len())
+                .filter(|&i| names.is_none_or(|n| n.contains(&items[i].name)))
+                .collect();
+            if sort != Sort::Default {
+                let keys: Vec<_> = items
+                    .iter()
+                    .map(|c| crate::track_sort::text_key(&c.name))
+                    .collect();
+                indices.sort_by(|&a, &b| {
+                    let count = if sort == Sort::Count {
+                        items[b].count.cmp(&items[a].count)
+                    } else {
+                        std::cmp::Ordering::Equal
+                    };
+                    count.then_with(|| keys[a].cmp(&keys[b])).then(a.cmp(&b))
+                });
+            }
+            indices
+        });
+        self.work = Some(cx.spawn(async move |this, cx| {
+            let indices = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.work = None;
+                if this.requests.finish(generation) {
+                    this.indices = indices;
+                    cx.notify();
+                }
+                this.pump(cx);
             });
-        }
-        self.indices = indices;
+        }));
     }
     fn card(
         &self,
@@ -154,7 +192,7 @@ impl CollectionsView {
             .into(),
             title: item.name.clone(),
             subtitle: if artist || matches!(self.route, Route::ArtistAlbums(_)) {
-                format!("共 {} 首", item.count)
+                crate::tf!("cloud.tracks", a0 = item.count)
             } else {
                 item.artist.clone()
             },
@@ -184,7 +222,11 @@ impl CollectionsView {
                     .text_size(px(30.))
                     .line_height(px(36.))
                     .font_weight(FontWeight::BOLD)
-                    .child(if artist { "艺术家" } else { "专辑" }),
+                    .child(if artist {
+                        crate::tr!("account.artists")
+                    } else {
+                        crate::tr!("account.albums")
+                    }),
             )
             .when(count > 0, |el| {
                 el.child(
@@ -197,16 +239,20 @@ impl CollectionsView {
                         .text_color(tint(crate::theme::colors(cx).muted, 0.5))
                         .child(
                             icon(
-                                if artist { "艺术家数量" } else { "专辑" },
+                                if artist {
+                                    "assets.artists_31"
+                                } else {
+                                    "account.albums"
+                                },
                                 14.,
                                 crate::theme::colors(cx).muted,
                             )
                             .opacity(0.5),
                         )
                         .child(if artist {
-                            format!("共 {count} 位")
+                            crate::tf!("collections.artists", count = count)
                         } else {
-                            format!("共 {count} 张专辑")
+                            crate::tf!("collections.albums", count = count)
                         }),
                 )
                 .child(div().flex_1())
@@ -217,14 +263,17 @@ impl CollectionsView {
                         .items_center()
                         .gap(px(8.))
                         .text_color(tint(crate::theme::colors(cx).muted, 0.7))
-                        .child(icon("排列方式", 14., crate::theme::colors(cx).muted).opacity(0.7))
-                        .child("排列方式"),
+                        .child(
+                            icon("assets.sort_mode", 14., crate::theme::colors(cx).muted)
+                                .opacity(0.7),
+                        )
+                        .child(crate::tr!("assets.sort_mode")),
                 )
                 .child(
                     div().mt(px(1.)).child(
                         crate::select_field::SelectField::new(
                             "collection-sort",
-                            "排列方式",
+                            crate::tr!("assets.sort_mode"),
                             &Sort::ALL.map(Sort::label),
                             Sort::ALL
                                 .iter()
@@ -235,7 +284,7 @@ impl CollectionsView {
                         .on_change(move |index, _, cx| {
                             let _ = view.update(cx, |this, cx| {
                                 this.sort = Sort::ALL[index];
-                                this.reindex();
+                                this.reindex(cx);
                                 this.scroll.reset();
                                 cx.notify();
                             });
@@ -281,7 +330,7 @@ impl Render for CollectionsView {
             )
             .when(!embedded, |el| el.child(self.heading(cx)))
             .when_some(self.error.clone(), |el, error| {
-                el.child(div().p_3().text_color(rgb(0xb33636)).child(error))
+                el.child(div().p_3().text_color(rgb(tokens::ERROR)).child(error))
             })
             .when(rows == 0, |el| {
                 el.child(
@@ -292,9 +341,9 @@ impl Render for CollectionsView {
                         .justify_center()
                         .text_color(tint(crate::theme::colors(cx).muted, 0.5))
                         .child(if self.loading {
-                            "正在读取音乐库…"
+                            crate::tr!("collections.reading_your_music_library")
                         } else {
-                            "暂无本地音乐，添加音乐文件夹开始使用"
+                            crate::tr!("collections.add_a_music_folder_to_start_your_local_library")
                         }),
                 )
             })
@@ -312,8 +361,11 @@ impl Render for CollectionsView {
                                     cx,
                                     move |this, row: usize, window, cx| {
                                         if row == rows {
-                                            return crate::paged_list::footer("没有更多了 ~", cx)
-                                                .into_any_element();
+                                            return crate::paged_list::footer(
+                                                crate::tr!("cloud.no_more"),
+                                                cx,
+                                            )
+                                            .into_any_element();
                                         }
                                         let mut element = div()
                                             .w_full()

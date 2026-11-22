@@ -12,6 +12,8 @@ from PIL import Image, ImageChops, ImageEnhance, ImageStat
 
 
 def compare(reference: Path, native: Path, output: Path) -> dict:
+    if reference.samefile(native):
+        raise ValueError("The two captures must be separate files")
     with Image.open(reference) as source, Image.open(native) as candidate:
         left, right = source.convert("RGB"), candidate.convert("RGB")
     if left.size != right.size:
@@ -36,19 +38,24 @@ def compare(reference: Path, native: Path, output: Path) -> dict:
             "mean_absolute_rgb_0_to_255": sum(stats.mean) / 3,
             "rms_rgb_0_to_255": (sum(value * value for value in stats.rms) / 3) ** 0.5,
         }
-    output.mkdir(parents=True, exist_ok=True)
+    output.mkdir(parents=True, exist_ok=False)
     ImageEnhance.Brightness(difference).enhance(4).save(output / "difference-x4.png")
     Image.blend(left, right, 0.5).save(output / "overlay.png")
     result = {
         "status": "diagnostic_only_not_acceptance",
-        "reference_sha256": hashlib.sha256(reference.read_bytes()).hexdigest(),
-        "native_sha256": hashlib.sha256(native.read_bytes()).hexdigest(),
+        "reference_sha256": digest(reference),
+        "native_sha256": digest(native),
         "size": left.size,
         "masks": [],
         "regions": metrics,
     }
     (output / "comparison.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return result
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 if __name__ == "__main__":

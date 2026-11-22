@@ -1,5 +1,6 @@
 //! SPlayer-Next control geometry and interaction timing, shared by native surfaces.
 use crate::assets::icon;
+use crate::theme::tokens;
 use gpui_kit::{
     base::{
         Button,
@@ -266,7 +267,7 @@ pub fn toggle_scaled_with_off_track_opacity(
                 .w(unit(width))
                 .h(unit(16.))
                 .rounded_full()
-                .bg(rgb(0xffffff)),
+                .bg(rgb(tokens::WHITE)),
         )
         .on_hover(move |value, _, cx| {
             state.update(cx, |state, cx| {
@@ -309,6 +310,7 @@ pub struct ActionButton {
     base: Button,
     icon: String,
     label: Option<SharedString>,
+    trailing_icon: Option<&'static str>,
     edge: f32,
     glyph: f32,
     ink: u32,
@@ -346,7 +348,7 @@ impl ActionButton {
         let id = id.into();
         Self {
             base: Button::new(id.clone())
-                .accessibility_label(label.to_owned())
+                .accessibility_label(crate::i18n::control_label(label).into_owned())
                 .size(px(edge))
                 .flex_shrink_0()
                 .relative()
@@ -354,6 +356,7 @@ impl ActionButton {
             id,
             icon: label.into(),
             label: None,
+            trailing_icon: None,
             edge,
             ink,
             content_opacity: 1.,
@@ -436,6 +439,10 @@ impl ActionButton {
     /// Select a state-dependent glyph without changing the accessible action.
     pub fn icon(mut self, icon: &str) -> Self {
         self.icon = icon.into();
+        self
+    }
+    pub fn trailing_icon(mut self, icon: &'static str) -> Self {
+        self.trailing_icon = Some(icon);
         self
     }
     pub fn fill(mut self, alpha: f32) -> Self {
@@ -567,6 +574,9 @@ impl RenderOnce for ActionButton {
                 })
                 .when_some(self.label.clone(), |el, label| {
                     el.child(crate::typography::label(label))
+                })
+                .when_some(self.trailing_icon, |el, name| {
+                    el.child(icon(name, 12. * scale * self.text_scale, self.ink))
                 })
         };
         let visible = content(scale);

@@ -7,6 +7,8 @@ pub(super) struct Sidebar {
     expansion: motion::TransitionState<f32>,
     scroll: gpui_kit::base::VirtualListScrollHandle,
     _playlists: Subscription,
+    _recommendations: Subscription,
+    _downloads: Subscription,
     _preferences: Subscription,
     _bounds: Subscription,
 }
@@ -17,7 +19,11 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let recommendations = crate::recommendations::owner(cx);
+        let downloads = crate::downloads::owner(cx);
         Self {
+            _downloads: cx.observe(&downloads, |_, _, cx| cx.notify()),
+            _recommendations: cx.observe(&recommendations, |_, _, cx| cx.notify()),
             _playlists: cx.observe(&playlists, |_, _, cx| cx.notify()),
             _preferences: crate::preferences::observe(
                 crate::preferences::Scope::Shell,
@@ -105,25 +111,29 @@ impl Sidebar {
             .media_sources_enabled;
         let mut items = div()
             .w_full()
-            .h(px(navigation_height(sources_enabled)))
+            .h(px(navigation_height(
+                sources_enabled,
+                crate::downloads::enabled(cx),
+            )))
             .flex()
             .flex_col();
         for (index, label) in [
-            "首页",
-            "音乐库",
-            "艺术家",
-            "专辑",
-            "文件夹",
-            "统计",
-            "我喜欢的音乐",
-            "我的收藏",
-            "我的云盘",
-            "媒体源",
-            "播放历史",
-        ]
-        .into_iter()
-        .enumerate()
-        {
+            (0, "assets.home"),
+            (1, "assets.library"),
+            (2, "account.artists"),
+            (3, "account.albums"),
+            (4, "assets.folders"),
+            (5, "assets.stats"),
+            (6, "assets.liked_songs"),
+            (7, "assets.favorites"),
+            (8, "assets.my_cloud"),
+            (11, "assets.downloads"),
+            (9, "assets.media_sources"),
+            (10, "assets.play_history"),
+        ] {
+            if index == 11 && !crate::downloads::enabled(cx) {
+                continue;
+            }
             if index == 9 && !sources_enabled {
                 continue;
             }
@@ -203,15 +213,43 @@ impl Sidebar {
                             .min_w_0()
                             .whitespace_nowrap()
                             .opacity(expanded)
-                            .child(label),
+                            .child(crate::i18n::text(label)),
                     )
                     .when(index == 6 && !collapsed, |el| {
                         el.child(div().flex_1()).child(
-                            circle("heart-mode", "心动模式", 26., crate::theme::colors(cx).ink)
-                                .glyph(16.)
-                                .fill(0.05),
+                            circle(
+                                "heart-mode",
+                                "assets.heart_mode",
+                                26.,
+                                if crate::recommendations::heartbeat_active(cx) {
+                                    crate::theme::colors(cx).accent
+                                } else {
+                                    crate::theme::colors(cx).ink
+                                },
+                            )
+                            .glyph(16.)
+                            .fill(0.05)
+                            .on_click(|_, _, cx| {
+                                cx.stop_propagation();
+                                crate::recommendations::run(
+                                    crate::recommendations::Action::Heartbeat { toggle: true },
+                                    cx,
+                                );
+                            }),
                         )
                     })
+                    .when(
+                        index == 11
+                            && !collapsed
+                            && crate::downloads::owner(cx).read(cx).active > 0,
+                        |el| {
+                            el.child(div().flex_1()).child(
+                                div()
+                                    .text_size(px(11.))
+                                    .child(crate::downloads::owner(cx).read(cx).active.to_string()),
+                            )
+                        },
+                    )
                     .on_click(cx.listener(move |_, _, _, cx| {
                         let route = match index {
                             0 => Some(Route::Home),
@@ -225,6 +263,7 @@ impl Sidebar {
                             8 => Some(Route::Cloud),
                             9 => Some(Route::MediaSources),
                             10 => Some(Route::Recent),
+                            11 => Some(Route::Downloads),
                             _ => None,
                         };
                         if let Some(route) = route {

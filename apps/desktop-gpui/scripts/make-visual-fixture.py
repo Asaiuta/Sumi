@@ -17,7 +17,7 @@ def frame(kind, data):
 
 
 def create(destination):
-    destination.mkdir(parents=True, exist_ok=True)
+    destination.mkdir(parents=True, exist_ok=False)
     cover = Image.new('RGB', (512, 512))
     for y in range(512):
         for x in range(512):
@@ -36,14 +36,20 @@ def create(destination):
     cover.save(encoded, format='JPEG', quality=95)
     lines = ['夜色缓缓流动', '遠くの灯りをたどって', '风经过窗边', '城市的另一面', '沿着河岸散步', '把时间留在此刻', '月明かりの下で', '静かな夜に歌う']
     titles = ['月明かりの宴', '夜色缓缓流动', 'Pastoral', '七ツ風', '城市的另一面', '夜空を見上げて', '星屑のメロディ', '窓辺の風', 'Midnight Walk', '帰り道', '灯火', 'Dreaming Again']
+    samples = 40 * 32000
+    prefix = b'WAVE' + chunk(b'fmt ', struct.pack('<HHIIHH', 1, 1, 16000, 32000, 2, 16))
     for index, title in enumerate(titles):
         tags = b''.join(frame(k, b'\x01' + value.encode('utf-16')) for k, value in [('TIT2', title), ('TPE1', 'Visual Study'), ('TALB', '夜を歩く')])
         tags += frame('APIC', b'\x00image/jpeg\x00\x03\x00' + encoded.getvalue())
         n = len(tags)
         id3 = b'ID3\x03\0\0' + bytes([(n >> shift) & 127 for shift in (21, 14, 7, 0)]) + tags
-        body = b'WAVE' + chunk(b'fmt ', struct.pack('<HHIIHH', 1, 1, 16000, 32000, 2, 16)) + chunk(b'data', bytes(40 * 32000)) + chunk(b'id3 ', id3)
+        metadata = chunk(b'id3 ', id3)
         stem = destination / f'{index + 1:02d} - {title}'
-        stem.with_suffix('.wav').write_bytes(b'RIFF' + struct.pack('<I', len(body)) + body)
+        with stem.with_suffix('.wav').open('xb') as stream:
+            stream.write(b'RIFF' + struct.pack('<I', len(prefix) + 8 + samples + len(metadata)) + prefix)
+            stream.write(b'data' + struct.pack('<I', samples))
+            stream.seek(samples, io.SEEK_CUR)
+            stream.write(metadata)
         stem.with_suffix('.lrc').write_text('\n'.join(f'[00:{2 + i * 4:05.2f}]{text}' for i, text in enumerate(lines)), encoding='utf-8')
 
 

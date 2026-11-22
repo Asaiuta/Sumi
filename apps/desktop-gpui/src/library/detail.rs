@@ -11,23 +11,29 @@ impl LibraryView {
         let mut fields = Vec::new();
         if !artist {
             fields.push((
-                "艺术家",
+                "account.artists",
                 collection.map(|c| c.artist.clone()).unwrap_or_default(),
             ));
         }
         fields.push((
-            "播放队列",
-            format!("共 {} 首", collection.map_or(0, |c| c.count)),
+            "account.play_queue",
+            crate::tf!("cloud.tracks", a0 = collection.map_or(0, |c| c.count)),
         ));
         if artist {
             fields.push((
-                "专辑",
-                format!("共 {} 张专辑", collection.map_or(0, |c| c.albums.len())),
+                "account.albums",
+                crate::tf!(
+                    "library.albums",
+                    a0 = collection.map_or(0, |c| c.albums.len())
+                ),
             ));
         }
         fields.push((
-            "时长",
-            format!("约 {}", timestamp(collection.map_or(0., |c| c.duration))),
+            "assets.duration",
+            crate::tf!(
+                "library.about",
+                a0 = timestamp(collection.map_or(0., |c| c.duration))
+            ),
         ));
         crate::detail_header::DetailHeader {
             title,
@@ -39,7 +45,7 @@ impl LibraryView {
                     .flex_shrink_0()
                     .text_color(tint(crate::theme::colors(cx).muted, 0.7))
                     .line_height(px(20.))
-                    .child("还没有描述哦~")
+                    .child(crate::tr!("library.no_description_yet"))
                     .into_any_element()
             }),
             metadata: crate::detail_header::metadata(fields, cx).into_any_element(),
@@ -62,34 +68,42 @@ impl LibraryView {
                     .flex()
                     .items_start()
                     .gap(px(12.))
-                    .children([("歌曲", false), ("专辑", true)].map(|(label, albums)| {
-                        let selected = self.show_albums() == albums;
-                        gpui_kit::base::Button::new(label)
-                            .w(px(60.))
-                            .h(px(40.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_size(px(16.))
-                            .text_color(rgb(if selected {
-                                crate::theme::colors(cx).accent
-                            } else {
-                                crate::theme::colors(cx).muted
-                            }))
-                            .child(label)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let name = match &this.route {
-                                    Route::Artist(name) | Route::ArtistAlbums(name) => name.clone(),
-                                    _ => return,
-                                };
-                                cx.emit(Navigate(if albums {
-                                    Route::ArtistAlbums(name)
+                    .children(
+                        [
+                            (crate::tr!("library.songs"), false),
+                            (crate::tr!("account.albums"), true),
+                        ]
+                        .map(|(label, albums)| {
+                            let selected = self.show_albums() == albums;
+                            gpui_kit::base::Button::new(label)
+                                .w(px(60.))
+                                .h(px(40.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_size(px(16.))
+                                .text_color(rgb(if selected {
+                                    crate::theme::colors(cx).accent
                                 } else {
-                                    Route::Artist(name)
-                                }));
-                            }))
-                    }))
+                                    crate::theme::colors(cx).muted
+                                }))
+                                .child(label)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let name = match &this.route {
+                                        Route::Artist(name) | Route::ArtistAlbums(name) => {
+                                            name.clone()
+                                        }
+                                        _ => return,
+                                    };
+                                    cx.emit(Navigate(if albums {
+                                        Route::ArtistAlbums(name)
+                                    } else {
+                                        Route::Artist(name)
+                                    }));
+                                }))
+                        }),
+                    )
                     .child(
                         div()
                             .absolute()

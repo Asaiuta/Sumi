@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::tokens;
 use crate::{
     controls::ActionButton,
     modal::Presentation,
@@ -43,9 +44,10 @@ impl CloudView {
             .flex_col()
             .min_h_0()
             .gap(p.unit(12.))
-            .child(div().text_color(rgb(colors.muted)).child(label(format!(
-                "云盘歌曲：{} · {}",
-                dialog.source.name, dialog.source.artist
+            .child(div().text_color(rgb(colors.muted)).child(label(crate::tf!(
+                "cloud.cloud_track",
+                a0 = dialog.source.name,
+                a1 = dialog.source.artist
             ))))
             .child(
                 div()
@@ -54,14 +56,19 @@ impl CloudView {
                     .gap(p.unit(8.))
                     .child(div().flex_1().min_w_0().child(input))
                     .child(
-                        ActionButton::labeled("cloud-match-search", "搜索", "", 36.)
-                            .scaled(p.scale)
-                            .disabled(
-                                unavailable
-                                    || dialog.searching
-                                    || dialog.input.read(cx).value().trim().is_empty(),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.search_match(cx))),
+                        ActionButton::labeled(
+                            "cloud-match-search",
+                            crate::tr!("assets.search"),
+                            "",
+                            36.,
+                        )
+                        .scaled(p.scale)
+                        .disabled(
+                            unavailable
+                                || dialog.searching
+                                || dialog.input.read(cx).value().trim().is_empty(),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.search_match(cx))),
                     ),
             );
         let count = dialog.candidates.len();
@@ -87,11 +94,13 @@ impl CloudView {
                     .py(p.unit(16.))
                     .text_color(rgb(colors.muted))
                     .child(label(if dialog.searching {
-                        "正在搜索…"
+                        crate::tr!("cloud.searching")
                     } else if dialog.searched && dialog.error.is_none() {
-                        "未找到可匹配的歌曲，请更换关键词或歌曲 ID"
+                        crate::tr!("cloud.no_matching_tracks_try_another_keyword_or_track_id")
                     } else {
-                        "搜索并选择目标歌曲，确认后更改云盘匹配"
+                        crate::tr!(
+                            "cloud.find_and_select_a_track_then_confirm_to_change_the_cloud_match"
+                        )
                     })),
             );
         }
@@ -102,19 +111,23 @@ impl CloudView {
             ))));
         }
         if let Some(error) = &dialog.error {
-            body = body.child(div().text_color(rgb(0xef4444)).child(label(error.clone())));
+            body = body.child(
+                div()
+                    .text_color(rgb(tokens::ERROR))
+                    .child(label(error.clone())),
+            );
         }
         let content = p
-            .frame("匹配歌曲", 560., busy, window, cx)
+            .frame(crate::tr!("cloud.match_track"), 560., busy, window, cx)
             .child(body)
             .child(
                 p.footer().child(p.cancel(busy)).child(
                     ActionButton::labeled(
                         "cloud-match-confirm",
                         if busy {
-                            "正在匹配…"
+                            crate::tr!("cloud.matching")
                         } else {
-                            "确认匹配"
+                            crate::tr!("cloud.confirm_match")
                         },
                         "",
                         36.,

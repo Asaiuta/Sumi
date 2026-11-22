@@ -22,7 +22,7 @@ pub(super) struct EqualizerDialog {
     observation: Option<Subscription>,
     snapshot: Option<AudioSettingsSnapshot>,
     curve: Curve,
-    error: Option<String>,
+    error: Option<crate::i18n::Message>,
     sliders: Vec<Entity<NumericSlider>>,
     gesture: Option<Gesture>,
     lane: LatestRequest<Edit>,
@@ -34,8 +34,8 @@ pub(super) struct EqualizerDialog {
 impl EqualizerDialog {
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut events = Vec::new();
-        let sliders = view::LABELS
-            .iter()
+        let sliders = view::labels()
+            .into_iter()
             .enumerate()
             .map(|(index, label)| {
                 let slider =
@@ -271,7 +271,10 @@ impl EqualizerDialog {
                                         this.gesture = Some(next);
                                         this.lane.replace(edit);
                                     } else {
-                                        this.error = Some("预览已过期，请重新拖动".into());
+                                        this.error = Some(
+                                            crate::tr!("player.the_preview_expired_drag_again")
+                                                .into(),
+                                        );
                                         this.terminal = true;
                                         this.lane.replace(Edit::Cancel(old.session));
                                     }
@@ -279,7 +282,7 @@ impl EqualizerDialog {
                             }
                         }
                         Err(error) => {
-                            this.error = Some(format!("{error:#}"));
+                            this.error = Some(crate::i18n::error(&error));
                             if let Some(gesture) = this.gesture.take() {
                                 this.terminal = true;
                                 this.lane.replace(Edit::Cancel(gesture.session));

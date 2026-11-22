@@ -9,6 +9,7 @@ use lyne_app::{
             tasks::{LibraryScanProgress, TaskKind, TaskRecord, TaskResult},
         },
     },
+    cue_sheet::CueTextEncoding,
 };
 
 #[derive(Default)]
@@ -60,6 +61,7 @@ impl Snapshot {
 pub(super) enum Action {
     Add(Vec<String>),
     Rescan(i64, LibraryScanMode),
+    CueEncoding(i64, CueTextEncoding),
     Settings(lyne_app::application::library::LibraryScanSettings),
     Remove(i64),
     Cancel(i64),
@@ -79,6 +81,16 @@ pub(super) async fn perform(app: &AppServices, action: Option<Action>) -> Result
             }
             Action::Rescan(id, mode) => {
                 app.analysis().rescan_library(id, mode)?.result().await?;
+            }
+            Action::CueEncoding(id, encoding) => {
+                app.library()
+                    .set_cue_encoding(id, encoding)?
+                    .result()
+                    .await?;
+                app.analysis()
+                    .rescan_library(id, LibraryScanMode::Incremental)?
+                    .result()
+                    .await?;
             }
             Action::Settings(settings) => {
                 app.library().save_scan_settings(settings)?.result().await?;
@@ -108,7 +120,9 @@ pub(super) async fn perform(app: &AppServices, action: Option<Action>) -> Result
                     canceled = true;
                 }
                 if !canceled {
-                    bail!("目录扫描已结束，请刷新后重试");
+                    bail!(crate::tm!(
+                        "library.the_scan_has_ended_refresh_and_try_again"
+                    ));
                 }
             }
         }
@@ -132,12 +146,16 @@ async fn root(app: &AppServices, id: i64) -> Result<LibraryRootRecord> {
         .await?
         .into_iter()
         .find(|root| root.root_id == id)
-        .ok_or_else(|| anyhow::anyhow!("目录不存在，请刷新后重试"))
+        .ok_or_else(|| {
+            anyhow::anyhow!(crate::tm!(
+                "library.the_folder_no_longer_exists_refresh_and_try_again"
+            ))
+        })
 }
 
 async fn add_local(app: &AppServices, path: String) -> Result<()> {
     if path.contains("://") || path.trim().is_empty() {
-        bail!("请选择本地音乐目录");
+        bail!(crate::tm!("library.choose_a_local_music_folder"));
     }
     app.analysis()
         .scan_library(LibraryScanRequest {

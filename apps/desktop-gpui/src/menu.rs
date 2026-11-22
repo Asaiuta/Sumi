@@ -16,6 +16,7 @@ pub struct MenuItem {
     icon: Option<Box<Icon>>,
     disabled: bool,
     action: Option<Handler>,
+    submenu: Option<Menu>,
 }
 impl MenuItem {
     pub fn new(label: impl Into<SharedString>) -> Self {
@@ -24,6 +25,7 @@ impl MenuItem {
             icon: None,
             disabled: false,
             action: None,
+            submenu: None,
         }
     }
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -39,6 +41,10 @@ impl MenuItem {
         action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.action = Some(Rc::new(action));
+        self
+    }
+    pub fn submenu(mut self, menu: Menu) -> Self {
+        self.submenu = Some(menu);
         self
     }
 }
@@ -85,14 +91,14 @@ impl Menu {
         self.cover_ink = Some(ink);
         self
     }
-    fn enabled(&self, index: usize) -> bool {
-        matches!(self.entries.get(index),Some(Entry::Item(item)) if !item.disabled)
-    }
 }
 struct State {
     open: bool,
     menu: Menu,
     active: Option<usize>,
+    submenu: Option<usize>,
+    child_active: Option<usize>,
+    in_child: bool,
     focus: FocusHandle,
     restore: Option<FocusHandle>,
     position: Point<Pixels>,
@@ -104,6 +110,9 @@ impl State {
             open: false,
             menu: Menu::default(),
             active: None,
+            submenu: None,
+            child_active: None,
+            in_child: false,
             focus: cx.focus_handle(),
             restore: None,
             position: Point::default(),
@@ -117,6 +126,9 @@ impl State {
         self.menu = menu;
         self.open = true;
         self.active = None;
+        self.submenu = None;
+        self.child_active = None;
+        self.in_child = false;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -135,22 +147,25 @@ impl State {
         cx.notify();
     }
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let count = self.menu.entries.len();
-        let start = self
-            .active
-            .unwrap_or(if forward { count.saturating_sub(1) } else { 0 });
-        for offset in 1..=count {
-            let next = if forward {
-                (start + offset) % count
-            } else {
-                (start + count - offset) % count
-            };
-            if self.menu.enabled(next) {
-                self.active = Some(next);
-                cx.notify();
-                break;
+        if self.in_child {
+            if let Some(index) = self.submenu
+                && let Some(menu) = self.menu.entries.get(index).and_then(|entry| match entry {
+                    Entry::Item(item) => item.submenu.as_ref(),
+                    _ => None,
+                })
+            {
+                self.child_active = next_enabled(&menu.entries, self.child_active, forward);
             }
+        } else {
+            self.active = next_enabled(&self.menu.entries, self.active, forward);
+            self.submenu = self.active.filter(|&index| {
+                self.menu.entries.get(index).is_some_and(
+                    |entry| matches!(entry, Entry::Item(item) if item.submenu.is_some()),
+                )
+            });
+            self.child_active = None;
         }
+        cx.notify();
     }
 }
 fn activate(
@@ -160,15 +175,64 @@ fn activate(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let action = {
+    let (action, has_submenu) = {
         let s = state.read(cx);
         if !s.open {
             return;
         }
         match s.menu.entries.get(index) {
-            Some(Entry::Item(item)) if !item.disabled => item.action.clone(),
+            Some(Entry::Item(item)) if !item.disabled => {
+                (item.action.clone(), item.submenu.is_some())
+            }
             _ => return,
         }
+    };
+    if has_submenu {
+        state.update(cx, |s, cx| {
+            s.submenu = Some(index);
+            s.active = Some(index);
+            s.in_child = true;
+            if let Some(Entry::Item(item)) = s.menu.entries.get(index)
+                && let Some(menu) = item.submenu.as_ref()
+            {
+                s.child_active = next_enabled(&menu.entries, None, true);
+            }
+            cx.notify();
+        });
+        cx.stop_propagation();
+        return;
+    }
+    state.update(cx, |s, cx| s.close(window, cx));
+    if let Some(action) = action {
+        action(event, window, cx);
+    }
+    cx.stop_propagation();
+}
+
+fn activate_child(
+    state: &Entity<State>,
+    index: usize,
+    event: &ClickEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let action = {
+        let s = state.read(cx);
+        let Some(parent) = s.submenu else { return };
+        let Some(Entry::Item(parent)) = s.menu.entries.get(parent) else {
+            return;
+        };
+        let Some(Entry::Item(item)) = parent
+            .submenu
+            .as_ref()
+            .and_then(|menu| menu.entries.get(index))
+        else {
+            return;
+        };
+        if !s.open || item.disabled || item.submenu.is_some() {
+            return;
+        }
+        item.action.clone()
     };
     state.update(cx, |s, cx| s.close(window, cx));
     if let Some(action) = action {
@@ -176,6 +240,188 @@ fn activate(
     }
     cx.stop_propagation();
 }
+
+fn next_enabled(entries: &[Entry], active: Option<usize>, forward: bool) -> Option<usize> {
+    let count = entries.len();
+    if count == 0 {
+        return None;
+    }
+    let start = active.unwrap_or(if forward { count - 1 } else { 0 });
+    (1..=count)
+        .map(|offset| {
+            if forward {
+                (start + offset) % count
+            } else {
+                (start + count - offset) % count
+            }
+        })
+        .find(|&index| matches!(&entries[index], Entry::Item(item) if !item.disabled))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Entry, Menu, MenuItem, next_enabled};
+
+    #[test]
+    fn submenu_keeps_actions_nested_and_skips_nonselectable_entries() {
+        let submenu = Menu::default()
+            .separator()
+            .item(MenuItem::new("disabled").disabled(true))
+            .item(MenuItem::new("copy title"));
+        let root = Menu::default().item(MenuItem::new("more").submenu(submenu));
+        let Some(Entry::Item(item)) = root.entries.first() else {
+            panic!("expected submenu entry");
+        };
+        let children = &item.submenu.as_ref().expect("submenu").entries;
+
+        assert_eq!(next_enabled(children, None, true), Some(2));
+        assert_eq!(next_enabled(children, Some(2), true), Some(2));
+    }
+}
+
+struct MenuSurface<'a> {
+    id: ElementId,
+    menu: &'a Menu,
+    state: &'a Entity<State>,
+    active: Option<usize>,
+    open: bool,
+    progress: f32,
+    child: bool,
+}
+
+impl MenuSurface<'_> {
+    fn render(self, window: &mut Window, cx: &mut App) -> AnyElement {
+        let Self {
+            id,
+            menu,
+            state,
+            active,
+            open,
+            progress,
+            child,
+        } = self;
+        let colors = crate::theme::colors(cx);
+        let ink = menu.cover_ink.unwrap_or(colors.ink);
+        let cover = menu.cover_ink.is_some();
+        let mut surface = div()
+            .id(id)
+            .role(Role::Menu)
+            .track_focus(&state.read(cx).focus)
+            .font(crate::theme::app_font(cx))
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .text_color(rgb(ink))
+            .min_w(menu.min_width)
+            .max_w(window.viewport_size().width - px(16.))
+            .p(px(4.))
+            .rounded(px(8.))
+            .bg(if cover {
+                crate::theme::tokens::GLASS_BACKGROUND
+            } else {
+                rgb(colors.bright).into()
+            })
+            .when(cover, |surface| {
+                surface
+                    .border_1()
+                    .border_color(crate::theme::tokens::GLASS_BORDER)
+            })
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .relative()
+            .top(px(6. * (1. - progress)))
+            .opacity(progress)
+            .occlude();
+        for (index, entry) in menu.entries.iter().enumerate() {
+            surface = surface.child(match entry {
+                Entry::Separator => div()
+                    .h(px(1.))
+                    .my(px(2.))
+                    .mx(px(6.))
+                    .bg(tint(ink, 0.1))
+                    .into_any_element(),
+                Entry::Label(text) => div()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .text_size(px(12.))
+                    .text_color(if cover {
+                        tint(ink, 0.6)
+                    } else {
+                        rgb(colors.muted).into()
+                    })
+                    .child(crate::typography::label(text.clone()))
+                    .into_any_element(),
+                Entry::Item(item) => {
+                    let hover = state.clone();
+                    let click = state.clone();
+                    let disabled = item.disabled;
+                    let has_submenu = item.submenu.is_some();
+                    Button::new((if child { "submenu-item" } else { "menu-item" }, index))
+                        .role(Role::MenuItem)
+                        .disabled(disabled || !open)
+                        .h(px(32.))
+                        .px(px(8.))
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .justify_start()
+                        .gap(px(8.))
+                        .cursor_pointer()
+                        .when(disabled, |e| e.opacity(0.4).cursor_default())
+                        .bg(tint(
+                            ink,
+                            if active == Some(index) && !disabled {
+                                if cover { 0.15 } else { 0.12 }
+                            } else {
+                                0.
+                            },
+                        ))
+                        .on_hover(move |value, _, cx| {
+                            if !*value || disabled {
+                                return;
+                            }
+                            hover.update(cx, |s, cx| {
+                                if !s.open {
+                                    return;
+                                }
+                                if child {
+                                    s.child_active = Some(index);
+                                    s.in_child = true;
+                                } else {
+                                    s.active = Some(index);
+                                    s.submenu = has_submenu.then_some(index);
+                                    s.child_active = None;
+                                    s.in_child = false;
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .on_click(move |event, window, cx| {
+                            if child {
+                                activate_child(&click, index, event, window, cx);
+                            } else {
+                                activate(&click, index, event, window, cx);
+                            }
+                        })
+                        .when_some(item.icon.clone(), |e, icon| {
+                            e.child((*icon).size(px(14.)).opacity(0.6))
+                        })
+                        .child(crate::typography::label(item.label.clone()))
+                        .when(has_submenu, |e| {
+                            e.child(div().flex_1()).child(
+                                Icon::empty()
+                                    .path("icons/next/chevron-right.svg")
+                                    .size(px(14.)),
+                            )
+                        })
+                        .into_any_element()
+                }
+            });
+        }
+        surface.into_any_element()
+    }
+}
+
 fn content(
     id: ElementId,
     state: &Entity<State>,
@@ -189,56 +435,76 @@ fn content(
     if !presence.should_render() {
         return None;
     }
-    let colors = crate::theme::colors(cx);
     let menu = state.read(cx).menu.clone();
-    let ink = menu.cover_ink.unwrap_or(colors.ink);
-    let cover = menu.cover_ink.is_some();
     let active = state.read(cx).active;
     let keyboard = state.clone();
     let outside = state.clone();
-    let mut surface = div()
-        .id((id, "content"))
-        .role(Role::Menu)
-        .track_focus(&state.read(cx).focus)
-        .font(crate::theme::app_font(cx))
-        .text_size(px(14.))
-        .line_height(px(20.))
-        .text_color(rgb(ink))
-        .min_w(menu.min_width)
-        .max_w(window.viewport_size().width - px(16.))
-        .p(px(4.))
-        .rounded(px(8.))
-        .bg(if cover {
-            tint(0, 0.55)
-        } else {
-            rgb(colors.bright).into()
-        })
-        .when(cover, |surface| {
-            surface.border_1().border_color(tint(0xffffff, 0.1))
-        })
-        .shadow_lg()
+    let child_index = state.read(cx).submenu;
+    let child_menu = child_index.and_then(|index| match menu.entries.get(index) {
+        Some(Entry::Item(item)) => item.submenu.clone(),
+        _ => None,
+    });
+    let mut popup = div()
         .flex()
-        .flex_col()
-        .relative()
-        .top(px(6. * (1. - presence.progress)))
-        .opacity(presence.progress)
-        .occlude()
+        .items_start()
         .on_key_down(move |event, window, cx| {
             if !keyboard.read(cx).open {
                 return;
             }
             match event.keystroke.key.as_str() {
-                "escape" | "tab" => keyboard.update(cx, |s, cx| s.close(window, cx)),
+                "escape" => keyboard.update(cx, |s, cx| {
+                    if s.in_child {
+                        s.in_child = false;
+                        s.child_active = None;
+                        cx.notify();
+                    } else {
+                        s.close(window, cx);
+                    }
+                }),
+                "tab" => keyboard.update(cx, |s, cx| s.close(window, cx)),
+                "left" => keyboard.update(cx, |s, cx| {
+                    if s.in_child {
+                        s.in_child = false;
+                        s.child_active = None;
+                        cx.notify();
+                    }
+                }),
+                "right" => keyboard.update(cx, |s, cx| {
+                    if let Some(index) = s.active
+                        && let Some(Entry::Item(item)) = s.menu.entries.get(index)
+                        && let Some(menu) = item.submenu.as_ref()
+                    {
+                        s.submenu = Some(index);
+                        s.in_child = true;
+                        s.child_active = next_enabled(&menu.entries, None, true);
+                        cx.notify();
+                    }
+                }),
                 "down" => keyboard.update(cx, |s, cx| s.step(true, cx)),
                 "up" => keyboard.update(cx, |s, cx| s.step(false, cx)),
                 "home" | "end" => keyboard.update(cx, |s, cx| {
-                    s.active = None;
+                    if s.in_child {
+                        s.child_active = None;
+                    } else {
+                        s.active = None;
+                    }
                     s.step(event.keystroke.key == "home", cx)
                 }),
                 "enter" | "space" => {
-                    let index = keyboard.read(cx).active;
-                    if let Some(index) = index {
-                        activate(&keyboard, index, &ClickEvent::default(), window, cx);
+                    let selected = {
+                        let s = keyboard.read(cx);
+                        if s.in_child {
+                            s.child_active.map(|index| (index, true))
+                        } else {
+                            s.active.map(|index| (index, false))
+                        }
+                    };
+                    if let Some((index, child)) = selected {
+                        if child {
+                            activate_child(&keyboard, index, &ClickEvent::default(), window, cx);
+                        } else {
+                            activate(&keyboard, index, &ClickEvent::default(), window, cx);
+                        }
                     }
                 }
                 _ => return,
@@ -249,71 +515,45 @@ fn content(
             if !outside.read(cx).trigger.contains(&event.position) {
                 outside.update(cx, |s, cx| s.close(window, cx));
             }
-        });
-    for (index, entry) in menu.entries.into_iter().enumerate() {
-        surface = surface.child(match entry {
-            Entry::Separator => div()
-                .h(px(1.))
-                .my(px(2.))
-                .mx(px(6.))
-                .bg(tint(ink, 0.1))
-                .into_any_element(),
-            Entry::Label(text) => div()
-                .px(px(8.))
-                .py(px(6.))
-                .text_size(px(12.))
-                .text_color(if cover {
-                    tint(ink, 0.6)
-                } else {
-                    rgb(colors.muted).into()
-                })
-                .child(crate::typography::label(text))
-                .into_any_element(),
-            Entry::Item(item) => {
-                let hover = state.clone();
-                let click = state.clone();
-                let disabled = item.disabled;
-                Button::new(("menu-item", index))
-                    .role(Role::MenuItem)
-                    .disabled(disabled || !open)
-                    .h(px(32.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .flex()
-                    .items_center()
-                    .justify_start()
-                    .gap(px(8.))
-                    .cursor_pointer()
-                    .when(disabled, |e| e.opacity(0.4).cursor_default())
-                    .bg(tint(
-                        ink,
-                        if active == Some(index) && !disabled {
-                            if cover { 0.15 } else { 0.12 }
-                        } else {
-                            0.
-                        },
-                    ))
-                    .on_hover(move |value, _, cx| {
-                        hover.update(cx, |s, cx| {
-                            if *value && s.open && !disabled {
-                                s.active = Some(index);
-                                cx.notify();
-                            } else if !*value && s.active == Some(index) {
-                                s.active = None;
-                                cx.notify();
-                            }
-                        });
-                    })
-                    .on_click(move |event, window, cx| activate(&click, index, event, window, cx))
-                    .when_some(item.icon, |e, icon| {
-                        e.child((*icon).size(px(14.)).opacity(0.6))
-                    })
-                    .child(crate::typography::label(item.label))
-                    .into_any_element()
+        })
+        .child(
+            MenuSurface {
+                id: (id.clone(), "root-content").into(),
+                menu: &menu,
+                state,
+                active,
+                open,
+                progress: presence.progress,
+                child: false,
             }
-        });
+            .render(window, cx),
+        );
+    if let (Some(index), Some(child_menu)) = (child_index, child_menu) {
+        let offset = menu.entries[..index]
+            .iter()
+            .map(|entry| match entry {
+                Entry::Item(_) => 32.,
+                Entry::Label(_) => 28.,
+                Entry::Separator => 5.,
+            })
+            .sum::<f32>()
+            + 4.;
+        popup = popup.child(
+            div().mt(px(offset)).child(
+                MenuSurface {
+                    id: (id, "child-content").into(),
+                    menu: &child_menu,
+                    state,
+                    active: state.read(cx).child_active,
+                    open,
+                    progress: presence.progress,
+                    child: true,
+                }
+                .render(window, cx),
+            ),
+        );
     }
-    Some(surface.into_any_element())
+    Some(popup.into_any_element())
 }
 
 pub trait DropdownMenu: Styled + Selectable + InteractiveElement + IntoElement + 'static {

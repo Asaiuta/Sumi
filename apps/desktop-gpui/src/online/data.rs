@@ -48,6 +48,10 @@ impl DetailRoute {
 }
 
 pub struct Detail {
+    pub discs: std::collections::HashMap<lyne_app::TrackId, u32>,
+    pub creator_id: Option<u64>,
+    pub favorite: bool,
+    pub account: Option<(u64, u64)>,
     pub entry: Entry,
     pub description: String,
     pub tracks: Vec<Entry>,
@@ -91,6 +95,10 @@ pub async fn load(app: &AppServices, route: DetailRoute) -> Result<Detail> {
 impl From<collection::Detail> for Detail {
     fn from(value: collection::Detail) -> Self {
         Self {
+            discs: value.discs,
+            creator_id: value.creator_id,
+            favorite: value.favorite,
+            account: value.account,
             entry: value.entry.into(),
             description: value.description,
             tracks: value.tracks.into_iter().map(Into::into).collect(),
@@ -112,7 +120,9 @@ pub async fn toggle_subscription(app: &AppServices, route: DetailRoute) -> Resul
         .result()
         .await?
         .active_user_id
-        .ok_or_else(|| anyhow::anyhow!("请先登录音乐平台"))?;
+        .ok_or_else(|| {
+            anyhow::anyhow!(crate::tm!("actions.sign_in_to_your_music_service_first"))
+        })?;
     Ok(app
         .ncm()
         .toggle_collection_subscription(user as u64, route.into())?

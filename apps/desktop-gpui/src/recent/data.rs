@@ -44,7 +44,7 @@ impl Track {
                 self.source_path
                     .rsplit(['/', '\\'])
                     .next()
-                    .unwrap_or("未知歌曲")
+                    .unwrap_or(crate::tr!("home.unknown_track"))
             })
     }
     pub fn current(&self, playback: &Playback) -> bool {

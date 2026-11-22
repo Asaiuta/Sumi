@@ -1,4 +1,5 @@
 use super::{Change, Changed, Draft, Sources};
+use crate::theme::tokens;
 use crate::{
     controls::ActionButton,
     modal::Presentation,
@@ -26,9 +27,17 @@ impl SourceEditor {
     pub fn new(model: Entity<Sources>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let fields = std::array::from_fn(|i| {
             cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(["用于识别的别名", "https://music.example.com/dav", "", ""][i])
-                    .masked(i == 3)
+                crate::text_input::localized_state(
+                    [
+                        "media_sources.friendly_name_for_this_server",
+                        "https://music.example.com/dav",
+                        "",
+                        "",
+                    ][i],
+                    window,
+                    cx,
+                )
+                .masked(i == 3)
             })
         });
         let mut subscriptions = fields
@@ -125,11 +134,12 @@ impl Render for SourceEditor {
         let confirmation = crate::confirmation::Confirmation::new(
             "source-delete",
             self.deleting.is_some(),
-            "删除媒体源",
+            crate::tr!("assets.delete_media_source"),
             self.model.read(cx).error.clone().unwrap_or_else(|| {
-                format!(
-                    "确定删除“{}”的连接配置吗？服务器上的文件不会被删除。",
-                    self.deleting
+                crate::tm!(
+                    "media_sources.delete_the_connection_for_files_on_the_server_will_not_be_dele",
+                    a0 = self
+                        .deleting
                         .as_ref()
                         .map(|s| s.display_name.as_str())
                         .unwrap_or_default()
@@ -163,16 +173,30 @@ impl Render for SourceEditor {
             .min_h_0()
             .overflow_y_scroll()
             .px(p.unit(20.))
-            .child(div().mb(p.unit(6.)).child(label("类型")))
             .child(
-                crate::select_field::SelectField::new("source-type", "类型", &["WebDAV"], 0)
-                    .width((f32::from(window.viewport_size().width) - 74.).min(478.))
-                    .scaled(p.scale)
-                    .disabled(true),
+                div()
+                    .mb(p.unit(6.))
+                    .child(label(crate::tr!("media_sources.type"))),
+            )
+            .child(
+                crate::select_field::SelectField::new(
+                    "source-type",
+                    crate::tr!("media_sources.type"),
+                    &["WebDAV"],
+                    0,
+                )
+                .width((f32::from(window.viewport_size().width) - 74.).min(478.))
+                .scaled(p.scale)
+                .disabled(true),
             );
-        for (i, name) in ["名称", "服务器地址", "用户名", "密码"]
-            .into_iter()
-            .enumerate()
+        for (i, name) in [
+            crate::tr!("media_sources.name"),
+            crate::tr!("media_sources.server_url"),
+            crate::tr!("media_sources.username"),
+            crate::tr!("media_sources.password"),
+        ]
+        .into_iter()
+        .enumerate()
         {
             content = content
                 .child(div().mt(p.unit(12.)).mb(p.unit(6.)).child(label(name)))
@@ -194,20 +218,26 @@ impl Render for SourceEditor {
                 ));
         }
         let popup = p
-            .frame("添加媒体源", 520., busy, window, cx)
+            .frame(
+                crate::tr!("assets.add_media_source"),
+                520.,
+                busy,
+                window,
+                cx,
+            )
             .child(content)
             .when_some(self.model.read(cx).error.clone(), |el, error| {
                 el.child(
                     div()
                         .px(p.unit(20.))
                         .pt(p.unit(8.))
-                        .text_color(rgb(0xef4444))
+                        .text_color(rgb(tokens::ERROR))
                         .child(label(error)),
                 )
             })
             .child(
                 p.footer().child(p.cancel(busy)).child(
-                    ActionButton::labeled("source-save", "保存", "", 36.)
+                    ActionButton::labeled("source-save", crate::tr!("media_sources.save"), "", 36.)
                         .solid(colors.accent, colors.on_accent)
                         .scaled(p.scale)
                         .disabled(busy || !self.valid(cx))

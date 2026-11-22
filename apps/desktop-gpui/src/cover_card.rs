@@ -1,4 +1,5 @@
 //! Shared cover presentation for local and provider collections.
+use crate::theme::tokens;
 use crate::{
     assets::icon,
     controls::{ease_out, standard, tint},
@@ -69,7 +70,7 @@ impl CoverCard {
                             .absolute()
                             .inset_0()
                             .rounded(px(radius))
-                            .bg(tint(0, image_amount * 0.2)),
+                            .bg(tint(tokens::BLACK, image_amount * 0.2)),
                     )
                     .child(
                         div()
@@ -86,16 +87,16 @@ impl CoverCard {
                             .when(!artist, |el| {
                                 el.right(px(8.))
                                     .bottom(px(8. - 6. * (1. - amount)))
-                                    .bg(tint(0xffffff, 0.5))
+                                    .bg(tint(tokens::WHITE, 0.5))
                             })
                             .child(icon(
                                 if artist {
-                                    "当前账号：未登录"
+                                    "account.current_account_signed_out"
                                 } else {
-                                    "播放"
+                                    "assets.play"
                                 },
                                 if artist { 32. } else { 18. },
-                                0xffffff,
+                                tokens::WHITE,
                             )),
                     ),
             )

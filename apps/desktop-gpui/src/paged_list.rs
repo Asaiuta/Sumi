@@ -9,6 +9,7 @@ pub struct PagedList {
     pub handle: VirtualListScrollHandle,
     sizes: Rc<Vec<Size<Pixels>>>,
     layout: Option<(usize, Pixels, Pixels, Pixels)>,
+    headings: Vec<usize>,
 }
 impl Default for PagedList {
     fn default() -> Self {
@@ -16,6 +17,7 @@ impl Default for PagedList {
             handle: VirtualListScrollHandle::new(),
             sizes: Rc::new(Vec::new()),
             layout: None,
+            headings: Vec::new(),
         }
     }
 }
@@ -37,7 +39,11 @@ impl PagedList {
     ) {
         let layout = Some((columns, height, top, bottom));
         let spacers = usize::from(top > px(0.)) + usize::from(bottom > px(0.));
-        if self.layout != layout || self.sizes.len() != rows + 1 + spacers {
+        if self.layout != layout
+            || self.sizes.len() != rows + 1 + spacers
+            || !self.headings.is_empty()
+        {
+            self.headings.clear();
             let mut sizes = Vec::with_capacity(rows + 1 + spacers);
             if top > px(0.) {
                 sizes.push(size(px(0.), top));
@@ -53,6 +59,32 @@ impl PagedList {
             }
             self.layout = layout;
         }
+    }
+    /// Attach a 40px section heading to its first song without adding an action row.
+    pub fn sync_sections(&mut self, rows: usize, height: Pixels, headers: &[(usize, u32, usize)]) {
+        if headers.is_empty() {
+            self.sync(rows, 1, height);
+            return;
+        }
+        let layout = Some((1, height, px(0.), px(0.)));
+        if self.layout == layout
+            && self.sizes.len() == rows + 1
+            && self
+                .headings
+                .iter()
+                .copied()
+                .eq(headers.iter().map(|h| h.0))
+        {
+            return;
+        }
+        let mut sizes = vec![size(px(0.), height); rows];
+        self.headings = headers.iter().map(|h| h.0).collect();
+        for &row in &self.headings {
+            sizes[row].height += px(40.);
+        }
+        sizes.push(size(px(0.), px(44.)));
+        self.sizes = Rc::new(sizes);
+        self.layout = layout;
     }
     pub fn render<T: Render>(
         &self,

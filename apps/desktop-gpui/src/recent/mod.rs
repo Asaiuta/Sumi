@@ -14,6 +14,7 @@ use gpui_kit::{
 use std::sync::Arc;
 
 pub struct RecentView {
+    row_actions: Entity<crate::list_actions::ListActions>,
     client: Arc<Client>,
     active: bool,
     tracks: Vec<Track>,
@@ -26,7 +27,7 @@ pub struct RecentView {
     input: Entity<InputState>,
     query: String,
     scroll: PagedList,
-    error: Option<String>,
+    error: Option<crate::i18n::Message>,
     loading: bool,
     reload_pending: bool,
     clear_pending: bool,
@@ -38,11 +39,12 @@ pub struct RecentView {
     _input: Subscription,
     _changes: Task<()>,
     _visuals: Task<()>,
+    _downloads: Subscription,
 }
 
 impl RecentView {
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索"));
+        let input = cx.new(|cx| crate::text_input::localized_state("assets.search", window, cx));
         let filter = cx.new(|_| crate::track_filter::TrackFilter::default());
         let filter_sub = cx.subscribe(
             &filter,
@@ -96,6 +98,9 @@ impl RecentView {
             }
         });
         Self {
+            _downloads: cx.observe(&crate::downloads::owner(cx), |_, _, cx| cx.notify()),
+            row_actions: cx
+                .new(|cx| crate::list_actions::ListActions::new(client.clone(), window, cx)),
             client,
             active: false,
             tracks: vec![],
@@ -142,8 +147,9 @@ impl RecentView {
             .position(|&i| self.tracks[i].current(&self.playback));
     }
     fn filter(&mut self, cx: &mut Context<Self>) {
+        let sort = crate::track_sort::preference("history", true, cx);
         self.filter.update(cx, |filter, cx| {
-            filter.configure(self.index.clone(), &self.query, cx)
+            filter.configure_sorted(self.index.clone(), &self.query, sort, cx)
         });
     }
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -201,10 +207,15 @@ impl RecentView {
                             )
                         }),
                     )
+                    .with_values(|i| crate::track_sort::Values {
+                        identity: tracks[i].id.to_string(),
+                        duration: tracks[i].duration_secs,
+                        ..Default::default()
+                    })
                     .all_words();
                     (tracks, Arc::new(index))
                 })
-                .map_err(|error| error.to_string())
+                .map_err(|error| crate::i18n::error(&error))
         });
         self.request = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -227,7 +238,12 @@ impl RecentView {
                     Err(error) => {
                         this.error = Some(error.clone());
                         if clear {
-                            crate::feedback::show(format!("清空播放历史失败：{error}"), true, cx);
+                            crate::feedback::show(
+                                crate::i18n::error(&error)
+                                    .context("recent.could_not_clear_playback_history", "error"),
+                                true,
+                                cx,
+                            );
                         }
                     }
                 }
@@ -254,7 +270,7 @@ impl RecentView {
         let work = cx.background_executor().spawn(async move {
             data::resolve(&client, &tracks, generation)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| crate::i18n::error(&e))
         });
         self.prepare = Some(cx.spawn(async move |this, cx| {
             let result = work.await;

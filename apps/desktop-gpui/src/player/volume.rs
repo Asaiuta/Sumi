@@ -1,4 +1,5 @@
 //! Volume presentation and hover lifecycle, shared by the bar and full player.
+use crate::theme::tokens;
 use crate::{
     client::{Client, Command},
     controls::tint,
@@ -118,11 +119,11 @@ impl Render for VolumeControl {
         let full = self.full;
         let percent = (position(self.gain) * 100.).round();
         let icon = if percent == 0. {
-            "静音"
+            "assets.mute"
         } else if percent < 50. {
-            "音量低"
+            "assets.low_volume"
         } else {
-            "打开音量控制"
+            "assets.open_volume_control"
         };
         self.slider.update(cx, |slider, cx| {
             slider.configure(
@@ -169,7 +170,7 @@ impl Render for VolumeControl {
             .sample(window, cx);
         let trigger = circle(
             "volume",
-            "静音或恢复音量",
+            "player.mute_or_restore_volume",
             40.,
             if full {
                 ink
@@ -202,7 +203,7 @@ impl Render for VolumeControl {
                     .pb(px(8.))
                     .rounded(px(12.))
                     .bg(if full {
-                        tint(0x000000, 0.55)
+                        tokens::GLASS_BACKGROUND
                     } else {
                         rgb(crate::theme::colors(cx).panel).into()
                     })
@@ -211,7 +212,7 @@ impl Render for VolumeControl {
                     } else {
                         crate::theme::colors(cx).ink
                     }))
-                    .when(full, |el| el.border_1().border_color(tint(0xffffff, 0.1)))
+                    .when(full, |el| el.border_1().border_color(tokens::GLASS_BORDER))
                     .shadow_lg()
                     .relative()
                     .top(px(6. * (1. - presence.progress)))

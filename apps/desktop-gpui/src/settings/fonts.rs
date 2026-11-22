@@ -5,17 +5,19 @@ use crate::{controls::ActionButton, modal::Presentation, preferences::fonts::Fon
 use gpui_kit::component::{ActiveTheme, ThemeMode};
 use std::sync::Arc;
 
-const FIELDS: [(&str, &str); 9] = [
-    ("全局字体", "系统默认"),
-    ("歌词字体", "跟随全局"),
-    ("中文歌词字体", "跟随歌词"),
-    ("日语歌词字体", "跟随歌词"),
-    ("韩语歌词字体", "跟随歌词"),
-    ("英语 / 拉丁文字歌词字体", "跟随歌词"),
-    ("桌面歌词字体", "跟随全局"),
-    ("任务栏歌词字体", "跟随全局"),
-    ("灵动岛歌词字体", "跟随全局"),
-];
+fn fields() -> [(&'static str, &'static str); 9] {
+    [
+        ("settings.application_font", "settings.system_default"),
+        ("settings.lyric_font", "settings.follow_global"),
+        ("settings.chinese_lyric_font", "settings.follow_lyric"),
+        ("settings.japanese_lyric_font", "settings.follow_lyric"),
+        ("settings.korean_lyric_font", "settings.follow_lyric"),
+        ("settings.english_latin_lyric_font", "settings.follow_lyric"),
+        ("settings.desktop_lyric_font", "settings.follow_global"),
+        ("settings.taskbar_lyric_font", "settings.follow_global"),
+        ("settings.island_lyric_font", "settings.follow_global"),
+    ]
+}
 
 pub(super) struct FontDialog {
     open: bool,
@@ -29,7 +31,7 @@ pub(super) struct FontDialog {
 }
 impl FontDialog {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let fields = FIELDS
+        let fields = fields()
             .into_iter()
             .map(|(_, placeholder)| {
                 cx.new(|cx| super::font_field::FontField::new(placeholder, window, cx))
@@ -153,25 +155,27 @@ impl Render for FontDialog {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(p.unit(16.))
-                                    .line_height(p.unit(24.))
-                                    .child(crate::typography::label("设置方式")),
-                            )
+                            .child(div().text_size(p.unit(16.)).line_height(p.unit(24.)).child(
+                                crate::typography::label(crate::tr!("settings.input_method")),
+                            ))
                             .child(
                                 div()
                                     .mt(p.unit(2.))
                                     .text_color(tint(colors.muted, 0.7))
-                                    .child(crate::typography::label("下方所有字段统一使用该方式")),
+                                    .child(crate::typography::label(crate::tr!(
+                                        "settings.all_fields_below_use_this_method"
+                                    ))),
                             ),
                     )
                     .child(
                         div().w(p.unit(240.)).flex_shrink_0().child(
                             crate::select_field::SelectField::new(
                                 "font-entry-mode",
-                                "设置方式",
-                                &["手动选择", "自定义字体"],
+                                crate::tr!("settings.input_method"),
+                                &[
+                                    crate::tr!("settings.manual_pick"),
+                                    crate::tr!("settings.custom_font"),
+                                ],
                                 usize::from(self.manual),
                             )
                             .scaled(p.scale)
@@ -187,7 +191,7 @@ impl Render for FontDialog {
             );
         let mut groups = Vec::new();
         let mut group = div();
-        for (index, ((label, _), field)) in FIELDS.into_iter().zip(&self.fields).enumerate() {
+        for (index, ((label, _), field)) in fields().into_iter().zip(&self.fields).enumerate() {
             field.update(cx, |field, cx| {
                 field.configure(
                     p.scale,
@@ -227,11 +231,11 @@ impl Render for FontDialog {
                                     .line_height(p.unit(24.))
                                     .font_weight(FontWeight::BOLD)
                                     .child(crate::typography::label(if index == 0 {
-                                        "通用字体"
+                                        crate::tr!("settings.general")
                                     } else if index == 1 {
-                                        "歌词字体"
+                                        crate::tr!("settings.lyric_font")
                                     } else {
-                                        "外部歌词字体"
+                                        crate::tr!("settings.external_lyric_windows")
                                     })),
                             ),
                     );
@@ -255,12 +259,12 @@ impl Render for FontDialog {
                                     .flex_1()
                                     .text_size(p.unit(16.))
                                     .line_height(p.unit(24.))
-                                    .child(crate::typography::label(label)),
+                                    .child(crate::typography::label(crate::i18n::text(label))),
                             )
                             .child(
                                 crate::theme::circle(
                                     ("font-reset", index),
-                                    "重置",
+                                    "assets.reset",
                                     32.,
                                     colors.ink,
                                 )
@@ -288,7 +292,7 @@ impl Render for FontDialog {
                 })
                 .backdrop(p.backdrop())
                 .popup(
-                    p.frame("字体配置", 620., false, window, cx)
+                    p.frame("settings.font_settings", 620., false, window, cx)
                         .h(p.unit(f32::from(window.viewport_size().height) * 0.85))
                         .child(
                             div()
@@ -299,7 +303,7 @@ impl Render for FontDialog {
                                 .line_height(p.unit(16.))
                                 .text_color(tint(colors.ink, 0.5))
                                 .child(crate::typography::label(
-                                    "统一配置应用、歌词和外部歌词窗口的字体",
+                                    crate::tr!("settings.configure_fonts_for_the_app_lyrics_and_external_lyric_windows"),
                                 )),
                         )
                         .child(
@@ -312,7 +316,7 @@ impl Render for FontDialog {
                         )
                         .child(
                             p.footer().child(p.cancel(false)).child(
-                                ActionButton::labeled("font-save", "保存", "", 36.)
+                                ActionButton::labeled("font-save", crate::tr!("media_sources.save"), "", 36.)
                                     .primary()
                                     .scaled(p.scale)
                                     .on_click(cx.listener(|this, _, window, cx| {

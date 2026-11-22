@@ -1,27 +1,119 @@
 //! Shared track-selection actions; each collection owns the operation itself.
+use crate::theme::tokens;
 use crate::{
     controls::{ActionButton, tint},
     typography::label,
 };
 use gpui_kit::{prelude::FluentBuilder, *};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     SelectAll,
     Invert,
-    Enqueue,
+    EnqueueNext,
     AddToPlaylist,
+    EditTags,
     Delete,
+    RemoveLibrary,
+    RemovePlaylist,
     Exit,
+    Download,
 }
 
-pub struct BatchToolbar {
+#[derive(Clone, Copy)]
+pub struct BatchAction {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub glyph: &'static str,
+    pub action: Action,
+    pub destructive: bool,
+}
+
+pub const TRACK_ACTIONS: [BatchAction; 2] = [
+    BatchAction {
+        id: "batch-enqueue",
+        label: "assets.add_to_queue",
+        glyph: "assets.add_to_queue",
+        action: Action::EnqueueNext,
+        destructive: false,
+    },
+    BatchAction {
+        id: "batch-playlist",
+        label: "assets.add_to_playlist",
+        glyph: "assets.add_to_playlist",
+        action: Action::AddToPlaylist,
+        destructive: false,
+    },
+];
+
+pub const DOWNLOAD: BatchAction = BatchAction {
+    id: "batch-download",
+    label: "batch_toolbar.batch_download",
+    glyph: "assets.download",
+    action: Action::Download,
+    destructive: false,
+};
+
+pub const LOCAL_ACTIONS: [BatchAction; 5] = [
+    TRACK_ACTIONS[0],
+    TRACK_ACTIONS[1],
+    BatchAction {
+        id: "batch-remove-library",
+        label: "batch_toolbar.remove_from_library",
+        glyph: "assets.delete_file",
+        action: Action::RemoveLibrary,
+        destructive: true,
+    },
+    BatchAction {
+        id: "batch-delete",
+        label: "assets.delete_file",
+        glyph: "assets.delete_file",
+        action: Action::Delete,
+        destructive: true,
+    },
+    BatchAction {
+        id: "batch-tags",
+        label: "batch_toolbar.edit_metadata",
+        glyph: "",
+        action: Action::EditTags,
+        destructive: false,
+    },
+];
+
+pub const CLOUD_ACTIONS: [BatchAction; 3] = [
+    TRACK_ACTIONS[0],
+    TRACK_ACTIONS[1],
+    BatchAction {
+        id: "batch-delete",
+        label: "assets.remove_from_cloud",
+        glyph: "assets.remove_from_cloud",
+        action: Action::Delete,
+        destructive: true,
+    },
+];
+
+pub const PLAYLIST_ACTIONS: [BatchAction; 6] = [
+    TRACK_ACTIONS[0],
+    TRACK_ACTIONS[1],
+    BatchAction {
+        id: "batch-remove-playlist",
+        label: "batch_toolbar.remove_from_playlist",
+        glyph: "assets.delete_file",
+        action: Action::RemovePlaylist,
+        destructive: true,
+    },
+    LOCAL_ACTIONS[2],
+    LOCAL_ACTIONS[3],
+    LOCAL_ACTIONS[4],
+];
+
+pub struct BatchToolbar<'a> {
     pub count: usize,
     pub all: bool,
     pub busy: bool,
-    pub delete: Option<(&'static str, &'static str)>,
+    pub actions: &'a [BatchAction],
 }
-impl BatchToolbar {
+impl BatchToolbar<'_> {
     pub fn render<T: 'static>(
         self,
         window: &mut Window,
@@ -40,7 +132,7 @@ impl BatchToolbar {
         };
         let select_all = crate::controls::checkbox(
             "batch-select-all",
-            "全选歌曲",
+            crate::tr!("batch_toolbar.select_all_tracks"),
             self.all,
             self.count > 0 && !self.all,
             window,
@@ -78,38 +170,46 @@ impl BatchToolbar {
                 div()
                     .flex_shrink_0()
                     .text_color(rgb(colors.muted))
-                    .child(label(format!("已选 {} 首", self.count))),
+                    .child(label(crate::tf!("batch_toolbar.selected", a0 = self.count))),
             )
             .child(separator())
-            .child(button("batch-invert", "反选", "反选", Action::Invert).disabled(disabled))
             .child(
-                button(
-                    "batch-enqueue",
-                    "添加到播放列表",
-                    "添加到播放列表",
-                    Action::Enqueue,
-                )
-                .disabled(disabled),
-            )
-            .child(
-                button(
-                    "batch-playlist",
-                    "添加到歌单",
-                    "添加到歌单",
-                    Action::AddToPlaylist,
-                )
-                .disabled(disabled),
-            )
-            .when_some(self.delete, |el, (text, glyph)| {
-                el.child(
-                    button("batch-delete", text, glyph, Action::Delete)
-                        .tonal(0xef4444)
-                        .fill(0.)
-                        .hover_fill(0.1)
+                div()
+                    .id("batch-actions-scroll")
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        button(
+                            "batch-invert",
+                            crate::tr!("assets.invert"),
+                            "assets.invert",
+                            Action::Invert,
+                        )
                         .disabled(disabled),
-                )
-            })
+                    )
+                    .children(self.actions.iter().map(|item| {
+                        button(
+                            item.id,
+                            crate::i18n::text(item.label),
+                            item.glyph,
+                            item.action,
+                        )
+                        .when(item.destructive, |button| {
+                            button.tonal(tokens::ERROR).fill(0.).hover_fill(0.1)
+                        })
+                        .disabled(disabled)
+                    })),
+            )
             .child(separator())
-            .child(button("batch-exit", "退出", "关闭", Action::Exit))
+            .child(button(
+                "batch-exit",
+                crate::tr!("batch_toolbar.exit"),
+                "account.close",
+                Action::Exit,
+            ))
     }
 }

@@ -1,16 +1,20 @@
 //! Native presentation preferences. Audio settings remain service-owned.
 use crate::json_store::JsonStore;
+use crate::theme::tokens;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 pub mod backup;
 mod color;
 mod desktop_lyric;
+pub mod maintenance;
 pub use color::Color;
 pub mod fonts;
 mod invalidation;
 pub use desktop_lyric::DesktopLyric;
 pub use desktop_lyric::Placement as DesktopLyricPlacement;
 pub use invalidation::{Scope, observe, observe_in};
+mod local_lyrics;
+pub use local_lyrics::LocalLyricLibrary;
 mod lyric_offsets;
 mod lyrics;
 pub use lyric_offsets::LyricOffsets;
@@ -19,6 +23,9 @@ pub use lyrics::LyricStyle;
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Preferences {
+    pub locale: crate::i18n::Locale,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub track_sorts: std::collections::BTreeMap<String, crate::track_sort::Sort>,
     pub color_mode: ColorMode,
     pub theme_source: ThemeSource,
     pub custom_color: u32,
@@ -45,23 +52,31 @@ pub struct Preferences {
     pub fullscreen_cover: bool,
     pub cover_ratio: f32,
     pub lyrics: LyricStyle,
+    pub local_lyrics: LocalLyricLibrary,
     pub lyric_offsets: LyricOffsets,
     pub fonts: fonts::FontPreferences,
     pub desktop_lyric: DesktopLyric,
     pub shortcuts: crate::shortcuts::Bindings,
+    pub global_shortcuts: crate::shortcuts::Bindings,
+    pub global_enabled: bool,
     pub remember_window_state: bool,
     pub close_action: CloseAction,
     pub remember_close_choice: bool,
     pub system_media_controls: bool,
+    pub taskbar_progress: bool,
+    pub taskbar_cover_preview: bool,
     pub sleep_timer_minutes: u16,
     pub sleep_timer_wait_track_end: bool,
+    pub fm_options: lyne_app::application::ncm::radio::FmOptions,
 }
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            locale: crate::i18n::Locale::default(),
+            track_sorts: Default::default(),
             color_mode: ColorMode::System,
             theme_source: ThemeSource::Default,
-            custom_color: 0xfe7971,
+            custom_color: tokens::DEFAULT_PRIMARY,
             global_tint: false,
             follow_cover_color: true,
             reduce_motion: false,
@@ -85,16 +100,22 @@ impl Default for Preferences {
             fullscreen_cover: false,
             cover_ratio: 0.45,
             lyrics: LyricStyle::default(),
+            local_lyrics: LocalLyricLibrary::default(),
             lyric_offsets: LyricOffsets::default(),
             fonts: fonts::FontPreferences::default(),
             desktop_lyric: DesktopLyric::default(),
             shortcuts: crate::shortcuts::Bindings::default(),
+            global_shortcuts: crate::shortcuts::Bindings::default(),
+            global_enabled: true,
             remember_window_state: true,
             close_action: CloseAction::default(),
             remember_close_choice: false,
             system_media_controls: true,
+            taskbar_progress: true,
+            taskbar_cover_preview: true,
             sleep_timer_minutes: 30,
             sleep_timer_wait_track_end: false,
+            fm_options: Default::default(),
         }
     }
 }
@@ -107,7 +128,12 @@ pub enum CloseAction {
 }
 impl CloseAction {
     pub const ALL: [Self; 2] = [Self::Quit, Self::Hide];
-    pub const LABELS: [&'static str; 2] = ["退出应用", "最小化到托盘"];
+    pub fn labels() -> [&'static str; 2] {
+        [
+            crate::tr!("preferences.quit_application"),
+            crate::tr!("preferences.minimize_to_tray"),
+        ]
+    }
 
     pub fn index(self) -> usize {
         match self {
@@ -119,17 +145,32 @@ impl CloseAction {
 impl Global for Preferences {}
 impl Preferences {
     pub fn normalize(&mut self) {
-        self.spectrum_bar_width = self.spectrum_bar_width.clamp(1, 12);
         self.sleep_timer_minutes = self.sleep_timer_minutes.clamp(1, 180);
+        self.spectrum_bar_width = self.spectrum_bar_width.clamp(1, 12);
         self.cover_ratio = if self.cover_ratio.is_finite() {
             self.cover_ratio.clamp(0.3, 0.6)
         } else {
             0.45
         };
         self.lyrics.normalize();
+        self.local_lyrics.normalize();
         self.lyric_offsets.normalize();
         self.desktop_lyric.normalize();
         self.shortcuts.normalize();
+        self.global_shortcuts
+            .normalize_for(crate::shortcuts::Scope::Global);
+        for action in crate::shortcuts::Action::ALL {
+            if let Some(binding) = self
+                .global_shortcuts
+                .get_for(action, crate::shortcuts::Scope::Global)
+                && self
+                    .shortcuts
+                    .duplicate(action, &binding, crate::shortcuts::Scope::Application)
+                    .is_some()
+            {
+                self.global_shortcuts.set(action, None);
+            }
+        }
         self.custom_color &= 0xffffff;
     }
 }
@@ -141,7 +182,12 @@ pub enum PlayerBackground {
 }
 impl PlayerBackground {
     pub const ALL: [Self; 2] = [Self::Blur, Self::Solid];
-    pub const LABELS: [&'static str; 2] = ["模糊", "纯色"];
+    pub fn labels() -> [&'static str; 2] {
+        [
+            crate::tr!("preferences.blur"),
+            crate::tr!("preferences.solid"),
+        ]
+    }
 
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|v| *v == self).unwrap_or(0)
@@ -182,11 +228,13 @@ impl TimeFormat {
         Self::RemainingTotal,
         Self::CurrentRemaining,
     ];
-    pub const LABELS: [&'static str; 3] = [
-        "播放时间 / 总时长",
-        "剩余时间 / 总时长",
-        "播放时间 / 剩余时间",
-    ];
+    pub fn labels() -> [&'static str; 3] {
+        [
+            crate::tr!("preferences.elapsed_total"),
+            crate::tr!("preferences.remaining_total"),
+            crate::tr!("preferences.elapsed_remaining"),
+        ]
+    }
 
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|v| *v == self).unwrap_or(0)
@@ -211,7 +259,9 @@ impl Global for Store {}
 pub fn init(store: JsonStore<Preferences>, cx: &mut App) {
     let mut preferences = store.initial.clone();
     preferences.normalize();
+    preferences.locale.apply();
     cx.set_global(invalidation::Revisions::default());
+    crate::platform::hotkeys::init(cx);
     cx.set_reduce_motion(preferences.reduce_motion);
     let mode = preferences.color_mode;
     fonts::apply(&preferences.fonts, cx);
@@ -236,6 +286,9 @@ pub fn preview(cx: &mut App, edit: impl FnOnce(&mut Preferences)) {
         return;
     }
     let changes = invalidation::Changes::between(&previous, &values);
+    if previous.locale != values.locale {
+        values.locale.apply();
+    }
     cx.set_global(values.clone());
     if previous.fonts != values.fonts {
         fonts::apply(&values.fonts, cx);

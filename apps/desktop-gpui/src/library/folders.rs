@@ -17,7 +17,7 @@ impl LibraryView {
                     .text_size(px(30.))
                     .line_height(px(36.))
                     .font_weight(FontWeight::BOLD)
-                    .child("文件夹"),
+                    .child(crate::tr!("assets.folders")),
             )
             .child(
                 div()
@@ -32,8 +32,11 @@ impl LibraryView {
                             .flex()
                             .items_center()
                             .gap(px(4.))
-                            .child(icon("文件夹", 14., crate::theme::colors(cx).muted).opacity(0.5))
-                            .child(format!("共 {} 个", folders.nodes.len())),
+                            .child(
+                                icon("assets.folders", 14., crate::theme::colors(cx).muted)
+                                    .opacity(0.5),
+                            )
+                            .child(crate::tf!("library.total", a0 = folders.nodes.len())),
                     )
                     .child(
                         div()
@@ -41,9 +44,10 @@ impl LibraryView {
                             .items_center()
                             .gap(px(4.))
                             .child(
-                                icon("曲目数量", 14., crate::theme::colors(cx).muted).opacity(0.5),
+                                icon("assets.tracks", 14., crate::theme::colors(cx).muted)
+                                    .opacity(0.5),
                             )
-                            .child(format!("共 {} 首", folders.track_count)),
+                            .child(crate::tf!("cloud.tracks", a0 = folders.track_count)),
                     ),
             )
     }
@@ -54,13 +58,14 @@ impl LibraryView {
             return;
         }
         self.folder_path = Some(path);
-        self.selected = None;
+        self.selection.exit();
         self.catalog.visible = Arc::new(Vec::new());
         self.current_row = None;
         self.scroll.reset();
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
-        self.client.send(Command::Filter(self.filter(cx)));
+        self.rebuild_index(cx);
+        self.filter_playlist(cx);
         cx.notify();
     }
     fn folder_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -226,9 +231,9 @@ impl LibraryView {
                     .child(toggle)
                     .child(icon(
                         if expanded && folder.has_children {
-                            "打开文件夹"
+                            "assets.open_folder"
                         } else {
-                            "文件夹"
+                            "assets.folders"
                         },
                         16.,
                         if selected {
@@ -285,6 +290,18 @@ impl LibraryView {
             .items_center()
             .gap(px(8.))
             .child(
+                circle(
+                    "folder-batch",
+                    "library.batch_actions",
+                    32.,
+                    crate::theme::colors(cx).ink,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.selection.enter();
+                    cx.notify();
+                })),
+            )
+            .child(
                 gpui_kit::base::Button::new("folder-play")
                     .h(px(32.))
                     .px(px(12.))
@@ -297,8 +314,8 @@ impl LibraryView {
                     .items_center()
                     .gap(px(4.))
                     .cursor_pointer()
-                    .child(icon("播放", 16., crate::theme::colors(cx).accent))
-                    .child("播放全部")
+                    .child(icon("assets.play", 16., crate::theme::colors(cx).accent))
+                    .child(crate::tr!("cloud.play_all"))
                     .on_click(cx.listener(|this, _, _, _| {
                         if let Some(&index) = this.catalog.visible.first() {
                             this.play(index);
@@ -306,15 +323,24 @@ impl LibraryView {
                     })),
             )
             .child(
-                circle("folder-more", "更多", 32., crate::theme::colors(cx).ink)
-                    .glyph(16.)
-                    .fill(0.12)
-                    .dropdown_menu(move |menu, _, _| {
-                        let view = view.clone();
-                        menu.item(MenuItem::new("加入播放队列").on_click(move |_, _, cx| {
-                            let _ = view.update(cx, |this, _| this.enqueue_visible());
-                        }))
-                    }),
+                circle(
+                    "folder-more",
+                    "assets.more",
+                    32.,
+                    crate::theme::colors(cx).ink,
+                )
+                .glyph(16.)
+                .fill(0.12)
+                .dropdown_menu(move |menu, _, _| {
+                    let view = view.clone();
+                    menu.item(
+                        MenuItem::new(crate::tr!("library.add_to_play_queue")).on_click(
+                            move |_, _, cx| {
+                                let _ = view.update(cx, |this, _| this.enqueue_visible());
+                            },
+                        ),
+                    )
+                }),
             )
             .child(
                 div()
@@ -323,7 +349,11 @@ impl LibraryView {
                     .mx(px(4.))
                     .bg(rgb(crate::theme::colors(cx).border)),
             )
-            .child(icon("打开文件夹", 16., crate::theme::colors(cx).accent))
+            .child(icon(
+                "assets.open_folder",
+                16.,
+                crate::theme::colors(cx).accent,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -349,8 +379,11 @@ impl LibraryView {
                     .gap(px(4.))
                     .text_size(px(12.))
                     .text_color(tint(crate::theme::colors(cx).muted, 0.6))
-                    .child(icon("曲目数量", 14., crate::theme::colors(cx).muted).opacity(0.6))
-                    .child(format!("共 {} 首", folder.map_or(0, |f| f.count))),
+                    .child(icon("assets.tracks", 14., crate::theme::colors(cx).muted).opacity(0.6))
+                    .child(crate::tf!(
+                        "cloud.tracks",
+                        a0 = folder.map_or(0, |f| f.count)
+                    )),
             )
     }
 }

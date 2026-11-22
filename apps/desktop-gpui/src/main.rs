@@ -1,5 +1,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+use crate::theme::tokens;
+
+rust_i18n::i18n!("locales", fallback = "en-US");
+mod i18n;
+
 mod account;
 mod actions;
 mod assets;
@@ -14,8 +19,10 @@ mod controls;
 mod cover_cache;
 mod cover_card;
 mod cover_image;
+mod daily;
 mod desktop_lyrics;
 mod detail_header;
+mod downloads;
 mod favorites;
 mod feedback;
 mod filter_input;
@@ -29,12 +36,17 @@ mod latest_request;
 mod library;
 mod liked;
 mod likes;
+mod list_actions;
+mod list_drag;
+mod local_actions;
 mod local_catalog;
+mod local_track;
 mod lyric_clock;
 mod lyric_content;
 mod mcp;
 mod media_sources;
 mod menu;
+mod metadata_editor;
 mod modal;
 mod model;
 #[cfg(all(windows, feature = "native-probe"))]
@@ -55,6 +67,7 @@ mod preferences;
 mod progress;
 mod queue;
 mod recent;
+mod recommendations;
 mod remote_artwork;
 mod render_probe;
 mod runtime;
@@ -71,6 +84,7 @@ mod theme;
 mod tooltip;
 mod track_filter;
 mod track_row;
+mod track_sort;
 mod typography;
 mod updates;
 mod value_slider;
@@ -85,13 +99,16 @@ use std::sync::Arc;
 struct Desktop {
     covers: Arc<cover_cache::CoverCache>,
     shell: Entity<shell::Shell>,
+    recognition: Entity<shell::recognition::RecognitionDialog>,
     header: Entity<shell::WindowHeader>,
     player: Entity<player::PlayerView>,
     settings: Entity<settings::SettingsView>,
     close: Entity<close::CloseDialog>,
+    _player_navigation: Subscription,
     _visibility: Vec<Subscription>,
     _appearance: Subscription,
     _preferences: Subscription,
+    _lyric_library: Subscription,
     _covers: Task<()>,
     focus: FocusHandle,
     _bounds: Subscription,
@@ -101,11 +118,29 @@ struct Desktop {
 }
 impl Desktop {
     fn new(client: Arc<client::Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        client.configure_lyrics(&cx.global::<preferences::Preferences>().local_lyrics);
+        let lyric_client = client.clone();
+        let lyric_library =
+            preferences::observe(preferences::Scope::LyricLibrary, cx, move |_, cx| {
+                lyric_client
+                    .configure_lyrics(&cx.global::<preferences::Preferences>().local_lyrics);
+            });
         let settings = cx.new(|cx| settings::SettingsView::new(client.clone(), window, cx));
         let shell = cx.new(|cx| shell::Shell::new(client.clone(), settings.clone(), window, cx));
+        let recognition = shell.read(cx).recognition_dialog();
         let header = cx.new(|_| shell::WindowHeader::new(shell.downgrade()));
         let player =
             cx.new(|cx| player::PlayerView::new(client.clone(), settings.clone(), window, cx));
+        let shell_navigation = shell.downgrade();
+        let player_navigation = cx.subscribe_in(
+            &player,
+            window,
+            move |_, _, event: &navigation::Navigate, window, cx| {
+                let _ = shell_navigation.update(cx, |shell, cx| {
+                    shell.navigate(event.0.clone(), window, cx);
+                });
+            },
+        );
         let close = cx.new(close::CloseDialog::new);
         actions::init(
             client.clone(),
@@ -155,10 +190,13 @@ impl Desktop {
         Self {
             covers: client.covers.clone(),
             shell,
+            recognition,
             header,
             player,
             settings,
             close,
+            _player_navigation: player_navigation,
+            _lyric_library: lyric_library,
             _visibility: visibility::observe(window, cx, |_, _, cx| cx.notify()),
             _appearance: appearance,
             _preferences: preferences::observe(preferences::Scope::DesktopLyrics, cx, |_, cx| {
@@ -206,14 +244,8 @@ impl Render for Desktop {
                     .shortcuts
                     .matching(&event.keystroke)
                 {
-                    if event.is_held
-                        && !matches!(
-                            action,
-                            shortcuts::Action::SeekBack
-                                | shortcuts::Action::SeekForward
-                                | shortcuts::Action::VolumeUp
-                                | shortcuts::Action::VolumeDown
-                        )
+                    if crate::platform::hotkeys::owns_key(action, &event.keystroke, cx)
+                        || (event.is_held && !action.repeats())
                     {
                         cx.stop_propagation();
                         return;
@@ -236,6 +268,7 @@ impl Render for Desktop {
             })
             .when(covered, |view| view.child(div().flex_1().min_h_0()))
             .child(self.player.clone())
+            .child(self.recognition.clone())
             .child(self.settings.clone())
             .child(cx.global::<feedback::Feedback>().0.clone())
             .child(self.close.clone())
@@ -244,7 +277,7 @@ impl Render for Desktop {
 }
 struct Startup {
     desktop: Option<Entity<Desktop>>,
-    error: Option<String>,
+    error: Option<crate::i18n::Message>,
     _ready: Task<()>,
 }
 impl Startup {
@@ -253,7 +286,7 @@ impl Startup {
         let task = cx.spawn(async move |this, cx| {
             let result = ready
                 .await
-                .unwrap_or_else(|_| Err("应用初始化已中断".into()));
+                .unwrap_or_else(|_| Err(crate::tr!("startup.interrupted").into()));
             let _ = window.update(cx, |_, window, cx| {
                 this.update(cx, |this, cx| {
                     match result {
@@ -262,7 +295,7 @@ impl Startup {
                             desktop.read(cx).focus.clone().focus(window, cx);
                             this.desktop = Some(desktop);
                         }
-                        Err(error) => this.error = Some(error),
+                        Err(error) => this.error = Some(crate::i18n::error(&error)),
                     }
                     cx.notify();
                 })
@@ -285,14 +318,14 @@ impl Render for Startup {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgb(0x111111))
-            .text_color(rgb(0xeeeeee))
+            .bg(rgb(tokens::STARTUP_BACKGROUND))
+            .text_color(rgb(tokens::STARTUP_INK))
             .p_8()
             .child(
                 div().w_full().max_w(px(720.)).text_center().child(
                     self.error
                         .clone()
-                        .unwrap_or_else(|| "正在打开音乐库…".into()),
+                        .unwrap_or_else(|| crate::tr!("startup.opening_library").into()),
                 ),
             )
             .into_any_element()
@@ -321,10 +354,12 @@ fn run() -> anyhow::Result<()> {
     )?;
     let preferences = json_store::JsonStore::open(
         runtime::data_directory()?.join("preferences.json"),
-        "界面设置",
+        crate::tr!("preferences.interface_settings"),
     )?;
-    let placement =
-        json_store::JsonStore::open(runtime::data_directory()?.join("window.json"), "窗口状态")?;
+    let placement = json_store::JsonStore::open(
+        runtime::data_directory()?.join("window.json"),
+        crate::tr!("preferences.window_state"),
+    )?;
     application()
         .with_quit_mode(QuitMode::Explicit)
         .with_assets(assets::Assets)

@@ -43,6 +43,126 @@ impl PlayerView {
                     )
                     .child(self.subtitle.clone()),
             )
+            .child({
+                let owner = cx.entity().downgrade();
+                let local_path =
+                    self.playback.file_path.clone().filter(|path| {
+                        !path.starts_with("http://") && !path.starts_with("https://")
+                    });
+                let context = super::track_menu::Context {
+                    title: self.playback.title.clone(),
+                    track_id: self.playback.track_id,
+                    can_add: super::full::playlist_target(&self.playback).is_some(),
+                    player_actions: true,
+                    local_actions: true,
+                    local_path,
+                    media_id: self
+                        .playback
+                        .track_id
+                        .is_none()
+                        .then(|| self.playback.media_id.clone())
+                        .flatten(),
+                    copy_label: crate::tr!("list_actions.copy_title"),
+                };
+                let download_track = crate::downloads::playback_track(&self.playback);
+                crate::theme::circle(
+                    "bar-more",
+                    "assets.more_77",
+                    if compact { 24. } else { 28. },
+                    crate::theme::colors(cx).muted,
+                )
+                .glyph(if compact { 15. } else { 18. })
+                .dropdown_menu(move |mut menu, _, cx| {
+                    if crate::downloads::enabled(cx)
+                        && let Some(track) = &download_track
+                    {
+                        menu = menu.item(
+                            crate::menu::MenuItem::new(crate::tr!("assets.download_song"))
+                                .submenu(crate::downloads::quality_menu(track.clone())),
+                        );
+                    }
+                    let owner = owner.clone();
+                    let path = context.local_path.clone();
+                    super::track_menu::build(
+                        menu.min_w(px(220.)).label(context.title.clone()),
+                        context.clone(),
+                        move |action, window, cx| {
+                            let _ = owner.update(cx, |this, cx| match action {
+                                super::track_menu::Action::AddToPlaylist => {
+                                    if let Some(target) =
+                                        super::full::playlist_target(&this.playback)
+                                    {
+                                        this.dismiss_toolbox(window, cx);
+                                        let user = this.client.online_likes.snapshot().user;
+                                        this.playlist_picker.update(cx, |picker, cx| {
+                                            picker.open(vec![target], user, window, cx);
+                                        });
+                                    }
+                                }
+                                super::track_menu::Action::Comments => {
+                                    this.open_comments(window, cx);
+                                }
+                                super::track_menu::Action::CopyFile => {
+                                    if let Some(path) = &path
+                                        && let Err(error) =
+                                            super::track_menu::copy_file_to_clipboard(
+                                                std::path::Path::new(path),
+                                            )
+                                    {
+                                        crate::feedback::show(crate::i18n::error(&error), true, cx);
+                                    }
+                                }
+                                super::track_menu::Action::CopyTitle => {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        this.playback.title.clone(),
+                                    ));
+                                }
+                                super::track_menu::Action::CopyId => {
+                                    if let Some(id) = this.playback.track_id {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            id.local().to_string(),
+                                        ));
+                                    }
+                                }
+                                super::track_menu::Action::SearchSame => {
+                                    cx.emit(crate::navigation::Navigate(
+                                        crate::navigation::Route::Search(
+                                            this.playback.title.clone(),
+                                            crate::ncm::Kind::Song,
+                                        ),
+                                    ));
+                                }
+                                super::track_menu::Action::Share => {
+                                    if let Some(id) = this.playback.track_id.and_then(|id| id.ncm())
+                                    {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(format!(
+                                            "https://music.163.com/#/song?id={id}"
+                                        )));
+                                    }
+                                }
+                                super::track_menu::Action::OpenLocation => {
+                                    if let Some(path) = &path
+                                        && let Err(error) = super::track_menu::open_location(path)
+                                    {
+                                        crate::feedback::show(crate::i18n::error(&error), true, cx);
+                                    }
+                                }
+                                super::track_menu::Action::CopyPath => {
+                                    if let Some(path) = &path {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            path.clone(),
+                                        ));
+                                    }
+                                }
+                                super::track_menu::Action::DeleteFile => {
+                                    this.confirm_delete_file(cx);
+                                }
+                            });
+                        },
+                    )
+                })
+                .anchor(Anchor::BottomLeft)
+            })
     }
 
     pub(super) fn bar(&self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {

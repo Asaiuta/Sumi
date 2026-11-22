@@ -30,7 +30,7 @@ pub fn artist(track: &Track) -> &str {
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("未知艺术家")
+        .unwrap_or(crate::tr!("desktop_lyrics.unknown_artist"))
 }
 pub fn album(track: &Track) -> &str {
     track
@@ -38,7 +38,7 @@ pub fn album(track: &Track) -> &str {
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("未知专辑")
+        .unwrap_or(crate::tr!("library.unknown_album"))
 }
 
 impl Collections {
@@ -73,7 +73,8 @@ impl Collections {
                     .iter()
                     .enumerate()
                     .map(|(i, t)| (i, [t.label(), artist(t), album(t)])),
-            ),
+            )
+            .with_values(|i| (&library.tracks[i]).into()),
             media_indices: library
                 .tracks
                 .iter()
@@ -106,13 +107,16 @@ impl TrackFilter {
     pub fn indices(&self, library: &Library) -> Vec<usize> {
         self.indexed(library, &Collections::build(library).search)
     }
+    #[cfg(test)]
     pub fn indexed(
         &self,
         library: &Library,
         index: &crate::track_filter::SearchIndex,
     ) -> Vec<usize> {
         let query = self.query.trim().to_lowercase();
-        let matching = index.matching(&query);
+        self.restrict(library, index.matching(&query))
+    }
+    pub fn restrict(&self, library: &Library, matching: Vec<usize>) -> Vec<usize> {
         let roots: Vec<_> = library
             .roots
             .iter()
@@ -151,7 +155,18 @@ impl TrackFilter {
                 }
             })
             .collect();
-        rows.sort_by_key(|&i| library.tracks[i].track_key);
+        if matches!(self.route, Route::Album(_)) {
+            rows.sort_by_key(|&i| {
+                let t = &library.tracks[i];
+                (
+                    t.disc_number.unwrap_or(1).max(1),
+                    t.track_number.unwrap_or(u32::MAX),
+                    t.track_key,
+                )
+            });
+        } else {
+            rows.sort_by_key(|&i| library.tracks[i].track_key);
+        }
         rows
     }
 }

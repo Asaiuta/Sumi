@@ -1,8 +1,8 @@
 //! Auxiliary reads never occupy the ordered playback mutation worker.
 use super::*;
-use std::time::Duration;
+use std::{collections::HashSet, sync::atomic::AtomicI64, time::Duration};
 
-use crate::updates::{ARTWORK, CATALOG, LYRICS, PLAYBACK, TRACK, Updates};
+use crate::updates::{ARTWORK, CATALOG, LYRICS, PLAYBACK, QUEUE, TRACK, Updates};
 
 #[cfg(test)]
 mod tests;
@@ -12,7 +12,61 @@ struct Intent {
     playback: bool,
     library: bool,
     queue: bool,
-    filter: Option<TrackFilter>,
+    queue_full: bool,
+    queue_revision: Option<u64>,
+}
+
+fn merge_queue_entries(
+    current: &[Arc<QueueEntry>],
+    changed: Vec<lyne_app::app_database::QueueEntryRecord>,
+) -> Arc<Vec<Arc<QueueEntry>>> {
+    let mut incoming = changed
+        .into_iter()
+        .map(|entry| Arc::new(QueueEntry::from(entry)))
+        .collect::<Vec<_>>();
+    incoming.sort_unstable_by_key(|entry| (entry.order_index, entry.entry_id));
+
+    if incoming.len() == 1 {
+        let mut merged = current.to_vec();
+        let entry = incoming.pop().unwrap();
+        if let Some(index) = merged
+            .iter()
+            .position(|existing| existing.entry_id == entry.entry_id)
+        {
+            merged.remove(index);
+        }
+        let index = merged.partition_point(|existing| {
+            (existing.order_index, existing.entry_id) < (entry.order_index, entry.entry_id)
+        });
+        merged.insert(index, entry);
+        return Arc::new(merged);
+    }
+
+    let changed_ids = incoming
+        .iter()
+        .map(|entry| entry.entry_id)
+        .collect::<HashSet<_>>();
+    let retained = current
+        .iter()
+        .filter(|entry| !changed_ids.contains(&entry.entry_id))
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut merged = Vec::with_capacity(retained.len() + incoming.len());
+    let (mut current_index, mut changed_index) = (0, 0);
+    while current_index < retained.len() && changed_index < incoming.len() {
+        let existing = &retained[current_index];
+        let next = &incoming[changed_index];
+        if (existing.order_index, existing.entry_id) <= (next.order_index, next.entry_id) {
+            merged.push(Arc::clone(existing));
+            current_index += 1;
+        } else {
+            merged.push(Arc::clone(next));
+            changed_index += 1;
+        }
+    }
+    merged.extend(retained.into_iter().skip(current_index));
+    merged.extend(incoming.into_iter().skip(changed_index));
+    Arc::new(merged)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -38,12 +92,18 @@ struct MetadataRequest {
     identity: TrackIdentity,
     generation: u64,
     cancel: Cancellation,
+    lyric_revision: u64,
+    lyric_dirs: Arc<Vec<String>>,
 }
 impl MetadataRequest {
     fn replace(&mut self, identity: TrackIdentity) {
-        self.cancel.cancel();
         self.identity = identity;
         self.generation += 1;
+        self.invalidate_lyrics();
+    }
+    fn invalidate_lyrics(&mut self) {
+        self.cancel.cancel();
+        self.lyric_revision += 1;
         self.cancel = Cancellation::default();
     }
 }
@@ -59,6 +119,7 @@ struct Shared {
     stop: Arc<AtomicBool>,
     intent: Mutex<Intent>,
     track: Mutex<MetadataRequest>,
+    queue_cursor: AtomicI64,
     wake: SyncSender<()>,
     metadata: SyncSender<()>,
 }
@@ -100,6 +161,7 @@ impl ReadService {
             stop,
             intent: Mutex::new(Intent::default()),
             track: Mutex::new(MetadataRequest::default()),
+            queue_cursor: AtomicI64::new(0),
             wake,
             metadata,
         }));
@@ -125,18 +187,25 @@ impl ReadService {
     pub fn queue(&self) {
         if let Ok(mut intent) = self.0.intent.lock() {
             intent.queue = true;
+            intent.queue_full = true;
+            intent.queue_revision = None;
+        }
+        self.wake();
+    }
+    pub fn queue_at_revision(&self, revision: u64) {
+        if let Ok(mut intent) = self.0.intent.lock() {
+            intent.queue = true;
+            intent.queue_revision = Some(
+                intent
+                    .queue_revision
+                    .map_or(revision, |current| current.max(revision)),
+            );
         }
         self.wake();
     }
     pub fn library(&self) {
         if let Ok(mut intent) = self.0.intent.lock() {
             intent.library = true;
-        }
-        self.wake();
-    }
-    pub fn filter(&self, query: TrackFilter) {
-        if let Ok(mut intent) = self.0.intent.lock() {
-            intent.filter = Some(query);
         }
         self.wake();
     }
@@ -157,38 +226,73 @@ impl ReadService {
     pub fn account_changed(&self) {
         self.metadata_changed(true);
     }
-    fn metadata_changed(&self, force: bool) {
-        let changed = if let (Ok(p), Ok(mut track)) = (self.0.playback.lock(), self.0.track.lock())
-        {
-            if self.stopped() {
+    pub fn tags_changed(&self) {
+        self.0.covers.invalidate();
+        self.metadata_changed(true);
+    }
+    pub fn lyrics_changed(&self, directories: Option<Vec<String>>) {
+        let Ok(mut track) = self.0.track.lock() else {
+            return;
+        };
+        if self.stopped() {
+            return;
+        }
+        if let Some(directories) = directories {
+            if *track.lyric_dirs == directories {
                 return;
             }
-            let key = TrackIdentity::read(&p);
-            if force || track.identity != key {
-                // Publish the empty new-track snapshots before any slow read finishes.
-                if let Ok(mut lyrics) = self.0.lyrics.lock() {
-                    lyrics.track = key.path.clone();
-                    lyrics.lines = Arc::default();
-                    lyrics.error = None;
-                    lyrics.revision += 1;
+            track.lyric_dirs = Arc::new(directories);
+        }
+        track.invalidate_lyrics();
+        if let Ok(mut lyrics) = self.0.lyrics.lock() {
+            lyrics.lines = Arc::default();
+            lyrics.format = None;
+            lyrics.source = None;
+            lyrics.error = None;
+            lyrics.revision += 1;
+        }
+        drop(track);
+        self.0.updates.publish(LYRICS);
+        let _ = self.0.metadata.try_send(());
+    }
+    fn metadata_changed(&self, force: bool) {
+        let (changed, cursor_changed) =
+            if let (Ok(p), Ok(mut track)) = (self.0.playback.lock(), self.0.track.lock()) {
+                if self.stopped() {
+                    return;
                 }
-                if let Ok(mut art) = self.0.artwork.lock() {
-                    art.media_id = key.media.clone();
-                    art.bytes = Arc::default();
-                    art.mime.clear();
-                    art.revision += 1;
+                let cursor = p.current_queue_entry_id.unwrap_or(0);
+                let cursor_changed = self.0.queue_cursor.swap(cursor, Ordering::Relaxed) != cursor;
+                let key = TrackIdentity::read(&p);
+                if force || track.identity != key {
+                    // Publish the empty new-track snapshots before any slow read finishes.
+                    if let Ok(mut lyrics) = self.0.lyrics.lock() {
+                        lyrics.track = key.path.clone();
+                        lyrics.lines = Arc::default();
+                        lyrics.format = None;
+                        lyrics.source = None;
+                        lyrics.error = None;
+                        lyrics.revision += 1;
+                    }
+                    if let Ok(mut art) = self.0.artwork.lock() {
+                        art.media_id = key.media.clone();
+                        art.bytes = Arc::default();
+                        art.mime.clear();
+                        art.revision += 1;
+                    }
+                    track.replace(key);
+                    (true, cursor_changed)
+                } else {
+                    (false, cursor_changed)
                 }
-                track.replace(key);
-                true
             } else {
-                false
-            }
-        } else {
-            false
-        };
-        self.0
-            .updates
-            .publish(PLAYBACK | if changed { TRACK | LYRICS | ARTWORK } else { 0 });
+                (false, false)
+            };
+        self.0.updates.publish(
+            PLAYBACK
+                | if changed { TRACK | LYRICS | ARTWORK } else { 0 }
+                | if cursor_changed { QUEUE } else { 0 },
+        );
         if changed {
             let _ = self.0.metadata.try_send(());
         }
@@ -197,8 +301,28 @@ impl ReadService {
         self.0.stop.load(Ordering::Acquire)
     }
 
+    fn apply_queue_delta(
+        &self,
+        from_revision: u64,
+        revision: u64,
+        entries: Vec<lyne_app::app_database::QueueEntryRecord>,
+    ) -> bool {
+        let Ok(mut catalog) = self.0.catalog.lock() else {
+            return false;
+        };
+        if !catalog.queue_loaded || catalog.queue_domain_revision != from_revision {
+            return false;
+        }
+        catalog.queue = merge_queue_entries(catalog.queue.as_slice(), entries);
+        catalog.queue_domain_revision = revision;
+        catalog.queue_loaded = true;
+        catalog.revision += 1;
+        drop(catalog);
+        self.0.updates.publish(QUEUE);
+        true
+    }
+
     fn run(&self, rx: mpsc::Receiver<()>) {
-        let mut query = TrackFilter::default();
         while rx.recv().is_ok() {
             if self.stopped() {
                 break;
@@ -209,10 +333,6 @@ impl ReadService {
                 .lock()
                 .map(|mut i| std::mem::take(&mut *i))
                 .unwrap_or_default();
-            if let Some(next) = intent.filter {
-                query = next;
-                self.publish_catalog(None, &mut query);
-            }
             if intent.library {
                 let known = self
                     .0
@@ -222,13 +342,13 @@ impl ReadService {
                     .unwrap_or_default();
                 let result = fetch_library(&self.0.app, known).map(|library| {
                     if let Some(library) = library {
-                        self.publish_catalog(Some(library), &mut query);
+                        self.publish_catalog(library);
                     }
                 });
                 if let Err(error) = result
                     && let Ok(mut c) = self.0.catalog.lock()
                 {
-                    c.error = Some(error.to_string());
+                    c.error = Some(crate::i18n::error(&error));
                     c.loading = false;
                     c.revision += 1;
                     // An unchanged revision publishes nothing; a changed one
@@ -269,94 +389,78 @@ impl ReadService {
                     }
                 }
             }
-            if intent.queue
-                && !self.stopped()
-                && let Ok(entries) = self
-                    .0
-                    .app
-                    .queue()
-                    .entries()
-                    .and_then(|ticket| ticket.blocking_result())
-            {
-                let entries: Vec<QueueEntry> = entries.into_iter().map(Into::into).collect();
-                let previous = self
+            if intent.queue && !self.stopped() {
+                let (loaded, from_revision) = self
                     .0
                     .catalog
                     .lock()
-                    .expect("catalog state poisoned")
-                    .queue
-                    .clone();
-                if entries != *previous {
-                    let mut c = self.0.catalog.lock().expect("catalog state poisoned");
-                    c.queue = Arc::new(entries);
-                    c.revision += 1;
-                    drop(c);
-                    self.0.updates.publish(CATALOG);
+                    .map(|catalog| (catalog.queue_loaded, catalog.queue_domain_revision))
+                    .unwrap_or_default();
+                let queue = self.0.app.queue();
+                let target_revision = intent
+                    .queue_revision
+                    .unwrap_or_else(|| queue.revision().unwrap_or(from_revision));
+                if loaded
+                    && target_revision > from_revision
+                    && !intent.queue_full
+                    && let Ok(Some(delta)) = queue.projection_delta(from_revision, target_revision)
+                    && delta.from_revision == from_revision
+                    && delta.revision == target_revision
+                    && self.apply_queue_delta(from_revision, target_revision, delta.entries)
+                {
+                    continue;
+                }
+                if !loaded || target_revision > from_revision {
+                    let Ok(entries) = queue.entries().and_then(|ticket| ticket.blocking_result())
+                    else {
+                        continue;
+                    };
+                    let entries = entries
+                        .into_iter()
+                        .map(|entry| Arc::new(entry.into()))
+                        .collect::<Vec<_>>();
+                    let Ok(mut catalog) = self.0.catalog.lock() else {
+                        continue;
+                    };
+                    if catalog.queue_loaded && catalog.queue_domain_revision >= target_revision {
+                        continue;
+                    }
+                    let changed = !catalog.queue_loaded || catalog.queue.as_slice() != entries;
+                    catalog.queue = Arc::new(entries);
+                    catalog.queue_domain_revision = target_revision;
+                    catalog.queue_loaded = true;
+                    if changed {
+                        catalog.revision += 1;
+                        drop(catalog);
+                        self.0.updates.publish(QUEUE);
+                    }
                 }
             }
         }
     }
 
-    fn publish_catalog(&self, incoming: Option<Library>, query: &mut TrackFilter) {
-        let Some(old) = self.0.catalog.lock().ok().map(|c| c.library.clone()) else {
-            return;
-        };
-        let changed = incoming
-            .as_ref()
-            .is_some_and(|l| l.revision != old.revision);
-        let library = if changed {
-            Arc::new(incoming.unwrap())
-        } else {
-            old
-        };
-        let collections = if changed {
-            Arc::new(Collections::build(&library))
-        } else {
-            self.0
-                .catalog
-                .lock()
-                .expect("catalog state poisoned")
-                .collections
-                .clone()
-        };
-        loop {
-            if self.stopped() {
-                return;
-            }
-            if let Ok(mut intent) = self.0.intent.lock()
-                && let Some(next) = intent.filter.take()
-            {
-                *query = next;
-            }
-            let visible = Arc::new(query.indexed(&library, &collections.search));
-            let Ok(intent) = self.0.intent.lock() else {
-                return;
-            };
-            if intent.filter.is_some() {
-                continue;
-            }
-            // Keep the intent guard until publication, making latest-wins atomic.
-            if let Ok(mut c) = self.0.catalog.lock() {
-                c.library = library;
-                c.collections = collections;
-                c.visible = visible;
-                c.filter = query.clone();
-                c.loading = false;
-                c.error = None;
-                c.revision += 1;
-            }
-            drop(intent);
-            if changed {
-                self.0.covers.invalidate();
-            }
-            self.0.updates.publish(CATALOG);
+    fn publish_catalog(&self, incoming: Library) {
+        let library = Arc::new(incoming);
+        let collections = Arc::new(Collections::build(&library));
+        if self.stopped() {
             return;
         }
+        if let Ok(mut c) = self.0.catalog.lock() {
+            c.library = library;
+            c.collections = collections;
+            c.visible = Arc::default();
+            c.loading = false;
+            c.error = None;
+            c.revision += 1;
+        }
+        self.0.covers.invalidate();
+        self.0.updates.publish(CATALOG);
     }
 
     fn metadata(&self, rx: mpsc::Receiver<()>) {
         let mut retry: Option<Instant> = None;
         let mut loaded_generation = None;
+        let mut loaded_lyrics = None;
         let mut need_lyrics = true;
         let mut need_art = true;
         loop {
@@ -374,6 +478,8 @@ impl ReadService {
                 identity: key,
                 generation,
                 cancel,
+                lyric_revision,
+                lyric_dirs,
             } = request;
             if self.stopped() {
                 break;
@@ -383,21 +489,31 @@ impl ReadService {
             }
             if loaded_generation != Some(generation) {
                 loaded_generation = Some(generation);
-                need_lyrics = key.path.is_some();
                 need_art = key.cover && key.media.is_some();
+            }
+            if loaded_lyrics != Some(lyric_revision) {
+                loaded_lyrics = Some(lyric_revision);
+                need_lyrics = key.path.is_some();
             }
             retry = None;
             if need_lyrics {
-                let result = fetch_lyrics(&self.0.app, cancel).map(crate::lyric_content::prepare);
-                need_lyrics = result.is_err();
-                if !self.publish_current(&key, generation, || {
+                let result = fetch_lyrics(&self.0.app, lyric_dirs.as_ref().clone(), cancel);
+                need_lyrics = result.as_ref().is_err_and(|error| {
+                    !matches!(
+                        error.downcast_ref::<AppError>(),
+                        Some(AppError::InvalidInput(_))
+                    )
+                });
+                if !self.publish_current(&key, generation, Some(lyric_revision), || {
                     if let Ok(mut lyrics) = self.0.lyrics.lock() {
                         match result {
-                            Ok(lines) => {
-                                lyrics.lines = Arc::new(lines);
+                            Ok(value) => {
+                                lyrics.lines = value.lines;
+                                lyrics.format = value.format;
+                                lyrics.source = value.source;
                                 lyrics.error = None;
                             }
-                            Err(error) => lyrics.error = Some(error.to_string()),
+                            Err(error) => lyrics.error = Some(crate::i18n::error(&error)),
                         }
                         lyrics.revision += 1;
                     }
@@ -408,12 +524,12 @@ impl ReadService {
             }
             if need_art {
                 // Revalidate before starting another potentially slow request.
-                if !self.publish_current(&key, generation, || {}) {
+                if !self.publish_current(&key, generation, None, || {}) {
                     continue;
                 }
                 let result = fetch_artwork(&self.0.app, key.media.as_deref().unwrap_or_default());
                 need_art = result.is_err();
-                if !self.publish_current(&key, generation, || {
+                if !self.publish_current(&key, generation, None, || {
                     if let Ok(image) = result
                         && let Ok(mut art) = self.0.artwork.lock()
                     {
@@ -437,6 +553,7 @@ impl ReadService {
         &self,
         key: &TrackIdentity,
         generation: u64,
+        lyric_revision: Option<u64>,
         publish: impl FnOnce(),
     ) -> bool {
         // Same lock order as playback_changed. A state mutation cannot slip between
@@ -449,6 +566,7 @@ impl ReadService {
         };
         if self.stopped()
             || track.generation != generation
+            || lyric_revision.is_some_and(|revision| revision != track.lyric_revision)
             || TrackIdentity::read(&playback) != *key
         {
             return false;

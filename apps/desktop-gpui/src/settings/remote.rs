@@ -21,7 +21,7 @@ pub(crate) trait Configuration: Clone + Send + 'static {
 pub(crate) struct Remote<T: Configuration> {
     client: Arc<Client>,
     pub value: Option<T>,
-    pub error: Option<String>,
+    pub error: Option<crate::i18n::Message>,
     request: Option<Task<()>>,
     refresh_pending: bool,
     subscription: Option<Task<()>>,
@@ -89,9 +89,11 @@ impl<T: Configuration> Remote<T> {
         cx: &mut Context<Self>,
     ) {
         let app = self.client.services.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { operation(app).await.map_err(|error| format!("{error:#}")) });
+        let work = cx.background_executor().spawn(async move {
+            operation(app)
+                .await
+                .map_err(|error| crate::i18n::error(&error))
+        });
         self.request = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {

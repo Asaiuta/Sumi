@@ -33,6 +33,8 @@ pub struct Card {
 
 #[derive(Default, Deserialize)]
 pub struct Feed {
+    pub authenticated: bool,
+    pub radar_playlists: Vec<Card>,
     pub recommended_playlists: Vec<Card>,
     pub featured_artists: Vec<Card>,
     pub new_albums: Vec<Card>,
@@ -71,9 +73,13 @@ pub async fn listening(app: &AppServices) -> Result<(Summary, Vec<Track>)> {
     ))
 }
 pub async fn feed(app: &AppServices) -> Result<Feed> {
+    let account = app.accounts().snapshot()?.result().await?;
     let value = app
         .ncm()
-        .home_feed(lyne_app::application::ncm::types::HomeFeedRequest { user_id: None })?
+        .home_feed(lyne_app::application::ncm::types::HomeFeedRequest {
+            user_id: account.active_user_id,
+            account_revision: account.revision,
+        })?
         .result()
         .await?;
     let cards = |items: Vec<lyne_app::application::ncm::types::NcmHomeFeedCard>| {
@@ -88,6 +94,8 @@ pub async fn feed(app: &AppServices) -> Result<Feed> {
             .collect()
     };
     Ok(Feed {
+        authenticated: account.active_user_id.is_some(),
+        radar_playlists: cards(value.radar_playlists),
         recommended_playlists: cards(value.recommended_playlists),
         featured_artists: cards(value.featured_artists),
         new_albums: cards(value.new_albums),
@@ -95,7 +103,14 @@ pub async fn feed(app: &AppServices) -> Result<Feed> {
             .errors
             .into_iter()
             .map(|e| FeedError {
-                section: e.section,
+                section: match e.section.as_str() {
+                    "recommended_playlists" => crate::tr!("home.recommended_playlists"),
+                    "radar_playlists" => crate::tr!("home.radar"),
+                    "featured_artists" => crate::tr!("home.artists"),
+                    "new_albums" => crate::tr!("home.new_releases"),
+                    _ => crate::tr!("home.recommendations"),
+                }
+                .into(),
                 message: e.message,
             })
             .collect(),
@@ -104,10 +119,10 @@ pub async fn feed(app: &AppServices) -> Result<Feed> {
 
 pub fn greeting(hour: u32) -> &'static str {
     match hour {
-        0..6 => "夜深了",
-        6..12 => "早上好",
-        12..14 => "中午好",
-        14..18 => "下午好",
-        _ => "晚上好",
+        0..6 => crate::tr!("home.late_night"),
+        6..12 => crate::tr!("home.good_morning"),
+        12..14 => crate::tr!("home.good_afternoon"),
+        14..18 => crate::tr!("home.good_afternoon_229"),
+        _ => crate::tr!("home.good_evening"),
     }
 }

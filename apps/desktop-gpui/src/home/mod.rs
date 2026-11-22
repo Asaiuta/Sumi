@@ -1,4 +1,6 @@
 mod data;
+mod feed;
+mod hero;
 mod view;
 
 use crate::{
@@ -9,28 +11,29 @@ use crate::{
 };
 use gpui_kit::*;
 use rand::seq::SliceRandom;
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::sync::Arc;
 
 pub struct HomeView {
     client: Arc<Client>,
     active: bool,
     library: Arc<Library>,
     hero: Vec<usize>,
+    online_hero: Option<hero::OnlineHero>,
+    hero_lane: LatestRequest<()>,
+    hero_task: Option<Task<()>>,
+    hero_action: Option<Task<()>>,
     summary: Option<data::Summary>,
     top: Vec<data::Track>,
-    stats_error: Option<String>,
+    stats_error: Option<crate::i18n::Message>,
     stats_lane: LatestRequest<()>,
     stats_task: Option<Task<()>>,
-    feed: data::Feed,
-    feed_error: Option<String>,
-    feed_loaded: Option<Instant>,
+    feed: feed::FeedState,
+    account_revision: Option<u64>,
     feed_task: Option<Task<()>>,
     scroll: ScrollHandle,
     _updates: Task<()>,
     _history: Task<()>,
+    _accounts: Task<()>,
 }
 impl EventEmitter<Navigate> for HomeView {}
 
@@ -70,23 +73,43 @@ impl HomeView {
                 }
             }
         });
+        let accounts = client.updates.subscribe(crate::updates::ACCOUNTS);
+        let accounts_task = cx.spawn(async move |this, cx| {
+            while accounts.recv().await.is_ok() {
+                if this
+                    .update(cx, |this, cx| {
+                        this.sync_account();
+                        this.load_feed(cx);
+                        this.load_hero(cx);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         Self {
             client,
             active: false,
             library: Arc::new(Library::default()),
             hero: vec![],
+            online_hero: None,
+            hero_lane: Default::default(),
+            hero_task: None,
+            hero_action: None,
             summary: None,
             top: vec![],
             stats_error: None,
             stats_lane: LatestRequest::default(),
             stats_task: None,
-            feed: data::Feed::default(),
-            feed_error: None,
-            feed_loaded: None,
+            feed: feed::FeedState::default(),
+            account_revision: None,
             feed_task: None,
             scroll: ScrollHandle::new(),
             _updates: task,
             _history: history_task,
+            _accounts: accounts_task,
         }
     }
     pub fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -100,11 +123,18 @@ impl HomeView {
             }
             self.stats_lane.replace(());
             self.load_stats(cx);
+            self.sync_account();
+            self.hero_lane.replace(());
+            self.load_hero(cx);
+            self.feed.activate();
             self.load_feed(cx);
             cx.notify();
         } else {
             self.library = Arc::default();
             self.hero.clear();
+            self.online_hero = None;
+            self.hero_lane.invalidate();
+            self.feed.deactivate();
         }
     }
     fn sync_library(&mut self) -> bool {
@@ -124,7 +154,11 @@ impl HomeView {
             .into_iter()
             .collect();
     }
-    fn play_hero(&self, index: usize, append: bool) {
+    fn play_hero(&mut self, index: usize, append: bool, cx: &mut Context<Self>) {
+        if self.online_hero.is_some() {
+            self.play_online_hero(index, append, cx);
+            return;
+        }
         let ids: Vec<_> = self
             .hero
             .iter()
@@ -133,7 +167,7 @@ impl HomeView {
             .collect();
         if append {
             if !ids.is_empty() {
-                self.client.send(Command::EnqueueMedia(ids));
+                self.client.send(Command::EnqueueNextMedia(ids));
             }
         } else if let Some(start) = ids.get(index).cloned() {
             self.client.send(Command::PlayLibrary { ids, start });
@@ -152,6 +186,19 @@ impl HomeView {
         }
     }
     fn play_random(&self) {
+        let likes = self.client.online_likes.snapshot();
+        let total = self.library.tracks.len() + likes.ordered.len();
+        if total == 0 {
+            return;
+        }
+        let index = rand::random::<usize>() % total;
+        if let Some(id) = index
+            .checked_sub(self.library.tracks.len())
+            .and_then(|i| likes.ordered.get(i))
+        {
+            self.client.send(Command::PlayOnline(*id));
+            return;
+        }
         if let Some(track) = self.library.tracks.choose(&mut rand::thread_rng()) {
             self.client.send(Command::PlayLibrary {
                 ids: vec![track.media_id.clone()],
@@ -164,9 +211,11 @@ impl HomeView {
             return;
         };
         let app = self.client.services.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { data::listening(&app).await.map_err(|e| e.to_string()) });
+        let work = cx.background_executor().spawn(async move {
+            data::listening(&app)
+                .await
+                .map_err(|e| crate::i18n::error(&e))
+        });
         self.stats_task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -186,31 +235,44 @@ impl HomeView {
             });
         }));
     }
+    fn sync_account(&mut self) {
+        // Read only the coalesced domain revision; no account/database I/O on UI.
+        let revision = self
+            .client
+            .services
+            .subscribe()
+            .ok()
+            .map(|s| s.initial.accounts);
+        if revision != self.account_revision {
+            self.account_revision = revision;
+            self.feed.account_changed(self.active);
+            self.online_hero = None;
+            self.hero_lane.invalidate();
+            if self.active {
+                self.hero_lane.replace(());
+            }
+        }
+    }
     fn load_feed(&mut self, cx: &mut Context<Self>) {
-        if self.feed_task.is_some()
-            || self
-                .feed_loaded
-                .is_some_and(|at| at.elapsed() < Duration::from_secs(1800))
-        {
+        if !self.active {
             return;
         }
+        let Some(generation) = self.feed.start() else {
+            return;
+        };
         let app = self.client.services.clone();
         let work = cx
             .background_executor()
-            .spawn(async move { data::feed(&app).await.map_err(|e| e.to_string()) });
+            .spawn(async move { data::feed(&app).await.map_err(|e| crate::i18n::error(&e)) });
         self.feed_task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.feed_task = None;
-                match result {
-                    Ok(feed) => {
-                        this.feed = feed;
-                        this.feed_loaded = Some(Instant::now());
-                        this.feed_error = None;
-                    }
-                    Err(error) => this.feed_error = Some(error),
+                this.sync_account();
+                if this.feed.finish(generation, result) {
+                    cx.notify();
                 }
-                cx.notify();
+                this.load_feed(cx);
             });
         }));
     }

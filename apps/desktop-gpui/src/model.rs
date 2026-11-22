@@ -52,9 +52,12 @@ pub struct Playback {
     pub file_path: Option<String>,
     pub media_id: Option<String>,
     pub track_id: Option<lyne_app::TrackId>,
+    pub current_queue_entry_id: Option<i64>,
     pub volume: f64,
     pub repeat: RepeatMode,
     pub shuffle: ShuffleMode,
+    pub heartbeat: bool,
+    pub fm: Option<lyne_app::application::ncm::radio::FmOptions>,
     pub has_cover_art: bool,
     pub connected: bool,
     pub revision: u64,
@@ -68,7 +71,7 @@ pub struct Playback {
     /// own projection of the same playback state, and they must agree on the
     /// target or one of them rewinds the others.
     pub(crate) seek_intent: Arc<Mutex<Option<SeekIntent>>>,
-    pub error: Option<String>,
+    pub error: Option<crate::i18n::Message>,
 }
 
 impl Default for Playback {
@@ -85,9 +88,12 @@ impl Default for Playback {
             file_path: None,
             media_id: None,
             track_id: None,
+            current_queue_entry_id: None,
             volume: 0.7,
             repeat: RepeatMode::Off,
             shuffle: ShuffleMode::Off,
+            heartbeat: false,
+            fm: None,
             has_cover_art: false,
             connected: false,
             revision: 0,
@@ -115,6 +121,7 @@ pub struct StateStamp {
     clock: u64,
     ancillary: u64,
     identity: (Option<String>, Option<String>, Option<lyne_app::TrackId>),
+    queue_entry_id: Option<i64>,
 }
 
 impl Playback {
@@ -124,6 +131,7 @@ impl Playback {
             clock: self.clock_revision,
             ancillary: self.ancillary_revision,
             identity: (self.file_path.clone(), self.media_id.clone(), self.track_id),
+            queue_entry_id: self.current_queue_entry_id,
         }
     }
 
@@ -160,9 +168,12 @@ impl Playback {
         self.volume = f64::from(state.volume).clamp(0., 1.);
         self.repeat = RepeatMode::parse(&state.repeat_mode);
         self.shuffle = ShuffleMode::parse(&state.shuffle_mode);
+        self.heartbeat = state.heartbeat;
+        self.fm = state.fm.clone();
         self.file_path = state.file_path.clone();
         self.media_id = state.media_id.clone();
         self.track_id = state.track_id;
+        self.current_queue_entry_id = state.current_queue_entry_id;
         self.title = state
             .title
             .clone()
@@ -187,13 +198,15 @@ impl Playback {
         }
         let same_track = self.file_path == next.file_path
             && self.media_id == next.media_id
-            && self.track_id == next.track_id;
+            && self.track_id == next.track_id
+            && self.current_queue_entry_id == next.current_queue_entry_id;
         let seeked = next.seek_revision != self.seek_revision;
         if !matches!(scope, ReplyScope::Snapshot) {
             if !same_track
                 || before.identity.0 != self.file_path
                 || before.identity.1 != self.media_id
                 || before.identity.2 != self.track_id
+                || before.queue_entry_id != self.current_queue_entry_id
             {
                 return false;
             }
@@ -237,6 +250,8 @@ impl Playback {
         }
         let ancillary = self.volume != next.volume
             || self.repeat != next.repeat
+            || self.heartbeat != next.heartbeat
+            || self.fm != next.fm
             || self.shuffle != next.shuffle
             || self.ab_loop != next.ab_loop;
         let content = !same_track
@@ -354,7 +369,7 @@ impl Playback {
                 self.clock_revision += 1;
             }
             Event::LoadError(error) => {
-                self.error = Some(error.clone());
+                self.error = Some(crate::i18n::error(error));
                 self.playing = false;
                 self.paused = false;
                 self.confirm_seek();
@@ -426,6 +441,14 @@ pub struct Track {
     pub sample_rate: Option<u32>,
     pub bits_per_sample: Option<u32>,
     pub bitrate_bps: Option<f64>,
+    #[serde(default)]
+    pub source_path: String,
+    pub track_number: Option<u32>,
+    pub disc_number: Option<u32>,
+    pub added_at: Option<u64>,
+    pub updated_at: Option<u64>,
+    pub modified_at: Option<f64>,
+    pub created_at: Option<f64>,
 }
 impl Track {
     pub fn quality(&self) -> Option<&'static str> {
@@ -492,12 +515,15 @@ pub struct LibraryRoot {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct QueueEntry {
     pub entry_id: u64,
+    pub order_index: i64,
     pub source_path: String,
+    pub status: String,
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
     pub media_id: Option<String>,
     pub duration_secs: Option<f64>,
+    pub external_artwork_url: Option<String>,
 }
 impl QueueEntry {
     pub fn label(&self) -> String {
@@ -514,13 +540,26 @@ impl QueueEntry {
             })
     }
     pub fn is_current(&self, playback: &Playback) -> bool {
-        if let (Some(entry), Some(current)) = (&self.media_id, &playback.media_id) {
-            entry == current
-        } else {
-            playback.file_path.as_ref() == Some(&self.source_path)
-        }
+        playback
+            .current_queue_entry_id
+            .is_some_and(|current| u64::try_from(current).ok() == Some(self.entry_id))
     }
 }
+pub fn format_bytes(bytes: u64) -> String {
+    let units = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024. && unit < units.len() - 1 {
+        value /= 1024.;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", units[unit])
+    }
+}
+
 pub fn timestamp(seconds: f64) -> String {
     let seconds = if seconds.is_finite() {
         seconds.max(0.) as u64

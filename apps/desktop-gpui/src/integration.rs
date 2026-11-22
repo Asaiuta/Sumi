@@ -39,6 +39,110 @@ pub(crate) fn write_wave(audio: &std::path::Path, seconds: u32) {
 
 #[test]
 #[ignore = "requires a real output device; isolated embedded audio runtime"]
+fn cache_clear_preserves_playback_preload_seek_and_replay() {
+    use lyne_app::application::{
+        AppOptions, AppRuntime, cache_usage::ClearCache, queue::QueueSource,
+    };
+    let directory =
+        std::env::temp_dir().join(format!("lyne-clear-playback-{}", rand::random::<u64>()));
+    fs::create_dir(&directory).unwrap();
+    let options = AppOptions::in_directory(&directory);
+    let songs = options.paths.cache_dir.join("ncm-audio");
+    fs::create_dir_all(&songs).unwrap();
+    let files = [songs.join("1_standard.wav"), songs.join("2_standard.wav")];
+    write_wave(&files[0], 40);
+    fs::copy(&files[0], &files[1]).unwrap();
+    fs::write(songs.join("3_standard.wav.part"), [1]).unwrap();
+    let (runtime, services) = AppRuntime::start(options).unwrap();
+    let sources = files.map(|file| QueueSource {
+        path: file.canonicalize().unwrap().to_string_lossy().into_owned(),
+        source_key: None,
+    });
+    let queue = services.queue();
+    queue
+        .replace(sources.to_vec())
+        .unwrap()
+        .blocking_result()
+        .unwrap();
+    let entries = queue.entries().unwrap().blocking_result().unwrap();
+    let play_first = || {
+        queue
+            .play(Some(entries[0].entry_id), None)
+            .unwrap()
+            .blocking_result()
+            .unwrap()
+    };
+    let playing = |index: usize, start: f64| {
+        eventually(
+            || {
+                let snapshot = services
+                    .playback()
+                    .snapshot()
+                    .unwrap()
+                    .blocking_result()
+                    .unwrap();
+                snapshot.is_playing
+                    && snapshot.file_path.as_deref() == Some(&sources[index].path)
+                    && snapshot.current_time > start
+            },
+            "cached track advances on the real device",
+        );
+    };
+    play_first();
+    playing(0, 0.05);
+    queue
+        .preload(sources[1].clone(), Some(entries[1].entry_id))
+        .unwrap()
+        .blocking_result()
+        .unwrap();
+    eventually(
+        || {
+            services
+                .playback()
+                .queue_status()
+                .unwrap()
+                .blocking_result()
+                .unwrap()
+                .pending_ready
+        },
+        "next cache ready",
+    );
+    let remaining = services
+        .diagnostics()
+        .clear_cache(ClearCache::All)
+        .unwrap()
+        .blocking_result()
+        .unwrap();
+    assert_eq!(
+        remaining.song_bytes,
+        2 * fs::metadata(&sources[0].path).unwrap().len()
+    );
+    assert!(!songs.join("3_standard.wav.part").exists());
+    playing(0, 0.1);
+    assert!(
+        queue
+            .next()
+            .unwrap()
+            .blocking_result()
+            .unwrap()
+            .from_preload
+    );
+    playing(1, 0.05);
+    services
+        .playback()
+        .seek(3.)
+        .unwrap()
+        .blocking_result()
+        .unwrap();
+    playing(1, 3.);
+    play_first();
+    playing(0, 0.05);
+    runtime.shutdown().unwrap();
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+#[ignore = "requires a real output device; isolated embedded audio runtime"]
 fn embedded_scan_queue_play_pause_seek_and_lyrics() {
     let directory =
         std::env::temp_dir().join(format!("lyne-native-contract-{}", rand::random::<u64>()));
@@ -108,7 +212,7 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
     );
     client.send(Command::PlayLibrary {
         ids: vec![id.clone()],
-        start: id,
+        start: id.clone(),
     });
     eventually(
         || {
@@ -126,6 +230,49 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
     eventually(
         || client.catalog.lock().is_ok_and(|c| c.queue.len() == 1),
         "persistent queue",
+    );
+    // Queue writes return only completion. Both external and native mutations
+    // must refresh this projection through the shared domain subscription.
+    services
+        .queue()
+        .enqueue_media(vec![id])
+        .unwrap()
+        .blocking_result()
+        .unwrap();
+    eventually(
+        || client.catalog.lock().is_ok_and(|c| c.queue.len() == 2),
+        "external append invalidates the queue projection",
+    );
+    let (first, appended) = {
+        let catalog = client.catalog.lock().unwrap();
+        (catalog.queue[0].entry_id, catalog.queue[1].entry_id)
+    };
+    let queue_updates = client.updates.subscribe(crate::updates::QUEUE);
+    queue_updates.try_recv().unwrap();
+    client.send(Command::PlayQueue(appended));
+    eventually(
+        || {
+            client
+                .playback
+                .lock()
+                .is_ok_and(|p| p.current_queue_entry_id == Some(appended as i64))
+        },
+        "same-source duplicate advances the current queue identity",
+    );
+    eventually(
+        || queue_updates.try_recv().is_ok(),
+        "queue cursor notification",
+    );
+    {
+        let playback = client.playback.lock().unwrap();
+        let catalog = client.catalog.lock().unwrap();
+        assert!(!catalog.queue[0].is_current(&playback));
+        assert!(catalog.queue[1].is_current(&playback));
+    }
+    client.send(Command::RemoveQueue(first));
+    eventually(
+        || client.catalog.lock().is_ok_and(|c| c.queue.len() == 1),
+        "native remove invalidates the queue projection",
     );
     let mut events = services.playback().events().unwrap();
     let output_deadline = Instant::now() + Duration::from_secs(20);
@@ -159,13 +306,27 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
         },
         "application position stream",
     );
-    let audio_after = services
-        .diagnostics()
-        .snapshot()
-        .unwrap()
-        .blocking_result()
-        .unwrap()
-        .playback;
+    // A queued position event can precede the baseline diagnostics snapshot.
+    // Wait for new callback progress instead of treating delivery as new output.
+    let audio_after = loop {
+        let audio = services
+            .diagnostics()
+            .snapshot()
+            .unwrap()
+            .blocking_result()
+            .unwrap()
+            .playback;
+        if audio.output_callback_activity_count > audio_before.output_callback_activity_count
+            && audio.position_frames > audio_before.position_frames
+        {
+            break audio;
+        }
+        assert!(
+            Instant::now() < output_deadline,
+            "Output stalled: {audio:#?}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    };
     assert!(
         audio_after.active_stream_running && audio_after.active_stream_matches_current,
         "Output changed: {audio_after:#?}"
@@ -322,13 +483,12 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
         "resume advances from the paused seek",
     );
     client.send(Command::TogglePlay);
-    client.send(Command::Filter(crate::local_catalog::TrackFilter {
-        query: "does not match".into(),
-        ..Default::default()
-    }));
-    eventually(
-        || client.catalog.lock().is_ok_and(|c| c.visible.is_empty()),
-        "background library filter",
+    let search = client.catalog.lock().unwrap().collections.search.clone();
+    assert!(
+        thread::spawn(move || search.matching("does not match"))
+            .join()
+            .unwrap()
+            .is_empty()
     );
     let entry = client.catalog.lock().expect("catalog").queue[0].entry_id;
     client.send(Command::RemoveQueue(entry));
@@ -380,19 +540,26 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
         assert_eq!(folders.nodes[1].count, 1);
         folders.nodes[1].path.clone()
     };
-    client.send(Command::Filter(crate::local_catalog::TrackFilter {
-        route: crate::navigation::Route::Folders,
-        folder_path: Some(folder_path),
-        ..Default::default()
-    }));
-    eventually(
-        || {
-            client.catalog.lock().is_ok_and(|c| {
-                c.visible.len() == 1 && c.library.tracks[c.visible[0]].file_name == "second.wav"
-            })
-        },
-        "nested folder membership filter",
-    );
+    let catalog = client.catalog.lock().unwrap().clone();
+    let visible = thread::spawn(move || {
+        let scope = crate::local_catalog::TrackFilter {
+            route: crate::navigation::Route::Folders,
+            folder_path: Some(folder_path),
+            ..Default::default()
+        };
+        let index = catalog
+            .collections
+            .search
+            .scoped(catalog.library.clone(), scope);
+        let visible = index.sorted_order(crate::track_sort::Sort::default());
+        visible
+            .iter()
+            .map(|&i| catalog.library.tracks[i].file_name.clone())
+            .collect::<Vec<_>>()
+    })
+    .join()
+    .unwrap();
+    assert_eq!(visible, ["second.wav"]);
     // A later transport intent invalidates a completed online preparation before
     // it can replace the queue. Seek is a barrier on the same command lane;
     // local filters intentionally run independently.

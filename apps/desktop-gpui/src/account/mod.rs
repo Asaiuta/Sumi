@@ -28,7 +28,7 @@ pub struct AccountView {
     busy: bool,
     accounts_dirty: bool,
     status: &'static str,
-    error: Option<String>,
+    error: Option<crate::i18n::Message>,
     key: Option<lyne_app::application::accounts::login::QrLoginChallenge>,
     image: Option<Arc<RenderImage>>,
     input: Entity<TextareaState>,
@@ -43,6 +43,7 @@ pub struct AccountView {
     _input: Subscription,
     _covers: Task<()>,
     _accounts: Task<()>,
+    _locale: Subscription,
 }
 impl EventEmitter<Changed> for AccountView {}
 impl EventEmitter<OpenCollection> for AccountView {}
@@ -51,7 +52,7 @@ impl AccountView {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(4)
-                .placeholder("粘贴 Cookie，至少需要 MUSIC_U=xxx;")
+                .placeholder(crate::tr!("account.cookie_prompt"))
         });
         let subscription = cx.subscribe(&input, |_, _, event, cx| {
             if matches!(event, InputEvent::Change) {
@@ -99,6 +100,7 @@ impl AccountView {
             }
         })
         .detach();
+        let mut locale = cx.global::<crate::preferences::Preferences>().locale;
         let mut this = Self {
             client,
             accounts: data::Accounts::default(),
@@ -113,7 +115,7 @@ impl AccountView {
             manual: false,
             busy: false,
             accounts_dirty: false,
-            status: "请打开 APP 扫码登录",
+            status: "account.scan_qr",
             error: None,
             key: None,
             image: None,
@@ -129,6 +131,20 @@ impl AccountView {
             _input: subscription,
             _covers: covers,
             _accounts: accounts_task,
+            _locale: cx.observe_global_in::<crate::preferences::Preferences>(
+                window,
+                move |this, window, cx| {
+                    let next = cx.global::<crate::preferences::Preferences>().locale;
+                    if locale == next {
+                        return;
+                    }
+                    locale = next;
+                    this.input.update(cx, |input, cx| {
+                        input.set_placeholder(crate::tr!("account.cookie_prompt"), window, cx)
+                    });
+                    cx.notify();
+                },
+            ),
         };
         this.request(data::Job::Accounts, cx);
         this
@@ -137,8 +153,8 @@ impl AccountView {
         self.accounts
             .active()
             .and_then(|a| a.nickname.clone())
-            .map(|name| format!("当前账号：{name}"))
-            .unwrap_or_else(|| "当前账号：未登录".into())
+            .map(|name| crate::tf!("account.current", name = name))
+            .unwrap_or_else(|| crate::tr!("account.current_account_signed_out").into())
     }
     pub fn active_user_id(&self) -> Option<u64> {
         self.accounts.active().map(|account| account.user_id)
@@ -195,7 +211,7 @@ impl AccountView {
         }
         let cookie = self.input.read(cx).value().to_string();
         if cookie.trim().is_empty() {
-            self.error = Some("请输入 Cookie".into());
+            self.error = Some(crate::tm!("account.enter_cookie"));
             cx.notify();
             return;
         }
@@ -232,7 +248,7 @@ impl AccountView {
         let work = cx.background_executor().spawn(async move {
             data::run(&app, job, &cancelled)
                 .await
-                .map_err(|_| "登录服务暂时不可用，请检查网络或登录信息后重试".to_owned())
+                .map_err(|_| crate::tm!("account.login_unavailable"))
         });
         self.work = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -269,7 +285,7 @@ impl AccountView {
                                 this.accounts = accounts;
                                 this.client.online_likes.set_account(this.active_user_id());
                                 cx.emit(Changed);
-                                crate::feedback::show("登录成功", false, cx);
+                                crate::feedback::show(crate::tm!("account.signed_in"), false, cx);
                                 this.close(window, cx);
                             }
                             Ok(data::Outcome::Created { key, image }) => {
@@ -279,20 +295,20 @@ impl AccountView {
                                     cx.drop_image(old, Some(window));
                                 }
                                 this.key = Some(key);
-                                this.status = "请打开 APP 扫码登录";
+                                this.status = "account.scan_qr";
                                 this.poll(cx);
                             }
                             Ok(data::Outcome::Waiting) => {
-                                this.status = "请打开 APP 扫码登录";
+                                this.status = "account.scan_qr";
                                 this.poll(cx);
                             }
                             Ok(data::Outcome::Scanned) => {
-                                this.status = "扫码成功，请在手机上确认登录";
+                                this.status = "account.confirm_on_phone";
                                 this.poll(cx);
                             }
                             Ok(data::Outcome::Expired) => {
                                 this.key = None;
-                                this.status = "二维码已过期，点击刷新";
+                                this.status = "account.qr_expired";
                             }
                             Ok(data::Outcome::Cancelled) => {}
                             Err(error) => {
@@ -300,7 +316,7 @@ impl AccountView {
                                 if !this.open {
                                     crate::feedback::show(error.clone(), true, cx);
                                 }
-                                this.error = Some(error);
+                                this.error = Some(crate::i18n::error(&error));
                             }
                         }
                         cx.notify();

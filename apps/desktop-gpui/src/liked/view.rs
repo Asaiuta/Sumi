@@ -1,4 +1,5 @@
 use super::*;
+use crate::menu::ContextMenuExt;
 use crate::menu::{DropdownMenu, MenuItem};
 use crate::{
     assets::icon,
@@ -45,25 +46,31 @@ impl LikedView {
                     .rounded_full()
                     .bg(tint(colors.accent, 0.12)),
             )
-            .children([("本地", false), ("在线", true)].map(|(text, online)| {
-                Button::new(text)
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(14.))
-                    .cursor_pointer()
-                    .font_weight(if self.online == online {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .child(label(text))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.select(online, window, cx)),
-                    )
-            }))
+            .children(
+                [
+                    (crate::tr!("assets.local"), false),
+                    (crate::tr!("assets.online"), true),
+                ]
+                .map(|(text, online)| {
+                    Button::new(text)
+                        .flex_1()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(14.))
+                        .cursor_pointer()
+                        .font_weight(if self.online == online {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .child(label(text))
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.select(online, window, cx)),
+                        )
+                }),
+            )
     }
     fn heading(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::colors(cx);
@@ -91,7 +98,7 @@ impl LikedView {
                             .text_size(px(30.))
                             .line_height(px(36.))
                             .font_weight(FontWeight::BOLD)
-                            .child(label("我喜欢的音乐")),
+                            .child(label(crate::tr!("assets.liked_songs"))),
                     )
                     .when(count > 0, |el| {
                         el.child(
@@ -102,8 +109,8 @@ impl LikedView {
                                 .items_center()
                                 .gap(px(4.))
                                 .text_color(tint(colors.muted, 0.5))
-                                .child(icon("曲目数量", 14., colors.muted).opacity(0.5))
-                                .child(format!("共 {count} 首")),
+                                .child(icon("assets.tracks", 14., colors.muted).opacity(0.5))
+                                .child(crate::tf!("daily.songs", count = count)),
                         )
                     }),
             )
@@ -114,15 +121,20 @@ impl LikedView {
                     .items_center()
                     .gap(px(12.))
                     .child(
-                        ActionButton::labeled("liked-play", "播放全部", "播放", 36.)
-                            .tonal(colors.accent)
-                            .round()
-                            .glyph(18.)
-                            .disabled(self.visible.is_empty() || self.prepare.is_some())
-                            .on_click(cx.listener(|this, _, _, cx| this.play(0, cx))),
+                        ActionButton::labeled(
+                            "liked-play",
+                            crate::tr!("cloud.play_all"),
+                            "assets.play",
+                            36.,
+                        )
+                        .tonal(colors.accent)
+                        .round()
+                        .glyph(18.)
+                        .disabled(self.visible.is_empty() || self.prepare.is_some())
+                        .on_click(cx.listener(|this, _, _, cx| this.play(0, cx))),
                     )
                     .child(
-                        crate::theme::circle("liked-more", "更多", 36., colors.ink)
+                        crate::theme::circle("liked-more", "assets.more", 36., colors.ink)
                             .glyph(18.)
                             .fill(0.12)
                             .hover_fill(0.18)
@@ -131,7 +143,7 @@ impl LikedView {
                                 let refresh = view.clone();
                                 menu.when(online, |menu| {
                                     menu.item(
-                                        MenuItem::new("刷新缓存")
+                                        MenuItem::new(crate::tr!("cloud.refresh_cache"))
                                             .icon(Icon::empty().path("icons/next/refresh.svg"))
                                             .on_click(move |_, _, cx| {
                                                 let _ =
@@ -140,7 +152,7 @@ impl LikedView {
                                     )
                                 })
                                 .item(
-                                    MenuItem::new("批量管理")
+                                    MenuItem::new(crate::tr!("cloud.batch_manage"))
                                         .icon(Icon::empty().path("icons/next/list-checks.svg"))
                                         .on_click(move |_, _, cx| {
                                             let _ = view.update(cx, |this, cx| {
@@ -166,7 +178,9 @@ impl LikedView {
     }
     fn local_row(&self, row: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = &self.catalog.library.tracks[self.visible[row]];
-        let colors = crate::theme::colors(cx);
+        let target = crate::list_actions::Target::local(t);
+        let actions = self.row_actions.downgrade();
+        let client = self.client.clone();
         let current = self
             .client
             .playback
@@ -196,56 +210,36 @@ impl LikedView {
                 this.play(row, cx);
             }
         });
-        crate::track_row::TrackRow {
-            id: ("liked-track", t.track_key).into(),
-            number: row + 1,
-            current,
-            title: label(t.label().to_owned()).into_any_element(),
-            subtitle: div()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .when_some(t.quality(), |el, q| {
-                    el.child(crate::track_row::quality_tag(q, colors.muted))
-                })
-                .child(link(
-                    ("liked-artist", t.track_key).into(),
-                    crate::local_catalog::artist(t).into(),
-                    Route::Artist(crate::local_catalog::artist(t).into()),
-                    cx,
-                ))
-                .into_any_element(),
-            album: Some(
-                link(
-                    ("liked-album", t.track_key).into(),
-                    crate::local_catalog::album(t).into(),
-                    Route::Album(crate::local_catalog::album(t).into()),
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            artwork: crate::cover_image::zoomed(
-                self.client
-                    .covers
-                    .get(&t.media_id, crate::track_row::cover_edge(cx), window),
-                false,
-                crate::track_row::cover_edge(cx),
-                8.,
-                1.,
+        let artist = link(
+            ("liked-artist", t.track_key).into(),
+            crate::local_catalog::artist(t).into(),
+            Route::Artist(crate::local_catalog::artist(t).into()),
+            cx,
+        )
+        .into_any_element();
+        let album = Some(
+            link(
+                ("liked-album", t.track_key).into(),
+                crate::local_catalog::album(t).into(),
+                Route::Album(crate::local_catalog::album(t).into()),
+                cx,
             )
             .into_any_element(),
-            like: crate::likes::button(
-                ("liked-like", t.track_key),
-                &self.client,
-                Some(&t.media_id),
-                28.,
-                20.,
-                colors.accent,
-            )
-            .into_any_element(),
-            duration: crate::model::timestamp(t.duration_secs.unwrap_or_default()),
-            size: None,
-        }
+        );
+        crate::local_track::presentation(
+            t,
+            &self.client,
+            crate::local_track::Options {
+                id: ("liked-track", t.track_key).into(),
+                number: row + 1,
+                current,
+                size: false,
+            },
+            artist,
+            album,
+            window,
+            cx,
+        )
         .render_selection(
             self.selection.active.then(|| self.row_selected(row)),
             window,
@@ -259,6 +253,9 @@ impl LikedView {
                 this.play(row, cx);
             }
         }))
+        .context_menu(move |menu, _, cx| {
+            crate::list_actions::menu(menu, target.clone(), client.clone(), actions.clone(), cx)
+        })
         .into_any_element()
     }
     fn empty(&self, cx: &App) -> Div {
@@ -274,20 +271,21 @@ impl LikedView {
             return crate::surface::no_matching_songs(cx);
         }
         let colors = crate::theme::colors(cx);
-        let message = if let Some(error) =
-            self.error
-                .as_ref()
-                .or(self.likes.error.as_ref().filter(|_| !self.online))
-        {
-            error.as_str()
+        let error_text = self
+            .error
+            .as_ref()
+            .or(self.likes.error.as_ref().filter(|_| !self.online))
+            .map(ToString::to_string);
+        let message = if let Some(error) = error_text.as_deref() {
+            error
         } else if self.online && self.user.is_none() {
-            "登录后才能查看在线喜欢的音乐"
+            crate::tr!("liked.sign_in_to_view_your_online_liked_songs")
         } else if self.loading || (!self.online && !self.likes.ready) {
-            "正在加载"
+            crate::tr!("cloud.loading")
         } else if self.online {
-            "还没有喜欢的在线歌曲"
+            crate::tr!("liked.no_liked_online_tracks_yet")
         } else {
-            "还没有收藏的本地歌曲，点击歌曲右侧的红心试试"
+            crate::tr!("liked.no_liked_local_songs_yet_click_the_heart_next_to_a_song_to_add")
         };
         div()
             .flex_1()
@@ -328,6 +326,7 @@ impl Render for LikedView {
             .flex()
             .flex_col()
             .child(self.heading(window, cx))
+            .child(self.row_actions.clone())
             .child(self.picker.clone())
             .child(self.deletion_dialog(cx));
         if count == 0 || (self.online && self.user.is_none()) {
@@ -336,49 +335,71 @@ impl Render for LikedView {
         page.child(if self.selection.active {
             self.batch_toolbar(window, cx)
         } else {
-            crate::track_row::heading(true, false, cx)
+            crate::track_row::heading_with(
+                true,
+                false,
+                crate::track_sort::trigger(self.sort_scope(), self.online, Self::filter, cx),
+                cx,
+            )
         })
         .child(
             div().flex_1().min_h_0().pr(px(6.)).child(
                 self.scroll
                     .render("liked-list", cx, move |this, row, window, cx| {
                         if row == count {
-                            return crate::paged_list::footer("没有更多了 ~", cx)
+                            return crate::paged_list::footer(crate::tr!("cloud.no_more"), cx)
                                 .into_any_element();
                         }
                         if this.online {
                             let song = this.client.playback.lock().ok().and_then(|p| p.track_id);
-                            if this.selection.active {
-                                let selected = this.row_selected(row);
-                                let toggle =
-                                    cx.listener(move |this, _, _, cx| this.toggle_row(row, cx));
-                                return crate::online_track::presentation(
-                                    &this.remote[this.visible[row]],
-                                    row,
-                                    song,
-                                    &this.client,
-                                    crate::online_track::PresentationOptions {
-                                        show_album: true,
-                                        metadata_links: false,
-                                    },
-                                    window,
-                                    cx,
-                                )
-                                .render_selection(Some(selected), window, cx, toggle)
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.toggle_row(row, cx)),
-                                )
-                                .into_any_element();
-                            }
-                            crate::online_track::row(
+                            let target = crate::list_actions::Target::online(
+                                &this.remote[this.visible[row]],
+                            );
+                            let actions = this.row_actions.downgrade();
+                            let client = this.client.clone();
+                            let activate = cx.listener(move |this, _, _, cx| {
+                                if this.selection.active {
+                                    this.toggle_row(row, cx);
+                                } else if let Some(id) = this.remote[this.visible[row]].id.track() {
+                                    this.client.send(crate::client::Command::PlayOnline(id));
+                                }
+                            });
+                            crate::online_track::presentation(
                                 &this.remote[this.visible[row]],
                                 row,
-                                true,
                                 song,
                                 &this.client,
+                                crate::online_track::PresentationOptions {
+                                    show_album: true,
+                                    metadata_links: !this.selection.active,
+                                },
                                 window,
                                 cx,
                             )
+                            .render_selection(
+                                this.selection.active.then(|| this.row_selected(row)),
+                                window,
+                                cx,
+                                activate,
+                            )
+                            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                                if this.selection.active {
+                                    this.toggle_row(row, cx);
+                                } else if event.click_count() == 2
+                                    && let Some(id) = this.remote[this.visible[row]].id.track()
+                                {
+                                    this.client.send(crate::client::Command::PlayOnline(id));
+                                }
+                            }))
+                            .context_menu(move |menu, _, cx| {
+                                crate::list_actions::menu(
+                                    menu,
+                                    target.clone(),
+                                    client.clone(),
+                                    actions.clone(),
+                                    cx,
+                                )
+                            })
                             .into_any_element()
                         } else {
                             this.local_row(row, window, cx)

@@ -1,5 +1,6 @@
 //! Shared SCard surfaces and hover shadows.
 use crate::controls::{standard, tint};
+use crate::theme::tokens;
 use gpui_kit::{base::motion, *};
 
 /// Song-list filtering has the same empty presentation on every destination.
@@ -20,8 +21,10 @@ pub fn no_matching_songs(cx: &App) -> Div {
                 .text_size(px(14.))
                 .line_height(px(20.))
                 .text_color(tint(muted, 0.4))
-                .child(crate::assets::icon("没有匹配的歌曲", 32., muted).opacity(0.4))
-                .child(crate::typography::label("没有匹配的歌曲")),
+                .child(crate::assets::icon("assets.no_matching_songs", 32., muted).opacity(0.4))
+                .child(crate::typography::label(crate::tr!(
+                    "assets.no_matching_songs"
+                ))),
         )
 }
 
@@ -42,11 +45,11 @@ pub fn no_songs(loading: bool, cx: &App) -> Div {
                 .text_size(px(14.))
                 .line_height(px(20.))
                 .text_color(tint(muted, 0.2))
-                .child(crate::assets::icon("曲目数量", 48., muted).opacity(0.08))
+                .child(crate::assets::icon("assets.tracks", 48., muted).opacity(0.08))
                 .child(if loading {
-                    "加载中…"
+                    crate::tr!("account.loading")
                 } else {
-                    "暂无歌曲"
+                    crate::tr!("online.no_songs")
                 }),
         )
 }
@@ -81,14 +84,14 @@ pub fn hover_card(
         .shadow(vec![
             BoxShadow {
                 inset: false,
-                color: tint(0, amount * 0.1),
+                color: tint(tokens::BLACK, amount * 0.1),
                 offset: point(px(0.), px(4. * amount)),
                 blur_radius: px(6. * amount),
                 spread_radius: px(-amount),
             },
             BoxShadow {
                 inset: false,
-                color: tint(0, amount * 0.1),
+                color: tint(tokens::BLACK, amount * 0.1),
                 offset: point(px(0.), px(2. * amount)),
                 blur_radius: px(4. * amount),
                 spread_radius: px(-2. * amount),

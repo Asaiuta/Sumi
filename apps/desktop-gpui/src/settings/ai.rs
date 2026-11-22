@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::tokens;
 use crate::{
     controls::ActionButton,
     mcp::{
@@ -37,7 +38,11 @@ impl Ai {
                         this.change(Change::Port(port), cx)
                     }
                     Ok(port) if port == this.status.port => {}
-                    _ => crate::feedback::show("端口应为 1024–65535", true, cx),
+                    _ => crate::feedback::show(
+                        crate::tm!("settings.enter_a_port_from_1024_to_65535"),
+                        true,
+                        cx,
+                    ),
                 }
             }
         });
@@ -88,9 +93,12 @@ impl Ai {
                 this.request = None;
                 match result {
                     Ok(status) => this.status = status,
-                    Err(error) => {
-                        crate::feedback::show(format!("MCP 配置失败：{error:#}"), true, cx)
-                    }
+                    Err(error) => crate::feedback::show(
+                        crate::i18n::error(&error)
+                            .context("settings.mcp_configuration_failed", "error"),
+                        true,
+                        cx,
+                    ),
                 }
                 cx.notify();
             });
@@ -108,7 +116,7 @@ impl Ai {
             let config = service.client_config()?;
             let home = std::env::var_os("USERPROFILE")
                 .map(std::path::PathBuf::from)
-                .context("用户目录不可用")?;
+                .context(crate::tm!("settings.the_user_directory_is_unavailable"))?;
             anyhow::Ok((config, crate::mcp::config::agents(&home)))
         });
         self.request = Some(cx.spawn(async move |this, cx| {
@@ -128,9 +136,12 @@ impl Ai {
                             this.restore_focus = window.focused(cx);
                             this.focus.focus(window, cx);
                         }
-                        Err(error) => {
-                            crate::feedback::show(format!("读取 MCP 配置失败：{error:#}"), true, cx)
-                        }
+                        Err(error) => crate::feedback::show(
+                            crate::i18n::error(&error)
+                                .context("settings.could_not_read_mcp_configuration", "error"),
+                            true,
+                            cx,
+                        ),
                     }
                     cx.notify();
                 })
@@ -162,9 +173,12 @@ impl Ai {
                             this.plan = Some(plan);
                             this.confirm_focus.focus(window, cx);
                         }
-                        Err(error) => {
-                            crate::feedback::show(format!("无法配置客户端：{error:#}"), true, cx)
-                        }
+                        Err(error) => crate::feedback::show(
+                            crate::i18n::error(&error)
+                                .context("settings.could_not_configure_client", "error"),
+                            true,
+                            cx,
+                        ),
                     }
                     cx.notify();
                 })
@@ -194,11 +208,18 @@ impl Ai {
                                     agent.configured = true;
                                 }
                             }
-                            crate::feedback::show("配置成功", false, cx);
+                            crate::feedback::show(
+                                crate::tm!("settings.configured_successfully"),
+                                false,
+                                cx,
+                            );
                         }
-                        Err(error) => {
-                            crate::feedback::show(format!("写入配置失败：{error:#}"), true, cx)
-                        }
+                        Err(error) => crate::feedback::show(
+                            crate::i18n::error(&error)
+                                .context("settings.could_not_write_configuration", "error"),
+                            true,
+                            cx,
+                        ),
                     }
                     cx.notify();
                 });
@@ -248,15 +269,15 @@ impl SettingsView {
             .text_color(rgb(colors.muted))
             .child(div().size(self.unit(8.)).rounded_full().bg(rgb(
                 if state.listening_port.is_some() {
-                    0x22c55e
+                    tokens::SUCCESS
                 } else {
-                    0xef4444
+                    tokens::ERROR
                 },
             )))
             .child(label(if state.listening_port.is_some() {
-                "MCP 服务运行中"
+                crate::tr!("settings.mcp_server_is_running")
             } else {
-                "MCP 服务未运行"
+                crate::tr!("settings.mcp_server_is_not_running")
             }))
             .child(
                 div()
@@ -270,8 +291,8 @@ impl SettingsView {
                     .child(address),
             )
             .child(
-                ActionButton::new("mcp-address", "复制地址", 32., colors.ink)
-                    .icon("复制歌词")
+                ActionButton::new("mcp-address", "settings.copy_address", 32., colors.ink)
+                    .icon("assets.copy_lyrics")
                     .glyph(16.)
                     .scaled(scale)
                     .on_click(move |_, _, cx| {
@@ -279,28 +300,35 @@ impl SettingsView {
                     }),
             )
             .child(
-                ActionButton::labeled("mcp-restart", "重启服务", "", 32.)
-                    .scaled(scale)
-                    .disabled(busy || !state.enabled)
-                    .on_click(move |_, _, cx| {
-                        view.update(cx, |this, cx| this.change(Change::Restart, cx))
-                    }),
+                ActionButton::labeled(
+                    "mcp-restart",
+                    crate::tr!("settings.restart_server"),
+                    "",
+                    32.,
+                )
+                .scaled(scale)
+                .disabled(busy || !state.enabled)
+                .on_click(move |_, _, cx| {
+                    view.update(cx, |this, cx| this.change(Change::Restart, cx))
+                }),
             );
-        let mut rows = vec![SettingRow::block("MCP 状态", card)];
+        let mut rows = vec![SettingRow::block("settings.mcp_status", card)];
         if let Some(error) = state.error {
             rows.push(SettingRow::block(
-                "MCP 错误",
-                div().text_color(rgb(0xef4444)).child(label(error)),
+                "settings.mcp_error",
+                div().text_color(rgb(tokens::ERROR)).child(label(error)),
             ));
         }
         let view = self.ai.clone();
         rows.push(
             self.row(
-                "启用 MCP 服务",
-                "启用本地 MCP 服务，让 AI Agent 接入应用生态，按需扩展能力",
+                "settings.enable_mcp_server",
+                crate::tr!(
+                    "settings.enable_the_local_mcp_server_so_ai_agents_can_join_the_app_ecos"
+                ),
                 crate::controls::toggle_scaled(
                     "mcp-enabled",
-                    "启用 MCP 服务",
+                    crate::tr!("settings.enable_mcp_server"),
                     state.enabled,
                     scale,
                     window,
@@ -319,8 +347,8 @@ impl SettingsView {
             let port_input = crate::text_input::TextInput::new(&port)
                 .text_center()
                 .prefix(
-                    ActionButton::new("mcp-port-minus", "减少端口", 24., colors.ink)
-                        .icon("最小化")
+                    ActionButton::new("mcp-port-minus", "settings.decrease_port", 24., colors.ink)
+                        .icon("assets.minimize")
                         .glyph(14.)
                         .scaled(scale)
                         .disabled(busy || state.port <= 1024)
@@ -334,8 +362,8 @@ impl SettingsView {
                         }),
                 )
                 .suffix(
-                    ActionButton::new("mcp-port-plus", "增加端口", 24., colors.ink)
-                        .icon("创建歌单")
+                    ActionButton::new("mcp-port-plus", "settings.increase_port", 24., colors.ink)
+                        .icon("assets.create_playlist")
                         .glyph(14.)
                         .scaled(scale)
                         .disabled(busy || state.port == u16::MAX)
@@ -355,8 +383,10 @@ impl SettingsView {
             }
             rows.push(
                 self.row(
-                    "监听端口",
-                    "修改端口后需要点击“重启服务”生效（1024–65535）",
+                    "settings.listen_port",
+                    crate::tr!(
+                        "settings.after_changing_the_port_click_restart_server_to_apply_it_1024"
+                    ),
                     crate::text_input::field(
                         "mcp-port",
                         port_input,
@@ -371,14 +401,16 @@ impl SettingsView {
                     .w(self.unit(200.)),
                     cx,
                 )
-                .child_of("启用 MCP 服务", true),
+                .child_of("settings.enable_mcp_server", true),
             );
             let view = self.ai.clone();
             rows.push(
                 self.row(
-                    "MCP 配置详情",
-                    "查看并复制 AI Agent 连接所需的 MCP 配置",
-                    ActionButton::labeled("mcp-config", "配置", "", 32.)
+                    "settings.mcp_configuration",
+                    crate::tr!(
+                        "settings.view_and_copy_the_mcp_configuration_required_to_connect_an_ai"
+                    ),
+                    ActionButton::labeled("mcp-config", crate::tr!("settings.configure"), "", 32.)
                         .scaled(scale)
                         .disabled(busy)
                         .on_click(move |_, window, cx| {
@@ -386,7 +418,7 @@ impl SettingsView {
                         }),
                     cx,
                 )
-                .child_of("启用 MCP 服务", true),
+                .child_of("settings.enable_mcp_server", true),
             );
         }
         vec![Section {
@@ -438,20 +470,25 @@ impl Render for Ai {
                     )
                     .child(
                         div().absolute().right(p.unit(10.)).top(p.unit(10.)).child(
-                            ActionButton::new("mcp-copy-config", "复制配置", 32., colors.ink)
-                                .icon("复制歌词")
-                                .glyph(16.)
-                                .scaled(p.scale)
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
-                                }),
+                            ActionButton::new(
+                                "mcp-copy-config",
+                                "settings.copy_configuration",
+                                32.,
+                                colors.ink,
+                            )
+                            .icon("assets.copy_lyrics")
+                            .glyph(16.)
+                            .scaled(p.scale)
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                            }),
                         ),
                     ),
             )
             .when(!self.agents.is_empty(), |d| {
-                d.child(label(
-                    "检测到以下 AI Agent 应用，支持的平台可一键写入 MCP 配置",
-                ))
+                d.child(label(crate::tr!(
+                    "settings.detected_the_following_ai_agents_supported_apps_can_be_configu"
+                )))
             })
             .children(self.agents.iter().enumerate().map(|(index, agent)| {
                 let agent = agent.clone();
@@ -477,11 +514,11 @@ impl Render for Ai {
                         ActionButton::labeled(
                             ("mcp-inject", index),
                             if !agent.injectable {
-                                "暂不支持"
+                                crate::tr!("settings.unavailable")
                             } else if agent.configured {
-                                "已配置"
+                                crate::tr!("settings.configured")
                             } else {
-                                "一键配置"
+                                crate::tr!("settings.configure_664")
                             },
                             "",
                             32.,
@@ -501,28 +538,47 @@ impl Render for Ai {
             })
             .backdrop(p.backdrop())
             .popup(
-                p.frame("MCP 配置详情", 600., false, window, cx)
-                    .child(body)
-                    .child(
-                        p.footer().child(
-                            ActionButton::labeled("mcp-config-close", "关闭", "", 36.)
-                                .primary()
-                                .scaled(p.scale)
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(Cancel), cx)
-                                }),
-                        ),
+                p.frame(
+                    crate::tr!("settings.mcp_configuration"),
+                    600.,
+                    false,
+                    window,
+                    cx,
+                )
+                .child(body)
+                .child(
+                    p.footer().child(
+                        ActionButton::labeled(
+                            "mcp-config-close",
+                            crate::tr!("account.close"),
+                            "",
+                            36.,
+                        )
+                        .primary()
+                        .scaled(p.scale)
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx)),
                     ),
+                ),
             );
         let view = cx.entity().downgrade();
-        let message = self.plan.as_ref().map(|plan| format!("在 {} 中新增 lyne MCP 配置（地址与连接密钥如上）。现有条目保持不变，写入前保存备份。\n{}", plan.agent.name, plan.agent.path.display())).unwrap_or_default();
+        let message = self
+            .plan
+            .as_ref()
+            .map(|plan| {
+                crate::tf!(
+                    "settings.add_a_lyne_mcp_entry_to_using_the_address_and_connection_key_s",
+                    a0 = plan.agent.name,
+                    a1 = plan.agent.path.display()
+                )
+            })
+            .unwrap_or_default();
         div()
             .child(dialog)
             .child(
                 crate::confirmation::Confirmation::new(
                     "mcp-inject-confirm",
                     self.plan.is_some(),
-                    "写入客户端配置？",
+                    crate::tr!("settings.write_client_configuration"),
                     message,
                     self.confirm_focus.clone(),
                     move |accepted, window, cx| {

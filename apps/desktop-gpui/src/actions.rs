@@ -102,7 +102,6 @@ pub fn dispatch(action: Action, cx: &mut App) {
             let mode = match mode {
                 ShuffleMode::Off => lyne_app::player::ShuffleMode::Off,
                 ShuffleMode::On => lyne_app::player::ShuffleMode::On,
-                ShuffleMode::Heartbeat => lyne_app::player::ShuffleMode::Heartbeat,
                 ShuffleMode::Unknown => return,
             };
             owner.client.send(Command::Shuffle(mode));
@@ -119,12 +118,14 @@ pub fn dispatch(action: Action, cx: &mut App) {
                     .online_likes
                     .snapshot()
                     .user
-                    .ok_or_else(|| anyhow::anyhow!("请先登录音乐平台"))
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(crate::tm!("actions.sign_in_to_your_music_service_first"))
+                    })
                     .and_then(|user| client.online_likes.toggle(user, id)),
                 None => return,
             };
             if let Err(error) = result {
-                crate::feedback::show(error.to_string(), true, cx);
+                crate::feedback::show(crate::i18n::error(&error), true, cx);
             }
             return;
         }

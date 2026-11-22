@@ -1,5 +1,7 @@
 use super::RecentView;
+use crate::menu::ContextMenuExt;
 use crate::menu::{DropdownMenu, MenuItem};
+use crate::theme::tokens;
 use crate::{assets::icon, controls::tint, theme::*, track_row::TrackRow};
 use gpui_kit::{base::Button, component::Icon, prelude::FluentBuilder, *};
 
@@ -25,7 +27,7 @@ impl RecentView {
                             .text_size(px(30.))
                             .line_height(px(36.))
                             .font_weight(FontWeight::BOLD)
-                            .child("播放历史"),
+                            .child(crate::tr!("assets.play_history")),
                     )
                     .when(count > 0, |el| {
                         el.child(
@@ -37,10 +39,10 @@ impl RecentView {
                                 .gap(px(4.))
                                 .text_color(tint(crate::theme::colors(cx).muted, 0.5))
                                 .child(
-                                    icon("曲目数量", 14., crate::theme::colors(cx).muted)
+                                    icon("assets.tracks", 14., crate::theme::colors(cx).muted)
                                         .opacity(0.5),
                                 )
-                                .child(format!("共 {count} 首")),
+                                .child(crate::tf!("daily.songs", count = count)),
                         )
                     }),
             )
@@ -64,31 +66,36 @@ impl RecentView {
                             .cursor_pointer()
                             .when(disabled || self.prepare.is_some(), |el| el.opacity(0.5))
                             .hover(|el| el.bg(tint(crate::theme::colors(cx).accent, 0.22)))
-                            .child(icon("播放", 18., crate::theme::colors(cx).accent))
-                            .child("播放全部")
+                            .child(icon("assets.play", 18., crate::theme::colors(cx).accent))
+                            .child(crate::tr!("cloud.play_all"))
                             .on_click(cx.listener(|this, _, _, cx| this.play(0, cx))),
                     )
                     .child(
-                        circle("recent-more", "更多", 36., crate::theme::colors(cx).ink)
-                            .disabled(disabled)
-                            .glyph(18.)
-                            .fill(0.12)
-                            .hover_fill(0.18)
-                            .dropdown_menu(move |menu, _, _| {
-                                let view = view.clone();
-                                menu.item(
-                                    MenuItem::new("清空历史")
-                                        .icon(Icon::empty().path("icons/next/trash.svg"))
-                                        .on_click(move |_, window, cx| {
-                                            let _ = view.update(cx, |this, cx| {
-                                                this.restore_focus = window.focused(cx);
-                                                this.confirm = true;
-                                                window.focus(&this.confirm_focus, cx);
-                                                cx.notify();
-                                            });
-                                        }),
-                                )
-                            }),
+                        circle(
+                            "recent-more",
+                            "assets.more",
+                            36.,
+                            crate::theme::colors(cx).ink,
+                        )
+                        .disabled(disabled)
+                        .glyph(18.)
+                        .fill(0.12)
+                        .hover_fill(0.18)
+                        .dropdown_menu(move |menu, _, _| {
+                            let view = view.clone();
+                            menu.item(
+                                MenuItem::new(crate::tr!("recent.clear_history"))
+                                    .icon(Icon::empty().path("icons/next/trash.svg"))
+                                    .on_click(move |_, window, cx| {
+                                        let _ = view.update(cx, |this, cx| {
+                                            this.restore_focus = window.focused(cx);
+                                            this.confirm = true;
+                                            window.focus(&this.confirm_focus, cx);
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                        }),
                     )
                     .child(div().flex_1())
                     .child(crate::filter_input::filter_input(
@@ -102,7 +109,7 @@ impl RecentView {
     }
     fn row(&self, row: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(track) = self.visible.get(row).and_then(|&i| self.tracks.get(i)) else {
-            return crate::paged_list::footer("没有更多了 ~", cx).into_any_element();
+            return crate::paged_list::footer(crate::tr!("cloud.no_more"), cx).into_any_element();
         };
         let artwork = track
             .artwork_key()
@@ -118,6 +125,57 @@ impl RecentView {
                     .into_any_element()
             })
             .unwrap_or_else(|| cover(crate::track_row::cover_edge(cx), 8.).into_any_element());
+        let actions = self.row_actions.downgrade();
+        let client = self.client.clone();
+        let (source_path, is_cue_track) = track
+            .source_path
+            .split_once(lyne_app::cue_sheet::VIRTUAL_SOURCE_MARKER)
+            .map_or((track.source_path.as_str(), false), |(path, _)| {
+                (path, true)
+            });
+        let target = crate::list_actions::Target {
+            title: track.title().into(),
+            info: None,
+            item: track
+                .track_id
+                .map(crate::selection::TrackRef::Online)
+                .or_else(|| {
+                    track
+                        .media_id
+                        .clone()
+                        .filter(|id| {
+                            self.client.catalog.lock().is_ok_and(|catalog| {
+                                catalog.collections.media_indices.contains_key(id)
+                            })
+                        })
+                        .map(crate::selection::TrackRef::Local)
+                }),
+            path: std::path::Path::new(source_path)
+                .is_absolute()
+                .then(|| source_path.to_owned()),
+            playlist: None,
+            online: track
+                .track_id
+                .map(|id| lyne_app::application::ncm::browse::Entry {
+                    id: crate::ncm::Id::Track(id),
+                    kind: lyne_app::application::ncm::browse::Kind::Song,
+                    name: track.title().into(),
+                    artist: track.artist.clone().unwrap_or_default(),
+                    album: track.album.clone().unwrap_or_default(),
+                    duration: track.duration_secs.unwrap_or_default(),
+                    cover: track.external_artwork_url.clone(),
+                    quality: None,
+                    download_max_level: None,
+                    vip: false,
+                    cloud: false,
+                    alias: String::new(),
+                    artists: vec![],
+                    album_id: None,
+                    track_count: None,
+                }),
+            can_edit_metadata: crate::metadata_editor::supports_file(&track.source_path),
+            can_delete_file: !is_cue_track,
+        };
         let play = cx.listener(move |this, _, _, cx| this.play(row, cx));
         TrackRow {
             like: crate::likes::for_track(
@@ -152,15 +210,23 @@ impl RecentView {
                         crate::theme::colors(cx).muted,
                     ))
                 })
-                .child(div().truncate().child(crate::typography::label(
-                    track.artist.clone().unwrap_or_else(|| "未知歌手".into()),
-                )))
+                .child(
+                    div().truncate().child(crate::typography::label(
+                        track
+                            .artist
+                            .clone()
+                            .unwrap_or_else(|| crate::tr!("recent.unknown_artist").into()),
+                    )),
+                )
                 .into_any_element(),
             album: Some(
                 div()
                     .truncate()
                     .child(crate::typography::label(
-                        track.album.clone().unwrap_or_else(|| "未知专辑".into()),
+                        track
+                            .album
+                            .clone()
+                            .unwrap_or_else(|| crate::tr!("library.unknown_album").into()),
                     ))
                     .into_any_element(),
             ),
@@ -174,6 +240,9 @@ impl RecentView {
                 this.play(row, cx);
             }
         }))
+        .context_menu(move |menu, _, cx| {
+            crate::list_actions::menu(menu, target.clone(), client.clone(), actions.clone(), cx)
+        })
         .into_any_element()
     }
 }
@@ -189,6 +258,7 @@ impl Render for RecentView {
             .flex()
             .flex_col()
             .child(self.heading(window, cx))
+            .child(self.row_actions.clone())
             .when_some(self.error.clone(), |el, error| {
                 el.child(
                     div()
@@ -197,17 +267,28 @@ impl Render for RecentView {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .text_color(rgb(0xef4444))
+                        .text_color(rgb(tokens::ERROR))
                         .child(div().flex_1().child(error))
                         .child(
-                            circle("recent-retry", "刷新", 32., crate::theme::colors(cx).ink)
-                                .glyph(16.)
-                                .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                            circle(
+                                "recent-retry",
+                                "assets.refresh",
+                                32.,
+                                crate::theme::colors(cx).ink,
+                            )
+                            .glyph(16.)
+                            .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                         ),
                 )
             })
             .when(!self.visible.is_empty(), |el| {
-                el.child(crate::track_row::heading(true, false, cx)).child(
+                el.child(crate::track_row::heading_with(
+                    true,
+                    false,
+                    crate::track_sort::trigger("history", true, Self::filter, cx),
+                    cx,
+                ))
+                .child(
                     div()
                         .flex_1()
                         .min_h_0()
@@ -228,7 +309,7 @@ impl Render for RecentView {
                                 div().absolute().right(px(26.)).bottom(px(20.)).child(
                                     circle(
                                         "recent-locate",
-                                        "定位当前",
+                                        "assets.locate_current_track",
                                         40.,
                                         crate::theme::colors(cx).accent,
                                     )
@@ -262,14 +343,16 @@ impl Render for RecentView {
                             .items_center()
                             .text_color(tint(crate::theme::colors(cx).muted, 0.5))
                             .child(
-                                icon("播放历史", 48., crate::theme::colors(cx).muted)
+                                icon("assets.play_history", 48., crate::theme::colors(cx).muted)
                                     .opacity(0.15)
                                     .mb(px(12.)),
                             )
                             .child(if self.loading {
-                                "加载中…"
+                                crate::tr!("account.loading")
                             } else {
-                                "还没有播放记录，先去随便听点什么吧"
+                                crate::tr!(
+                                    "recent.no_playback_history_yet_play_something_to_get_started"
+                                )
                             }),
                     ),
                 )
@@ -279,8 +362,8 @@ impl Render for RecentView {
                 el.child(crate::confirmation::Confirmation::new(
                     "history-clear",
                     self.confirm,
-                    "清空播放历史",
-                    "确认清空全部播放历史吗？此操作不可撤销！",
+                    crate::tr!("recent.clear_play_history"),
+                    crate::tr!("recent.clear_all_play_history_this_cannot_be_undone"),
                     self.confirm_focus.clone(),
                     move |confirmed, window, cx| {
                         let _ = view.update(cx, |this, cx| {

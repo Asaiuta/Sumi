@@ -17,7 +17,7 @@ pub struct MediaSourcesView {
     source_revision: u64,
     path: String,
     entries: Vec<Entry>,
-    error: Option<String>,
+    error: Option<crate::i18n::Message>,
     lane: crate::latest_request::LatestRequest<String>,
     task: Option<Task<()>>,
     adding: Option<Task<()>>,
@@ -98,7 +98,7 @@ impl MediaSourcesView {
         let work = cx.background_executor().spawn(async move {
             browse(&app, &source, &path)
                 .await
-                .map_err(|e| format!("{e:#}"))
+                .map_err(|e| crate::i18n::error(&e))
         });
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -112,7 +112,7 @@ impl MediaSourcesView {
                         }
                         Err(error) => {
                             log::error!("Media source browsing failed: {error}");
-                            this.error = Some("连接失败，请检查媒体源或稍后重试".into());
+                            this.error = Some(crate::tm!("media_sources.connection_failed_check_the_media_source_or_try_again_later"));
                         }
                     }
                     cx.notify();
@@ -165,8 +165,13 @@ impl MediaSourcesView {
                 this.adding = None;
                 if this.source_revision == generation && this.path == requested_path {
                     this.notice = Some(match result {
-                        Ok(_) => "已加入扫描队列，可在音乐目录管理查看进度".into(),
-                        Err(error) => format!("加入曲库失败：{error}"),
+                        Ok(_) => {
+                            crate::tr!("media_sources.scan_queued_view_progress_in_music_folders")
+                                .into()
+                        }
+                        Err(error) => {
+                            crate::tf!("media_sources.could_not_add_to_library", error = error)
+                        }
                     });
                 }
                 cx.notify();
@@ -181,13 +186,13 @@ impl MediaSourcesView {
         let configured = self.source.is_some();
         let message = error.clone().unwrap_or_else(|| {
             if model.busy() || self.task.is_some() {
-                "正在加载".into()
+                crate::tr!("cloud.loading").into()
             } else if !configured {
-                "尚未配置流媒体服务器".into()
+                crate::tr!("media_sources.no_streaming_server_configured").into()
             } else if self.tab != 0 {
-                "WebDAV 按文件夹浏览音乐".into()
+                crate::tr!("media_sources.browse_webdav_music_by_folder").into()
             } else {
-                "此文件夹为空".into()
+                crate::tr!("media_sources.this_folder_is_empty").into()
             }
         });
         let mut center = div()
@@ -215,25 +220,32 @@ impl MediaSourcesView {
                         .mt(px(4.))
                         .text_size(px(12.))
                         .text_color(tint(colors.muted, 0.4))
-                        .child(label("点击右上角添加一个开始使用")),
+                        .child(label(crate::tr!(
+                            "media_sources.click_the_button_at_the_top_right_to_add_one"
+                        ))),
                 )
                 .child(
                     div().mt(px(16.)).child(
-                        ActionButton::labeled("source-go-settings", "前往设置添加", "", 36.)
-                            .tonal(colors.accent)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSettings))),
+                        ActionButton::labeled(
+                            "source-go-settings",
+                            crate::tr!("media_sources.go_to_settings"),
+                            "",
+                            36.,
+                        )
+                        .tonal(colors.accent)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSettings))),
                     ),
                 );
         } else if error.is_some() {
             center = center.child(div().mt(px(16.)).child(
-                ActionButton::labeled("source-retry", "重试", "", 36.).on_click(cx.listener(
-                    |this, _, _, cx| {
+                ActionButton::labeled("source-retry", crate::tr!("cloud.retry"), "", 36.).on_click(
+                    cx.listener(|this, _, _, cx| {
                         this.model.update(cx, |m, cx| m.refresh(cx));
                         if this.source.is_some() {
                             this.load(this.path.clone(), cx);
                         }
-                    },
-                )),
+                    }),
+                ),
             ));
         }
         div()
@@ -272,12 +284,17 @@ impl Render for MediaSourcesView {
                             .text_size(px(30.))
                             .line_height(px(36.))
                             .font_weight(FontWeight::BOLD)
-                            .child(label("媒体源")),
+                            .child(label(crate::tr!("assets.media_sources"))),
                     )
                     .when(self.source.is_some(), |el| {
                         el.child(
-                            ActionButton::labeled("source-manage", "管理媒体源", "", 32.)
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSettings))),
+                            ActionButton::labeled(
+                                "source-manage",
+                                crate::tr!("media_sources.manage_media_sources"),
+                                "",
+                                32.,
+                            )
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSettings))),
                         )
                     }),
             )
@@ -298,24 +315,29 @@ impl Render for MediaSourcesView {
                             .bg(rgb(colors.accent)),
                     )
                     .children(
-                        ["歌曲", "专辑", "歌手", "歌单"]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, name)| {
-                                Button::new(("source-tab", i))
-                                    .w(px(52.))
-                                    .h(px(32.))
-                                    .text_color(rgb(if i == self.tab {
-                                        colors.accent
-                                    } else {
-                                        colors.muted
-                                    }))
-                                    .child(label(name))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.tab = i;
-                                        cx.notify();
-                                    }))
-                            }),
+                        [
+                            crate::tr!("library.songs"),
+                            crate::tr!("account.albums"),
+                            crate::tr!("assets.artists"),
+                            crate::tr!("account.playlists"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, name)| {
+                            Button::new(("source-tab", i))
+                                .w(px(52.))
+                                .h(px(32.))
+                                .text_color(rgb(if i == self.tab {
+                                    colors.accent
+                                } else {
+                                    colors.muted
+                                }))
+                                .child(label(name))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.tab = i;
+                                    cx.notify();
+                                }))
+                        }),
                     ),
             );
         let mut page = div().size_full().flex().flex_col().child(heading);
@@ -336,30 +358,41 @@ impl Render for MediaSourcesView {
                     .items_center()
                     .gap(px(12.))
                     .child(
-                        ActionButton::labeled("source-up", "上一级", "", 32.)
-                            .disabled(self.path == "/")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let path = this
-                                    .path
-                                    .trim_end_matches('/')
-                                    .rsplit_once('/')
-                                    .map(|(parent, _)| if parent.is_empty() { "/" } else { parent })
-                                    .unwrap_or("/")
-                                    .to_owned();
-                                this.load(path, cx);
-                            })),
+                        ActionButton::labeled(
+                            "source-up",
+                            crate::tr!("media_sources.parent_folder"),
+                            "",
+                            32.,
+                        )
+                        .disabled(self.path == "/")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let path = this
+                                .path
+                                .trim_end_matches('/')
+                                .rsplit_once('/')
+                                .map(|(parent, _)| if parent.is_empty() { "/" } else { parent })
+                                .unwrap_or("/")
+                                .to_owned();
+                            this.load(path, cx);
+                        })),
                     )
                     .child(label(format!("{source} · {}", self.path)))
                     .child(div().flex_1())
                     .child(
-                        ActionButton::labeled("source-add-folder", "加入曲库", "", 32.)
-                            .disabled(!self.browsed || self.adding.is_some())
-                            .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx))),
+                        ActionButton::labeled(
+                            "source-add-folder",
+                            crate::tr!("media_sources.add_to_library"),
+                            "",
+                            32.,
+                        )
+                        .disabled(!self.browsed || self.adding.is_some())
+                        .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx))),
                     )
                     .child(
-                        crate::theme::circle("source-refresh", "刷新", 32., colors.ink).on_click(
-                            cx.listener(|this, _, _, cx| this.load(this.path.clone(), cx)),
-                        ),
+                        crate::theme::circle("source-refresh", "assets.refresh", 32., colors.ink)
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.load(this.path.clone(), cx)),
+                            ),
                     ),
             );
             if let Some(notice) = &self.notice {
@@ -398,9 +431,9 @@ impl Render for MediaSourcesView {
                                             .hover(|el| el.bg(tint(colors.accent, 0.08)))
                                             .child(crate::assets::icon(
                                                 if entry.is_dir {
-                                                    "文件夹"
+                                                    "assets.folders"
                                                 } else {
-                                                    "音乐库"
+                                                    "assets.library"
                                                 },
                                                 24.,
                                                 colors.muted,

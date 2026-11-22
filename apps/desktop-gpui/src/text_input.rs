@@ -9,6 +9,27 @@ use gpui_kit::{
     *,
 };
 
+/// Keep the editor, focus, selection and draft alive when only its prompt changes.
+pub fn localized_state(
+    key: &'static str,
+    window: &mut Window,
+    cx: &mut Context<InputState>,
+) -> InputState {
+    let mut locale = crate::i18n::Locale::current();
+    let observer = cx.observe_global_in::<crate::preferences::Preferences>(
+        window,
+        move |state, window, cx| {
+            let next = cx.global::<crate::preferences::Preferences>().locale;
+            if next != locale {
+                locale = next;
+                state.set_placeholder(crate::i18n::text_in(key, next), window, cx);
+            }
+        },
+    );
+    cx.on_release(move |_, _| drop(observer)).detach();
+    InputState::new(window, cx).placeholder(crate::i18n::text(key))
+}
+
 #[derive(IntoElement)]
 pub struct TextInput {
     input: Input,

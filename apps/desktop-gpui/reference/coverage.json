@@ -3,18 +3,23 @@
   "routes": [
     {
       "route": "recommend",
-      "implementation": "partial",
+      "implementation": "complete",
       "visual": "partial",
-      "behavior": "partial",
-      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "behavior": "complete",
+      "evidence": ".trellis/tasks/11-12-daily-fm-heartbeat/research/completion-20261120.md",
       "implemented_behaviors": [
         "real local-library hero and recommendation actions",
         "persistent listening-session statistics",
-        "history and recent-activity refresh"
+        "history and recent-activity refresh",
+        "account/revision-bound home recommendations with a single coalesced request lane",
+        "personal playlists and radar sections using shared SPlayer-Next card layout",
+        "consumed daily/liked hero sources and online-liked random playback",
+        "login-aware daily, heartbeat and FM shortcuts",
+        "shared coalesced daily request; no unused FM/MV/podcast preview requests",
+        "paired installed-reference screenshots for task-owned controls"
       ],
       "remaining": [
-        "complete recommendation sources",
-        "paired final visual and motion acceptance"
+        "full-home motion and responsive acceptance beyond this task"
       ]
     },
     {
@@ -43,44 +48,67 @@
     {
       "route": "album-detail",
       "implementation": "partial",
-      "visual": "pending",
+      "visual": "partial",
       "behavior": "partial",
       "evidence": "tmp/gpui-rewrite/online-qa",
       "remaining": [
-        "complete context menus and row favorites",
+        "full row-menu artwork and other-task actions; row-favorite lifecycle outside this slice",
         "atomic account binding and account lifecycle",
-        "paired visual and motion acceptance"
-      ]
+        "broader paired theme, responsive and motion acceptance"
+      ],
+      "implemented_behaviors": [
+        "shared row menus, bulk queue/playlist actions and scoped sorting with local-only fields hidden",
+        "local/provider multi-disc default grouping, filtered disc-local numbering and explicit-sort flattening"
+      ],
+      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "playlist-detail",
       "implementation": "partial",
-      "visual": "pending",
+      "visual": "partial",
       "behavior": "partial",
       "evidence": "tmp/gpui-rewrite/online-qa",
       "remaining": [
-        "complete context menus and row favorites",
+        "full row-menu artwork and other-task actions; row-favorite lifecycle outside this slice",
         "atomic account binding and account lifecycle",
-        "paired visual and motion acceptance"
-      ]
+        "broader paired theme, responsive and motion acceptance"
+      ],
+      "implemented_behaviors": [
+        "shared row menus, bulk queue/playlist actions and scoped sorting with local-only fields hidden",
+        "ordinary owned online playlist member removal, rename and delete with guarded account/ownership checks and immediate sidebar refresh",
+        "local transactional stale-order-checked playlist drag and restart persistence"
+      ],
+      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "daily-songs",
-      "implementation": "pending",
-      "visual": "pending",
-      "behavior": "pending"
+      "implementation": "complete",
+      "visual": "complete",
+      "behavior": "complete",
+      "evidence": ".trellis/tasks/11-12-daily-fm-heartbeat/research/completion-20261120.md",
+      "remaining": [],
+      "acceptance_scope": "Installed SPlayer-Next 1.2.0 paired 1200x1040/96-DPI task controls; local fixtures only; broader responsive/motion/performance acceptance stays with its owning tasks.",
+      "implemented_behaviors": [
+        "06:00 rollover, per-account 14-day bounded archives, history and refresh",
+        "shared online rows, menus, selection and batch actions with lazy queue playback",
+        "distinct login, loading, empty and failure states; old-account rejection"
+      ]
     },
     {
       "route": "artist-detail",
       "implementation": "partial",
-      "visual": "pending",
+      "visual": "partial",
       "behavior": "partial",
       "evidence": "tmp/gpui-rewrite/online-qa",
       "remaining": [
-        "complete context menus and row favorites",
+        "full row-menu artwork and other-task actions; row-favorite lifecycle outside this slice",
         "atomic account binding and account lifecycle",
-        "paired visual and motion acceptance"
-      ]
+        "broader paired theme, responsive and motion acceptance"
+      ],
+      "implemented_behaviors": [
+        "shared row menus, bulk queue/playlist actions and scoped sorting with local-only fields hidden"
+      ],
+      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "video-detail",
@@ -90,9 +118,18 @@
     },
     {
       "route": "personal-fm",
-      "implementation": "pending",
-      "visual": "pending",
-      "behavior": "pending"
+      "implementation": "complete",
+      "visual": "complete",
+      "behavior": "complete",
+      "evidence": ".trellis/tasks/11-12-daily-fm-heartbeat/research/completion-20261120.md",
+      "remaining": [],
+      "acceptance_scope": "Installed SPlayer-Next 1.2.0 paired 1200x1040/96-DPI task controls; local fixtures only; broader responsive/motion/performance acceptance stays with its owning tasks.",
+      "implemented_behaviors": [
+        "independent bounded pool with serialized refill unaffected by pause/seek",
+        "next, natural EOF, trash played seconds and manual error recovery",
+        "mode locks across native player, tray and SMTC; queue preserved",
+        "four modes and 42 scenes; options persist while playback does not restore"
+      ]
     },
     {
       "route": "radio",
@@ -114,12 +151,15 @@
       "evidence": "tmp/gpui-rewrite/continuation-qa",
       "implemented_behaviors": [
         "persistent local likes, batch selection and playlist mutations",
-        "shared account-bound online likes; isolated success, failed-unlike retention and removal verified"
+        "shared account-bound online likes; isolated success, failed-unlike retention and removal verified",
+        "shared Copy-key batch selection, epoch-safe completion, scoped sorting and row menus",
+        "native two-selected queue insertion and retained failures"
       ],
       "remaining": [
         "paired theme and responsive comparisons",
-        "full action menus and motion acceptance"
-      ]
+        "full other-task menu actions and broader motion acceptance"
+      ],
+      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "liked",
@@ -129,12 +169,15 @@
       "evidence": "tmp/gpui-rewrite/continuation-qa",
       "implemented_behaviors": [
         "persistent local likes, batch selection and playlist mutations",
-        "shared account-bound online likes; isolated success, failed-unlike retention and removal verified"
+        "shared account-bound online likes; isolated success, failed-unlike retention and removal verified",
+        "shared Copy-key batch selection, epoch-safe completion, scoped sorting and row menus",
+        "native two-selected queue insertion and retained failures"
       ],
       "remaining": [
         "paired theme and responsive comparisons",
-        "full action menus and motion acceptance"
-      ]
+        "full other-task menu actions and broader motion acceptance"
+      ],
+      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "cloud",
@@ -151,15 +194,17 @@
         "retained confirmation exit and shared no-match search state",
         "single-song matching via cloud row menu, keyword search or NCM ID detail preview",
         "revision-bound match confirmation, retained rejection and non-retryable unknown outcome",
-        "bounded deduplicated virtual candidates and one authoritative refresh after matching"
+        "bounded deduplicated virtual candidates and one authoritative refresh after matching",
+        "batch insertion after current skips existing tracks, including one selected track",
+        "scoped online sorting and shared row actions; native deletion rejection retains confirmation and selection"
       ],
       "matching_evidence": ".trellis/tasks/11-13-cloud-match-entry/research/implementation-20261117.md",
       "remaining": [
         "file upload pipeline and progress dialog",
-        "queue insertion after current track",
         "paired responsive and motion acceptance",
-        "sorting and complete song context menus"
-      ]
+        "full other-task song-menu actions and artwork"
+      ],
+      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "song-wiki",
@@ -169,9 +214,15 @@
     },
     {
       "route": "download",
-      "implementation": "pending",
+      "implementation": "partial",
       "visual": "pending",
-      "behavior": "pending"
+      "behavior": "partial",
+      "evidence": ".trellis/tasks/11-12-download-manager/research/execution-20261120.md",
+      "remaining": [
+        "Current native fixture and publication-recovery acceptance are in progress.",
+        "Five base tiers only; advanced account entitlement mapping has no observed evidence.",
+        "Reference 1.2.0 renderer captures are supplementary; current 1.2.1 paired runtime parity remains unverified."
+      ]
     },
     {
       "route": "streaming",
@@ -198,11 +249,18 @@
       "visual": "partial",
       "behavior": "partial",
       "remaining": [
-        "sorting and multi-selection",
-        "context menus and drag/drop",
-        "paired visual acceptance"
+        "full row-menu artwork and other-task actions (metadata, downloads, comments, plugins)",
+        "broader theme, responsive and motion acceptance"
       ],
-      "evidence": "tmp/gpui-rewrite/continuation-qa"
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "implemented_behaviors": [
+        "shared selection and batch actions across all five local routes; partial failures retain failed selection",
+        "ten-field scoped persistent pinyin/numeric sorting and bounded latest-query filtering",
+        "separate membership removal, library removal and confirmed file deletion",
+        "incremental scan refresh with terminal task evidence",
+        "task-control paired screenshots and narrow-window toolbar capture"
+      ],
+      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "recent",
@@ -217,29 +275,35 @@
         "filter, virtual rows, locate current and clear confirmation",
         "full ordered queue prepared with selected start index",
         "actual 16-track queue retains original order when playing third row",
-        "actual long-list footer and locate-current"
+        "actual long-list footer and locate-current",
+        "scoped sorting and local/provider row actions; non-library local paths omit catalog removal and deletion"
       ],
       "remaining": [
-        "sorting and complete context menus",
+        "full other-task context-menu actions and artwork",
         "row favorites and account lifecycle",
         "paired motion acceptance"
-      ]
+      ],
+      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "created-playlists",
       "implementation": "partial",
-      "visual": "pending",
+      "visual": "partial",
       "behavior": "partial",
       "remaining": [
-        "complete playlist management, sorting and batch menu",
-        "paired visual and motion acceptance"
+        "remaining other-task playlist actions and full menu presentation",
+        "broader paired theme, responsive and motion acceptance"
       ],
       "evidence": "tmp/gpui-rewrite/continuation-qa",
       "implemented_behaviors": [
         "real sidebar local/online list and identity navigation",
         "local creation, detail ordering, filtering and play-all",
-        "local edit/delete cancellation, failure retention and successful retry"
-      ]
+        "local edit/delete cancellation, failure retention and successful retry",
+        "local membership removal, transactional drag reorder and restart persistence",
+        "ordinary owned online member removal, rename and delete; failures preserve input/selection and success refreshes sidebar",
+        "scoped ordering and shared batch controls"
+      ],
+      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "collected-playlists",
@@ -265,14 +329,32 @@
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
-      "evidence": "tmp/gpui-rewrite/continuation-qa"
+      "evidence": ".trellis/tasks/11-12-player-entry-actions/research/installed-reference-paired-acceptance-20261120.md",
+      "implemented_behaviors": [
+        "header recognition entry opens the GPUI song-recognition dialog with system/microphone selection",
+        "Rust capture, Shazam signature matching, NCM mapping and result/error/cancel UI are implemented",
+        "native loopback capture matched Aimer - Brave Shine to NCM track ncm:32358691; result search opened the expected NCM query",
+        "paired installed SPlayer-Next 1.2.0 recognition capture/result and microphone selection at 1280x800/96 DPI"
+      ],
+      "remaining": [
+        "NCM result playback could not resolve a URL in the isolated no-account profile"
+      ]
     },
     {
       "surface": "player-bar",
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
-      "evidence": "tmp/gpui-rewrite/continuation-qa"
+      "evidence": ".trellis/tasks/11-12-player-entry-actions/research",
+      "implemented_behaviors": [
+        "shared current-track menu supports playlist, comments, same-title search, copy/share, file clipboard/path actions and confirmed file deletion; more-actions submenu supports pointer and keyboard navigation",
+        "native full-player comments panel rendered populated Netease hot/latest comments and exposed Netease/QQ Music/Kugou source choices",
+        "paired installed SPlayer-Next comments initial page and NCM/QM/KG source menu at 1280x800/96 DPI"
+      ],
+      "remaining": [
+        "native pagination, retry, like and alternate-provider selection",
+        "NCM-track native menu input and playlist Picker/shared-menu acceptance; local-track menu and more-actions pointer opening captured on an isolated desktop"
+      ]
     },
     {
       "surface": "playback-toolbox",
@@ -292,7 +374,7 @@
         "FIR previews coalesce and preserve verified effective state while pending or failed; external room IR survives EQ disable and mode changes",
         "EQ owned-HWND captures verify normal/compact/full entry, positive and negative center fill, Pop values, FIR selection, disable/re-enable, Escape and reset against settings readback; second isolated round quit normally",
         "new IIR chains retain their initial target without a unity block; exact-epoch seed grants cannot bypass later FIR handoff",
-        "bar-more placeholder hidden pending 11-12-player-entry-actions",
+        "bar-more uses the shared current-track menu; paired local/NCM native input evidence remains pending",
         "AB track-token control service and joined idle/50ms supervisor; atomic point capture, adjustment, individual clear, enable/disable; stale identities and preload claims rejected",
         "AB bounded PCM expansion and A retention, epoch-aware callback rebind, baseline release on disable and same-session entry change; oversized regions expose SourceSeek and decode failure",
         "AB native shared 440px panel, reference m:ss.d flooring and repeat-2 icon, passive seek markers, clickable label below time; normal menu and 440x370 empty panel captured at 1280x800/96DPI/light",
@@ -324,7 +406,9 @@
         "SPlayer-Next geometry and processing: 80-2000Hz mirrored/reversed bands, variable bar width, time-based smoothing, edge fade and 0.15/0.65 opacity transition",
         "music-spectrum Beta settings with persisted enable, bar-width and reverse preferences; five focused numeric/geometry tests including oversampled bilateral neighborhoods",
         "frozen candidate production OpenPlayer/ClosePlayer/Hide/Quit: actual local PCM, zero read/paint increments after pause/off/exit/minimize/tray Hide, normal on/off process exits0 and 20 PNG hashes; 12-frame native GIF has 11 changing bottom-strip transitions",
-        "reduced-motion native functional pass: advancing playback15.195->20.23s, zero spectrum reads/paints over5s and normal Quit0; versioned spectrum backup defaults/bounds/roundtrip release tests2/2 and strict release Clippy pass"
+        "reduced-motion native functional pass: advancing playback15.195->20.23s, zero spectrum reads/paints over5s and normal Quit0; versioned spectrum backup defaults/bounds/roundtrip release tests2/2 and strict release Clippy pass",
+        "add-to-playlist reuses PlaylistPicker for local and NCM identities; typed hot/latest comments load with metadata matching, pagination, retry and distinct empty/error states; account-bound comment likes update after success",
+        "song recognition captures Windows loopback or microphone PCM, generates a MIT Shazam signature and keeps PCM bounded to eight seconds; source, capture, matching, result, error and cancel states are implemented in Rust/GPUI"
       ],
       "remaining": [
         "complete metadata/control geometry",
@@ -334,7 +418,10 @@
         "eligible visible-audio on/off CPU/RSS pair: final samples rejected for low RAM; quiet retries have cross-run cursor mismatch and timed in-interval movement",
         "native settings physical interaction and remaining width/reverse/immersive state matrix",
         "paired runtime visual review against installed SPlayer-Next",
-        "ETW frame-time and GPU acceptance (PresentMon access denied)"
+        "ETW frame-time and GPU acceptance (PresentMon access denied)",
+        "local add-to-playlist submission and picker z-order above the fullscreen overlay passed on an isolated desktop; NCM submission and paired reference capture remain open",
+        "comments pagination, retry, like interaction, focus and scrolling need native runtime evidence; the initial comments geometry and 1280x800/96-DPI paired view are captured",
+        "recognition matched Aimer - Brave Shine to ncm:32358691 with installed SPlayer-Next paired 1280x800/96-DPI capture; no-account NCM playback remains unverified"
       ],
       "evidence": ".trellis/tasks/11-12-native-spectrum-visual/research"
     },
@@ -406,6 +493,11 @@
         "remove entry",
         "clear queue",
         "locate current",
+        "play-next insertion from queue row context menu",
+        "entry-id-based row identity and playback status projection",
+        "drag reorder in compact and full-player panels with preview, drop indicator and edge auto-scroll",
+        "committed queue updates use sparse-entry deltas when the projection revision is current",
+        "sparse-key rebalance invalidates incremental projection so every rewritten order key is reloaded",
         "backdrop dismissal",
         "Escape dismissal"
       ],
@@ -413,7 +505,8 @@
         "backdrop blur",
         "drawer motion",
         "busy/disabled-state parity",
-        "paired visual acceptance",
+        "paired visual acceptance and native queue reorder interaction evidence",
+        "10,000-entry drag frame-time evidence",
         "keyboard/accessibility matrix"
       ],
       "evidence": "tmp/gpui-rewrite/continuation-qa"
@@ -436,9 +529,11 @@
         "actual output devices, normalization and preload apply status",
         "250ms settings navigation color transitions",
         "typed remappable application shortcuts and conflict rejection",
-        "bounded versioned presentation backup, restore and reset confirmation",
+        "portable v2 settings backup, v1 import, restart-time restore/reset and double-confirmed profile clear",
         "separate persisted normal/maximized window geometry",
         "real cache enable/capacity with failure retention",
+        "on-demand cache usage for provider audio, online lyrics and resampled audio, with confirmed per-category and full clear (tmp/cache-maintenance)",
+        "cache directory selection, open and restore default, with ownership validation and a real resample write after restart",
         "media source settings and native about page",
         "default-off bounded loopback MCP, opaque local search/play, typed playback controls, encrypted independent key and confirmed client configuration"
       ]
@@ -520,7 +615,7 @@
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
-      "evidence": ".trellis/tasks/11-12-desktop-system-integration/research/p2-validation.md",
+      "evidence": ".trellis/tasks/11-12-desktop-system-integration/research/p6-validation-20261118.md",
       "implemented_behaviors": [
         "shared typed dispatcher for all 15 application shortcut actions",
         "player and desktop lyric transport buttons use the same dispatcher",
@@ -535,13 +630,19 @@
         "vendored input lifecycle compatibility: 228 state, 20 cursor and one Markdown regression pass",
         "slider cancellation: 21 module regressions including late mouse/touch events and fresh gestures",
         "real Cookie drag/hide/helper release/restore retains visible selection, five-second stability and keyboard undo/redo",
-        "distinct login dialog layers survive explicitly activated native accessibility and normal popup Quit"
+        "distinct login dialog layers survive explicitly activated native accessibility and normal popup Quit",
+        "Windows SMTC title/artist/album, exact shared PNG bytes, absolute transport, seek, repeat/shuffle, disable/paused reenable and missing-cover clearing: 19 assertions/34 session snapshots; frozen run06 normal Quit; 18 receipts/17 PNGs audited; p3-validation-20261117.md",
+        "SMTC code 6ff6d2d: preference generations reject stale callbacks, Drop clears retained thumbnail, absolute transport invalidates pending online starts; final isolated suite 133/133; native-commit 23 assertions/49 snapshots, 22 receipts/21 PNG hashes and normal Quit 0; p3-completion-20261117.md",
+        "Taskbar implementation: four thumbnail controls, play/pause/like state projection, progress preference and paused/playing progress; online URL track state covered",
+        "Taskbar cover preview: current media-id/revision guarded artwork, off-thread 640px decode, DWM iconic thumbnail/live preview, setting clears iconic mode; desktop release suite 155 passed/3 ignored, strict release Clippy passed",
+        "Hidden owned-HWND DWM probe: both iconic messages submit cached bitmaps; 1/1 test passed with normal exit; this does not establish Explorer hover visuals"
       ],
       "remaining": [
         "physical Ctrl+comma, Ctrl+Escape system interception and focus-loss matrix",
         "precise hidden input offsets/ranges, early-close boundaries and release hidden CPU budget",
         "physical close/foreground matrix and real Explorer restart",
-        "Windows media controls, global shortcuts and taskbar integration",
+        "physical media keys, OS media flyout visuals and rapid-switch timing matrix",
+        "physical global shortcut acceptance and Explorer taskbar button/progress/cover-preview visuals, including hide/show, pause state and setting-off system-default preview",
         "non-Windows media control build and hardware validation"
       ]
     },
@@ -585,6 +686,20 @@
       "remaining": [
         "Complete theme/DPI/accessibility matrix belongs to parent parity closure; current paired evidence is 1200x900/96 DPI light mode"
       ]
+    },
+    {
+      "surface": "heartbeat-mode",
+      "implementation": "complete",
+      "visual": "complete",
+      "behavior": "complete",
+      "evidence": ".trellis/tasks/11-12-daily-fm-heartbeat/research/completion-20261120.md",
+      "remaining": [],
+      "implemented_behaviors": [
+        "account-owned persistent queue marker separate from ShuffleMode",
+        "replace/unshuffle on enter, preserve rows on exit, matching-account restart restore",
+        "home/sidebar/transport entry and state; lazy first playback",
+        "account switch exits modes, retires online audio identity and retains local rows"
+      ]
     }
   ],
   "native_package": "apps/desktop-gpui",
@@ -614,18 +729,21 @@
     {
       "route": "/",
       "surface": "home",
-      "implementation": "partial",
+      "implementation": "complete",
       "visual": "partial",
-      "behavior": "partial",
+      "behavior": "complete",
       "remaining": [
-        "provider recommendations and signed-in states",
-        "paired final visual and motion acceptance"
+        "full-home motion and responsive acceptance beyond this task"
       ],
-      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "evidence": ".trellis/tasks/11-12-daily-fm-heartbeat/research/completion-20261120.md",
       "implemented_behaviors": [
         "real local recommendations and ordered playback",
         "measured listening summary and recent activity",
-        "shared hoverable cards and presentation preferences"
+        "shared hoverable cards and presentation preferences",
+        "account/revision-bound personal playlists and radar with bounded requests and explicit failures",
+        "daily/liked hero sources and online-liked random playback",
+        "daily archive, heartbeat and FM functional entry flows; account cleanup",
+        "paired installed-reference task-control screenshots"
       ]
     },
     {
@@ -634,7 +752,11 @@
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
-      "evidence": "tmp/gpui-rewrite/continuation-qa"
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "implemented_behaviors": [
+        "task-scoped shared sorting, row actions and collection selection evidence"
+      ],
+      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "/artists/local",
@@ -642,7 +764,12 @@
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
-      "evidence": "tmp/gpui-rewrite/continuation-qa"
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "implemented_behaviors": [
+        "task-scoped shared sorting, row actions and collection selection evidence",
+        "grid name order uses background pinyin/numeric keys and differs from default order in native fixtures"
+      ],
+      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "/albums/local",
@@ -650,7 +777,12 @@
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
-      "evidence": "tmp/gpui-rewrite/continuation-qa"
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "implemented_behaviors": [
+        "task-scoped shared sorting, row actions and collection selection evidence",
+        "grid name order uses background pinyin/numeric keys and differs from default order in native fixtures"
+      ],
+      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "/artist/local/:name",
@@ -658,7 +790,11 @@
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
-      "evidence": "tmp/gpui-rewrite/continuation-qa"
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "implemented_behaviors": [
+        "task-scoped shared sorting, row actions and collection selection evidence"
+      ],
+      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "/collection/local/album/:name",
@@ -666,7 +802,12 @@
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
-      "evidence": "tmp/gpui-rewrite/continuation-qa"
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "implemented_behaviors": [
+        "task-scoped shared sorting, row actions and collection selection evidence",
+        "disc headings preserve full-disc counts and local numbering after filtering; explicit sorting flattens"
+      ],
+      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "/folders",
@@ -680,15 +821,18 @@
         "virtual rows and shared artwork",
         "play all and enqueue filtered folder tracks",
         "keyboard focus, expansion and Enter selection verified in owned windows",
-        "200ms expansion arrow motion"
+        "200ms expansion arrow motion",
+        "task-scoped shared sorting, row actions and collection selection evidence",
+        "row-menu batch entry, two-track selection and existing-playlist picker verified"
       ],
       "remaining": [
         "long-tree and unknown-root visual matrix",
-        "complete folder menus",
-        "locale and numeric ordering",
-        "paired visual acceptance"
+        "remaining folder-specific menus beyond track actions",
+        "folder-tree locale and numeric ordering beyond track sorting",
+        "broader folder-tree visual acceptance"
       ],
-      "evidence": "tmp/gpui-rewrite/continuation-qa"
+      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "/stats",
@@ -714,7 +858,7 @@
       "visual": "partial",
       "behavior": "partial",
       "remaining": [
-        "sorting and complete context menus",
+        "full other-task context-menu actions and artwork",
         "row favorites and account lifecycle",
         "paired motion acceptance"
       ],
@@ -726,8 +870,10 @@
         "filter, virtual rows, locate current and clear confirmation",
         "full ordered queue prepared with selected start index",
         "actual 16-track queue retains original order when playing third row",
-        "actual long-list footer and locate-current"
-      ]
+        "actual long-list footer and locate-current",
+        "scoped sorting and local/provider row actions; non-library paths omit catalog mutations"
+      ],
+      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     }
   ],
   "native_resource_contracts": {
@@ -776,5 +922,63 @@
     "complete_parity": false,
     "minor_visual_differences": "Retained as TODO per owner priority; functional gaps remain explicitly separate."
   },
-  "route_inventory_note": "routes retains historical migration inventory, including destinations absent from installed Next. installed-route-inventory.json records authoritative Next 1.2.0 routes; absent historical destinations are not automatically visual gaps."
+  "route_inventory_note": "routes retains historical migration inventory, including destinations absent from installed Next. installed-route-inventory.json records authoritative Next 1.2.0 routes; absent historical destinations are not automatically visual gaps.",
+  "local_lyric_library": {
+    "date": "2026-11-21",
+    "implementation": "complete",
+    "validation": "passed",
+    "scope": "Advanced lyrics P0: local repository settings, bounded matching and main-line TTML isolation",
+    "evidence": ".trellis/tasks/11-21-local-lyric-library/research/completion.md",
+    "implemented_behaviors": [
+      "Persistent enable switch and multiple directories with native add/remove/refresh",
+      "480 px repository dialog using shared controls, colors and localization",
+      "Exact filename/TTML metadata ID and validated local title/artist matching",
+      "Bounded application-owned index with cancellation and explicit refresh",
+      "Lyric-only invalidation preserves artwork and rejects obsolete results/errors",
+      "Nested TTML background subtrees cannot pollute main text or translation",
+      "Actual format in the existing player badge and shared native snapshot",
+      "Persisted catalog metadata supports matching before startup decoder tags arrive"
+    ],
+    "runtime_themes": ["Light", "Dark"],
+    "runtime_stages_per_theme": 18,
+    "snapshots_per_theme": 8,
+    "clean_exits": 4,
+    "idle_render_counters_zero_per_theme": 14,
+    "probe_sha256": "24f1409ab3b6034e10a7456d8282a195c5174cee8ea03c66d6438f52e1aa6e05",
+    "limits": [
+      "Rich background rendering, ruby, duet, AMLL and other providers remain in the parent task",
+      "Next 1.2.1 source-informed geometry; installed Next 1.2.0 remains the product reference",
+      "96 DPI isolated HWND/PrintWindow functional evidence, not complete reference parity or physical input acceptance",
+      "Index allocation budget is not total process RSS; warm lookups still validate directory timestamps"
+    ]
+  },
+  "localization": {
+    "date": "2026-11-21",
+    "implementation": "complete",
+    "validation": "passed",
+    "locales": [
+      "zh-CN",
+      "en-US"
+    ],
+    "default": "zh-CN",
+    "catalog_keys": 1284,
+    "source_files_checked": 226,
+    "evidence": ".trellis/tasks/11-12-ui-localization/research/completion-20261121.md",
+    "implemented_behaviors": [
+      "Live language switch with stable settings and icon identities",
+      "Existing input drafts and placeholder updates",
+      "Locale persistence and backward default for older preferences/backups",
+      "Retained typed failures and reviewed service diagnostics",
+      "English label measurement for search tabs and tray",
+      "Localized dates and compact counts; user metadata and lyrics preserved",
+      "Catalog, placeholder, source and icon checks in build and CI"
+    ],
+    "limits": [
+      "Task-scoped localization validation does not accept complete product parity",
+      "96 DPI native HWND/PrintWindow evidence; full DPI and physical input matrix not claimed",
+      "Authenticated online requests and foreground tray captures not exercised"
+    ],
+    "runtime_stages_per_theme": 59,
+    "probe_sha256": "af59470e9e35a590c0753d5eacb7b13f073829c806c4c86087f41d852b388dcb"
+  }
 }

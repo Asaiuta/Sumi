@@ -85,7 +85,7 @@ impl Shell {
             .items_center()
             .gap(px(12.))
             .child(
-                button("back", "后退", 20.)
+                button("back", "assets.back", 20.)
                     .disabled(!self.history.can_back())
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.history.back() {
@@ -94,7 +94,7 @@ impl Shell {
                     })),
             )
             .child(
-                button("forward", "前进", 20.)
+                button("forward", "assets.forward", 20.)
                     .disabled(!self.history.can_forward())
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.history.forward() {
@@ -122,7 +122,7 @@ impl Shell {
                         el.bg(tint(crate::theme::colors(cx).ink, 0.1))
                             .border_color(tint(crate::theme::colors(cx).ink, 0.25))
                     })
-                    .child(icon("搜索", 16., crate::theme::colors(cx).muted).opacity(0.5))
+                    .child(icon("assets.search", 16., crate::theme::colors(cx).muted).opacity(0.5))
                     .child(
                         div()
                             .flex_1()
@@ -131,33 +131,47 @@ impl Shell {
                             .text_size(px(16.))
                             .line_height(px(24.))
                             .text_color(tint(crate::theme::colors(cx).muted, 0.4))
-                            .child(crate::typography::label("搜索歌曲、歌手或专辑")),
+                            .child(crate::typography::label(crate::tr!(
+                                "search.search_songs_artists_or_albums"
+                            ))),
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.search.update(cx, |search, cx| search.open(window, cx))
                     })),
             )
-            .child(button("recognize", "听歌识曲", 20.))
+            .child(
+                button("recognition", "assets.music_recognition", 20.).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.open_recognition(window, cx);
+                    },
+                )),
+            )
             .child(div().flex_1().min_w(px(16.)))
             .child(
                 self.account
                     .update(cx, |account, cx| account.trigger(window, cx)),
             )
             .child(
-                button("settings", "设置", 20.)
+                button("settings", "assets.settings", 20.)
                     .dropdown_menu(move |menu, _, cx| {
                         use crate::preferences::ColorMode;
                         let (label, glyph, mode) =
                             match cx.global::<crate::preferences::Preferences>().color_mode {
-                                ColorMode::Light => {
-                                    ("深色模式", "icons/next/moon.svg", ColorMode::Dark)
-                                }
-                                ColorMode::Dark => {
-                                    ("跟随系统", "icons/next/monitor.svg", ColorMode::System)
-                                }
-                                ColorMode::System => {
-                                    ("浅色模式", "icons/next/sun.svg", ColorMode::Light)
-                                }
+                                ColorMode::Light => (
+                                    crate::tr!("settings.dark"),
+                                    "icons/next/moon.svg",
+                                    ColorMode::Dark,
+                                ),
+                                ColorMode::Dark => (
+                                    crate::tr!("settings.system"),
+                                    "icons/next/monitor.svg",
+                                    ColorMode::System,
+                                ),
+                                ColorMode::System => (
+                                    crate::tr!("settings.light"),
+                                    "icons/next/sun.svg",
+                                    ColorMode::Light,
+                                ),
                             };
                         let reload = menu_view.clone();
                         let settings = menu_view.clone();
@@ -169,25 +183,25 @@ impl Shell {
                                 }),
                         )
                         .item(
-                            MenuItem::new("界面缩放")
+                            MenuItem::new(crate::tr!("shell.interface_zoom"))
                                 .icon(Icon::empty().path("icons/next/scaling.svg"))
                                 .disabled(true),
                         )
                         .separator()
                         .item(
-                            MenuItem::new("热重载")
+                            MenuItem::new(crate::tr!("shell.reload"))
                                 .icon(Icon::empty().path("icons/next/refresh.svg"))
                                 .on_click(move |_, window, cx| {
                                     let _ = reload.update(cx, |this, cx| this.reload(window, cx));
                                 }),
                         )
                         .item(
-                            MenuItem::new("开发者工具")
+                            MenuItem::new(crate::tr!("shell.developer_tools"))
                                 .icon(Icon::empty().path("icons/next/terminal.svg"))
                                 .on_click(|_, window, cx| window.toggle_inspector(cx)),
                         )
                         .item(
-                            MenuItem::new("全局设置")
+                            MenuItem::new(crate::tr!("shell.global_settings"))
                                 .icon(Icon::empty().path("icons/next/settings.svg"))
                                 .on_click(move |_, window, cx| {
                                     let _ = settings.update(cx, |this, cx| {
@@ -205,12 +219,15 @@ impl Shell {
                     .bg(tint(crate::theme::colors(cx).ink, 0.15)),
             )
             .child(
-                button("minimize", "最小化", 16.).on_click(|_, window, _| window.minimize_window()),
+                button("minimize", "assets.minimize", 16.)
+                    .on_click(|_, window, _| window.minimize_window()),
             )
-            .child(button("maximize", "最大化", 16.).on_click(|_, window, _| {
-                crate::window_chrome::toggle_maximize(window);
-            }))
-            .child(button("close", "关闭", 20.).on_click(|_, _, cx| {
+            .child(
+                button("maximize", "assets.maximize", 16.).on_click(|_, window, _| {
+                    crate::window_chrome::toggle_maximize(window);
+                }),
+            )
+            .child(button("close", "account.close", 20.).on_click(|_, _, cx| {
                 cx.defer(|cx| crate::actions::dispatch(crate::actions::Action::RequestClose, cx));
             }))
     }

@@ -33,13 +33,16 @@ impl SettingsView {
             )
             .child(div().flex_1())
             .child(
-                ActionButton::labeled("about-logs", "打开日志", "", 36.)
+                ActionButton::labeled("about-logs", crate::tr!("settings.open_logs"), "", 36.)
                     .scaled(self.scale)
                     .on_click(|_, _, cx| match crate::runtime::data_directory() {
                         Ok(directory) => cx.reveal_path(&directory.join("logs")),
-                        Err(error) => {
-                            crate::feedback::show(format!("无法打开日志：{error:#}"), true, cx)
-                        }
+                        Err(error) => crate::feedback::show(
+                            crate::i18n::error(&error)
+                                .context("settings.could_not_open_logs", "error"),
+                            true,
+                            cx,
+                        ),
                     }),
             );
         let cards = div()
@@ -49,14 +52,14 @@ impl SettingsView {
             .child(self.about_link(
                 "about-gpui",
                 "GPUI",
-                "原生 GPU 界面框架",
+                crate::tr!("settings.native_gpu_interface_framework"),
                 "https://www.gpui.rs/",
                 cx,
             ))
             .child(self.about_link(
                 "about-amll",
                 "applemusic-like-lyrics",
-                "歌词显示效果的参考实现",
+                crate::tr!("settings.reference_implementation_for_lyric_effects"),
                 "https://github.com/Steve-xmh/applemusic-like-lyrics",
                 cx,
             ));
@@ -67,7 +70,7 @@ impl SettingsView {
             .child(self.about_link(
                 "about-project",
                 "AudioPlayer",
-                "项目源代码与问题反馈",
+                crate::tr!("settings.source_code_and_issue_tracker"),
                 "https://github.com/Asaiuta/AudioPlayer",
                 cx,
             ));
@@ -80,10 +83,13 @@ impl SettingsView {
             .gap(self.unit(10.))
             .children(
                 [
-                    ("版本", env!("CARGO_PKG_VERSION")),
-                    ("界面", "GPUI / Rust"),
-                    ("操作系统", std::env::consts::OS),
-                    ("架构", std::env::consts::ARCH),
+                    (crate::tr!("settings.version"), env!("CARGO_PKG_VERSION")),
+                    (crate::tr!("settings.interface"), "GPUI / Rust"),
+                    (
+                        crate::tr!("settings.operating_system"),
+                        std::env::consts::OS,
+                    ),
+                    (crate::tr!("settings.architecture"), std::env::consts::ARCH),
                 ]
                 .into_iter()
                 .map(|(name, value)| {
@@ -100,32 +106,49 @@ impl SettingsView {
                 }),
             );
         vec![
-            self.section("关于软件", [Self::about_block("应用版本", brand)], cx),
             self.section(
-                "更新",
+                "settings.about",
+                [SettingRow::block("settings.application_version", brand)],
+                cx,
+            ),
+            self.section(
+                "player.update",
                 [self.row(
-                    "原生预览版",
-                    "当前版本由本地构建更新，尚未接入自动更新服务",
-                    ActionButton::labeled("about-update", "检查更新", "刷新", 36.)
-                        .scaled(self.scale)
-                        .disabled(true),
+                    "settings.native_preview",
+                    crate::tr!(
+                        "settings.this_version_is_updated_by_local_builds_automatic_updates_are"
+                    ),
+                    ActionButton::labeled(
+                        "about-update",
+                        crate::tr!("settings.check_for_updates"),
+                        "assets.refresh",
+                        36.,
+                    )
+                    .scaled(self.scale)
+                    .disabled(true),
                     cx,
                 )],
                 cx,
             ),
-            self.section("特别致谢", [Self::about_block("开源项目", cards)], cx),
-            self.section("社区与资讯", [Self::about_block("项目主页", community)], cx),
-            self.section("环境信息", [Self::about_block("运行环境", environment)], cx),
+            self.section(
+                "settings.special_thanks",
+                [SettingRow::block("settings.open_source_projects", cards)],
+                cx,
+            ),
+            self.section(
+                "settings.community",
+                [SettingRow::block("settings.project_homepage", community)],
+                cx,
+            ),
+            self.section(
+                "settings.environment_info",
+                [SettingRow::block(
+                    "settings.runtime_environment",
+                    environment,
+                )],
+                cx,
+            ),
         ]
-    }
-    fn about_block(label: &'static str, content: Div) -> SettingRow {
-        SettingRow {
-            label,
-            description: label.into(),
-            content,
-            parent: None,
-            visible: true,
-        }
     }
     fn about_link(
         &self,

@@ -1,4 +1,5 @@
 //! Track-bound AB editing. The service owns looping; this view only reads receipts.
+use crate::theme::tokens;
 use crate::{
     client::{Client, Command},
     controls::{ActionButton, tint, toggle_scaled_with_off_track_opacity},
@@ -42,7 +43,7 @@ pub(super) struct AbLoopDialog {
     focus: FocusHandle,
     restore: Option<FocusHandle>,
     value: Option<PlaybackSnapshot>,
-    error: Option<String>,
+    error: Option<crate::i18n::Message>,
     lane: Lane,
     refresh_pending: bool,
     request: Option<Task<()>>,
@@ -173,7 +174,7 @@ impl AbLoopDialog {
                 ticket.result().await
             }
             .await;
-            result.map_err(|error| error.to_string())
+            result.map_err(|error| crate::i18n::error(&error))
         });
         self.request = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -233,11 +234,9 @@ impl AbLoopDialog {
             .gap(p.unit(16.));
         let Some(snapshot) = &self.value else {
             return body
-                .child(label(
-                    self.error
-                        .clone()
-                        .unwrap_or_else(|| "正在读取 AB 循环…".into()),
-                ))
+                .child(label(self.error.clone().unwrap_or_else(|| {
+                    crate::tr!("player.reading_ab_loop").into()
+                })))
                 .into_any_element();
         };
         let state = &snapshot.ab_loop;
@@ -252,7 +251,7 @@ impl AbLoopDialog {
         let toggle_disabled = busy || !available || (!state.enabled && (!valid || wait_for_end));
         let toggle = toggle_scaled_with_off_track_opacity(
             "ab-loop-enabled",
-            "启用循环",
+            crate::tr!("player.enable_loop"),
             state.enabled,
             p.scale,
             0.17,
@@ -272,13 +271,19 @@ impl AbLoopDialog {
                 .items_center()
                 .justify_between()
                 .child(
-                    div().flex().flex_col().child(label("启用循环")).child(
-                        div()
-                            .text_size(p.unit(12.))
-                            .text_color(rgb(colors.muted))
-                            .line_height(p.unit(16.))
-                            .child(label("需要先设置 A 与 B 两个点，且 B > A")),
-                    ),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(label(crate::tr!("player.enable_loop")))
+                        .child(
+                            div()
+                                .text_size(p.unit(12.))
+                                .text_color(rgb(colors.muted))
+                                .line_height(p.unit(16.))
+                                .child(label(crate::tr!(
+                                    "player.set_both_a_and_b_points_with_b_greater_than_a"
+                                ))),
+                        ),
                 )
                 .child(toggle),
         );
@@ -317,7 +322,11 @@ impl AbLoopDialog {
                             .flex()
                             .items_baseline()
                             .justify_between()
-                            .child(label(if is_a { "起点 A" } else { "终点 B" }))
+                            .child(label(if is_a {
+                                crate::tr!("player.point_a")
+                            } else {
+                                crate::tr!("player.point_b")
+                            }))
                             .child(
                                 div()
                                     .text_color(rgb(colors.accent))
@@ -334,7 +343,7 @@ impl AbLoopDialog {
                             .gap(p.unit(6.))
                             .child(self.action(
                                 ids[0],
-                                "设为当前",
+                                crate::tr!("player.set_current"),
                                 if is_a {
                                     AbLoopAction::CaptureA
                                 } else {
@@ -362,7 +371,7 @@ impl AbLoopDialog {
                             ))
                             .child(self.action(
                                 ids[3],
-                                "清除",
+                                crate::tr!("player.clear"),
                                 if is_a {
                                     AbLoopAction::ClearA
                                 } else {
@@ -377,15 +386,19 @@ impl AbLoopDialog {
         }
         let invalid = state.a.is_some() && state.b.is_some() && !valid;
         let hint = if wait_for_end {
-            Some("取消“播完当前歌曲再关闭”后可启用 AB 循环")
+            Some(crate::tr!(
+                "player.turn_off_stop_after_the_current_track_to_enable_ab_loop"
+            ))
         } else if !available {
-            Some("当前没有可循环的音源")
+            Some(crate::tr!("player.no_audio_source_is_available_to_loop"))
         } else if invalid {
-            Some("B 点必须晚于 A 点，循环未启用")
+            Some(crate::tr!("player.b_must_be_later_than_a_loop_disabled"))
         } else {
             match state.mode {
-                AbLoopMode::Preparing => Some("正在准备首轮循环缓存…"),
-                AbLoopMode::SourceSeek => Some("区间无法驻留缓存，每圈需重新定位，可能短暂静音"),
+                AbLoopMode::Preparing => Some(crate::tr!("player.preparing_the_first_loop_cache")),
+                AbLoopMode::SourceSeek => Some(crate::tr!(
+                    "player.this_range_cannot_stay_cached_each_loop_needs_a_seek_and_may_b"
+                )),
                 AbLoopMode::Inactive | AbLoopMode::Resident => None,
             }
         };
@@ -394,13 +407,21 @@ impl AbLoopDialog {
                 div()
                     .text_size(p.unit(12.))
                     .line_height(p.unit(16.))
-                    .text_color(rgb(if invalid { 0xf59e0b } else { colors.muted }))
+                    .text_color(rgb(if invalid {
+                        tokens::WARNING
+                    } else {
+                        colors.muted
+                    }))
                     .when(invalid, |el| el.px(p.unit(4.)))
                     .child(label(hint)),
             );
         }
-        if let Some(error) = self.error.as_ref().or(state.error.as_ref()) {
-            body = body.child(label(format!("AB 循环：{error}")));
+        if let Some(error) = self
+            .error
+            .clone()
+            .or_else(|| state.error.as_ref().map(crate::i18n::error))
+        {
+            body = body.child(label(crate::tf!("player.ab_loop", error = error)));
         }
         body.into_any_element()
     }
@@ -425,14 +446,14 @@ impl Render for AbLoopDialog {
             .footer()
             .when(self.error.is_some(), |el| {
                 el.child(
-                    ActionButton::labeled("ab-loop-retry", "重试", "", 36.)
+                    ActionButton::labeled("ab-loop-retry", crate::tr!("cloud.retry"), "", 36.)
                         .scaled(p.scale)
                         .disabled(self.lane.running.is_some())
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                 )
             })
             .child(
-                ActionButton::labeled("ab-loop-close", "关闭", "", 36.)
+                ActionButton::labeled("ab-loop-close", crate::tr!("account.close"), "", 36.)
                     .scaled(p.scale)
                     .primary()
                     .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
@@ -449,7 +470,7 @@ impl Render for AbLoopDialog {
                 })
                 .backdrop(p.backdrop())
                 .popup(
-                    p.frame("AB 循环", 440., false, window, cx)
+                    p.frame(crate::tr!("player.a_b_loop"), 440., false, window, cx)
                         .child(body)
                         .child(footer),
                 ),

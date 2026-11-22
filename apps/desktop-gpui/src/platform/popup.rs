@@ -5,6 +5,7 @@ use super::{
     native,
     tray::{self, Icon, MenuAction, MenuEntry, TrayState},
 };
+use crate::theme::tokens;
 use anyhow::{Context as _, Result, ensure};
 use gpui_kit::{base::Button, prelude::FluentBuilder, *};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -102,7 +103,14 @@ fn open_inner(state: TrayState, x: i32, y: i32, cx: &mut App) -> Result<()> {
         "invalid tray display scale"
     );
     let entries = tray::menu_model(&state);
-    let layout = Layout::new(monitor.work, monitor.point, scale, menu_height(&entries))?;
+    let widths = menu_widths(&entries, cx);
+    let layout = Layout::new(
+        monitor.work,
+        monitor.point,
+        scale,
+        menu_height(&entries),
+        widths,
+    )?;
     let dark = native::dark_menu_icons();
     let icons = Icon::ALL
         .into_iter()
@@ -197,6 +205,45 @@ fn menu_height(entries: &[MenuEntry]) -> f32 {
             .sum::<f32>()
 }
 
+/// Measure once when opening; keep the reference's minimum sizes and reserve
+/// space for icon/radio/arrow columns. User track titles may still ellipsize.
+fn menu_widths(entries: &[MenuEntry], cx: &App) -> [f32; 2] {
+    fn width(entries: &[MenuEntry], minimum: f32, cx: &App) -> f32 {
+        entries
+            .iter()
+            .filter_map(|entry| match entry {
+                MenuEntry::Item(item) => Some(item),
+                MenuEntry::Separator => None,
+            })
+            .fold(minimum, |width, item| {
+                let text = item.label.to_string();
+                let runs =
+                    crate::typography::runs(&text, font("Segoe UI"), rgb(tokens::BLACK).into());
+                let line = WindowTextSystem::new(cx.text_system().clone()).shape_line(
+                    text.into(),
+                    px(12.),
+                    &runs,
+                    None,
+                );
+                let columns = 40.
+                    + 16.
+                    + 12.
+                    + if item.radio { 28. } else { 0. }
+                    + if item.children.is_empty() { 0. } else { 20. };
+                width.max((f32::from(line.width) + columns).ceil())
+            })
+            .min(360.)
+    }
+    let child = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            MenuEntry::Item(item) => Some(width(&item.children, CHILD_WIDTH, cx)),
+            MenuEntry::Separator => None,
+        })
+        .fold(CHILD_WIDTH, f32::max);
+    [width(entries, ROOT_WIDTH, cx), child]
+}
+
 fn row_offset(entries: &[MenuEntry], index: usize) -> f32 {
     PAD + entries
         .iter()
@@ -214,21 +261,28 @@ struct Layout {
     root: Bounds<Pixels>,
     child_x: Pixels,
     child_left: bool,
+    child_width: f32,
 }
 impl Layout {
-    fn new(work: [i32; 4], anchor: [i32; 2], scale: f32, root_height: f32) -> Result<Self> {
-        let width = ((ROOT_WIDTH + CHILD_WIDTH + SHADOW_X * 2.) * scale).ceil() as i32;
+    fn new(
+        work: [i32; 4],
+        anchor: [i32; 2],
+        scale: f32,
+        root_height: f32,
+        widths: [f32; 2],
+    ) -> Result<Self> {
+        let [root, child] = widths;
+        let width = ((root + child + SHADOW_X * 2.) * scale).ceil() as i32;
         let height = ((root_height + SHADOW_TOP + SHADOW_BOTTOM) * scale).ceil() as i32;
         ensure!(
             work[2] - work[0] >= width && work[3] - work[1] >= height,
             "display work area is too small for tray menu"
         );
-        let root_width = (ROOT_WIDTH * scale).round() as i32;
+        let root_width = (root * scale).round() as i32;
         let inset = (SHADOW_X * scale).round() as i32;
         let root_left = anchor[0].clamp(work[0] + inset, work[2] - root_width - inset);
-        let child_left =
-            root_left + root_width + (CHILD_WIDTH * scale).ceil() as i32 + inset > work[2];
-        let root_x = SHADOW_X + if child_left { CHILD_WIDTH } else { 0. };
+        let child_left = root_left + root_width + (child * scale).ceil() as i32 + inset > work[2];
+        let root_x = SHADOW_X + if child_left { child } else { 0. };
         let x = (root_left - (root_x * scale).round() as i32).clamp(work[0], work[2] - width);
         let y = (anchor[1] - ((root_height + SHADOW_TOP) * scale).round() as i32)
             .clamp(work[1], work[3] - height);
@@ -236,14 +290,15 @@ impl Layout {
             rect: [x, y, x + width, y + height],
             root: Bounds::new(
                 point(px(root_x), px(SHADOW_TOP)),
-                size(px(ROOT_WIDTH), px(root_height)),
+                size(px(root), px(root_height)),
             ),
             child_x: px(if child_left {
                 SHADOW_X
             } else {
-                SHADOW_X + ROOT_WIDTH
+                SHADOW_X + root
             }),
             child_left,
+            child_width: child,
         })
     }
     fn child(&self, entries: &[MenuEntry], index: usize, children: &[MenuEntry]) -> Bounds<Pixels> {
@@ -254,7 +309,7 @@ impl Layout {
             .max(SHADOW_TOP);
         Bounds::new(
             point(self.child_x, px(top)),
-            size(px(CHILD_WIDTH), px(height)),
+            size(px(self.child_width), px(height)),
         )
     }
 }
@@ -372,45 +427,11 @@ fn next_enabled(entries: &[MenuEntry], active: Option<usize>, forward: bool) -> 
         .find(|&index| matches!(&entries[index], MenuEntry::Item(item) if item.enabled))
 }
 
-struct Palette {
-    background: u32,
-    ink: u32,
-    disabled: u32,
-    hover: u32,
-    separator: u32,
-    radio: u32,
-}
-impl Palette {
-    fn new(dark: bool) -> Self {
-        if dark {
-            // Dark artwork is authoritative; dark surface values remain pending
-            // a same-version dark-mode capture. Light values below are sampled.
-            Self {
-                background: 0x292a2d,
-                ink: 0xe3e3e3,
-                disabled: 0x9aa0a6,
-                hover: 0x3c4043,
-                separator: 0x3c4043,
-                radio: 0xa8c7fa,
-            }
-        } else {
-            Self {
-                background: 0xffffff,
-                ink: 0x1f1f1f,
-                disabled: 0x5f6368,
-                hover: 0xf2f2f2,
-                separator: 0xd3e3fd,
-                radio: 0x0b57d0,
-            }
-        }
-    }
-}
-
 struct TrayPopup {
     entries: Vec<MenuEntry>,
     icons: HashMap<Icon, Arc<RenderImage>>,
     layout: Layout,
-    palette: Palette,
+    palette: tokens::TrayColors,
     nav: Navigation,
     focus: FocusHandle,
     armed: bool,
@@ -461,7 +482,7 @@ impl TrayPopup {
             entries,
             icons,
             layout,
-            palette: Palette::new(dark),
+            palette: tokens::TrayColors::new(dark),
             nav: Navigation::default(),
             focus: cx.focus_handle(),
             armed: false,
@@ -530,7 +551,7 @@ impl TrayPopup {
             .rounded(px(12.))
             .bg(rgb(colors.background))
             .shadow(vec![BoxShadow {
-                color: rgba(0x00000033).into(),
+                color: crate::controls::tint(tokens::BLACK, 0.2),
                 offset: point(px(0.), px(8.)),
                 blur_radius: px(16.),
                 spread_radius: px(0.),
@@ -611,7 +632,7 @@ impl TrayPopup {
                                         .border_color(rgb(if item.checked {
                                             colors.radio
                                         } else {
-                                            0x80868b
+                                            colors.radio_unchecked
                                         }))
                                         .flex()
                                         .items_center()
@@ -636,7 +657,7 @@ impl TrayPopup {
                             .min_w(px(0.))
                             .overflow_hidden()
                             .text_ellipsis()
-                            .child(item.label.clone()),
+                            .child(item.label.to_string()),
                     );
                     if !item.children.is_empty() {
                         let left = self.layout.child_left;
@@ -718,12 +739,14 @@ impl Render for TrayPopup {
 #[cfg(test)]
 mod tests {
     use super::{
-        Layout, MenuAction, MenuEntry, Navigation, SHADOW_TOP, TrayState, menu_height, row_offset,
-        tray,
+        CHILD_WIDTH, Layout, MenuAction, MenuEntry, Navigation, ROOT_WIDTH, SHADOW_TOP, TrayState,
+        menu_height, row_offset, tray,
     };
     use gpui_kit::px;
     fn entries() -> Vec<MenuEntry> {
         tray::menu_model(&TrayState {
+            fm: false,
+            heartbeat: false,
             title: String::new(),
             playing: false,
             liked: false,
@@ -740,7 +763,7 @@ mod tests {
         let MenuEntry::Item(item) = &entries[7] else {
             panic!()
         };
-        assert_eq!(menu_height(&item.children), 108.);
+        assert_eq!(menu_height(&item.children), 80.);
     }
     #[test]
     fn keyboard_skips_disabled_rows_and_closes_child_before_root() {
@@ -768,7 +791,8 @@ mod tests {
         for scale in [1., 1.25, 1.5, 2.] {
             let work = [-2560, -300, 0, 1140];
             for anchor in [[-2540, -290], [-10, 1120], [-1280, 600]] {
-                let layout = Layout::new(work, anchor, scale, 344.).unwrap();
+                let layout =
+                    Layout::new(work, anchor, scale, 344., [ROOT_WIDTH, CHILD_WIDTH]).unwrap();
                 assert!(layout.rect[0] >= work[0] && layout.rect[1] >= work[1]);
                 assert!(layout.rect[2] <= work[2] && layout.rect[3] <= work[3]);
                 assert_eq!(layout.child_left, anchor[0] == -10);
@@ -782,6 +806,15 @@ mod tests {
                 assert!(!child.intersects(&layout.root));
             }
         }
-        assert!(Layout::new([0, 0, 200, 200], [10, 10], 1., 344.).is_err());
+        assert!(
+            Layout::new(
+                [0, 0, 200, 200],
+                [10, 10],
+                1.,
+                344.,
+                [ROOT_WIDTH, CHILD_WIDTH]
+            )
+            .is_err()
+        );
     }
 }

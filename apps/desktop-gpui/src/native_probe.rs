@@ -4,9 +4,7 @@ mod arguments;
 pub use arguments::{arguments, no_activate_requested};
 
 use anyhow::{Context, Result, bail, ensure};
-use lyne_app::application::{
-    AppServices, analysis::LibraryScanRequest, assets::CurrentLyricsRequest,
-};
+use lyne_app::application::{AppServices, analysis::LibraryScanRequest};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{io::Read, path::PathBuf, sync::Arc};
@@ -66,6 +64,24 @@ struct Request {
 enum Command {
     State,
     Settings,
+    DownloadSettings {
+        change: lyne_app::application::downloads::SettingsChange,
+    },
+    DownloadEnqueue {
+        tracks: Vec<lyne_app::application::downloads::DownloadTrack>,
+        quality: Option<String>,
+    },
+    DownloadPage {
+        filter: lyne_app::application::downloads::Filter,
+        offset: usize,
+        limit: usize,
+    },
+    DownloadAction {
+        id: i64,
+        action: lyne_app::application::downloads::Action,
+    },
+    DownloadClear,
+    DownloadProgress,
     Diagnostics,
     Catalog,
     LibraryRoots,
@@ -94,6 +110,13 @@ enum Command {
         media_ids: Vec<String>,
         start_media_id: String,
     },
+    QueueFixture {
+        count: usize,
+        current_path: String,
+    },
+    QueueSnapshot,
+    StartQueueFrameMeasure,
+    StopQueueFrameMeasure,
     Play,
     Pause,
     Seek {
@@ -107,10 +130,35 @@ enum Command {
     Quit,
 }
 
-fn execute(app: &AppServices, command: Command) -> Result<Value> {
+pub struct Metadata {
+    pub lyrics: Arc<std::sync::Mutex<crate::client::Lyrics>>,
+    pub artwork: Arc<std::sync::Mutex<crate::client::Artwork>>,
+}
+
+fn execute(app: &AppServices, metadata: &Metadata, command: Command) -> Result<Value> {
     Ok(match command {
         Command::State => json!({"state": app.playback().snapshot()?.blocking_result()?}),
         Command::Settings => json!({"settings": app.settings().snapshot()?.blocking_result()?}),
+        Command::DownloadSettings { change } => {
+            json!({"settings": app.downloads().change_settings(change)?.blocking_result()?})
+        }
+        Command::DownloadEnqueue { tracks, quality } => {
+            json!({"enqueued": app.downloads().enqueue(tracks, quality)?.blocking_result()?})
+        }
+        Command::DownloadPage {
+            filter,
+            offset,
+            limit,
+        } => json!({"page": app.downloads().page(filter, offset, limit)?.blocking_result()?}),
+        Command::DownloadAction { id, action } => {
+            app.downloads().action(id, action)?.blocking_result()?;
+            json!({"ok":true})
+        }
+        Command::DownloadClear => {
+            app.downloads().clear_completed()?.blocking_result()?;
+            json!({"ok":true})
+        }
+        Command::DownloadProgress => json!({"progress":app.downloads().progress()?}),
         Command::RenderCounts => json!({"render_counts": crate::render_probe::snapshot()}),
         Command::ResetRenderCounts => {
             crate::render_probe::reset();
@@ -166,17 +214,15 @@ fn execute(app: &AppServices, command: Command) -> Result<Value> {
             json!({"removed": root_id})
         }
         Command::Lyrics => {
-            let lyrics = app
-                .assets()
-                .current_lyrics(
-                    CurrentLyricsRequest {
-                        song_id: None,
-                        lyric_dirs: Vec::new(),
-                    },
-                    Default::default(),
-                )?
-                .blocking_result()?;
-            json!({"lyrics": lyrics.lyrics, "source": lyrics.source})
+            let lyrics = metadata
+                .lyrics
+                .lock()
+                .expect("lyric snapshot poisoned")
+                .clone();
+            let artwork = metadata.artwork.lock().expect("artwork snapshot poisoned");
+            json!({"lyrics": lyrics.lines, "source": lyrics.source, "format": lyrics.format,
+                "track": lyrics.track, "revision": lyrics.revision, "error": lyrics.error.is_some(),
+                "artwork_revision": artwork.revision, "artwork_bytes": artwork.bytes.len()})
         }
         Command::Scan { path } => {
             json!({"task": app.analysis().scan_library(LibraryScanRequest { path, display_name: None, source_key: None, mode: Default::default() })?.blocking_result()?})
@@ -186,6 +232,71 @@ fn execute(app: &AppServices, command: Command) -> Result<Value> {
             start_media_id,
         } => {
             json!({"state": app.queue().replace_from_media(media_ids, Some(start_media_id))?.blocking_result()?.state})
+        }
+        Command::QueueFixture {
+            count,
+            current_path,
+        } => {
+            ensure!(
+                (2..=10_000).contains(&count),
+                "Queue fixture count must be between 2 and 10,000"
+            );
+            let sources = (0..count)
+                .map(|index| lyne_app::application::queue::QueueSource {
+                    path: if index == 0 {
+                        current_path.clone()
+                    } else {
+                        format!("https://queue-fixture.invalid/track-{index:05}.mp3")
+                    },
+                    source_key: None,
+                })
+                .collect();
+            app.queue().replace(sources)?.blocking_result()?;
+            let entries = app.queue().entries()?.blocking_result()?;
+            let first = entries.first().context("Queue fixture is empty")?;
+            let current_entry_id = first.entry_id;
+            let state = app
+                .queue()
+                .play(Some(current_entry_id), None)?
+                .blocking_result()?;
+            app.playback().pause()?.blocking_result()?;
+            json!({"count": entries.len(), "current_entry_id": current_entry_id, "state": state})
+        }
+        Command::QueueSnapshot => {
+            let entries = app.queue().entries()?.blocking_result()?;
+            let head = entries
+                .iter()
+                .take(8)
+                .map(|entry| {
+                    json!({
+                        "entry_id": entry.entry_id,
+                        "source_path": entry.source_path,
+                        "status": entry.status,
+                    })
+                })
+                .collect::<Vec<_>>();
+            json!({"count": entries.len(), "head": head})
+        }
+        Command::StartQueueFrameMeasure => {
+            crate::render_probe::start_queue_frame_measure();
+            json!({"started": true})
+        }
+        Command::StopQueueFrameMeasure => {
+            let samples = crate::render_probe::stop_queue_frame_measure();
+            let mut ordered = samples.clone();
+            ordered.sort_unstable();
+            let percentile = |percent| {
+                ordered
+                    .get((ordered.len().saturating_sub(1) * percent) / 100)
+                    .copied()
+            };
+            json!({
+                "sample_count": ordered.len(),
+                "p50_us": percentile(50),
+                "p95_us": percentile(95),
+                "max_us": ordered.last().copied(),
+                "frame_intervals_us": samples,
+            })
         }
         Command::Play => json!({"state": app.playback().play()?.blocking_result()?}),
         Command::Pause => json!({"state": app.playback().pause()?.blocking_result()?}),
@@ -204,6 +315,7 @@ pub fn start(
     workers: &crate::workers::Workers,
     directory: PathBuf,
     actions: async_channel::Sender<crate::actions::Action>,
+    metadata: Metadata,
 ) -> Result<()> {
     std::fs::create_dir(&directory).context("Create fresh measurement directory")?;
     let nonce = rand::random::<u64>();
@@ -247,7 +359,7 @@ pub fn start(
                     Command::Quit => Some(crate::actions::Action::Quit),
                     _ => None,
                 };
-                let response_value = match execute(&app, request.command) {
+                let response_value = match execute(&app, &metadata, request.command) {
                     Ok(value) => json!({"id": request.id, "result": value}),
                     Err(error) => json!({"id": request.id, "error": error.to_string()}),
                 };

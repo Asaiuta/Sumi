@@ -10,13 +10,15 @@ pub(crate) enum Change {
     CacheBudget(u64),
 }
 pub(super) const LEVELS: [&str; 5] = ["standard", "higher", "exhigh", "lossless", "hires"];
-pub(super) const LABELS: [&str; 5] = [
-    "标准 (LQ)",
-    "较高 (SQ)",
-    "极高 (HQ)",
-    "无损 (Lossless)",
-    "高解析度无损 (Hi-Res)",
-];
+pub(super) fn labels() -> [&'static str; 5] {
+    [
+        crate::tr!("settings.standard_lq"),
+        crate::tr!("settings.higher_sq"),
+        crate::tr!("settings.extreme_hq"),
+        crate::tr!("settings.lossless"),
+        crate::tr!("settings.hi_res"),
+    ]
+}
 
 impl Configuration for Values {
     type Change = Change;

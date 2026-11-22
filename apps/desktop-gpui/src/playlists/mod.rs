@@ -18,7 +18,7 @@ pub struct PlaylistSidebar {
     layout: layout::Layout,
     lane: LatestRequest<Option<u64>>,
     task: Option<Task<()>>,
-    error: Option<String>,
+    error: Option<crate::i18n::Message>,
     /// Set while a rendered row is still waiting for its thumbnail, so cover
     /// completions for other pages do not rebuild the sidebar.
     awaiting_cover: std::cell::Cell<bool>,
@@ -132,9 +132,11 @@ impl PlaylistSidebar {
             return;
         };
         let app = self.client.services.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { data::list(&app, user).await.map_err(|e| e.to_string()) });
+        let work = cx.background_executor().spawn(async move {
+            data::list(&app, user)
+                .await
+                .map_err(|e| crate::i18n::error(&e))
+        });
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {

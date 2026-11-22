@@ -23,19 +23,24 @@ if "%LYNE_BUILD_MODE%"=="check" goto check
 if "%LYNE_BUILD_MODE%"=="integration" goto integration
 goto build
 :check
-cargo fmt -p lyne-desktop-gpui -- --check
+python scripts\check-locales.py
 if not "%errorlevel%"=="0" goto failed
-cargo test -p lyne-desktop-gpui --release --locked
+call :cargo fmt -p lyne-desktop-gpui -- --check
 if not "%errorlevel%"=="0" goto failed
-cargo clippy -p lyne-desktop-gpui --release --locked --all-targets -- -D warnings
+call :cargo test -p lyne-desktop-gpui --release --locked
+if not "%errorlevel%"=="0" goto failed
+call :cargo clippy -p lyne-desktop-gpui --release --locked --all-targets -- -D warnings
 if not "%errorlevel%"=="0" goto failed
 :build
-cargo build -p lyne-desktop-gpui --release --locked
+call :cargo build -p lyne-desktop-gpui --release --locked
 if not "%errorlevel%"=="0" goto failed
 exit /b 0
 :integration
-cargo test -p lyne-desktop-gpui --release --locked integration:: -- --ignored --test-threads=1
+call :cargo test -p lyne-desktop-gpui --release --locked integration:: -- --ignored --test-threads=1
 if not "%errorlevel%"=="0" goto failed
 exit /b 0
+:cargo
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0..\..\..\scripts\cargo.ps1" %*
+exit /b %errorlevel%
 :failed
 exit /b 1

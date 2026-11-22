@@ -15,9 +15,9 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap(self.unit(4.));
-        for (i, (key, label)) in CATEGORIES.into_iter().enumerate() {
+        for (i, (key, label)) in categories().into_iter().enumerate() {
             let selected = i == self.category;
-            let enabled = matches!(i, 0..=5 | 8 | 10 | 13) || (cfg!(windows) && matches!(i, 6 | 7));
+            let enabled = matches!(i, 0..=5 | 8..=10 | 13) || (cfg!(windows) && matches!(i, 6 | 7));
             let hover = window.use_keyed_state(("settings-category-hover", i), cx, |_, _| false);
             let hovered = enabled && *hover.read(cx);
             let fill = motion::transition(
@@ -69,10 +69,8 @@ impl SettingsView {
                         })
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.category = i;
+                        this.select_category(i, cx);
                         this.locate = None;
-                        this.entered = Instant::now();
-                        this.content_scroll.set_offset(point(px(0.), px(0.)));
                         cx.notify();
                     }))
                     .bg(fill)

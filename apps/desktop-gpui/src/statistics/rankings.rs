@@ -16,25 +16,25 @@ struct RankItem<'a> {
 }
 
 fn play_count(count: u64) -> String {
-    if count >= 100_000_000 {
-        format!("{:.1}亿", count as f64 / 100_000_000.)
-    } else if count >= 10_000 {
-        format!("{:.1}万", count as f64 / 10_000.)
-    } else {
-        count.to_string()
-    }
+    crate::i18n::compact_count(count, crate::i18n::Locale::current())
 }
 
 impl StatisticsView {
     pub(super) fn ranking(&self, kind: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::colors(cx);
-        let glyph = ["音乐库", "专辑", "艺术家"][kind];
+        let glyph = ["assets.library", "account.albums", "account.artists"][kind];
         let rows: Vec<_> = if kind == 0 {
             self.songs
                 .iter()
                 .map(|s| RankItem {
-                    title: s.title.as_deref().unwrap_or("未知歌曲"),
-                    subtitle: s.artist.as_deref().unwrap_or("未知歌手"),
+                    title: s
+                        .title
+                        .as_deref()
+                        .unwrap_or(crate::tr!("home.unknown_track")),
+                    subtitle: s
+                        .artist
+                        .as_deref()
+                        .unwrap_or(crate::tr!("recent.unknown_artist")),
                     cover: &s.media_id,
                     plays: s.play_count,
                     enabled: true,
@@ -84,7 +84,11 @@ impl StatisticsView {
                                     .line_height(px(24.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(label(
-                                        ["最常听的歌曲", "最常听的专辑", "最常听的歌手"][kind],
+                                        [
+                                            crate::tr!("statistics.most_played_songs"),
+                                            crate::tr!("statistics.most_played_albums"),
+                                            crate::tr!("statistics.most_played_artists"),
+                                        ][kind],
                                     )),
                             )
                             .child(
@@ -116,9 +120,9 @@ impl StatisticsView {
                                     .text_size(px(14.))
                                     .text_color(tint(colors.muted, 0.4))
                                     .child(label(if self.activity.is_some() {
-                                        "暂无播放数据"
+                                        crate::tr!("statistics.no_play_data_yet")
                                     } else {
-                                        "正在加载"
+                                        crate::tr!("cloud.loading")
                                     })),
                             )
                     })
@@ -219,7 +223,7 @@ impl StatisticsView {
                     .text_size(px(if first { 11. } else { 10. }))
                     .line_height(px(15.))
                     .text_color(tint(colors.muted, if first { 0.55 } else { 0.45 }))
-                    .child(label("次播放")),
+                    .child(label(crate::tr!("statistics.plays_1079"))),
             );
         let mut row = div()
             .id(id)

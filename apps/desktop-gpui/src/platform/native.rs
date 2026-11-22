@@ -1,6 +1,11 @@
 //! Win32 boundary for the existing GPUI main HWND. No GPUI state is borrowed here.
 //! Call every method on the window thread, outside an App/Window update borrow.
-use std::{cell::Cell, marker::PhantomData, ptr::NonNull, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    marker::PhantomData,
+    ptr::NonNull,
+    rc::Rc,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use async_channel::Sender;
@@ -29,9 +34,20 @@ const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     Show,
-    Menu { x: i32, y: i32 },
+    Menu {
+        x: i32,
+        y: i32,
+    },
     TaskbarCreated,
+    TaskbarButtonCreated,
+    TaskbarClick(usize),
+    ThemeChanged,
     Media(super::smtc::MediaEvent),
+    Hotkey {
+        generation: u64,
+        action: crate::shortcuts::Action,
+        combination: u32,
+    },
 }
 
 struct CallbackState {
@@ -39,8 +55,11 @@ struct CallbackState {
     wake_message: u32,
     tray_message: u32,
     taskbar_created: u32,
+    taskbar_button_created: u32,
     attached: Cell<bool>,
     owned_by_host: Cell<bool>,
+    hotkey_generation: Cell<u64>,
+    cover_preview: RefCell<super::taskbar_preview::Cache>,
 }
 
 pub struct NativeHost {
@@ -52,6 +71,9 @@ pub struct NativeHost {
     title: String,
     tray_present: bool,
     media: Option<super::smtc::Smtc>,
+    taskbar: Option<super::taskbar::Taskbar>,
+    cover_preview: Option<super::taskbar_preview::Key>,
+    hotkeys: super::hotkeys::native::Registry,
     _main_thread: PhantomData<Rc<()>>,
 }
 
@@ -79,8 +101,9 @@ impl NativeHost {
         );
         let tray_message = unsafe { RegisterWindowMessageW(w!("Lyne.TrayCallback.v1")) };
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+        let taskbar_button_created = unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) };
         ensure!(
-            tray_message != 0 && taskbar_created != 0,
+            tray_message != 0 && taskbar_created != 0 && taskbar_button_created != 0,
             "could not register tray messages"
         );
         let icon = OwnedIcon::load()?;
@@ -89,8 +112,11 @@ impl NativeHost {
             wake_message,
             tray_message,
             taskbar_created,
+            taskbar_button_created,
             attached: Cell::new(false),
             owned_by_host: Cell::new(true),
+            hotkey_generation: Cell::new(0),
+            cover_preview: RefCell::new(super::taskbar_preview::Cache::default()),
         })));
         let mut host = Self {
             hwnd,
@@ -99,6 +125,9 @@ impl NativeHost {
             title: tray::display_title(""),
             tray_present: false,
             media: None,
+            taskbar: None,
+            cover_preview: None,
+            hotkeys: super::hotkeys::native::Registry::new(hwnd),
             _main_thread: PhantomData,
         };
         // SAFETY: the Box stays alive until removal or WM_NCDESTROY; installation
@@ -116,6 +145,12 @@ impl NativeHost {
             );
             callback.as_ref().attached.set(true);
         }
+        #[cfg(feature = "native-probe")]
+        if crate::native_probe::no_activate_requested()
+            && std::env::var_os("CODEX_ACCEPTANCE_DESKTOP").is_some()
+        {
+            return Ok(host);
+        }
         host.recreate_tray()?;
         Ok(host)
     }
@@ -131,6 +166,106 @@ impl NativeHost {
                 GetWindowThreadProcessId(self.hwnd, None) == GetCurrentThreadId(),
                 "native operation must run on the window thread"
             );
+        }
+        Ok(())
+    }
+
+    pub fn sync_hotkeys(
+        &mut self,
+        config: &super::hotkeys::Config,
+    ) -> Result<super::hotkeys::Effective> {
+        self.ensure_window()?;
+        unsafe {
+            self.callback
+                .as_ref()
+                .hotkey_generation
+                .set(config.generation);
+        }
+        let conflicts = self.hotkeys.sync(config);
+        Ok(super::hotkeys::Effective {
+            registered: self.hotkeys.active(),
+            conflicts,
+        })
+    }
+    pub fn accepts_hotkey(
+        &self,
+        generation: u64,
+        action: crate::shortcuts::Action,
+        combination: u32,
+    ) -> bool {
+        self.hotkeys.accepts(generation, action, combination)
+    }
+    pub fn probe_hotkey(
+        &self,
+        binding: &crate::shortcuts::Binding,
+    ) -> Result<(), super::hotkeys::Failure> {
+        self.ensure_window()
+            .map_err(|_| super::hotkeys::Failure::Unavailable)?;
+        self.hotkeys.probe(binding)
+    }
+
+    pub fn reset_taskbar(&mut self) {
+        if let Some(taskbar) = &mut self.taskbar {
+            taskbar.invalidate();
+        }
+    }
+
+    pub fn sync_taskbar(&mut self, snapshot: super::taskbar::Snapshot) -> Result<()> {
+        self.ensure_window()?;
+        if !unsafe { IsWindowVisible(self.hwnd) }.as_bool() {
+            return Ok(());
+        }
+        if self.taskbar.is_none() {
+            self.taskbar = Some(super::taskbar::Taskbar::new(self.hwnd)?);
+        }
+        if let Some(taskbar) = &mut self.taskbar {
+            taskbar.sync(snapshot, dark_menu_icons())?;
+        }
+        Ok(())
+    }
+
+    pub fn sync_cover_preview(
+        &mut self,
+        enabled: bool,
+        key: Option<super::taskbar_preview::Key>,
+    ) -> Result<()> {
+        self.ensure_window()?;
+        let target = if enabled { key } else { None };
+        if self.cover_preview == target {
+            return Ok(());
+        }
+        unsafe {
+            self.callback
+                .as_ref()
+                .cover_preview
+                .borrow_mut()
+                .set_target(target.clone());
+        }
+        super::taskbar_preview::set_window_preview(self.hwnd.0.cast(), target.is_some())?;
+        self.cover_preview = target;
+        Ok(())
+    }
+
+    pub fn set_cover_preview(&mut self, update: super::taskbar_preview::Update) -> Result<()> {
+        self.ensure_window()?;
+        let Some(key) = update.key else {
+            return self.sync_cover_preview(false, None);
+        };
+        if self.cover_preview.as_ref() != Some(&key) {
+            return Ok(());
+        }
+        let Some(pixels) = update.pixels else {
+            return self.sync_cover_preview(false, None);
+        };
+        let changed = unsafe {
+            self.callback
+                .as_ref()
+                .cover_preview
+                .borrow_mut()
+                .set_image(&key, pixels)?
+        };
+        if changed {
+            super::taskbar_preview::invalidate_iconic_bitmaps(self.hwnd.0.cast())?;
         }
         Ok(())
     }
@@ -271,8 +406,30 @@ impl NativeHost {
 
 impl Drop for NativeHost {
     fn drop(&mut self) {
+        self.hotkeys.clear();
         self.media = None;
+        self.taskbar = None;
         unsafe {
+            let disabled = 0i32;
+            let _ = windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+                self.hwnd.0.cast(),
+                windows_sys::Win32::Graphics::Dwm::DWMWA_FORCE_ICONIC_REPRESENTATION as u32,
+                (&disabled as *const i32).cast(),
+                size_of::<i32>() as u32,
+            );
+            let _ = windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+                self.hwnd.0.cast(),
+                windows_sys::Win32::Graphics::Dwm::DWMWA_HAS_ICONIC_BITMAP as u32,
+                (&disabled as *const i32).cast(),
+                size_of::<i32>() as u32,
+            );
+            let _ =
+                windows_sys::Win32::Graphics::Dwm::DwmInvalidateIconicBitmaps(self.hwnd.0.cast());
+            self.callback
+                .as_ref()
+                .cover_preview
+                .borrow_mut()
+                .set_target(None);
             // NIM_DELETE identifies a shell resource by (HWND, id); it remains
             // necessary even if the owner HWND has already been destroyed.
             if self.tray_present {
@@ -320,10 +477,37 @@ unsafe extern "system" fn subclass_proc(
             return DefSubclassProc(hwnd, message, wparam, lparam);
         }
     }
-    let event = if message == state.wake_message {
+    if matches!(
+        message,
+        super::taskbar_preview::WM_DWMSENDICONICTHUMBNAIL
+            | super::taskbar_preview::WM_DWMSENDICONICLIVEPREVIEWBITMAP
+    ) {
+        let handled = super::taskbar_preview::send_iconic_message(
+            hwnd.0.cast(),
+            message,
+            wparam.0,
+            &state.cover_preview,
+        );
+        if handled {
+            return LRESULT(0);
+        }
+    }
+    let event = if message == WM_HOTKEY {
+        super::hotkeys::native::event_action(wparam.0).map(|action| Event::Hotkey {
+            generation: state.hotkey_generation.get(),
+            action,
+            combination: lparam.0 as u32,
+        })
+    } else if message == state.wake_message {
         Some(Event::Show)
     } else if message == state.taskbar_created {
         Some(Event::TaskbarCreated)
+    } else if message == state.taskbar_button_created {
+        Some(Event::TaskbarButtonCreated)
+    } else if message == WM_COMMAND && super::taskbar::click(wparam.0).is_some() {
+        Some(Event::TaskbarClick(wparam.0))
+    } else if matches!(message, WM_SETTINGCHANGE | WM_THEMECHANGED) {
+        Some(Event::ThemeChanged)
     } else if message == state.tray_message && ((lparam.0 as u32 >> 16) & 0xffff) == TRAY_ID {
         match lparam.0 as u32 & 0xffff {
             NIN_SELECT | NIN_KEYSELECT => Some(Event::Show),
@@ -336,23 +520,30 @@ unsafe extern "system" fn subclass_proc(
     } else {
         return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
     };
+    // System theme messages must still reach GPUI's original window procedure.
+    let admitted = event.is_some_and(|event| state.sender.try_send(event).is_ok());
+    if matches!(message, WM_SETTINGCHANGE | WM_THEMECHANGED) {
+        return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+    }
     // Wake callers receive acknowledgement only after admission to the channel.
-    LRESULT(isize::from(
-        event.is_some_and(|event| state.sender.try_send(event).is_ok()),
-    ))
+    LRESULT(isize::from(admitted))
 }
 
-struct OwnedIcon(HICON);
+pub(super) struct OwnedIcon(pub(super) HICON);
 impl OwnedIcon {
-    fn load() -> Result<Self> {
-        let edge = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
-        let resource = ico_resource(include_bytes!("../../assets/tray/tray.ico"), edge as u32)?;
+    pub(super) fn png(resource: &[u8], edge: i32) -> Result<Self> {
         Ok(Self(
             unsafe {
                 CreateIconFromResourceEx(resource, true, 0x0003_0000, edge, edge, LR_DEFAULTCOLOR)
             }
-            .context("decode embedded tray icon")?,
+            .context("decode embedded native icon")?,
         ))
+    }
+
+    fn load() -> Result<Self> {
+        let edge = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
+        let resource = ico_resource(include_bytes!("../../assets/tray/tray.ico"), edge as u32)?;
+        Self::png(resource, edge)
     }
 }
 impl Drop for OwnedIcon {
@@ -577,6 +768,99 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires Windows DWM; uses a hidden owned HWND without activation"]
+    fn iconic_messages_submit_cached_cover_bitmaps_to_dwm() {
+        use windows::core::w;
+
+        struct HiddenWindow(HWND);
+        impl Drop for HiddenWindow {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = DestroyWindow(self.0);
+                }
+            }
+        }
+
+        let window = HiddenWindow(unsafe {
+            CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!("Lyne DWM preview contract"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                320,
+                200,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        });
+        let (sender, _) = async_channel::bounded(1);
+        let playback = crate::model::Playback {
+            media_id: Some("fixture".into()),
+            ..Default::default()
+        };
+        let artwork = crate::client::Artwork {
+            media_id: playback.media_id.clone(),
+            bytes: std::sync::Arc::new(vec![1]),
+            revision: 1,
+            ..Default::default()
+        };
+        let key = super::super::taskbar_preview::Key::current(&playback, &artwork).unwrap();
+        let mut cache = super::super::taskbar_preview::Cache::default();
+        cache.set_target(Some(key.clone()));
+        cache
+            .set_image(
+                &key,
+                std::sync::Arc::new(image::RgbaImage::from_pixel(
+                    64,
+                    32,
+                    image::Rgba([32, 160, 80, 255]),
+                )),
+            )
+            .unwrap();
+        let state = Box::new(CallbackState {
+            sender,
+            wake_message: 0xc001,
+            tray_message: 0xc002,
+            taskbar_created: 0xc003,
+            taskbar_button_created: 0xc004,
+            attached: Cell::new(true),
+            owned_by_host: Cell::new(true),
+            hotkey_generation: Cell::new(0),
+            cover_preview: RefCell::new(cache),
+        });
+        let pointer = (&*state as *const CallbackState) as usize;
+        super::super::taskbar_preview::set_window_preview(window.0.0.cast(), true).unwrap();
+        let thumb = unsafe {
+            subclass_proc(
+                window.0,
+                super::super::taskbar_preview::WM_DWMSENDICONICTHUMBNAIL,
+                WPARAM((120usize << 16) | 80),
+                LPARAM(0),
+                SUBCLASS_ID,
+                pointer,
+            )
+        };
+        let preview = unsafe {
+            subclass_proc(
+                window.0,
+                super::super::taskbar_preview::WM_DWMSENDICONICLIVEPREVIEWBITMAP,
+                WPARAM(0),
+                LPARAM(0),
+                SUBCLASS_ID,
+                pointer,
+            )
+        };
+        assert_eq!(thumb.0, 0);
+        assert_eq!(preview.0, 0);
+        super::super::taskbar_preview::set_window_preview(window.0.0.cast(), false).unwrap();
+    }
+
+    #[test]
     fn embedded_icon_directory_selects_a_bounded_image() {
         let bytes = include_bytes!("../../assets/tray/tray.ico");
         for edge in [16, 20, 24, 32, 48, 256] {
@@ -594,8 +878,11 @@ mod tests {
             wake_message: 0xc001,
             tray_message: 0xc002,
             taskbar_created: 0xc003,
+            taskbar_button_created: 0xc004,
             attached: Cell::new(true),
             owned_by_host: Cell::new(true),
+            hotkey_generation: Cell::new(0),
+            cover_preview: RefCell::new(super::super::taskbar_preview::Cache::default()),
         });
         let pointer = (&*state as *const CallbackState) as usize;
         let anchor = u32::from((-1200i16) as u16) | (450u32 << 16);
@@ -622,6 +909,27 @@ mod tests {
             Event::Menu { x: -1200, y: 450 }
         );
         assert_eq!(receiver.try_recv().unwrap(), Event::TaskbarCreated);
+        let command = ((THBN_CLICKED as usize) << 16) | 0x5201;
+        unsafe {
+            subclass_proc(
+                HWND::default(),
+                state.taskbar_button_created,
+                WPARAM(0),
+                LPARAM(0),
+                SUBCLASS_ID,
+                pointer,
+            );
+            subclass_proc(
+                HWND::default(),
+                WM_COMMAND,
+                WPARAM(command),
+                LPARAM(0),
+                SUBCLASS_ID,
+                pointer,
+            );
+        }
+        assert_eq!(receiver.try_recv().unwrap(), Event::TaskbarButtonCreated);
+        assert_eq!(receiver.try_recv().unwrap(), Event::TaskbarClick(command));
     }
 
     #[test]
@@ -632,8 +940,11 @@ mod tests {
             wake_message: 0xc001,
             tray_message: 0xc002,
             taskbar_created: 0xc003,
+            taskbar_button_created: 0xc004,
             attached: Cell::new(true),
             owned_by_host: Cell::new(true),
+            hotkey_generation: Cell::new(0),
+            cover_preview: RefCell::new(super::super::taskbar_preview::Cache::default()),
         });
         let pointer = (&*state as *const CallbackState) as usize;
         let call = || unsafe {

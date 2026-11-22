@@ -15,7 +15,7 @@ pub(super) struct MatchDialog {
     selected: Option<usize>,
     searching: bool,
     searched: bool,
-    error: Option<String>,
+    error: Option<crate::i18n::Message>,
     unknown: bool,
     scroll: UniformListScrollHandle,
     _input: Subscription,
@@ -39,8 +39,13 @@ impl CloudView {
         else {
             return;
         };
-        let input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("输入歌名、歌手或网易云歌曲 ID"));
+        let input = cx.new(|cx| {
+            crate::text_input::localized_state(
+                "cloud.track_title_artist_or_netease_track_id",
+                window,
+                cx,
+            )
+        });
         input.update(cx, |input, cx| {
             input.set_value(source.name.clone(), window, cx)
         });
@@ -144,7 +149,7 @@ impl CloudView {
                                 .collect();
                             dialog.scroll.scroll_to_item(0, ScrollStrategy::Top);
                         }
-                        Err(error) => dialog.error = Some(error.to_string()),
+                        Err(error) => dialog.error = Some(crate::i18n::error(&error)),
                     }
                     cx.notify();
                 }
@@ -209,22 +214,16 @@ impl CloudView {
                             this.dismiss_match(cx);
                             // Providers owns the reload, whether its event arrived
                             // before or after this receipt. Do not reload twice.
-                            crate::feedback::show("匹配成功，正在刷新云盘", false, cx);
+                            crate::feedback::show(crate::tm!("cloud.match_saved_refreshing_cloud_library"), false, cx);
                         }
                         Err(error) => {
                             if let Some(dialog) = &mut this.matching {
                                 dialog.unknown = result_uncertain(&error);
                                 dialog.error = Some(if dialog.unknown {
-                                    "无法确认匹配结果，请关闭后刷新云盘核对，再决定是否重试。"
+                                    crate::tr!("cloud.the_result_could_not_be_confirmed_close_this_dialog_and_refres")
                                         .into()
                                 } else {
-                                    let detail = match &error {
-                                        AppError::Upstream(message)
-                                        | AppError::Unauthorized(message)
-                                        | AppError::RateLimited(message) => message.clone(),
-                                        _ => error.to_string(),
-                                    };
-                                    format!("匹配失败：{detail}")
+                                    crate::i18n::error(&error).context("cloud.matching_failed", "detail")
                                 });
                             }
                         }
@@ -248,7 +247,7 @@ async fn candidates(
 ) -> Result<Vec<Entry>, AppError> {
     if query.is_empty() || query.chars().count() > 256 {
         return Err(AppError::InvalidInput(
-            "搜索内容应为 1 至 256 个字符".into(),
+            crate::tr!("cloud.enter_1_to_256_characters").into(),
         ));
     }
     if query.bytes().all(|c| c.is_ascii_digit()) {
@@ -256,15 +255,19 @@ async fn candidates(
             .parse::<u64>()
             .ok()
             .filter(|id| *id > 0 && *id <= i64::MAX as u64)
-            .ok_or_else(|| AppError::InvalidInput("请输入有效的网易云歌曲 ID".into()))?;
-        let user = user.ok_or_else(|| AppError::Unauthorized("请先登录网易云音乐".into()))?;
+            .ok_or_else(|| {
+                AppError::InvalidInput(crate::tr!("cloud.enter_a_valid_netease_track_id").into())
+            })?;
+        let user = user.ok_or_else(|| {
+            AppError::Unauthorized(crate::tr!("cloud.sign_in_to_netease_music_first").into())
+        })?;
         let entries = app
             .ncm()
             .account_song_details(user, vec![TrackId::Ncm(id)])?
             .result()
             .await?;
         if entries.is_empty() {
-            return Err(AppError::NotFound("网易云歌曲".into()));
+            return Err(AppError::NotFound(crate::tr!("cloud.netease_track").into()));
         }
         Ok(entries.into_iter().map(Into::into).collect())
     } else {

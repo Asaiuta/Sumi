@@ -1,5 +1,6 @@
 //! Reference tooltip timing and paint, with GPUI collision-aware positioning.
 use crate::controls::tint;
+use crate::theme::tokens;
 use gpui_kit::{
     base::{
         Placement, Positioner,
@@ -103,14 +104,14 @@ where
                             .shadow(vec![
                                 BoxShadow {
                                     inset: false,
-                                    color: tint(0, 0.1),
+                                    color: tint(tokens::BLACK, 0.1),
                                     offset: point(px(0.), px(10.)),
                                     blur_radius: px(15.),
                                     spread_radius: px(-3.),
                                 },
                                 BoxShadow {
                                     inset: false,
-                                    color: tint(0, 0.1),
+                                    color: tint(tokens::BLACK, 0.1),
                                     offset: point(px(0.), px(4.)),
                                     blur_radius: px(6.),
                                     spread_radius: px(-4.),

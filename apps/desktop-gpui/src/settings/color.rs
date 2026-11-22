@@ -1,6 +1,7 @@
 //! Shared HSV/alpha editor. Text commits on blur or Enter; pointer edits publish live.
 use super::*;
 use crate::preferences::Color;
+use crate::theme::tokens;
 use gpui_kit::base::{Button, Popup, motion};
 
 #[derive(Clone, Copy)]
@@ -201,7 +202,7 @@ impl Render for ColorField {
         let measure = cx.entity().downgrade();
         let trigger = Button::new("theme-color-trigger")
             .track_focus(&self.trigger_focus)
-            .accessibility_label("选择颜色")
+            .accessibility_label(crate::tr!("settings.choose_a_color"))
             .size(u(34.))
             .p(u(4.))
             .rounded(u(8.))
@@ -258,7 +259,7 @@ impl Render for ColorField {
                     .size(u(diameter))
                     .rounded_full()
                     .border(u(2.))
-                    .border_color(rgb(0xffffff))
+                    .border_color(rgb(tokens::WHITE))
                     .shadow_sm()
             };
             let plane = self
@@ -269,7 +270,7 @@ impl Render for ColorField {
                 .cursor_crosshair()
                 .bg(linear_gradient(
                     90.,
-                    linear_color_stop(rgb(0xffffff), 0.),
+                    linear_color_stop(rgb(tokens::WHITE), 0.),
                     linear_color_stop(rgb(hue), 1.),
                 ))
                 .child(
@@ -279,8 +280,8 @@ impl Render for ColorField {
                         .rounded(u(8.))
                         .bg(linear_gradient(
                             180.,
-                            linear_color_stop(tint(0, 0.), 0.),
-                            linear_color_stop(rgb(0), 1.),
+                            linear_color_stop(tint(tokens::BLACK, 0.), 0.),
+                            linear_color_stop(rgb(tokens::BLACK), 1.),
                         )),
                 )
                 .child(
@@ -430,7 +431,7 @@ fn checkerboard(scale: f32) -> impl IntoElement + Styled {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
-            window.paint_quad(fill(bounds, rgb(0xffffff)));
+            window.paint_quad(fill(bounds, rgb(tokens::WHITE)));
             let step = px(4. * scale);
             let rows = (bounds.size.height / step).ceil() as usize;
             let columns = (bounds.size.width / step).ceil() as usize;
@@ -442,7 +443,7 @@ fn checkerboard(scale: f32) -> impl IntoElement + Styled {
                                 bounds.origin + point(step * x as f32, step * y as f32),
                                 size(step, step),
                             ),
-                            rgb(0xcccccc),
+                            rgb(tokens::CHECKERBOARD),
                         ));
                     }
                 }

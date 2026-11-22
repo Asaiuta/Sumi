@@ -24,7 +24,7 @@ pub struct StatisticsView {
     derivation: Option<Task<()>>,
     activity: Option<data::Activity>,
     songs: Vec<data::Song>,
-    error: Option<String>,
+    error: Option<crate::i18n::Message>,
     scroll: ScrollHandle,
     requests: LatestRequest<()>,
     task: Option<Task<()>>,
@@ -135,7 +135,7 @@ impl StatisticsView {
         let app = self.client.services.clone();
         let work = cx
             .background_executor()
-            .spawn(async move { data::load(&app).await.map_err(|e| e.to_string()) });
+            .spawn(async move { data::load(&app).await.map_err(|e| crate::i18n::error(&e)) });
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {

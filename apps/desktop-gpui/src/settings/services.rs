@@ -3,10 +3,13 @@ use super::*;
 impl SettingsView {
     pub(super) fn services(&self, window: &mut Window, cx: &mut App) -> Vec<Section> {
         vec![self.section(
-            "媒体控制",
+            "settings.media_controls",
             [self.toggle(
                 "system-media-controls",
-                ("系统媒体控制", "在系统媒体控制中显示当前播放信息"),
+                (
+                    "settings.system_media_controls",
+                    crate::tr!("settings.show_playback_info_in_system_media_controls"),
+                ),
                 |p| p.system_media_controls,
                 |p, enabled| p.system_media_controls = enabled,
                 window,

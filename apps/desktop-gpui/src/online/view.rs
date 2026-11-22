@@ -1,5 +1,6 @@
 use super::*;
 use crate::menu::{DropdownMenu, MenuItem};
+use crate::theme::tokens;
 use crate::{
     controls::{ActionButton, standard, tint},
     theme::*,
@@ -19,6 +20,7 @@ impl OnlineView {
                 .is_some_and(|r| r.kind == CollectionKind::Playlist)
                 && self.more();
         let view = cx.entity().downgrade();
+        let owned = self.owned_playlist().is_some();
         div()
             .h(px(36.))
             .flex()
@@ -28,11 +30,11 @@ impl OnlineView {
                 ActionButton::labeled(
                     "online-play-all",
                     if self.preparing {
-                        "准备播放…"
+                        crate::tr!("online.preparing_playback")
                     } else {
-                        "播放全部"
+                        crate::tr!("cloud.play_all")
                     },
-                    "播放",
+                    "assets.play",
                     36.,
                 )
                 .tonal(crate::theme::colors(cx).accent)
@@ -49,11 +51,11 @@ impl OnlineView {
                         .as_ref()
                         .is_some_and(|d| d.subscribed == Some(true))
                     {
-                        "取消收藏"
+                        crate::tr!("online.unsubscribe")
                     } else {
-                        "收藏"
+                        crate::tr!("online.subscribe")
                     },
-                    "喜欢",
+                    "assets.like",
                     36.,
                 )
                 .round()
@@ -62,20 +64,63 @@ impl OnlineView {
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_subscription(cx))),
             )
             .child(
-                circle("online-more", "更多", 36., crate::theme::colors(cx).ink)
-                    .glyph(18.)
-                    .fill(0.12)
-                    .hover_fill(0.18)
-                    .dropdown_menu(move |menu, _, _| {
-                        let enqueue = view.clone();
-                        let reload = view.clone();
-                        let copy = view.clone();
-                        menu.item(MenuItem::new("加入播放队列").disabled(disabled).on_click(
-                            move |_, _, cx| {
+                circle(
+                    "online-more",
+                    "assets.more",
+                    36.,
+                    crate::theme::colors(cx).ink,
+                )
+                .glyph(18.)
+                .fill(0.12)
+                .hover_fill(0.18)
+                .dropdown_menu(move |menu, _, _| {
+                    let enqueue = view.clone();
+                    let reload = view.clone();
+                    let copy = view.clone();
+                    let batch = view.clone();
+                    let rename = view.clone();
+                    let delete = view.clone();
+                    let mut menu = menu.item(
+                        MenuItem::new(crate::tr!("cloud.batch_manage"))
+                            .disabled(disabled)
+                            .on_click(move |_, _, cx| {
+                                let _ = batch.update(cx, |this, cx| {
+                                    this.selection.enter();
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                    if owned {
+                        menu = menu
+                            .item(
+                                MenuItem::new(crate::tr!("online.rename_playlist")).on_click(
+                                    move |_, window, cx| {
+                                        let _ = rename.update(cx, |this, cx| {
+                                            this.open_editor(false, window, cx)
+                                        });
+                                    },
+                                ),
+                            )
+                            .item(
+                                MenuItem::new(crate::tr!("library.delete_playlist")).on_click(
+                                    move |_, window, cx| {
+                                        let _ = delete.update(cx, |this, cx| {
+                                            this.open_editor(true, window, cx)
+                                        });
+                                    },
+                                ),
+                            )
+                            .separator();
+                    }
+                    menu.item(
+                        MenuItem::new(crate::tr!("library.add_to_play_queue"))
+                            .disabled(disabled)
+                            .on_click(move |_, _, cx| {
                                 let _ = enqueue.update(cx, |view, cx| view.play_all(true, cx));
-                            },
-                        ))
-                        .item(MenuItem::new("复制链接").on_click(move |_, _, cx| {
+                            }),
+                    )
+                    .item(MenuItem::new(crate::tr!("online.copy_link")).on_click(
+                        move |_, _, cx| {
                             let _ = copy.update(cx, |view, cx| {
                                 if let Some(route) = view.route {
                                     let kind = match route.kind {
@@ -89,12 +134,15 @@ impl OnlineView {
                                     )));
                                 }
                             });
-                        }))
-                        .separator()
-                        .item(MenuItem::new("刷新").on_click(move |_, _, cx| {
+                        },
+                    ))
+                    .separator()
+                    .item(
+                        MenuItem::new(crate::tr!("assets.refresh")).on_click(move |_, _, cx| {
                             let _ = reload.update(cx, |view, cx| view.reload(cx));
-                        }))
-                    }),
+                        }),
+                    )
+                }),
             )
             .child(div().flex_1())
             .child(crate::filter_input::filter_input(
@@ -112,15 +160,24 @@ impl OnlineView {
         let artist = self.route.is_some_and(|r| r.kind == CollectionKind::Artist);
         let mut fields = Vec::new();
         if !artist && !detail.entry.artist.is_empty() {
-            fields.push(("艺术家", detail.entry.artist.clone()));
+            fields.push(("account.artists", detail.entry.artist.clone()));
         }
-        fields.push(("播放队列", format!("共 {} 首", detail.tracks.len())));
+        fields.push((
+            "account.play_queue",
+            crate::tf!("cloud.tracks", a0 = detail.tracks.len()),
+        ));
         if artist {
-            fields.push(("专辑", format!("共 {} 张专辑", detail.albums.len())));
+            fields.push((
+                "account.albums",
+                crate::tf!("library.albums", a0 = detail.albums.len()),
+            ));
         }
         let duration = detail.duration;
         if duration > 0. {
-            fields.push(("时长", format!("约 {}", crate::model::timestamp(duration))));
+            fields.push((
+                "assets.duration",
+                crate::tf!("library.about", a0 = crate::model::timestamp(duration)),
+            ));
         }
         let description = (!artist).then(|| {
             div()
@@ -131,7 +188,7 @@ impl OnlineView {
                 .truncate()
                 .cursor_pointer()
                 .child(if detail.description.is_empty() {
-                    "还没有描述哦~".to_owned()
+                    crate::tr!("library.no_description_yet").to_owned()
                 } else {
                     detail.description.clone()
                 })
@@ -151,11 +208,11 @@ impl OnlineView {
         });
         let badges = (!artist).then(|| {
             crate::detail_header::badges(
-                "在线",
+                "assets.online",
                 if self.route.is_some_and(|r| r.kind == CollectionKind::Album) {
-                    "专辑"
+                    "account.albums"
                 } else {
-                    "播放队列"
+                    "account.play_queue"
                 },
                 cx,
             )
@@ -193,30 +250,33 @@ impl OnlineView {
             .flex()
             .gap(px(12.))
             .children(
-                [("歌曲", false), ("专辑", true)]
-                    .into_iter()
-                    .map(|(label, tab)| {
-                        Button::new(label)
-                            .w(px(60.))
-                            .h(px(40.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(16.))
-                            .text_color(rgb(if albums == tab {
-                                crate::theme::colors(cx).accent
-                            } else {
-                                crate::theme::colors(cx).muted
-                            }))
-                            .cursor_pointer()
-                            .child(label)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(mut route) = this.route {
-                                    route.albums = tab;
-                                    cx.emit(Navigate(Route::Online(route)));
-                                }
-                            }))
-                    }),
+                [
+                    (crate::tr!("library.songs"), false),
+                    (crate::tr!("account.albums"), true),
+                ]
+                .into_iter()
+                .map(|(label, tab)| {
+                    Button::new(label)
+                        .w(px(60.))
+                        .h(px(40.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(16.))
+                        .text_color(rgb(if albums == tab {
+                            crate::theme::colors(cx).accent
+                        } else {
+                            crate::theme::colors(cx).muted
+                        }))
+                        .cursor_pointer()
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(mut route) = this.route {
+                                route.albums = tab;
+                                cx.emit(Navigate(Route::Online(route)));
+                            }
+                        }))
+                }),
             )
             .child(
                 div()
@@ -252,15 +312,15 @@ impl OnlineView {
         if count == 0 {
             return self.status(cx);
         }
-        self.scroll.sync(
-            count,
-            columns,
-            px(if albums {
-                edge + 96.
-            } else {
-                crate::track_row::row_height(cx)
-            }),
-        );
+        if albums {
+            self.scroll.sync(count, columns, px(edge + 96.));
+        } else {
+            self.scroll.sync_sections(
+                count,
+                px(crate::track_row::row_height(cx)),
+                &self.album_layout.headers,
+            );
+        }
         let observer = self.scroll.observe(cx, |this, y, cx| {
             let collapsed = this.route.is_some_and(|r| r.albums) || y > px(10.);
             if this.collapsed != collapsed {
@@ -276,7 +336,16 @@ impl OnlineView {
             .flex()
             .flex_col()
             .when(!albums, |el| {
-                el.child(crate::track_row::heading(album_column, false, cx))
+                el.child(if self.selection.active {
+                    self.batch_toolbar(window, cx)
+                } else {
+                    crate::track_row::heading_with(
+                        album_column,
+                        false,
+                        crate::track_sort::trigger(self.sort_scope(), true, Self::filter, cx),
+                        cx,
+                    )
+                })
             })
             .child(
                 div()
@@ -296,13 +365,13 @@ impl OnlineView {
                                     }
                                     return crate::paged_list::footer(
                                         if this.loading {
-                                            "加载中…"
+                                            crate::tr!("account.loading")
                                         } else if this.error.is_some() {
-                                            "加载失败，点击重试"
+                                            crate::tr!("cloud.could_not_load_click_to_retry")
                                         } else if this.more() {
-                                            "加载更多"
+                                            crate::tr!("favorites.load_more")
                                         } else {
-                                            "没有更多了 ~"
+                                            crate::tr!("cloud.no_more")
                                         },
                                         cx,
                                     )
@@ -334,7 +403,9 @@ impl OnlineView {
                                                         title: entry.name.clone(),
                                                         subtitle: entry
                                                             .track_count
-                                                            .map(|n| format!("共 {n} 首"))
+                                                            .map(|n| {
+                                                                crate::tf!("online.tracks", n = n)
+                                                            })
                                                             .unwrap_or_default(),
                                                         image: entry.cover.as_ref().and_then(
                                                             |url| {
@@ -358,16 +429,8 @@ impl OnlineView {
                                         )
                                         .into_any_element()
                                 } else {
-                                    crate::online_track::row(
-                                        &detail.tracks[this.visible[row]],
-                                        row,
-                                        album_column,
-                                        this.current_song,
-                                        &this.client,
-                                        window,
-                                        cx,
-                                    )
-                                    .into_any_element()
+                                    let track = this.track_row(row, album_column, window, cx);
+                                    this.album_layout.wrap(row, track, cx)
                                 }
                             })
                             .h_full(),
@@ -388,11 +451,11 @@ impl OnlineView {
             .gap(px(12.))
             .text_color(tint(crate::theme::colors(cx).muted, 0.6))
             .child(if self.loading {
-                "加载中…".to_owned()
+                crate::tr!("account.loading").to_owned()
             } else if let Some(error) = &self.error {
-                error.clone()
+                error.to_string()
             } else {
-                "暂无歌曲".into()
+                crate::tr!("online.no_songs").into()
             })
             .when(self.error.is_some(), |el| {
                 el.child(
@@ -402,7 +465,7 @@ impl OnlineView {
                         .rounded_full()
                         .bg(tint(crate::theme::colors(cx).accent, 0.16))
                         .cursor_pointer()
-                        .child("重试")
+                        .child(crate::tr!("cloud.retry"))
                         .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                 )
             })
@@ -428,7 +491,7 @@ impl OnlineView {
                     cx.notify();
                 });
             })
-            .backdrop(div().size_full().bg(tint(0, 0.4)))
+            .backdrop(div().size_full().bg(tint(tokens::BLACK, 0.4)))
             .popup(
                 div()
                     .w(px(520.).min(window.viewport_size().width - px(40.)))
@@ -446,7 +509,7 @@ impl OnlineView {
                             .text_size(px(18.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .mb(px(12.))
-                            .child("简介"),
+                            .child(crate::tr!("online.about")),
                     )
                     .child(
                         div()
@@ -461,7 +524,7 @@ impl OnlineView {
                         div().absolute().top(px(12.)).right(px(12.)).child(
                             circle(
                                 "close-description",
-                                "关闭",
+                                "account.close",
                                 28.,
                                 crate::theme::colors(cx).ink,
                             )
@@ -484,16 +547,19 @@ impl Render for OnlineView {
             .flex()
             .flex_col()
             .child(self.heading(window, cx))
+            .child(self.row_actions.clone())
             .when_some(self.action_error.clone(), |el, error| {
                 el.child(
                     div()
                         .px(px(20.))
                         .py(px(8.))
-                        .text_color(rgb(0xef4444))
+                        .text_color(rgb(tokens::ERROR))
                         .child(error),
                 )
             })
             .child(self.body(window, cx))
             .child(self.description(window, cx))
+            .child(self.picker.clone())
+            .child(self.editor(window, cx))
     }
 }

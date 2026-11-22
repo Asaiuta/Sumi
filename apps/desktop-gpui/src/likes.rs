@@ -21,7 +21,7 @@ pub struct Snapshot {
     pub ordered: Vec<String>,
     pub members: HashSet<String>,
     pub ready: bool,
-    pub error: Option<String>,
+    pub error: Option<crate::i18n::Message>,
     pub revision: u64,
 }
 
@@ -74,7 +74,12 @@ impl Likes {
                                 app.library().likes()?
                             }
                             Job::Toggle(id) => {
-                                anyhow::ensure!(previous.ready, "喜欢列表尚未加载，请稍后重试");
+                                anyhow::ensure!(
+                                    previous.ready,
+                                    crate::tr!(
+                                        "likes.the_liked_list_has_not_loaded_yet_try_again_shortly"
+                                    )
+                                );
                                 let liked = !previous.members.contains(&id);
                                 app.library().set_liked(id, liked)?
                             }
@@ -96,7 +101,7 @@ impl Likes {
                             next.ready = previous.ready;
                             next.members = previous.members.clone();
                             next.ordered = previous.ordered.clone();
-                            next.error = Some(error.to_string());
+                            next.error = Some(crate::i18n::error(&error));
                             if let Ok(mut player) = playback.lock() {
                                 player.error = next.error.clone();
                                 player.revision += 1;
@@ -135,7 +140,7 @@ impl Likes {
     pub fn toggle(&self, media_id: String) -> Result<()> {
         self.sender
             .try_send(Job::Toggle(media_id))
-            .map_err(|_| anyhow::anyhow!("操作过快，请稍后重试"))
+            .map_err(|_| anyhow::anyhow!(crate::tm!("client.too_many_requests_try_again_shortly")))
     }
 
     pub fn shutdown(&self) {
@@ -155,21 +160,26 @@ pub fn button(
     let liked = media_id.is_some_and(|id| snapshot.members.contains(id));
     let client = client.clone();
     let media_id = media_id.map(str::to_owned);
-    crate::theme::circle(id, if liked { "已喜欢" } else { "喜欢" }, edge, ink)
-        .glyph(glyph)
-        .disabled(media_id.is_none() || !snapshot.ready)
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            if let Some(id) = &media_id
-                && let Err(error) = client.likes.toggle(id.clone())
-            {
-                if let Ok(mut p) = client.playback.lock() {
-                    p.error = Some(error.to_string());
-                    p.revision += 1;
-                }
-                client.updates.publish(updates::PLAYBACK);
+    crate::theme::circle(
+        id,
+        if liked { "assets.liked" } else { "assets.like" },
+        edge,
+        ink,
+    )
+    .glyph(glyph)
+    .disabled(media_id.is_none() || !snapshot.ready)
+    .on_click(move |_, _, cx| {
+        cx.stop_propagation();
+        if let Some(id) = &media_id
+            && let Err(error) = client.likes.toggle(id.clone())
+        {
+            if let Ok(mut p) = client.playback.lock() {
+                p.error = Some(crate::i18n::error(&error));
+                p.revision += 1;
             }
-        })
+            client.updates.publish(updates::PLAYBACK);
+        }
+    })
 }
 
 pub fn playback_id(playback: &Playback) -> Option<crate::selection::TrackRef> {

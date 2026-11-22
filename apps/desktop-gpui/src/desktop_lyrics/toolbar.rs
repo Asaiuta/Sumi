@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::tokens;
 use crate::{
     controls::{RgbTransition, ease, tint},
     typography::label,
@@ -41,9 +42,9 @@ impl DesktopLyric {
             let disc = motion::transition(
                 "desktop-logo-disc",
                 RgbTransition(if active {
-                    rgb(0xf55e55)
+                    rgb(tokens::desktop_lyrics::LOGO_DISC)
                 } else {
-                    tint(0xffffff, 0.3).into()
+                    tint(tokens::WHITE, 0.3).into()
                 }),
                 ease(250),
                 window,
@@ -52,7 +53,11 @@ impl DesktopLyric {
             .0;
             let note = motion::transition(
                 "desktop-logo-note",
-                RgbTransition(rgb(if active { 0xf9bbb8 } else { 0xffffff })),
+                RgbTransition(rgb(if active {
+                    tokens::desktop_lyrics::LOGO_NOTE
+                } else {
+                    tokens::WHITE
+                })),
                 ease(250),
                 window,
                 cx,
@@ -82,7 +87,7 @@ impl DesktopLyric {
             svg()
                 .path(SharedString::from(format!("icons/next/{glyph}.svg")))
                 .size(px(20.))
-                .text_color(rgb(0xffffff))
+                .text_color(rgb(tokens::WHITE))
                 .into_any_element()
         };
         let unlock_bounds = self.unlock_bounds.clone();
@@ -95,10 +100,10 @@ impl DesktopLyric {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .bg(tint(0xffffff, fill))
+            .bg(tint(tokens::WHITE, fill))
             .opacity(opacity)
             .disabled(self.style.locked && !lock)
-            .active(|el| el.bg(tint(0xffffff, 0.3)))
+            .active(|el| el.bg(tint(tokens::WHITE, 0.3)))
             .on_hover(move |v, _, cx| {
                 hovered.update(cx, |h, cx| {
                     *h = *v;
@@ -165,7 +170,7 @@ impl DesktopLyric {
                     .truncate()
                     .text_size(px(12.))
                     .line_height(px(14.4))
-                    .text_color(tint(0xffffff, 0.7))
+                    .text_color(tint(tokens::WHITE, 0.7))
                     .child(label(self.playback.artist.clone())),
             );
         div()
@@ -222,7 +227,7 @@ impl DesktopLyric {
                                 .truncate()
                                 .text_size(px(11.))
                                 .line_height(px(14.3))
-                                .text_color(tint(0xffffff, 0.7))
+                                .text_color(tint(tokens::WHITE, 0.7))
                                 .child(label(self.playback.artist.clone())),
                         )
                     }),

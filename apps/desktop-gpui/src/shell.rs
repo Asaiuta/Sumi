@@ -10,6 +10,7 @@ use crate::{
 use gpui_kit::{base::motion, prelude::FluentBuilder, *};
 use std::sync::Arc;
 mod header;
+pub(crate) mod recognition;
 mod sidebar;
 pub use header::WindowHeader;
 use sidebar::Sidebar;
@@ -20,11 +21,14 @@ pub struct Shell {
     statistics: Entity<crate::statistics::StatisticsView>,
     recent: Entity<crate::recent::RecentView>,
     liked: Entity<crate::liked::LikedView>,
+    daily: Entity<crate::daily::DailyView>,
     favorites: Entity<crate::favorites::FavoritesView>,
     cloud: Entity<crate::cloud::CloudView>,
+    downloads: Entity<crate::downloads::DownloadsView>,
     media_sources: Entity<crate::media_sources::MediaSourcesView>,
     online: Entity<crate::online::OnlineView>,
     search: Entity<crate::search::SearchView>,
+    recognition: Entity<recognition::RecognitionDialog>,
     settings: Entity<crate::settings::SettingsView>,
     account: Entity<crate::account::AccountView>,
     library: Entity<LibraryView>,
@@ -42,6 +46,13 @@ impl Shell {
     pub fn open_search(&self, window: &mut Window, cx: &mut App) {
         self.search.update(cx, |search, cx| search.open(window, cx));
     }
+    pub fn open_recognition(&self, window: &mut Window, cx: &mut App) {
+        self.recognition
+            .update(cx, |dialog, cx| dialog.open(window, cx));
+    }
+    pub(crate) fn recognition_dialog(&self) -> Entity<recognition::RecognitionDialog> {
+        self.recognition.clone()
+    }
     pub fn open_external_lyrics(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings
             .update(cx, |settings, cx| settings.open_category(4, window, cx));
@@ -53,18 +64,25 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        crate::downloads::init(client.clone(), cx);
         let home = cx.new(|cx| crate::home::HomeView::new(client.clone(), cx));
         let statistics = cx.new(|cx| crate::statistics::StatisticsView::new(client.clone(), cx));
         let library = cx.new(|cx| LibraryView::new(client.clone(), window, cx));
         let collections = cx.new(|cx| CollectionsView::new(client.clone(), cx));
         let search = cx.new(|cx| crate::search::SearchView::new(client.clone(), window, cx));
+        let recognition = cx.new(|cx| recognition::RecognitionDialog::new(client.clone(), cx));
         let recent = cx.new(|cx| crate::recent::RecentView::new(client.clone(), window, cx));
         let account = cx.new(|cx| crate::account::AccountView::new(client.clone(), window, cx));
+        crate::recommendations::init(client.clone(), account.clone(), cx);
+        let downloads =
+            cx.new(|cx| crate::downloads::DownloadsView::new(client.clone(), window, cx));
         let playlists = cx.new(|cx| {
             crate::playlists::PlaylistSidebar::new(client.clone(), account.clone(), window, cx)
         });
         let liked =
             cx.new(|cx| crate::liked::LikedView::new(client.clone(), account.clone(), window, cx));
+        let daily =
+            cx.new(|cx| crate::daily::DailyView::new(client.clone(), account.clone(), window, cx));
         let favorites =
             cx.new(|cx| crate::favorites::FavoritesView::new(client.clone(), account.clone(), cx));
         let cloud =
@@ -74,6 +92,9 @@ impl Shell {
         let media_sources = cx.new(|cx| crate::media_sources::MediaSourcesView::new(sources, cx));
         let sidebar = cx.new(|cx| Sidebar::new(playlists.clone(), window, cx));
         let navigation = vec![
+            cx.subscribe_in(&daily, window, |this, _, event: &Navigate, window, cx| {
+                this.navigate(event.0.clone(), window, cx)
+            }),
             cx.subscribe_in(&sidebar, window, |this, _, event: &Navigate, window, cx| {
                 this.navigate(event.0.clone(), window, cx)
             }),
@@ -128,6 +149,11 @@ impl Shell {
                 this.navigate(event.0.clone(), window, cx)
             }),
             cx.subscribe_in(
+                &recognition,
+                window,
+                |this, _, event: &Navigate, window, cx| this.navigate(event.0.clone(), window, cx),
+            ),
+            cx.subscribe_in(
                 &collections,
                 window,
                 |this, _, event: &Navigate, window, cx| this.navigate(event.0.clone(), window, cx),
@@ -142,11 +168,14 @@ impl Shell {
             statistics,
             recent,
             liked,
+            daily,
             favorites,
             cloud,
+            downloads,
             media_sources,
             online,
             search,
+            recognition,
             settings,
             account,
             library,
@@ -172,8 +201,10 @@ impl Shell {
         self.statistics.update(cx, |_, cx| cx.notify());
         self.recent.update(cx, |_, cx| cx.notify());
         self.liked.update(cx, |_, cx| cx.notify());
+        self.daily.update(cx, |_, cx| cx.notify());
         self.favorites.update(cx, |_, cx| cx.notify());
         self.cloud.update(cx, |_, cx| cx.notify());
+        self.downloads.update(cx, |_, cx| cx.notify());
         self.media_sources.update(cx, |_, cx| cx.notify());
         self.online.update(cx, |_, cx| cx.notify());
         self.collections.update(cx, |_, cx| cx.notify());
@@ -187,7 +218,7 @@ impl Shell {
         self.client.send(crate::client::Command::Library);
         self.client.send(crate::client::Command::Refresh);
     }
-    fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         if self.history.push(route) {
             self.apply_route(window, cx);
         }
@@ -214,6 +245,8 @@ impl Shell {
             .update(cx, |view, cx| view.activate(route == Route::Statistics, cx));
         self.recent
             .update(cx, |view, cx| view.activate(route == Route::Recent, cx));
+        self.daily
+            .update(cx, |view, cx| view.activate(route == Route::Daily, cx));
         self.liked
             .update(cx, |view, cx| view.activate(route == Route::Liked, cx));
         self.favorites
@@ -223,6 +256,8 @@ impl Shell {
         });
         self.cloud
             .update(cx, |view, cx| view.activate(route == Route::Cloud, cx));
+        self.downloads
+            .update(cx, |view, cx| view.activate(route == Route::Downloads, cx));
         self.search.update(cx, |search, cx| {
             search.active = matches!(route, Route::Search(..));
             cx.notify();
@@ -246,9 +281,11 @@ impl Shell {
             Route::Home => {}
             Route::Statistics => {}
             Route::Recent => {}
+            Route::Daily => {}
             Route::Liked => {}
             Route::Favorites => {}
             Route::Cloud => {}
+            Route::Downloads => {}
             Route::MediaSources => {}
             Route::Online(route) => self
                 .online
@@ -326,6 +363,7 @@ impl Render for Shell {
                                 .clone()
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element(),
+                            Route::Daily => self.daily.clone().into_any_element(),
                             Route::Liked => self
                                 .liked
                                 .clone()
@@ -341,6 +379,7 @@ impl Render for Shell {
                                 .clone()
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element(),
+                            Route::Downloads => self.downloads.clone().into_any_element(),
                             Route::MediaSources => self
                                 .media_sources
                                 .clone()

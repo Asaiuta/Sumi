@@ -33,7 +33,7 @@ pub(super) struct OutputDialog {
     remote: Option<Entity<Remote<OutputData>>>,
     observation: Option<Subscription>,
     value: Option<OutputData>,
-    error: Option<String>,
+    error: Option<crate::i18n::Message>,
     _visibility: Vec<Subscription>,
 }
 impl OutputDialog {
@@ -114,25 +114,36 @@ impl OutputDialog {
             .gap(p.unit(16.));
         if let Some(error) = &self.error {
             return body
-                .child(label(format!("无法读取输出信息：{error}")))
+                .child(label(crate::tf!(
+                    "player.could_not_read_output_information",
+                    error = error
+                )))
                 .into_any_element();
         }
         let Some(OutputData(state)) = &self.value else {
-            return body.child(label("正在读取输出信息…")).into_any_element();
+            return body
+                .child(label(crate::tr!("player.reading_output_information")))
+                .into_any_element();
         };
         let output = state.output.as_ref();
         let mut stats = div().flex().gap(p.unit(8.));
         for (title, value) in [
-            ("采样率", output.map(|o| sample_rate(o.sample_rate))),
             (
-                "样本位深",
+                crate::tr!("player.sample_rate"),
+                output.map(|o| sample_rate(o.sample_rate)),
+            ),
+            (
+                crate::tr!("player.sample_bit_depth"),
                 output.map(|o| format!("{} bit", o.bits_per_sample)),
             ),
             (
-                "PCM 码率",
+                crate::tr!("player.pcm_bitrate"),
                 output.map(|o| pcm_rate(o.sample_rate, o.channels, o.bits_per_sample)),
             ),
-            ("声道", output.map(|o| channels(o.channels))),
+            (
+                crate::tr!("player.channels"),
+                output.map(|o| channels(o.channels)),
+            ),
         ] {
             stats = stats.child(
                 div()
@@ -168,30 +179,32 @@ impl OutputDialog {
             .flex()
             .flex_col()
             .gap(p.unit(8.))
-            .child(section("输出信息", p, cx))
+            .child(section(crate::tr!("assets.output_information"), p, cx))
             .when(output.is_none(), |el| {
                 el.child(
                     div()
                         .text_size(p.unit(12.))
                         .text_color(rgb(colors.muted))
-                        .child(label("当前没有已打开的音频输出")),
+                        .child(label(crate::tr!(
+                            "player.no_audio_output_is_currently_open"
+                        ))),
                 )
             })
             .child(
                 row()
                     .child(pair(
-                        "样本格式",
+                        crate::tr!("player.sample_format"),
                         output.map(|o| o.sample_format.clone()),
                         p,
                         cx,
                     ))
                     .child(pair(
-                        "输出模式",
+                        crate::tr!("player.output_mode"),
                         output.map(|o| {
                             if o.exclusive_mode {
-                                "独占模式"
+                                crate::tr!("player.exclusive_mode")
                             } else {
-                                "共享模式"
+                                crate::tr!("player.shared_mode")
                             }
                             .into()
                         }),
@@ -200,7 +213,7 @@ impl OutputDialog {
                     )),
             )
             .child(pair(
-                "输出设备",
+                crate::tr!("player.output_device"),
                 output.map(|o| o.device_name.clone()),
                 p,
                 cx,
@@ -209,29 +222,29 @@ impl OutputDialog {
             .flex()
             .flex_col()
             .gap(p.unit(8.))
-            .child(section("处理设置", p, cx))
+            .child(section(crate::tr!("player.processing_settings"), p, cx))
             .child(
                 row()
                     .child(pair(
-                        "目标采样率",
+                        crate::tr!("player.target_sample_rate"),
                         Some(
                             state
                                 .target_samplerate
                                 .map(sample_rate)
-                                .unwrap_or_else(|| "跟随音源".into()),
+                                .unwrap_or_else(|| crate::tr!("player.match_source").into()),
                         ),
                         p,
                         cx,
                     ))
                     .child(pair(
-                        "重采样质量",
+                        crate::tr!("player.resampling_quality"),
                         Some(
                             match state.resample_quality.as_str() {
-                                "low" => "快速",
-                                "std" => "标准",
-                                "hq" => "高",
-                                "uhq" => "极高",
-                                _ => "未知",
+                                "low" => crate::tr!("player.fast"),
+                                "std" => crate::tr!("downloads.standard"),
+                                "hq" => crate::tr!("player.high"),
+                                "uhq" => crate::tr!("downloads.very_high"),
+                                _ => crate::tr!("list_actions.unknown"),
                             }
                             .into(),
                         ),
@@ -242,18 +255,18 @@ impl OutputDialog {
             .child(
                 row()
                     .child(pair(
-                        "均衡器类型",
+                        crate::tr!("player.equalizer_type"),
                         Some(state.eq_type.to_uppercase()),
                         p,
                         cx,
                     ))
                     .child(pair(
-                        "响度标准化",
+                        crate::tr!("player.loudness_normalization"),
                         Some(
                             if state.loudness_enabled {
-                                "已启用"
+                                crate::tr!("player.enabled")
                             } else {
-                                "已关闭"
+                                crate::tr!("player.off")
                             }
                             .into(),
                         ),
@@ -307,9 +320,9 @@ fn sample_rate(rate: u32) -> String {
 }
 fn channels(count: u16) -> String {
     match count {
-        1 => "单声道 · 1".into(),
-        2 => "立体声 · 2".into(),
-        _ => format!("{count} 声道"),
+        1 => crate::tr!("player.mono_1").into(),
+        2 => crate::tr!("player.stereo_2").into(),
+        _ => crate::tf!("player.channels_521", count = count),
     }
 }
 fn pcm_rate(rate: u32, channels: u16, bits: u16) -> String {
@@ -329,7 +342,7 @@ impl Render for OutputDialog {
             .footer()
             .when(self.error.is_some(), |footer| {
                 footer.child(
-                    ActionButton::labeled("output-info-retry", "重试", "", 36.)
+                    ActionButton::labeled("output-info-retry", crate::tr!("cloud.retry"), "", 36.)
                         .scaled(p.scale)
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(remote) = &this.remote {
@@ -339,7 +352,7 @@ impl Render for OutputDialog {
                 )
             })
             .child(
-                ActionButton::labeled("output-info-close", "关闭", "", 36.)
+                ActionButton::labeled("output-info-close", crate::tr!("account.close"), "", 36.)
                     .scaled(p.scale)
                     .fill(0.12)
                     .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
@@ -356,9 +369,15 @@ impl Render for OutputDialog {
                 })
                 .backdrop(p.backdrop())
                 .popup(
-                    p.frame("输出信息", 460., false, window, cx)
-                        .child(body)
-                        .child(footer),
+                    p.frame(
+                        crate::tr!("assets.output_information"),
+                        460.,
+                        false,
+                        window,
+                        cx,
+                    )
+                    .child(body)
+                    .child(footer),
                 ),
         )
     }

@@ -13,7 +13,7 @@ const MAX_BYTES: u64 = 64 * 1024;
 
 pub struct JsonStore<T> {
     pub initial: T,
-    pub errors: async_channel::Receiver<String>,
+    pub errors: async_channel::Receiver<crate::i18n::Message>,
     pending: Arc<Mutex<Option<T>>>,
     wake: Option<mpsc::SyncSender<()>>,
     worker: Option<thread::JoinHandle<()>>,
@@ -24,7 +24,7 @@ impl<T: Default + Serialize + DeserializeOwned + Send + 'static> JsonStore<T> {
         let (errors_tx, errors) = async_channel::bounded(1);
         let initial = read(&path).unwrap_or_else(|error| {
             log::error!("Cannot load {label}: {error:#}");
-            let _ = errors_tx.try_send(format!("无法读取{label}"));
+            let _ = errors_tx.try_send(crate::tm!("json_store.could_not_read", label = label));
             T::default()
         });
         let pending = Arc::new(Mutex::new(None::<T>));
@@ -39,7 +39,8 @@ impl<T: Default + Serialize + DeserializeOwned + Send + 'static> JsonStore<T> {
                         && let Err(error) = write(&path, &value)
                     {
                         log::error!("Cannot save {label}: {error:#}");
-                        let _ = errors_tx.try_send(format!("{label}保存失败"));
+                        let _ = errors_tx
+                            .try_send(crate::tm!("json_store.could_not_save", label = label));
                     }
                 }
             })?;
@@ -88,13 +89,25 @@ pub(crate) fn read_optional<T: DeserializeOwned>(path: &Path, limit: u64) -> Res
     Ok(Some(serde_json::from_slice(&bytes)?))
 }
 pub(crate) fn write<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    write_bounded(path, value, MAX_BYTES)
+}
+
+pub(crate) fn check_size<T: Serialize>(value: &T) -> Result<()> {
+    ensure!(
+        serde_json::to_vec(value)?.len() as u64 <= MAX_BYTES,
+        crate::tr!("json_store.settings_exceed_the_size_limit")
+    );
+    Ok(())
+}
+
+pub(crate) fn write_bounded<T: Serialize>(path: &Path, value: &T, limit: u64) -> Result<()> {
     let bytes = serde_json::to_vec(value)?;
     ensure!(
-        bytes.len() as u64 <= MAX_BYTES,
+        bytes.len() as u64 <= limit,
         "JSON preferences exceed size limit"
     );
     fs::create_dir_all(path.parent().context("Preferences path has no parent")?)?;
-    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    let temporary = path.with_extension(format!("{}.tmp", rand::random::<u64>()));
     let result = (|| {
         let mut file = fs::File::create(&temporary)?;
         file.write_all(&bytes)?;

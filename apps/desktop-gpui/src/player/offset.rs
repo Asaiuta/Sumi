@@ -1,4 +1,5 @@
 //! Track-local lyric timing editor. Input commits on Enter/blur; +/- publish immediately.
+use crate::theme::tokens;
 use crate::{
     controls::{ActionButton, standard, tint},
     model::Playback,
@@ -37,7 +38,7 @@ impl OffsetControl {
         Self {
             track: Playback::default(),
             value: 0,
-            ink: 0xffffff,
+            ink: tokens::WHITE,
             open: false,
             hovered: false,
             trigger: cx.focus_handle(),
@@ -120,7 +121,7 @@ impl Render for OffsetControl {
         );
         let measure = cx.entity().downgrade();
         let trigger = Button::new("lyric-offset-trigger")
-            .accessibility_label("歌词偏移")
+            .accessibility_label(crate::tr!("player.lyric_offset"))
             .track_focus(&self.trigger)
             .w(px(40.))
             .h(px(24.))
@@ -181,7 +182,7 @@ impl Render for OffsetControl {
         if presence.should_render() {
             let step = |id, glyph, delta| {
                 Button::new(id)
-                    .accessibility_label(glyph)
+                    .accessibility_label(crate::i18n::control_label(glyph).into_owned())
                     .w(px(28.))
                     .h_full()
                     .flex_shrink_0()
@@ -205,8 +206,8 @@ impl Render for OffsetControl {
                 .p(px(12.))
                 .rounded(px(12.))
                 .border_1()
-                .border_color(tint(0xffffff, 0.1))
-                .bg(tint(0, 0.55))
+                .border_color(tokens::GLASS_BORDER)
+                .bg(tokens::GLASS_BACKGROUND)
                 .text_color(rgb(ink))
                 .font(crate::theme::app_font(cx))
                 .flex()
@@ -232,14 +233,16 @@ impl Render for OffsetControl {
                         .text_size(px(14.))
                         .line_height(px(17.5))
                         .font_weight(FontWeight::MEDIUM)
-                        .child(crate::typography::label("歌词偏移")),
+                        .child(crate::typography::label(crate::tr!("player.lyric_offset"))),
                 )
                 .child(
                     div()
                         .text_size(px(12.))
                         .line_height(px(16.))
                         .text_color(tint(ink, 0.6))
-                        .child(crate::typography::label("正值为歌词提前，单位毫秒")),
+                        .child(crate::typography::label(crate::tr!(
+                            "player.positive_values_advance_lyrics_in_milliseconds"
+                        ))),
                 )
                 .child(
                     div()
@@ -251,7 +254,7 @@ impl Render for OffsetControl {
                         .flex()
                         .items_center()
                         .overflow_hidden()
-                        .child(step("offset-decrement", "歌词调整 -500ms", -100))
+                        .child(step("offset-decrement", "assets.lyrics_500_ms", -100))
                         .child(
                             crate::text_input::TextInput::new(&self.input)
                                 .foreground(ink)
@@ -270,10 +273,10 @@ impl Render for OffsetControl {
                                 .text_color(tint(ink, 0.6))
                                 .child("ms"),
                         )
-                        .child(step("offset-increment", "歌词调整 +500ms", 100)),
+                        .child(step("offset-increment", "assets.lyrics_500_ms_105", 100)),
                 )
                 .child(
-                    ActionButton::labeled("offset-reset", "重置", "", 24.)
+                    ActionButton::labeled("offset-reset", crate::tr!("assets.reset"), "", 24.)
                         .tonal(ink)
                         .w_full()
                         .disabled(self.value == 0)

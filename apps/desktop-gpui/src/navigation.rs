@@ -2,6 +2,7 @@
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Route {
     Home,
+    Daily,
     #[default]
     Library,
     Artists,
@@ -11,6 +12,7 @@ pub enum Route {
     Liked,
     Favorites,
     Cloud,
+    Downloads,
     MediaSources,
     Recent,
     Artist(String),
@@ -24,7 +26,7 @@ pub enum Route {
 impl Route {
     pub fn sidebar_index(&self) -> usize {
         match self {
-            Self::Home => 0,
+            Self::Home | Self::Daily => 0,
             Self::Library => 1,
             Self::Artists | Self::Artist(_) | Self::ArtistAlbums(_) => 2,
             Self::Albums | Self::Album(_) => 3,
@@ -33,6 +35,7 @@ impl Route {
             Self::Liked => 6,
             Self::Favorites => 7,
             Self::Cloud => 8,
+            Self::Downloads => 11,
             Self::MediaSources => 9,
             Self::Recent => 10,
             Self::Playlist(_) => usize::MAX,

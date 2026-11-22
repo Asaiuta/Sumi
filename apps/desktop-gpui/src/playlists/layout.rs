@@ -3,8 +3,8 @@ use super::data::Groups;
 use gpui_kit::{Pixels, Size, px, size};
 use std::rc::Rc;
 
-pub fn navigation_height(sources: bool) -> f32 {
-    if sources { 512. } else { 466. }
+pub fn navigation_height(sources: bool, downloads: bool) -> f32 {
+    (if sources { 512. } else { 466. }) + if downloads { 46. } else { 0. }
 }
 
 #[derive(Clone, Copy)]
@@ -22,7 +22,7 @@ pub enum Row {
 pub struct Layout {
     pub rows: Vec<Row>,
     pub sizes: Rc<Vec<Size<Pixels>>>,
-    key: Option<(f32, bool, bool)>,
+    key: Option<(f32, bool, bool, bool)>,
 }
 impl Layout {
     pub fn invalidate(&mut self) {
@@ -35,12 +35,13 @@ impl Layout {
         error: bool,
         expansion: f32,
         covers: bool,
-        sources: bool,
+        navigation: (bool, bool),
     ) {
-        if self.key == Some((expansion, covers, sources)) {
+        let (sources, downloads) = navigation;
+        if self.key == Some((expansion, covers, sources, downloads)) {
             return;
         }
-        self.key = Some((expansion, covers, sources));
+        self.key = Some((expansion, covers, sources, downloads));
         self.rows.clear();
         self.rows.extend([Row::Navigation, Row::Heading]);
         self.rows.extend(
@@ -66,7 +67,7 @@ impl Layout {
                     size(
                         px(0.),
                         px(match row {
-                            Row::Navigation => navigation_height(sources),
+                            Row::Navigation => navigation_height(sources, downloads),
                             Row::Heading => 48. * expansion,
                             Row::Owned(_) | Row::Saved(_) => {
                                 if covers {
@@ -103,7 +104,7 @@ mod tests {
             .unwrap(),
         };
         let mut layout = Layout::default();
-        layout.sync(&groups, true, true, 1., false, true);
+        layout.sync(&groups, true, true, 1., false, (true, false));
         assert_eq!(layout.rows.len(), 7);
         assert!(matches!(layout.rows[2], Row::Owned(1)));
         assert_eq!(
@@ -115,13 +116,13 @@ mod tests {
             749.
         );
         let sizes = layout.sizes.clone();
-        layout.sync(&groups, true, true, 1., false, true);
+        layout.sync(&groups, true, true, 1., false, (true, false));
         assert!(Rc::ptr_eq(&sizes, &layout.sizes));
-        layout.sync(&groups, true, true, 0., true, true);
+        layout.sync(&groups, true, true, 0., true, (true, false));
         assert_eq!(layout.sizes[1].height, px(0.));
         assert_eq!(layout.sizes[2].height, px(56.));
         assert_eq!(layout.sizes[3].height, px(9.));
-        layout.sync(&groups, true, true, 0., true, false);
+        layout.sync(&groups, true, true, 0., true, (false, false));
         assert_eq!(layout.sizes[0].height, px(466.));
         assert_eq!(layout.sizes[2].height, px(56.));
     }

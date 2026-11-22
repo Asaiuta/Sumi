@@ -14,18 +14,18 @@ impl Kind {
     pub const ALL: [Self; 4] = [Self::Song, Self::Album, Self::Artist, Self::Playlist];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Song => "单曲",
-            Self::Album => "专辑",
-            Self::Artist => "歌手",
-            Self::Playlist => "歌单",
+            Self::Song => crate::tr!("ncm.songs"),
+            Self::Album => crate::tr!("account.albums"),
+            Self::Artist => crate::tr!("assets.artists"),
+            Self::Playlist => crate::tr!("account.playlists"),
         }
     }
     pub fn icon(self) -> &'static str {
         match self {
-            Self::Song => "曲目数量",
-            Self::Album => "专辑",
-            Self::Artist => "艺术家",
-            Self::Playlist => "播放队列",
+            Self::Song => "assets.tracks",
+            Self::Album => "account.albums",
+            Self::Artist => "account.artists",
+            Self::Playlist => "account.play_queue",
         }
     }
     pub fn code(self) -> u32 {
@@ -47,7 +47,8 @@ pub struct Entry {
     pub album: String,
     pub cover: Option<String>,
     pub duration: f64,
-    pub quality: Option<&'static str>,
+    pub quality: Option<String>,
+    pub download_max_level: Option<String>,
     pub vip: bool,
     pub cloud: bool,
     pub alias: String,
@@ -56,6 +57,25 @@ pub struct Entry {
     pub track_count: Option<u64>,
 }
 impl Entry {
+    pub fn queue_track(&self) -> browse::Entry {
+        browse::Entry {
+            id: self.id,
+            kind: self.kind.into(),
+            name: self.name.clone(),
+            artist: self.artist.clone(),
+            album: self.album.clone(),
+            cover: self.cover.clone(),
+            duration: self.duration,
+            quality: self.quality.clone(),
+            download_max_level: self.download_max_level.clone(),
+            vip: self.vip,
+            cloud: self.cloud,
+            alias: self.alias.clone(),
+            artists: self.artists.clone(),
+            album_id: self.album_id,
+            track_count: self.track_count,
+        }
+    }
     /// Element key; equal for equal identities within one list.
     pub fn key(&self) -> u64 {
         match self.id {
@@ -112,6 +132,7 @@ impl From<browse::Entry> for Entry {
             cover: value.cover,
             duration: value.duration,
             quality: value.quality,
+            download_max_level: value.download_max_level,
             vip: value.vip,
             cloud: value.cloud,
             alias: value.alias,

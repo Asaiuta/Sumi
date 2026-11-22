@@ -9,9 +9,21 @@ use crate::{
 use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
 use lyne_app::{config::EQ_PRESETS, settings::PersistentSettingsUpdate};
 
-pub(super) const LABELS: [&str; 11] = [
-    "前级", "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k",
-];
+pub(super) fn labels() -> [&'static str; 11] {
+    [
+        crate::tr!("player.preamp"),
+        "31",
+        "62",
+        "125",
+        "250",
+        "500",
+        "1k",
+        "2k",
+        "4k",
+        "8k",
+        "16k",
+    ]
+}
 
 impl EqualizerDialog {
     fn body(
@@ -31,11 +43,9 @@ impl EqualizerDialog {
             .gap(p.unit(12.));
         let Some(snapshot) = &self.snapshot else {
             return body
-                .child(label(
-                    self.error
-                        .clone()
-                        .unwrap_or_else(|| "正在读取均衡器设置…".into()),
-                ))
+                .child(label(self.error.clone().unwrap_or_else(|| {
+                    crate::tr!("player.reading_equalizer_settings").into()
+                })))
                 .into_any_element();
         };
         let enabled = snapshot.desired.eq_enabled;
@@ -48,19 +58,25 @@ impl EqualizerDialog {
             .filter_map(|(_, status)| {
                 use lyne_app::audio_settings::AudioSettingsApplyState;
                 status.message.clone().or_else(|| match status.state {
-                    AudioSettingsApplyState::Pending => Some("处理中，等待音频链确认…".into()),
-                    AudioSettingsApplyState::Failed => Some("均衡器尚未生效".into()),
+                    AudioSettingsApplyState::Pending => {
+                        Some(crate::tr!("player.working_waiting_for_the_audio_pipeline").into())
+                    }
+                    AudioSettingsApplyState::Failed => {
+                        Some(crate::tr!("player.the_equalizer_is_not_active_yet").into())
+                    }
                     _ => None,
                 })
             })
             .collect::<std::collections::BTreeSet<_>>();
         let owner = cx.entity().downgrade();
         let presets: [&str; EQ_PRESETS.len() + 1] = std::array::from_fn(|index| {
-            EQ_PRESETS.get(index).map_or("自定义", |preset| preset.name)
+            EQ_PRESETS
+                .get(index)
+                .map_or(crate::tr!("player.custom"), |preset| preset.name)
         });
         let preset = SelectField::new(
             "equalizer-preset",
-            "均衡器预设",
+            crate::tr!("player.equalizer_presets"),
             &presets,
             self.curve.preset(),
         )
@@ -81,7 +97,7 @@ impl EqualizerDialog {
         let owner = cx.entity().downgrade();
         let toggle = toggle_scaled(
             "equalizer-enabled",
-            "启用均衡器",
+            crate::tr!("player.enable_equalizer"),
             enabled,
             p.scale,
             window,
@@ -104,7 +120,11 @@ impl EqualizerDialog {
                 .flex()
                 .items_center()
                 .gap(p.unit(12.))
-                .child(div().text_color(rgb(colors.muted)).child(label("预设")))
+                .child(
+                    div()
+                        .text_color(rgb(colors.muted))
+                        .child(label(crate::tr!("player.preset"))),
+                )
                 .child(preset)
                 .child(div().flex_1())
                 .child(toggle),
@@ -115,11 +135,15 @@ impl EqualizerDialog {
                 .flex()
                 .items_center()
                 .gap(p.unit(12.))
-                .child(div().text_color(rgb(colors.muted)).child(label("模式")))
+                .child(
+                    div()
+                        .text_color(rgb(colors.muted))
+                        .child(label(crate::tr!("player.mode"))),
+                )
                 .child(
                     SelectField::new(
                         "equalizer-mode",
-                        "均衡器模式",
+                        crate::tr!("player.equalizer_mode"),
                         &["IIR", "FIR"],
                         usize::from(fir),
                     )
@@ -151,7 +175,7 @@ impl EqualizerDialog {
             .border_color(tint(colors.accent, 0.2))
             .bg(rgb(colors.panel))
             .when(!enabled, |el| el.opacity(0.5));
-        for (index, name) in LABELS.iter().enumerate() {
+        for (index, name) in labels().iter().enumerate() {
             if index == 1 {
                 sliders = sliders.child(
                     div()
@@ -217,7 +241,7 @@ impl EqualizerDialog {
             body = body.child(
                 div()
                     .text_size(p.unit(12.))
-                    .child(label(format!("更新失败：{error}"))),
+                    .child(label(crate::tf!("player.update_failed", error = error))),
             );
         }
         for message in pending {
@@ -245,7 +269,7 @@ impl Render for EqualizerDialog {
             .footer()
             .when(self.error.is_some(), |footer| {
                 footer.child(
-                    ActionButton::labeled("equalizer-retry", "重试", "", 36.)
+                    ActionButton::labeled("equalizer-retry", crate::tr!("cloud.retry"), "", 36.)
                         .scaled(p.scale)
                         .disabled(self.terminal)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -257,7 +281,7 @@ impl Render for EqualizerDialog {
                 )
             })
             .child(
-                ActionButton::labeled("equalizer-reset", "重置", "", 36.)
+                ActionButton::labeled("equalizer-reset", crate::tr!("assets.reset"), "", 36.)
                     .scaled(p.scale)
                     .fill(0.12)
                     .disabled(disabled)
@@ -266,7 +290,7 @@ impl Render for EqualizerDialog {
                     ),
             )
             .child(
-                ActionButton::labeled("equalizer-close", "关闭", "", 36.)
+                ActionButton::labeled("equalizer-close", crate::tr!("account.close"), "", 36.)
                     .scaled(p.scale)
                     .primary()
                     .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
@@ -283,7 +307,7 @@ impl Render for EqualizerDialog {
                 })
                 .backdrop(p.backdrop())
                 .popup(
-                    p.frame("均衡器", 540., false, window, cx)
+                    p.frame(crate::tr!("assets.equalizer"), 540., false, window, cx)
                         .child(body)
                         .child(footer),
                 ),

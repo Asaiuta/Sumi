@@ -156,7 +156,7 @@ fn items(
             items.push(placeholder(
                 Key::Artist,
                 if playback.artist.is_empty() {
-                    "未知艺术家"
+                    crate::tr!("desktop_lyrics.unknown_artist")
                 } else {
                     &playback.artist
                 },

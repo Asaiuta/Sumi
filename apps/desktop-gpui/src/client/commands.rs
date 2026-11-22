@@ -26,17 +26,6 @@ impl CommandWorker {
             if cancelled.load(Ordering::Acquire) {
                 break;
             }
-            let queue_changed = !matches!(
-                command,
-                Command::TogglePlay
-                    | Command::SetPlaying(_)
-                    | Command::Seek(_)
-                    | Command::Volume(_)
-                    | Command::CycleRepeat
-                    | Command::ToggleShuffle
-                    | Command::Repeat(_)
-                    | Command::Shuffle(_)
-            );
             let stamp = state.lock().expect("playback state poisoned").stamp();
             let scope = match command {
                 Command::Volume(_) => crate::model::ReplyScope::Volume,
@@ -142,7 +131,7 @@ impl CommandWorker {
                                 None,
                             )?
                             .blocking_result()?
-                            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+                            .map_err(|e| anyhow::anyhow!(crate::i18n::error(&e)))?;
                         Some(app.playback().snapshot()?.blocking_result()?)
                     }
                     Command::Repeat(mode) => Some(app.playback().repeat(mode)?.blocking_result()?),
@@ -155,6 +144,19 @@ impl CommandWorker {
                     }
                     Command::EnqueueMedia(ids) => {
                         app.queue().enqueue_media(ids)?.blocking_result()?;
+                        None
+                    }
+                    Command::EnqueueNextMedia(ids) => {
+                        app.queue().insert_media_next(ids)?.blocking_result()?;
+                        None
+                    }
+                    Command::MoveQueue {
+                        entry_id,
+                        placement,
+                    } => {
+                        app.queue()
+                            .move_entry(entry_id as i64, placement)?
+                            .blocking_result()?;
                         None
                     }
                     Command::Next => {
@@ -186,10 +188,9 @@ impl CommandWorker {
                             .state,
                     ),
 
-                    Command::Refresh
-                    | Command::Library
-                    | Command::Filter(_)
-                    | Command::PlayOnline(_) => unreachable!("intent routed before command lane"),
+                    Command::Refresh | Command::Library | Command::PlayOnline(_) => {
+                        unreachable!("intent routed before command lane")
+                    }
                 };
                 if let Ok(mut p) = state.lock() {
                     if let Some(value) = value {
@@ -203,13 +204,10 @@ impl CommandWorker {
             if let Err(error) = result
                 && let Ok(mut p) = state.lock()
             {
-                p.error = Some(error.to_string());
+                p.error = Some(crate::i18n::error(&error));
                 p.revision += 1;
             }
             reader.playback_changed();
-            if queue_changed {
-                reader.queue();
-            }
         }
     }
 }

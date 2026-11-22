@@ -41,7 +41,7 @@ pub struct Sources {
     pub client: Arc<Client>,
     pub items: Vec<Source>,
     pub revision: u64,
-    pub error: Option<String>,
+    pub error: Option<crate::i18n::Message>,
     task: Option<Task<()>>,
     refresh_pending: bool,
     subscription: Option<Task<()>>,
@@ -93,9 +93,11 @@ impl Sources {
         self.error = None;
         let saved = matches!(&change, Some(Change::Save(_)));
         let app = self.client.services.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { update(&app, change).await.map_err(|e| format!("{e:#}")) });
+        let work = cx.background_executor().spawn(async move {
+            update(&app, change)
+                .await
+                .map_err(|e| crate::i18n::error(&e))
+        });
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -112,7 +114,7 @@ impl Sources {
                     }
                     Err(error) => {
                         log::error!("Media source configuration failed: {error}");
-                        this.error = Some("媒体源操作失败，请检查配置后重试".into());
+                        this.error = Some(crate::tm!("media_sources.operation_failed"));
                     }
                 }
                 if std::mem::take(&mut this.refresh_pending) {

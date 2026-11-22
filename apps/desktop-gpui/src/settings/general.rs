@@ -1,19 +1,27 @@
 use super::*;
 use crate::controls::ActionButton;
+use crate::theme::tokens;
+use preferences::maintenance::{self, Action};
 
 enum Pending {
     Reset,
-    Restore(Box<Preferences>),
+    Restore(Box<preferences::backup::Backup>),
+    Clear,
+    ConfirmClear,
+    ChangeCache,
+    DefaultCache,
 }
 pub(super) struct DataSettings {
+    services: lyne_app::application::AppServices,
     pending: Option<Pending>,
     task: Option<Task<()>>,
     focus: FocusHandle,
     restore_focus: Option<FocusHandle>,
 }
 impl DataSettings {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(services: lyne_app::application::AppServices, cx: &mut Context<Self>) -> Self {
         Self {
+            services,
             pending: None,
             task: None,
             focus: cx.focus_handle(),
@@ -35,13 +43,22 @@ impl DataSettings {
         };
         let prompt = cx.prompt_for_new_path(&directory, Some("SPlayer-settings.json"));
         let preferences = cx.global::<Preferences>().clone();
+        let history = cx
+            .global::<crate::search::history::HistoryStore>()
+            .values
+            .clone();
+        let services = self.services.clone();
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = async {
                 let Some(path) = prompt.await?? else {
                     return Ok(false);
                 };
+                let (audio, online) = services.settings().backup_settings()?.result().await?;
                 cx.background_executor()
-                    .spawn(async move { preferences::backup::save(&path, preferences) })
+                    .spawn(async move {
+                        preferences::backup::Backup::capture(preferences, audio, online, history)?
+                            .save(&path)
+                    })
                     .await?;
                 anyhow::Ok(true)
             }
@@ -49,9 +66,17 @@ impl DataSettings {
             let _ = this.update(cx, |this, cx| {
                 this.task = None;
                 match result {
-                    Ok(true) => crate::feedback::show("设置备份已保存", false, cx),
+                    Ok(true) => crate::feedback::show(
+                        crate::tm!("settings.settings_backup_saved"),
+                        false,
+                        cx,
+                    ),
                     Ok(false) => {}
-                    Err(error) => crate::feedback::show(format!("备份失败：{error:#}"), true, cx),
+                    Err(error) => crate::feedback::show(
+                        crate::i18n::error(&error).context("settings.backup_failed", "error"),
+                        true,
+                        cx,
+                    ),
                 }
                 cx.notify();
             });
@@ -67,7 +92,7 @@ impl DataSettings {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("选择设置备份".into()),
+            prompt: Some(crate::tr!("settings.choose_settings_backup").into()),
         });
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = async {
@@ -89,9 +114,11 @@ impl DataSettings {
                             this.confirm(Pending::Restore(Box::new(preferences)), window, cx)
                         }
                         Ok(None) => {}
-                        Err(error) => {
-                            crate::feedback::show(format!("恢复失败：{error:#}"), true, cx)
-                        }
+                        Err(error) => crate::feedback::show(
+                            crate::i18n::error(&error).context("settings.restore_failed", "error"),
+                            true,
+                            cx,
+                        ),
                     }
                     cx.notify();
                 });
@@ -99,39 +126,146 @@ impl DataSettings {
         }));
         cx.notify();
     }
+
+    pub(super) fn cache_directory(
+        &mut self,
+        default: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.task.is_none() {
+            self.confirm(
+                if default {
+                    Pending::DefaultCache
+                } else {
+                    Pending::ChangeCache
+                },
+                window,
+                cx,
+            );
+        }
+    }
+
+    fn apply(&mut self, pending: Pending, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(pending, Pending::Clear) {
+            self.confirm(Pending::ConfirmClear, window, cx);
+            return;
+        }
+        let picker = matches!(pending, Pending::ChangeCache).then(|| {
+            cx.prompt_for_paths(PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: Some(crate::tr!("settings.choose_an_empty_folder").into()),
+            })
+        });
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let result = async {
+                let action = match pending {
+                    Pending::Clear => unreachable!(),
+                    Pending::ConfirmClear => Action::ClearData,
+                    Pending::Restore(backup) => Action::Restore(backup),
+                    Pending::Reset => Action::ResetSettings,
+                    Pending::DefaultCache => Action::ChangeCache(None),
+                    Pending::ChangeCache => {
+                        let Some(path) = picker.unwrap().await??.and_then(|mut paths| paths.pop())
+                        else {
+                            return Ok(false);
+                        };
+                        Action::ChangeCache(Some(path))
+                    }
+                };
+                cx.background_executor()
+                        .spawn(async move {
+                            maintenance::stage(&crate::runtime::data_directory()?, action)
+                        })
+                        .await?;
+                anyhow::Ok(true)
+            }
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.task = None;
+                match result {
+                    Ok(true) => cx.restart(),
+                    Err(error) => crate::feedback::show(
+                        crate::i18n::error(&error).context("settings.operation_failed", "error"),
+                        true,
+                        cx,
+                    ),
+                    Ok(false) => (),
+                }
+                cx.notify();
+            });
+        }));
+    }
 }
 impl Render for DataSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let owner = cx.entity().downgrade();
-        crate::confirmation::Confirmation::new(
+        let (title, message) = match self.pending {
+            Some(Pending::Restore(_)) => (
+                crate::tr!("settings.restore_settings_and_relaunch"),
+                crate::tr!(
+                    "settings.the_backup_will_replace_your_settings_after_restart_playlists"
+                ),
+            ),
+            Some(Pending::Clear) => (
+                crate::tr!("settings.clear_all_data"),
+                crate::tr!(
+                    "settings.playlists_sign_in_state_caches_and_settings_will_be_cleared_th"
+                ),
+            ),
+            Some(Pending::ConfirmClear) => (
+                crate::tr!("settings.clear_data_and_restart"),
+                crate::tr!(
+                    "settings.application_data_will_be_permanently_cleared_after_restart_ori"
+                ),
+            ),
+            Some(Pending::ChangeCache) => (
+                crate::tr!("settings.switch_cache_directory"),
+                crate::tr!(
+                    "settings.choose_an_empty_folder_after_restart_old_file_caches_will_be_c"
+                ),
+            ),
+            Some(Pending::DefaultCache) => (
+                crate::tr!("settings.reset_to_default_cache_directory"),
+                crate::tr!(
+                    "settings.after_restart_current_file_caches_will_be_cleared_and_the_defa"
+                ),
+            ),
+            _ => (
+                crate::tr!("settings.reset_settings_and_restart"),
+                crate::tr!(
+                    "settings.desktop_audio_and_online_settings_will_return_to_defaults_play"
+                ),
+            ),
+        };
+        let prompt = crate::confirmation::Confirmation::new(
             "preference-confirm",
             self.pending.is_some(),
-            if matches!(self.pending, Some(Pending::Restore(_))) {
-                "恢复设置"
-            } else {
-                "重置设置"
-            },
-            "将替换当前的界面、歌词和快捷键设置，不影响歌单与本地音乐库。",
+            title,
+            message,
             self.focus.clone(),
             move |confirmed, window, cx| {
                 let _ = owner.update(cx, |this, cx| {
                     if let Some(pending) = this.pending.take() {
-                        if confirmed {
-                            let next = match pending {
-                                Pending::Reset => Preferences::default(),
-                                Pending::Restore(p) => *p,
-                            };
-                            preferences::change(cx, |p| *p = next);
-                            crate::feedback::show("设置已更新", false, cx);
-                        }
                         if let Some(focus) = this.restore_focus.take() {
                             focus.focus(window, cx);
+                        }
+                        if confirmed {
+                            this.apply(pending, window, cx);
                         }
                         cx.notify();
                     }
                 });
             },
         )
+        .layer(1, true);
+        if matches!(self.pending, Some(Pending::Clear | Pending::ConfirmClear)) {
+            prompt
+        } else {
+            prompt.warning()
+        }
     }
 }
 impl SettingsView {
@@ -140,28 +274,31 @@ impl SettingsView {
         let busy = data.read(cx).task.is_some();
         let export = data.clone();
         let import = data.clone();
+        let clear = data.clone();
         vec![
             self.section(
-                "语言",
+                "settings.language",
                 [self.row(
-                    "界面语言",
-                    "应用的显示语言",
-                    crate::select_field::SelectField::new("language", "界面语言", &["简体中文"], 0)
-                        .disabled(true)
-                        .scaled(self.scale),
+                    "settings.interface_language",
+                    crate::tr!("settings.application_display_language"),
+                    crate::select_field::SelectField::new("language", crate::tr!("settings.interface_language"), &crate::i18n::Locale::NAMES, cx.global::<Preferences>().locale.index())
+                        .scaled(self.scale)
+                        .on_change(|index, _, cx| {
+                            preferences::change(cx, |p| p.locale = crate::i18n::Locale::ALL[index]);
+                        }),
                     cx,
                 )],
                 cx,
             ),
             self.section(
-                "系统配置",
+                "settings.system_883",
                 [
                     self.row(
-                        "记忆窗口状态",
-                        "下次启动时恢复窗口的大小、位置和最大化状态",
+                        "settings.remember_window_state",
+                        crate::tr!("settings.restore_window_size_position_and_maximized_state_on_next_launc"),
                         crate::controls::toggle_scaled(
                             "remember-window-state",
-                            "记忆窗口状态",
+                            crate::tr!("settings.remember_window_state"),
                             cx.global::<Preferences>().remember_window_state,
                             self.scale,
                             window,
@@ -175,13 +312,31 @@ impl SettingsView {
                         }),
                         cx,
                     ),
+                    #[cfg(windows)]
+                    self.toggle(
+                        "taskbar-progress",
+                        ("settings.taskbar_progress", crate::tr!("settings.show_playback_progress_on_the_taskbar_icon")),
+                        |p| p.taskbar_progress,
+                        |p, enabled| p.taskbar_progress = enabled,
+                        window,
+                        cx,
+                    ),
+                    #[cfg(windows)]
+                    self.toggle(
+                        "taskbar-cover-preview",
+                        ("settings.taskbar_cover_preview", crate::tr!("settings.show_current_artwork_in_the_taskbar_hover_preview")),
+                        |p| p.taskbar_cover_preview,
+                        |p, enabled| p.taskbar_cover_preview = enabled,
+                        window,
+                        cx,
+                    ),
                     self.row(
-                        "关闭按钮行为",
-                        "点击标题栏关闭按钮时执行的操作",
+                        "settings.close_button_action",
+                        crate::tr!("settings.what_to_do_when_the_title_bar_close_button_is_clicked"),
                         crate::select_field::SelectField::new(
                             "close-action",
-                            "关闭按钮行为",
-                            &preferences::CloseAction::LABELS,
+                            crate::tr!("settings.close_button_action"),
+                            &preferences::CloseAction::labels(),
                             cx.global::<Preferences>().close_action.index(),
                         )
                         .scaled(self.scale)
@@ -193,11 +348,11 @@ impl SettingsView {
                         cx,
                     ),
                     self.row(
-                        "记忆关闭选择",
-                        "关闭此项后，每次点击关闭都会弹窗询问",
+                        "settings.remember_close_choice",
+                        crate::tr!("settings.when_off_asks_every_time_the_close_button_is_clicked"),
                         crate::controls::toggle_scaled(
                             "remember-close-choice",
-                            "记忆关闭选择",
+                            crate::tr!("settings.remember_close_choice"),
                             cx.global::<Preferences>().remember_close_choice,
                             self.scale,
                             window,
@@ -212,12 +367,12 @@ impl SettingsView {
                 cx,
             ),
             self.section(
-                "备份与重置",
+                "settings.backup_reset",
                 [
                     self.row(
-                        "备份设置",
-                        "将界面、歌词和快捷键设置导出为备份文件",
-                        ActionButton::labeled("export-preferences", "备份", "", 32.)
+                        "settings.backup_settings",
+                        crate::tr!("settings.export_desktop_audio_online_settings_and_search_history_to_a_b"),
+                        ActionButton::labeled("export-preferences", crate::tr!("settings.backup"), "", 32.)
                             .scaled(self.scale)
                             .disabled(busy)
                             .on_click(move |_, _, cx| {
@@ -226,9 +381,9 @@ impl SettingsView {
                         cx,
                     ),
                     self.row(
-                        "恢复设置",
-                        "从备份文件导入设置项，将覆盖当前设置",
-                        ActionButton::labeled("import-preferences", "恢复", "", 32.)
+                        "settings.restore_settings",
+                        crate::tr!("settings.import_settings_from_a_backup_file_current_settings_will_be_ov"),
+                        ActionButton::labeled("import-preferences", crate::tr!("settings.restore"), "", 32.)
                             .scaled(self.scale)
                             .disabled(busy)
                             .on_click(move |_, window, cx| {
@@ -237,16 +392,29 @@ impl SettingsView {
                         cx,
                     ),
                     self.row(
-                        "重置设置",
-                        "恢复默认界面、歌词和快捷键设置，不影响音乐库",
-                        ActionButton::labeled("reset-preferences", "重置", "", 32.)
+                        "settings.reset_settings",
+                        crate::tr!("settings.restore_all_settings_to_defaults_playlists_and_local_library_a"),
+                        ActionButton::labeled("reset-preferences", crate::tr!("assets.reset"), "", 32.)
                             .scaled(self.scale)
                             .disabled(busy)
-                            .solid(0xef4444, 0xef4444)
+                            .solid(tokens::ERROR, tokens::ERROR)
                             .fill(0.1)
                             .hover_fill(0.16)
                             .on_click(move |_, window, cx| {
                                 data.update(cx, |data, cx| data.confirm(Pending::Reset, window, cx))
+                            }),
+                        cx,
+                    ),
+                    self.row(
+                        "settings.clear_all_data_903",
+                        crate::tr!("settings.wipe_all_playlists_sign_in_state_and_caches_then_reset_setting"),
+                        ActionButton::labeled("clear-all-data", crate::tr!("player.clear"), "", 32.)
+                            .tonal(tokens::ERROR)
+                            .scaled(self.scale)
+                            .disabled(busy)
+                            .on_click(move |_, window, cx| {
+                                clear
+                                    .update(cx, |data, cx| data.confirm(Pending::Clear, window, cx))
                             }),
                         cx,
                     ),

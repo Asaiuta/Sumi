@@ -42,7 +42,7 @@ impl FavoritesView {
                             .text_size(px(30.))
                             .line_height(px(36.))
                             .font_weight(FontWeight::BOLD)
-                            .child(label("我的收藏")),
+                            .child(label(crate::tr!("assets.favorites"))),
                     )
                     .when(self.user.is_some(), |el| {
                         el.child(
@@ -56,13 +56,13 @@ impl FavoritesView {
                                 .opacity(opacity)
                                 .text_color(tint(colors.muted, 0.5))
                                 .child(icon(self.kind.icon(), 14., colors.muted).opacity(0.5))
-                                .child(label(format!(
-                                    "共 {} {}",
-                                    self.items.len(),
-                                    match self.kind {
-                                        Kind::Playlist => "个歌单",
-                                        Kind::Album => "张专辑",
-                                        _ => "位歌手",
+                                .child(label(crate::tf!(
+                                    "favorites.chinese",
+                                    a0 = self.items.len(),
+                                    a1 = match self.kind {
+                                        Kind::Playlist => crate::tr!("favorites.playlists"),
+                                        Kind::Album => crate::tr!("favorites.albums"),
+                                        _ => crate::tr!("favorites.artists"),
                                     }
                                 ))),
                         )
@@ -107,11 +107,11 @@ impl FavoritesView {
         let alpha = if self.user.is_none() { 0.6 } else { 0.5 };
         let message = self.error.clone().unwrap_or_else(|| {
             if self.user.is_none() {
-                "登录后才能查看收藏的内容"
+                crate::tr!("favorites.sign_in_to_see_your_favorites")
             } else if self.loading {
-                "正在加载"
+                crate::tr!("cloud.loading")
             } else {
-                "还没有收藏的内容"
+                crate::tr!("favorites.no_favorites_yet")
             }
             .into()
         });
@@ -142,9 +142,14 @@ impl FavoritesView {
                     )
                     .when(self.error.is_some(), |el| {
                         el.child(
-                            ActionButton::labeled("favorites-retry", "重试", "刷新", 32.)
-                                .mt(px(12.))
-                                .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
+                            ActionButton::labeled(
+                                "favorites-retry",
+                                crate::tr!("cloud.retry"),
+                                "assets.refresh",
+                                32.,
+                            )
+                            .mt(px(12.))
+                            .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
                         )
                     }),
             )
@@ -210,13 +215,13 @@ impl Render for FavoritesView {
                             }
                             return crate::paged_list::footer(
                                 if this.loading {
-                                    "正在加载"
+                                    crate::tr!("cloud.loading")
                                 } else if this.error.is_some() {
-                                    "加载失败，点击重试"
+                                    crate::tr!("cloud.could_not_load_click_to_retry")
                                 } else if this.more {
-                                    "加载更多"
+                                    crate::tr!("favorites.load_more")
                                 } else {
-                                    "没有更多了 ~"
+                                    crate::tr!("cloud.no_more")
                                 },
                                 cx,
                             )
@@ -240,7 +245,9 @@ impl Render for FavoritesView {
                                         subtitle: if entry.kind == Kind::Playlist {
                                             entry
                                                 .track_count
-                                                .map(|count| format!("共 {count} 首"))
+                                                .map(|count| {
+                                                    crate::tf!("daily.songs", count = count)
+                                                })
                                                 .unwrap_or_default()
                                         } else {
                                             entry.artist.clone()

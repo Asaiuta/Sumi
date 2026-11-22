@@ -7,6 +7,8 @@ use gpui_kit::base::Selectable;
 #[derive(Clone, PartialEq)]
 struct State {
     playing: bool,
+    heartbeat: bool,
+    fm: bool,
     shuffle: ShuffleMode,
     repeat: RepeatMode,
 }
@@ -22,6 +24,8 @@ impl Transport {
             layout,
             state: State {
                 playing: false,
+                heartbeat: false,
+                fm: false,
                 shuffle: ShuffleMode::Off,
                 repeat: RepeatMode::Off,
             },
@@ -37,6 +41,8 @@ impl Transport {
     ) {
         let next = State {
             playing: playback.playing,
+            heartbeat: playback.heartbeat,
+            fm: playback.fm.is_some(),
             shuffle: playback.shuffle,
             repeat: playback.repeat,
         };
@@ -79,18 +85,50 @@ impl Transport {
             } else {
                 10.
             }))
+            .child(if self.state.fm || self.state.heartbeat {
+                let fm = self.state.fm;
+                circle(
+                    (ElementId::from(prefix), "recommendation-mode"),
+                    if fm {
+                        "assets.recommend_less"
+                    } else {
+                        "assets.heart_mode"
+                    },
+                    edge,
+                    color,
+                )
+                .glyph(edge / 2.)
+                .selected(!fm)
+                .on_click(move |_, _, cx| {
+                    crate::recommendations::run(
+                        if fm {
+                            crate::recommendations::Action::Trash
+                        } else {
+                            crate::recommendations::Action::Heartbeat { toggle: true }
+                        },
+                        cx,
+                    );
+                })
+            } else {
+                command(
+                    "shuffle",
+                    self.state.shuffle.label_key(),
+                    edge,
+                    Action::Shuffle,
+                )
+                .selected(self.state.shuffle.active())
+            })
             .child(
-                command("shuffle", self.state.shuffle.label(), edge, Action::Shuffle)
-                    .selected(self.state.shuffle.active()),
+                command("previous", "assets.previous", skip_edge, Action::Previous)
+                    .disabled(self.state.fm),
             )
-            .child(command("previous", "上一首", skip_edge, Action::Previous))
             .child(
                 command(
                     "play",
                     if self.state.playing {
-                        "暂停"
+                        "assets.pause"
                     } else {
-                        "播放"
+                        "assets.play"
                     },
                     play_edge,
                     Action::TogglePlay,
@@ -105,10 +143,20 @@ impl Transport {
                 .fill(0.16)
                 .hover_fill(0.22),
             )
-            .child(command("next", "下一首", skip_edge, Action::Next))
+            .child(command("next", "assets.next", skip_edge, Action::Next))
             .child(
-                command("repeat", self.state.repeat.label(), edge, Action::Repeat)
-                    .selected(self.state.repeat.active()),
+                command(
+                    "repeat",
+                    if self.state.fm {
+                        "assets.endless_recommendations"
+                    } else {
+                        self.state.repeat.label_key()
+                    },
+                    edge,
+                    Action::Repeat,
+                )
+                .selected(!self.state.fm && self.state.repeat.active())
+                .disabled(self.state.fm),
             )
     }
 }

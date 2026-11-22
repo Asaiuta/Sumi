@@ -17,12 +17,12 @@ impl RepeatMode {
             _ => Self::Unknown,
         }
     }
-    pub fn label(self) -> &'static str {
+    pub fn label_key(self) -> &'static str {
         match self {
-            Self::Off => "不循环",
-            Self::All => "列表循环",
-            Self::One => "单曲循环",
-            Self::Unknown => "未知循环模式",
+            Self::Off => "assets.repeat_off",
+            Self::All => "assets.repeat_all",
+            Self::One => "assets.repeat_one",
+            Self::Unknown => "assets.unknown_repeat_mode",
         }
     }
     pub fn active(self) -> bool {
@@ -35,7 +35,6 @@ pub enum ShuffleMode {
     #[default]
     Off,
     On,
-    Heartbeat,
     Unknown,
 }
 impl ShuffleMode {
@@ -43,20 +42,18 @@ impl ShuffleMode {
         match value {
             "off" => Self::Off,
             "on" => Self::On,
-            "heartbeat" => Self::Heartbeat,
             _ => Self::Unknown,
         }
     }
-    pub fn label(self) -> &'static str {
+    pub fn label_key(self) -> &'static str {
         match self {
-            Self::Off => "随机关",
-            Self::On => "随机开",
-            Self::Heartbeat => "心动模式",
-            Self::Unknown => "未知随机模式",
+            Self::Off => "assets.shuffle_off",
+            Self::On => "assets.shuffle_on",
+            Self::Unknown => "assets.unknown_shuffle_mode",
         }
     }
     pub fn active(self) -> bool {
-        matches!(self, Self::On | Self::Heartbeat)
+        matches!(self, Self::On)
     }
 }
 
@@ -71,7 +68,10 @@ mod tests {
             ("one", "单曲循环", true),
         ] {
             let mode = RepeatMode::parse(wire);
-            assert_eq!(mode.label(), label);
+            assert_eq!(
+                crate::i18n::text_in(mode.label_key(), crate::i18n::Locale::Chinese),
+                label
+            );
             assert_eq!(mode.active(), active);
         }
         let unknown = RepeatMode::parse("future-mode");
@@ -79,12 +79,12 @@ mod tests {
         assert!(!unknown.active());
     }
     #[test]
-    fn shuffle_handles_heartbeat_and_unknown_without_treating_them_as_on() {
+    fn shuffle_rejects_non_shuffle_values() {
         assert!(!ShuffleMode::parse("off").active());
         assert!(ShuffleMode::parse("on").active());
         let heartbeat = ShuffleMode::parse("heartbeat");
-        assert!(heartbeat.active());
-        assert_eq!(heartbeat.label(), "心动模式");
+        assert!(!heartbeat.active());
+        assert_eq!(heartbeat, ShuffleMode::Unknown);
         let unknown = ShuffleMode::parse("invalid");
         assert_eq!(unknown, ShuffleMode::Unknown);
         assert!(!unknown.active());

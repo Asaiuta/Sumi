@@ -1,4 +1,5 @@
 //! Shared online track presentation for search and provider detail views.
+use crate::theme::tokens;
 use crate::{
     client::{Client, Command},
     controls::tint,
@@ -112,7 +113,7 @@ pub fn presentation<T: EventEmitter<Navigate> + 'static>(
             )
             .when(entry.cloud, |el| {
                 el.child(
-                    crate::assets::icon("我的云盘", 14., crate::theme::colors(cx).muted)
+                    crate::assets::icon("assets.my_cloud", 14., crate::theme::colors(cx).muted)
                         .opacity(0.6)
                         .flex_shrink_0()
                         .self_center(),
@@ -135,17 +136,29 @@ pub fn presentation<T: EventEmitter<Navigate> + 'static>(
             .items_center()
             .min_w_0()
             .gap(px(4.))
-            .when_some(entry.quality, |el, quality| {
+            .when_some(entry.quality.as_deref(), |el, quality| {
                 el.child(tag(
-                    quality,
+                    quality.to_owned(),
                     if quality == "HQ" {
                         crate::theme::colors(cx).muted
                     } else {
-                        0xf59e0b
+                        tokens::WARNING
                     },
                 ))
             })
-            .when(entry.vip, |el| el.child(tag("VIP", 0xef4444)))
+            .when(entry.vip, |el| el.child(tag("VIP", tokens::ERROR)))
+            .when(
+                entry
+                    .id
+                    .track()
+                    .is_some_and(|id| crate::downloads::downloaded(id, cx)),
+                |el| {
+                    el.child(tag(
+                        crate::tr!("online_track.downloaded"),
+                        crate::theme::colors(cx).muted,
+                    ))
+                },
+            )
             .when(entry.artists.is_empty(), |el| {
                 el.child(
                     div()

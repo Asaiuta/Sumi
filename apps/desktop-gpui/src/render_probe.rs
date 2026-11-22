@@ -38,9 +38,81 @@ pub const SLIDER: usize = 8;
 pub const SETTINGS: usize = 9;
 pub const RECENT: usize = 10;
 pub const ROW: usize = 11;
-
 pub const SPECTRUM: usize = 12;
 pub const SPECTRUM_READ: usize = 13;
+
+#[cfg(feature = "native-probe")]
+mod queue_frames {
+    use std::sync::{Mutex, OnceLock, atomic::AtomicBool};
+    use std::time::Instant;
+
+    static ENABLED: AtomicBool = AtomicBool::new(false);
+    static LAST_FRAME: Mutex<Option<Instant>> = Mutex::new(None);
+    static INTERVALS_US: OnceLock<Mutex<Vec<u64>>> = OnceLock::new();
+
+    pub(super) fn enabled() -> bool {
+        ENABLED.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(super) fn record_frame() {
+        let mut last = LAST_FRAME.lock().unwrap();
+        if !enabled() {
+            return;
+        }
+        let now = Instant::now();
+        if let Some(previous) = last.replace(now) {
+            let mut samples = INTERVALS_US
+                .get_or_init(|| Mutex::new(Vec::with_capacity(4096)))
+                .lock()
+                .unwrap();
+            if samples.len() < 4096 {
+                samples.push(now.duration_since(previous).as_micros() as u64);
+            }
+        }
+    }
+
+    pub(super) fn start() {
+        ENABLED.store(false, std::sync::atomic::Ordering::Release);
+        let mut last = LAST_FRAME.lock().unwrap();
+        *last = None;
+        INTERVALS_US
+            .get_or_init(|| Mutex::new(Vec::with_capacity(4096)))
+            .lock()
+            .unwrap()
+            .clear();
+        ENABLED.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(super) fn stop() -> Vec<u64> {
+        ENABLED.store(false, std::sync::atomic::Ordering::Release);
+        let _last = LAST_FRAME.lock().unwrap();
+        INTERVALS_US
+            .get_or_init(|| Mutex::new(Vec::with_capacity(4096)))
+            .lock()
+            .unwrap()
+            .clone()
+    }
+}
+
+#[cfg(feature = "native-probe")]
+pub fn queue_frame_measure_enabled() -> bool {
+    queue_frames::enabled()
+}
+
+#[cfg(feature = "native-probe")]
+pub fn record_queue_frame() {
+    queue_frames::record_frame();
+}
+
+#[cfg(feature = "native-probe")]
+pub fn start_queue_frame_measure() {
+    queue_frames::start();
+}
+
+#[cfg(feature = "native-probe")]
+pub fn stop_queue_frame_measure() -> Vec<u64> {
+    queue_frames::stop()
+}
 
 #[cfg(feature = "native-probe")]
 mod counters {

@@ -19,6 +19,11 @@ impl<T> LatestRequest<T> {
         self.generation += 1;
         self.pending = None;
     }
+    pub fn abandon_running(&mut self) {
+        self.generation += 1;
+        self.running = None;
+        self.pending = None;
+    }
     pub fn replace(&mut self, request: T) {
         self.invalidate();
         self.pending = Some((self.generation, request));
@@ -71,5 +76,18 @@ mod tests {
         assert!(!suggestions.finish(old));
         assert!(suggestions.start().is_none());
         assert!(results.finish(page));
+    }
+
+    #[test]
+    fn abandoned_running_work_does_not_block_a_replacement() {
+        let mut lane = LatestRequest::default();
+        lane.replace("old source");
+        let (old_generation, _) = lane.start().unwrap();
+        lane.abandon_running();
+        lane.replace("new source");
+        let (new_generation, source) = lane.start().unwrap();
+        assert_eq!(source, "new source");
+        assert!(!lane.finish(old_generation));
+        assert!(lane.finish(new_generation));
     }
 }

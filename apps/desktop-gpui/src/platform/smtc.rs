@@ -148,7 +148,7 @@ pub struct Smtc {
     enabled: bool,
     metadata: Option<Metadata>,
     status: Option<MediaPlaybackStatus>,
-    modes: Option<(RepeatMode, ShuffleMode)>,
+    modes: Option<(RepeatMode, ShuffleMode, bool)>,
 }
 
 impl Smtc {
@@ -280,8 +280,9 @@ impl Smtc {
             self.controls.SetPlaybackStatus(status)?;
             self.status = Some(status);
         }
-        let modes = (playback.repeat, playback.shuffle);
+        let modes = (playback.repeat, playback.shuffle, playback.fm.is_some());
         if self.modes != Some(modes) {
+            self.controls.SetIsPreviousEnabled(!modes.2)?;
             self.controls.SetAutoRepeatMode(match playback.repeat {
                 RepeatMode::One => MediaPlaybackAutoRepeatMode::Track,
                 RepeatMode::All => MediaPlaybackAutoRepeatMode::List,

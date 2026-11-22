@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::tokens;
 use crate::{
     assets::icon,
     controls::{standard, tint},
@@ -128,7 +129,7 @@ impl SearchView {
                             .child(
                                 circle(
                                     ("remove-history", i),
-                                    "关闭",
+                                    "account.close",
                                     16.,
                                     crate::theme::colors(cx).ink,
                                 )
@@ -159,11 +160,15 @@ impl SearchView {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .child(Self::section("搜索历史", "播放历史", cx))
+                                .child(Self::section(
+                                    crate::tr!("search.recent_searches"),
+                                    "assets.play_history",
+                                    cx,
+                                ))
                                 .child(
                                     circle(
                                         "clear-search-history",
-                                        "清空",
+                                        "assets.clear",
                                         24.,
                                         crate::theme::colors(cx).ink,
                                     )
@@ -185,11 +190,8 @@ impl SearchView {
             if !self.hot.is_empty() {
                 let mut grid = div().grid().grid_cols(2).gap_x(px(8.)).gap_y(px(2.));
                 for (i, word) in self.hot.clone().into_iter().enumerate() {
-                    let score = if word.score >= 10000 {
-                        format!("{:.1}万", word.score as f64 / 10000.)
-                    } else {
-                        word.score.to_string()
-                    };
+                    let score =
+                        crate::i18n::compact_count(word.score, crate::i18n::Locale::current());
                     grid = grid.child(
                         self.option(
                             ("search-hot", i).into(),
@@ -234,7 +236,11 @@ impl SearchView {
                         .flex()
                         .flex_col()
                         .gap(px(8.))
-                        .child(Self::section("热搜榜", "热搜榜", cx))
+                        .child(Self::section(
+                            crate::tr!("assets.trending_searches"),
+                            "assets.trending_searches",
+                            cx,
+                        ))
                         .child(grid),
                 );
             }
@@ -245,7 +251,11 @@ impl SearchView {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(Self::section("快捷", "快捷搜索", cx))
+                    .child(Self::section(
+                        crate::tr!("search.quick"),
+                        "assets.quick_search",
+                        cx,
+                    ))
                     .child(
                         self.option("search-quick".into(), 0, (0., 0.05), window, cx)
                             .child(
@@ -253,9 +263,9 @@ impl SearchView {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .child(format!("搜索「{query}」")),
+                                    .child(crate::tf!("search.search_for", query = query)),
                             )
-                            .child(icon("前进", 16., crate::theme::colors(cx).muted))
+                            .child(icon("assets.forward", 16., crate::theme::colors(cx).muted))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.submit(keyword.clone(), Kind::Song, window, cx)
                             })),
@@ -316,7 +326,7 @@ impl SearchView {
                 div()
                     .px(px(8.))
                     .text_size(px(12.))
-                    .text_color(rgb(0xb33636))
+                    .text_color(rgb(tokens::ERROR))
                     .child(error.clone()),
             );
         }
@@ -425,7 +435,8 @@ impl SearchView {
                                     spread_radius: px(2.),
                                 }])
                                 .prefix(
-                                    icon("搜索", 16., crate::theme::colors(cx).muted).opacity(0.5),
+                                    icon("assets.search", 16., crate::theme::colors(cx).muted)
+                                        .opacity(0.5),
                                 ),
                         ),
                     ),
@@ -468,7 +479,11 @@ impl SearchView {
                     }
                 });
             })
-            .backdrop(div().size_full().bg(tint(0, 0.4 * presence.progress)))
+            .backdrop(
+                div()
+                    .size_full()
+                    .bg(tint(tokens::BLACK, 0.4 * presence.progress)),
+            )
             .popup(contents)
             .into_any_element()
     }

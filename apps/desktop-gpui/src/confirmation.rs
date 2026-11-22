@@ -1,4 +1,5 @@
 //! Controlled confirmation with retained exit content and native focus semantics.
+use crate::theme::tokens;
 use crate::{controls::ActionButton, modal::Presentation};
 use gpui_kit::{
     base::{Dialog, actions::Confirm},
@@ -15,6 +16,7 @@ pub struct Confirmation {
     width: f32,
     accent: u32,
     title: SharedString,
+    confirm_label: SharedString,
     message: SharedString,
     focus: FocusHandle,
     layer: usize,
@@ -35,8 +37,9 @@ impl Confirmation {
             open,
             busy: false,
             width: 460.,
-            accent: 0xef4444,
+            accent: tokens::ERROR,
             title: title.into(),
+            confirm_label: crate::tr!("close.confirm").into(),
             message: message.into(),
             focus,
             layer: 0,
@@ -54,9 +57,13 @@ impl Confirmation {
         self.busy = busy;
         self
     }
+    pub fn confirm_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.confirm_label = label.into();
+        self
+    }
     pub fn warning(mut self) -> Self {
         self.width = 420.;
-        self.accent = 0xf59e0b;
+        self.accent = tokens::WARNING;
         self
     }
 }
@@ -97,8 +104,8 @@ impl RenderOnce for Confirmation {
                             .footer()
                             .child(presentation.cancel(busy).fill(0.12).hover_fill(0.18))
                             .child(
-                                ActionButton::labeled("confirm", "确认", "", 36.)
-                                    .solid(self.accent, 0xffffff)
+                                ActionButton::labeled("confirm", &self.confirm_label, "", 36.)
+                                    .solid(self.accent, tokens::WHITE)
                                     .scaled(presentation.scale)
                                     .disabled(busy)
                                     .on_click(|_, window, cx| {

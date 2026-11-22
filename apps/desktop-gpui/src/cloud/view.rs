@@ -1,5 +1,6 @@
 use super::*;
 use crate::menu::{ContextMenuExt, DropdownMenu, MenuItem};
+use crate::model::format_bytes;
 use crate::{
     assets::icon,
     controls::{ActionButton, tint},
@@ -28,7 +29,7 @@ impl CloudView {
                             .text_size(px(30.))
                             .line_height(px(36.))
                             .font_weight(FontWeight::BOLD)
-                            .child(label("我的云盘")),
+                            .child(label(crate::tr!("assets.my_cloud"))),
                     )
                     .when(self.user.is_some() && self.count > 0, |el| {
                         el.child(self.summary(cx))
@@ -41,26 +42,36 @@ impl CloudView {
                     .items_center()
                     .gap(px(12.))
                     .child(
-                        ActionButton::labeled("cloud-play", "播放全部", "播放", 36.)
-                            .tonal(colors.accent)
-                            .round()
-                            .glyph(18.)
-                            .disabled(
-                                self.tracks.is_empty()
-                                    || self.loading
-                                    || self.more
-                                    || self.prepare.is_some(),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.play_all(cx))),
+                        ActionButton::labeled(
+                            "cloud-play",
+                            crate::tr!("cloud.play_all"),
+                            "assets.play",
+                            36.,
+                        )
+                        .tonal(colors.accent)
+                        .round()
+                        .glyph(18.)
+                        .disabled(
+                            self.tracks.is_empty()
+                                || self.loading
+                                || self.more
+                                || self.prepare.is_some(),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.play_all(cx))),
                     )
                     .child(
-                        ActionButton::labeled("cloud-upload", "上传", "上传", 36.)
-                            .round()
-                            .glyph(18.)
-                            .disabled(true),
+                        ActionButton::labeled(
+                            "cloud-upload",
+                            crate::tr!("assets.upload"),
+                            "assets.upload",
+                            36.,
+                        )
+                        .round()
+                        .glyph(18.)
+                        .disabled(true),
                     )
                     .child(
-                        crate::theme::circle("cloud-more", "更多", 36., colors.ink)
+                        crate::theme::circle("cloud-more", "assets.more", 36., colors.ink)
                             .glyph(18.)
                             .fill(0.12)
                             .hover_fill(0.18)
@@ -69,14 +80,14 @@ impl CloudView {
                                 let view = view.clone();
                                 let batch = view.clone();
                                 menu.item(
-                                    MenuItem::new("刷新缓存")
+                                    MenuItem::new(crate::tr!("cloud.refresh_cache"))
                                         .icon(Icon::empty().path("icons/next/refresh.svg"))
                                         .on_click(move |_, _, cx| {
                                             let _ = view.update(cx, |this, cx| this.refresh(cx));
                                         }),
                                 )
                                 .item(
-                                    MenuItem::new("批量管理")
+                                    MenuItem::new(crate::tr!("cloud.batch_manage"))
                                         .disabled(batch_disabled)
                                         .icon(Icon::empty().path("icons/next/list-checks.svg"))
                                         .on_click(move |_, _, cx| {
@@ -108,8 +119,8 @@ impl CloudView {
             .text_size(px(14.))
             .line_height(px(20.))
             .text_color(tint(colors.muted, 0.5))
-            .child(icon("我的云盘", 14., colors.muted).opacity(0.5))
-            .child(label(format!("共 {} 首", self.count)))
+            .child(icon("assets.my_cloud", 14., colors.muted).opacity(0.5))
+            .child(label(crate::tf!("cloud.tracks", a0 = self.count)))
             .when(self.capacity > 0, |el| {
                 el.child(
                     svg()
@@ -149,11 +160,11 @@ impl CloudView {
         let colors = crate::theme::colors(cx);
         let message = self.error.clone().unwrap_or_else(|| {
             if self.user.is_none() {
-                "登录后才能查看云盘歌曲"
+                crate::tr!("cloud.sign_in_to_view_your_cloud_library")
             } else if self.loading {
-                "正在加载"
+                crate::tr!("cloud.loading")
             } else {
-                "云盘还是空的"
+                crate::tr!("cloud.your_cloud_library_is_empty")
             }
             .into()
         });
@@ -170,7 +181,7 @@ impl CloudView {
                     .items_center()
                     .text_color(tint(colors.muted, 0.5))
                     .child(
-                        icon("我的云盘", 48., colors.muted)
+                        icon("assets.my_cloud", 48., colors.muted)
                             .opacity(0.15)
                             .mb(px(12.)),
                     )
@@ -182,29 +193,20 @@ impl CloudView {
                     )
                     .when(self.error.is_some(), |el| {
                         el.child(
-                            ActionButton::labeled("cloud-retry", "重试", "刷新", 32.)
-                                .mt(px(12.))
-                                .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
+                            ActionButton::labeled(
+                                "cloud-retry",
+                                crate::tr!("cloud.retry"),
+                                "assets.refresh",
+                                32.,
+                            )
+                            .mt(px(12.))
+                            .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
                         )
                     }),
             )
     }
 }
 
-fn format_bytes(bytes: u64) -> String {
-    let units = ["B", "KB", "MB", "GB", "TB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024. && unit < units.len() - 1 {
-        value /= 1024.;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{value:.1} {}", units[unit])
-    }
-}
 impl Render for CloudView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = div()
@@ -213,6 +215,7 @@ impl Render for CloudView {
             .flex()
             .flex_col()
             .child(self.heading(window, cx))
+            .child(self.row_actions.clone())
             .child(self.picker.clone())
             .child(self.deletion_dialog(cx))
             .child(self.match_dialog(window, cx));
@@ -225,7 +228,12 @@ impl Render for CloudView {
         page.child(if self.selection.active {
             self.batch_toolbar(window, cx)
         } else {
-            crate::track_row::heading(true, false, cx)
+            crate::track_row::heading_with(
+                true,
+                false,
+                crate::track_sort::trigger("cloud", true, Self::filter, cx),
+                cx,
+            )
         })
         .child(
             div()
@@ -239,14 +247,14 @@ impl Render for CloudView {
                         if row == count {
                             return crate::paged_list::footer(
                                 if this.loading {
-                                    "正在加载"
+                                    crate::tr!("cloud.loading")
                                 } else if this.error.is_some() {
-                                    "加载失败，点击重试"
+                                    crate::tr!("cloud.could_not_load_click_to_retry")
                                 } else {
                                     if this.more {
-                                        "继续加载"
+                                        crate::tr!("cloud.load_more")
                                     } else {
-                                        "没有更多了 ~"
+                                        crate::tr!("cloud.no_more")
                                     }
                                 },
                                 cx,
@@ -255,47 +263,83 @@ impl Render for CloudView {
                             .into_any_element();
                         }
                         let song = this.client.playback.lock().ok().and_then(|p| p.track_id);
-                        if this.selection.active {
-                            let selected = this.selected(&this.tracks[this.visible[row]]);
-                            let toggle =
-                                cx.listener(move |this, _, _, cx| this.toggle_row(row, cx));
-                            return crate::online_track::presentation(
-                                &this.tracks[this.visible[row]],
-                                row,
-                                song,
-                                &this.client,
-                                crate::online_track::PresentationOptions {
-                                    show_album: true,
-                                    metadata_links: false,
-                                },
-                                window,
-                                cx,
-                            )
-                            .render_selection(Some(selected), window, cx, toggle)
-                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_row(row, cx)))
-                            .into_any_element();
-                        }
                         let id = this.tracks[this.visible[row]].id.track();
+                        let target =
+                            crate::list_actions::Target::online(&this.tracks[this.visible[row]]);
+                        let actions = this.row_actions.downgrade();
+                        let client = this.client.clone();
                         let revision = this.account_revision;
                         let view = cx.entity().downgrade();
-                        crate::online_track::row(
+                        let activate = cx.listener(move |this, _, _, cx| {
+                            if this.selection.active {
+                                this.toggle_row(row, cx);
+                            } else if let Some(id) = this.tracks[this.visible[row]].id.track() {
+                                this.client.send(crate::client::Command::PlayOnline(id));
+                            }
+                        });
+                        crate::online_track::presentation(
                             &this.tracks[this.visible[row]],
                             row,
-                            true,
                             song,
                             &this.client,
+                            crate::online_track::PresentationOptions {
+                                show_album: true,
+                                metadata_links: !this.selection.active,
+                            },
                             window,
                             cx,
                         )
+                        .render_selection(
+                            this.selection
+                                .active
+                                .then(|| this.selected(&this.tracks[this.visible[row]])),
+                            window,
+                            cx,
+                            activate,
+                        )
+                        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                            if this.selection.active {
+                                this.toggle_row(row, cx);
+                            } else if event.click_count() == 2
+                                && let Some(id) = this.tracks[this.visible[row]].id.track()
+                            {
+                                this.client.send(crate::client::Command::PlayOnline(id));
+                            }
+                        }))
                         .context_menu(move |menu, _, cx| {
                             let busy = view
                                 .read_with(cx, |this, _| {
                                     this.mutation.is_some() || this.matching.is_some()
                                 })
                                 .unwrap_or(true);
+                            let delete = view.clone();
+                            let title = target.title.clone();
                             let view = view.clone();
-                            menu.item(
-                                MenuItem::new("匹配歌曲")
+                            let menu = menu.item(
+                                MenuItem::new(crate::tr!("assets.remove_from_cloud"))
+                                    .disabled(busy || id.is_none())
+                                    .on_click(move |_, window, cx| {
+                                        let _ = delete.update(cx, |this, cx| {
+                                            if this.account.read(cx).revision() == revision
+                                                && let Some(id) = id
+                                            {
+                                                this.confirm = vec![(id, title.clone())];
+                                                this.restore_focus = window.focused(cx);
+                                                window.focus(&this.confirm_focus, cx);
+                                                cx.notify();
+                                            }
+                                        });
+                                    }),
+                            );
+                            crate::list_actions::menu(
+                                menu,
+                                target.clone(),
+                                client.clone(),
+                                actions.clone(),
+                                cx,
+                            )
+                            .item(
+                                MenuItem::new(crate::tr!("cloud.match_track"))
                                     .disabled(busy || id.is_none())
                                     .on_click(move |_, window, cx| {
                                         if let Some(id) = id {

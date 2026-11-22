@@ -1,3 +1,4 @@
+use crate::theme::tokens;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -41,10 +42,10 @@ impl Default for DesktopLyric {
             placement: None,
             song_info: false,
             background_mask: false,
-            played: 0xffffff,
-            unplayed: 0x7d7d7d,
-            stroke: super::Color::new(0, 0.5),
-            mask: super::Color::new(0, 0.3),
+            played: tokens::WHITE,
+            unplayed: tokens::desktop_lyrics::UNPLAYED,
+            stroke: super::Color::new(tokens::BLACK, 0.5),
+            mask: super::Color::new(tokens::BLACK, 0.3),
         }
     }
 }

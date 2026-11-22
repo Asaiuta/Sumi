@@ -24,7 +24,7 @@ pub struct FavoritesView {
     offset: usize,
     more: bool,
     loading: bool,
-    error: Option<String>,
+    error: Option<crate::i18n::Message>,
     scroll: PagedList,
     lane: LatestRequest<(u64, Kind, usize)>,
     task: Option<Task<()>>,
@@ -158,7 +158,7 @@ impl FavoritesView {
         let work = cx.background_executor().spawn(async move {
             data::load(&app, user, kind, offset)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| crate::i18n::error(&e))
         });
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;

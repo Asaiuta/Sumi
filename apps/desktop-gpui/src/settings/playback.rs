@@ -12,8 +12,8 @@ impl SettingsView {
         let devices = value.as_ref().map_or(&[][..], |v| v.devices.as_slice());
         let values = snapshot.map(|s| &s.desired);
         let mut options = vec![devices.iter().find(|d| d.is_default).map_or_else(
-            || "系统默认".to_owned(),
-            |d| format!("系统默认（{}）", d.name),
+            || crate::tr!("settings.system_default").to_owned(),
+            |d| crate::tf!("settings.system_default_994", a0 = d.name),
         )];
         options.extend(devices.iter().map(|d| d.name.clone()));
         let mut ids: Vec<_> = std::iter::once(None)
@@ -26,7 +26,7 @@ impl SettingsView {
             .unwrap_or_else(|| {
                 // Keep a disconnected device visible instead of falsely claiming that
                 // the saved configuration has switched to the system default.
-                options.push("设备不可用".into());
+                options.push(crate::tr!("settings.device_unavailable").into());
                 ids.push(selected_id);
                 ids.len() - 1
             });
@@ -41,14 +41,21 @@ impl SettingsView {
             let model = self.audio.clone();
             sections.push(
                 self.section(
-                    "音频设置",
+                    "settings.audio_settings",
                     [self.row(
-                        "暂时无法更新设置",
-                        "已保留上次确认的设置，请重试",
-                        crate::controls::ActionButton::labeled("audio-retry", "重试", "", 32.)
-                            .disabled(busy)
-                            .scaled(self.scale)
-                            .on_click(move |_, _, cx| model.update(cx, |m, cx| m.refresh(cx))),
+                        "settings.settings_could_not_be_updated",
+                        crate::tr!(
+                            "settings.your_last_confirmed_settings_have_been_kept_try_again"
+                        ),
+                        crate::controls::ActionButton::labeled(
+                            "audio-retry",
+                            crate::tr!("cloud.retry"),
+                            "",
+                            32.,
+                        )
+                        .disabled(busy)
+                        .scaled(self.scale)
+                        .on_click(move |_, _, cx| model.update(cx, |m, cx| m.refresh(cx))),
                         cx,
                     )],
                     cx,
@@ -66,13 +73,16 @@ impl SettingsView {
                     })
             };
         sections.push(self.section(
-            "播放控制",
+            "settings.playback_control",
             [self.row(
-                "音量均衡",
-                description("loudness_enabled", "自动调节不同歌曲之间的音量差异"),
+                "settings.loudness_normalization",
+                description(
+                    "loudness_enabled",
+                    crate::tr!("settings.automatically_balance_volume_levels_between_tracks"),
+                ),
                 toggle(
                     "audio-normalization",
-                    "音量均衡",
+                    crate::tr!("settings.loudness_normalization"),
                     normalization,
                     Change::Loudness,
                     window,
@@ -84,14 +94,16 @@ impl SettingsView {
         ));
         let mut sources = self.online_rows(window, cx);
         sources.push(self.row(
-            "预载下一首歌曲",
+            "settings.preload_next_track",
             description(
                 "use_next_prefetch",
-                "提前缓存并解码下一曲，可能会增加网络占用",
+                crate::tr!(
+                    "settings.cache_and_decode_the_next_track_in_advance_which_may_increase"
+                ),
             ),
             toggle(
                 "audio-prefetch",
-                "预载下一首歌曲",
+                crate::tr!("settings.preload_next_track"),
                 prefetch,
                 Change::Prefetch,
                 window,
@@ -99,7 +111,7 @@ impl SettingsView {
             ),
             cx,
         ));
-        sections.push(self.section("播放音源", sources, cx));
+        sections.push(self.section("settings.audio_source", sources, cx));
         let enabled = cx.global::<Preferences>().spectrum_enabled;
         let width = cx.global::<Preferences>().spectrum_bar_width as f32;
         if self.spectrum_width.read(cx).value().end() != width {
@@ -107,13 +119,13 @@ impl SettingsView {
                 .update(cx, |slider, cx| slider.set_value(width, window, cx));
         }
         let mut spectrum = self.section(
-            "音乐频谱",
+            "settings.music_spectrum",
             [
                 self.toggle(
                     "spectrum-enabled",
                     (
-                        "启用音乐频谱",
-                        "实时频谱分析会持续占用一定的 CPU，性能敏感设备建议关闭",
+                        "settings.enable_spectrum",
+                        crate::tr!("settings.real_time_spectrum_analysis_adds_some_cpu_load_consider_disabl"),
                     ),
                     |p| p.spectrum_enabled,
                     |p, value| p.spectrum_enabled = value,
@@ -121,44 +133,51 @@ impl SettingsView {
                     cx,
                 ),
                 self.row(
-                    "频谱条宽度",
-                    "数值越小柱条越细越密",
+                    "settings.bar_width",
+                    crate::tr!("settings.smaller_values_give_thinner_denser_bars"),
                     super::slider::SettingSlider::new(
                         &self.spectrum_width,
-                        "频谱条宽度",
+                        crate::tr!("settings.bar_width"),
                         &[1., 4., 8., 12.],
                     )
                     .scaled(self.scale),
                     cx,
                 )
-                .child_of("启用音乐频谱", enabled),
+                .child_of("settings.enable_spectrum", enabled),
                 self.toggle(
                     "spectrum-reverse",
-                    ("频谱反向", "启用后频率从中间向两侧递减，否则递增"),
+                    ("settings.reverse_spectrum", crate::tr!("settings.when_enabled_the_frequency_of_the_bars_decreases_from_the_cent")),
                     |p| p.spectrum_reverse,
                     |p, value| p.spectrum_reverse = value,
                     window,
                     cx,
                 )
-                .child_of("启用音乐频谱", enabled),
+                .child_of("settings.enable_spectrum", enabled),
             ],
             cx,
         );
         spectrum.beta = true;
         sections.push(spectrum);
         let model = self.audio.clone();
-        let device =
-            crate::select_field::SelectField::new("audio-device", "输出设备", &options, selected)
-                .scaled(self.scale)
-                .disabled(disabled)
-                .on_change(move |index, _, cx| {
-                    model.update(cx, |m, cx| m.change(Change::Device(ids[index]), cx))
-                });
+        let device = crate::select_field::SelectField::new(
+            "audio-device",
+            crate::tr!("player.output_device"),
+            &options,
+            selected,
+        )
+        .scaled(self.scale)
+        .disabled(disabled)
+        .on_change(move |index, _, cx| {
+            model.update(cx, |m, cx| m.change(Change::Device(ids[index]), cx))
+        });
         let owner = cx.entity().downgrade();
         let mode = crate::select_field::SelectField::new(
             "audio-output-mode",
-            "音频输出模式",
-            &["共享模式", "WASAPI 独占模式"],
+            crate::tr!("settings.audio_output_mode"),
+            &[
+                crate::tr!("player.shared_mode"),
+                crate::tr!("settings.wasapi_exclusive_mode"),
+            ],
             usize::from(exclusive),
         )
         .scaled(self.scale)
@@ -180,17 +199,23 @@ impl SettingsView {
             });
         });
         sections.push(self.section(
-            "输出设备",
+            "player.output_device",
             [
                 self.row(
-                    "输出设备",
-                    description("device_id", "选择音频输出设备"),
+                    "player.output_device",
+                    description(
+                        "device_id",
+                        crate::tr!("settings.select_audio_output_device"),
+                    ),
                     device,
                     cx,
                 ),
                 self.row(
-                    "音频输出模式",
-                    description("exclusive_mode", "切换当前 Windows WASAPI 音频的输出模式"),
+                    "settings.audio_output_mode",
+                    description(
+                        "exclusive_mode",
+                        crate::tr!("settings.select_the_current_windows_wasapi_audio_output_mode"),
+                    ),
                     mode,
                     cx,
                 ),
@@ -208,14 +233,14 @@ impl SettingsView {
         let value = online.value.clone();
         let current = value.as_ref();
         let level = current.map(|v| v.default_level.as_str());
-        let mut labels: Vec<String> = online::LABELS.iter().map(|v| (*v).to_owned()).collect();
+        let mut labels: Vec<String> = online::labels().iter().map(|v| (*v).to_owned()).collect();
         let selected = online::LEVELS
             .iter()
             .position(|v| Some(*v) == level)
             .unwrap_or_else(|| {
                 if let Some(level) = level {
                     // Preserve a service tier not present in this reference's five options.
-                    labels.push(format!("当前音质（{level}）"));
+                    labels.push(crate::tf!("settings.current_quality_1013", level = level));
                     labels.len() - 1
                 } else {
                     2
@@ -225,11 +250,13 @@ impl SettingsView {
         let trial_model = self.online.clone();
         let mut rows = vec![
             self.row(
-                "在线歌曲音质",
-                "在线歌曲的音质偏好，取决于账号实际可用级别",
+                "settings.online_audio_quality",
+                crate::tr!(
+                    "settings.preferred_quality_for_online_tracks_the_actual_level_depends_o"
+                ),
                 crate::select_field::SelectField::new(
                     "online-quality",
-                    "在线歌曲音质",
+                    crate::tr!("settings.online_audio_quality"),
                     &labels,
                     selected,
                 )
@@ -244,11 +271,13 @@ impl SettingsView {
                 cx,
             ),
             self.row(
-                "允许播放试听",
-                "完整音源和插件都不可用时，允许播放平台返回的试听片段",
+                "settings.allow_trial_playback",
+                crate::tr!(
+                    "settings.play_trial_clips_returned_by_the_platform_only_when_full_sourc"
+                ),
                 crate::controls::toggle_scaled(
                     "online-trial",
-                    "允许播放试听",
+                    crate::tr!("settings.allow_trial_playback"),
                     current.is_some_and(|v| v.allow_trial_playback),
                     self.scale,
                     window,
@@ -266,12 +295,17 @@ impl SettingsView {
             let model = self.online.clone();
             rows.push(
                 self.row(
-                    "暂时无法更新音源设置",
-                    "已保留上次确认的设置，请重试",
-                    crate::controls::ActionButton::labeled("online-retry", "重试", "", 32.)
-                        .scaled(self.scale)
-                        .disabled(busy)
-                        .on_click(move |_, _, cx| model.update(cx, |m, cx| m.refresh(cx))),
+                    "settings.audio_source_settings_could_not_be_updated",
+                    crate::tr!("settings.your_last_confirmed_settings_have_been_kept_try_again"),
+                    crate::controls::ActionButton::labeled(
+                        "online-retry",
+                        crate::tr!("cloud.retry"),
+                        "",
+                        32.,
+                    )
+                    .scaled(self.scale)
+                    .disabled(busy)
+                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.refresh(cx))),
                     cx,
                 ),
             );
@@ -281,15 +315,26 @@ impl SettingsView {
 
     pub(super) fn audio_confirmation(&self, cx: &Context<Self>) -> impl IntoElement {
         let owner = cx.entity().downgrade();
-        crate::confirmation::Confirmation::new("audio-exclusive", self.exclusive_confirm,
-            "切换到独占模式", "独占模式绕过系统混音器。播放器的音量、均衡器等处理仍然生效。独占期间其他应用可能无法播放声音。确定切换吗？",
-            self.audio_confirm_focus.clone(), move |confirmed, window, cx| {
+        crate::confirmation::Confirmation::new(
+            "audio-exclusive",
+            self.exclusive_confirm,
+            crate::tr!("settings.switch_to_exclusive_mode"),
+            crate::tr!("settings.exclusive_mode_bypasses_the_system_mixer_player_volume_and_equ"),
+            self.audio_confirm_focus.clone(),
+            move |confirmed, window, cx| {
                 let _ = owner.update(cx, |this, cx| {
                     this.exclusive_confirm = false;
-                    if let Some(focus) = this.audio_restore_focus.take() { focus.focus(window, cx); }
-                    if confirmed { this.audio.update(cx, |m, cx| m.change(Change::Exclusive(true), cx)); }
+                    if let Some(focus) = this.audio_restore_focus.take() {
+                        focus.focus(window, cx);
+                    }
+                    if confirmed {
+                        this.audio
+                            .update(cx, |m, cx| m.change(Change::Exclusive(true), cx));
+                    }
                     cx.notify();
                 });
-            }).warning()
+            },
+        )
+        .warning()
     }
 }

@@ -46,13 +46,12 @@ impl Next {
                                 );
                             }
                             Err(error) => {
-                                p.error = Some(error.to_string());
+                                p.error = Some(crate::i18n::error(&error));
                                 p.revision += 1;
                             }
                         }
                     }
                     reads.playback_changed();
-                    reads.queue();
                 }
             }
         })?;
@@ -74,7 +73,7 @@ impl Next {
     ) -> Result<()> {
         ensure!(
             !self.busy.swap(true, Ordering::AcqRel),
-            "下一首歌曲仍在准备中"
+            crate::tr!("client.the_next_track_is_still_being_prepared")
         );
         let ticket = match prepare() {
             Ok(ticket) => ticket,
@@ -93,7 +92,7 @@ impl Next {
             .is_err()
         {
             self.busy.store(false, Ordering::Release);
-            anyhow::bail!("下一首歌曲服务已关闭");
+            anyhow::bail!(crate::tm!("client.the_next_track_service_has_closed"));
         }
         Ok(())
     }

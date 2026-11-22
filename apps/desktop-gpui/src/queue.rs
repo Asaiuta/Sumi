@@ -1,18 +1,48 @@
 use crate::controls::{standard, tint};
+use crate::theme::tokens;
 use crate::{
     client::{Client, Command},
+    menu::{ContextMenuExt, MenuItem},
     model::{Playback, QueueEntry},
     theme::circle,
 };
 use gpui_kit::base::{
-    VirtualListScrollHandle,
+    AutoScroll, VirtualListScrollHandle,
     motion::{self, Presence},
     v_virtual_list,
 };
 use gpui_kit::{prelude::FluentBuilder, *};
 use std::{rc::Rc, sync::Arc};
 
-const QUEUE_INK: u32 = 0x070709;
+#[derive(Clone, Debug)]
+struct QueueDrag {
+    source: gpui::EntityId,
+    entry_id: u64,
+    label: String,
+}
+
+struct QueueDragPreview {
+    label: String,
+}
+
+impl Render for QueueDragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(240.))
+            .px(px(16.))
+            .py(px(8.))
+            .flex()
+            .items_center()
+            .rounded_full()
+            .bg(rgb(crate::theme::colors(cx).bright))
+            .shadow_lg()
+            .text_color(rgb(crate::theme::colors(cx).ink))
+            .text_size(px(14.))
+            .font_weight(FontWeight::MEDIUM)
+            .truncate()
+            .child(self.label.clone())
+    }
+}
 
 pub struct Closed;
 #[derive(Default)]
@@ -22,7 +52,7 @@ struct RowInteraction {
 }
 pub struct QueueView {
     client: Arc<Client>,
-    entries: Arc<Vec<QueueEntry>>,
+    entries: Arc<Vec<Arc<QueueEntry>>>,
     playback: Playback,
     scroll: VirtualListScrollHandle,
     row_sizes: Rc<Vec<Size<Pixels>>>,
@@ -30,6 +60,10 @@ pub struct QueueView {
     focus: FocusHandle,
     confirm_focus: FocusHandle,
     confirm_clear: bool,
+    drop_gap: Option<usize>,
+    dragged_entry_id: Option<u64>,
+    drag_bounds: Option<Bounds<Pixels>>,
+    auto_scroll: AutoScroll,
     open: bool,
     full: bool,
     ink: u32,
@@ -46,7 +80,7 @@ impl QueueView {
     pub fn new(client: Arc<Client>, cx: &mut Context<Self>) -> Self {
         let updates = client
             .updates
-            .subscribe(crate::updates::CATALOG | crate::updates::TRACK | crate::updates::COVERS);
+            .subscribe(crate::updates::QUEUE | crate::updates::TRACK | crate::updates::COVERS);
         let updates_task = cx.spawn(async move |this, cx| {
             while updates.recv().await.is_ok() {
                 if this
@@ -62,7 +96,9 @@ impl QueueView {
                         }
                         if let Some(playback) = playback {
                             changed |= playback.media_id != this.playback.media_id
-                                || playback.file_path != this.playback.file_path;
+                                || playback.file_path != this.playback.file_path
+                                || playback.current_queue_entry_id
+                                    != this.playback.current_queue_entry_id;
                             this.playback = playback;
                         }
                         if changed {
@@ -85,9 +121,13 @@ impl QueueView {
             focus: cx.focus_handle(),
             confirm_focus: cx.focus_handle(),
             confirm_clear: false,
+            drop_gap: None,
+            dragged_entry_id: None,
+            drag_bounds: None,
+            auto_scroll: AutoScroll::default(),
             open: false,
             full: false,
-            ink: QUEUE_INK,
+            ink: tokens::player::QUEUE_INK,
             cover_revision: 0,
             _updates: updates_task,
         }
@@ -109,6 +149,95 @@ impl QueueView {
             cx.notify();
         }
     }
+    fn drag_gap(&self, position: Point<Pixels>, bounds: Bounds<Pixels>) -> usize {
+        let row_height = if self.full { 72. } else { 56. };
+        let leading_spacer = if self.full { 32. } else { 0. };
+        crate::list_drag::gap(
+            position,
+            bounds,
+            self.scroll.offset().y,
+            leading_spacer,
+            row_height,
+            self.entries.len(),
+        )
+    }
+    fn drag_move(&mut self, event: &DragMoveEvent<QueueDrag>, cx: &mut Context<Self>) {
+        let dragged = event.drag(cx);
+        if dragged.source != cx.entity_id() {
+            return;
+        }
+        let dragged_entry_id = dragged.entry_id;
+        let position = event.event.position;
+        let bounds = event.bounds;
+        self.auto_scroll.last_drag_position = Some(position);
+        self.drag_bounds = Some(bounds);
+        let gap = self.drag_gap(position, bounds);
+        let mut changed = false;
+        if self.dragged_entry_id != Some(dragged_entry_id) {
+            self.dragged_entry_id = Some(dragged_entry_id);
+            changed = true;
+        }
+        if self.drop_gap != Some(gap) {
+            self.drop_gap = Some(gap);
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
+        let delta = AutoScroll::compute_delta(position.y, bounds);
+        self.auto_scroll.set(delta, cx, |delta, this, cx| {
+            let offset = this.scroll.offset();
+            let max_offset = this.scroll.max_offset();
+            this.scroll.set_offset(point(
+                offset.x,
+                (offset.y - delta).max(max_offset.y).min(px(0.)),
+            ));
+            if let (Some(position), Some(bounds)) =
+                (this.auto_scroll.last_drag_position, this.drag_bounds)
+            {
+                let gap = this.drag_gap(position, bounds);
+                if this.drop_gap != Some(gap) {
+                    this.drop_gap = Some(gap);
+                    cx.notify();
+                }
+            }
+        });
+    }
+    fn drop_entry(&mut self, dragged: &QueueDrag, cx: &mut Context<Self>) {
+        self.auto_scroll.stop();
+        self.drag_bounds = None;
+        self.dragged_entry_id = None;
+        if dragged.source != cx.entity_id() {
+            self.drop_gap = None;
+            cx.notify();
+            return;
+        }
+        let Some(gap) = self.drop_gap.take() else {
+            return;
+        };
+        let Some(source_index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.entry_id == dragged.entry_id)
+        else {
+            return;
+        };
+        let gap = gap.min(self.entries.len());
+        if gap == source_index || gap == source_index + 1 {
+            cx.notify();
+            return;
+        }
+        let placement = self
+            .entries
+            .get(gap)
+            .map(|entry| lyne_app::app_database::QueueMovePlacement::Before(entry.entry_id as i64))
+            .unwrap_or(lyne_app::app_database::QueueMovePlacement::End);
+        self.client.send(Command::MoveQueue {
+            entry_id: dragged.entry_id,
+            placement,
+        });
+        cx.notify();
+    }
     fn entry(
         &self,
         index: usize,
@@ -117,6 +246,13 @@ impl QueueView {
     ) -> Option<AnyElement> {
         let entry = self.entries.get(index)?;
         let id = entry.entry_id;
+        let drag = QueueDrag {
+            source: cx.entity_id(),
+            entry_id: id,
+            label: entry.label(),
+        };
+        let next_client = self.client.clone();
+        let menu_client = next_client.clone();
         let active = entry.is_current(&self.playback);
         let colors = crate::theme::colors(cx);
         let ink = if self.full {
@@ -155,11 +291,16 @@ impl QueueView {
             window,
             cx,
         );
-        let image = entry.media_id.as_ref().and_then(|id| {
-            self.client
-                .covers
-                .get(id, if self.full { 48. } else { 36. }, window)
-        });
+        let is_dragged = self.dragged_entry_id == Some(id);
+        let image = entry
+            .external_artwork_url
+            .as_ref()
+            .or(entry.media_id.as_ref())
+            .and_then(|id| {
+                self.client
+                    .covers
+                    .get(id, if self.full { 48. } else { 36. }, window)
+            });
         Some(
             div()
                 .id(("queue-entry", id))
@@ -173,6 +314,7 @@ impl QueueView {
                         .id(("queue-card", id))
                         .h_full()
                         .rounded(px(if self.full { 12. } else { 6. }))
+                        .opacity(if is_dragged { 0.3 } else { 1. })
                         .px(px(if self.full { 10. } else { 8. }))
                         .relative()
                         .flex()
@@ -180,6 +322,12 @@ impl QueueView {
                         .gap(px(if self.full { 12. } else { 10. }))
                         .bg(tint(ink, alpha))
                         .cursor_pointer()
+                        .on_drag(drag, |payload, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.new(|_| QueueDragPreview {
+                                label: payload.label.clone(),
+                            })
+                        })
                         .child(
                             div()
                                 .size(px(if self.full { 48. } else { 36. }))
@@ -228,15 +376,14 @@ impl QueueView {
                                         })
                                         .truncate()
                                         .child(crate::typography::label(
-                                            entry
-                                                .artist
-                                                .clone()
-                                                .unwrap_or_else(|| "未知歌手".into()),
+                                            entry.artist.clone().unwrap_or_else(|| {
+                                                crate::tr!("desktop_lyrics.unknown_artist").into()
+                                            }),
                                         )),
                                 ),
                         )
                         .child(
-                            circle(("queue-remove", id), "移除队列歌曲", 24., ink)
+                            circle(("queue-remove", id), "assets.remove_from_queue", 24., ink)
                                 .glyph(14.)
                                 .opacity(remove_opacity)
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -244,6 +391,18 @@ impl QueueView {
                                     cx.stop_propagation();
                                 })),
                         )
+                        .when(active && self.full, |el| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .left(px(12.))
+                                    .top(px(12.))
+                                    .bottom(px(12.))
+                                    .w(px(2.))
+                                    .rounded(px(1.))
+                                    .bg(rgb(ink)),
+                            )
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.client.send(Command::PlayQueue(id));
                             if !this.full {
@@ -276,12 +435,39 @@ impl QueueView {
                         cx.notify();
                     })
                 })
+                .context_menu(move |menu, _, _| {
+                    let item_client = menu_client.clone();
+                    menu.item(
+                        MenuItem::new(crate::tr!("daily.play_next"))
+                            .disabled(active)
+                            .on_click(move |_, _, cx| {
+                                item_client.send(Command::MoveQueue {
+                                    entry_id: id,
+                                    placement: lyne_app::app_database::QueueMovePlacement::Next,
+                                });
+                                cx.stop_propagation();
+                            }),
+                    )
+                })
                 .into_any_element(),
         )
     }
 }
 impl Render for QueueView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dragging = cx.has_active_drag();
+        #[cfg(feature = "native-probe")]
+        if dragging && crate::render_probe::queue_frame_measure_enabled() {
+            window.on_next_frame(|_, _| crate::render_probe::record_queue_frame());
+        }
+        if !dragging {
+            let cleared_gap = self.drop_gap.take().is_some();
+            let cleared_entry = self.dragged_entry_id.take().is_some();
+            if cleared_gap || cleared_entry {
+                self.drag_bounds = None;
+                self.auto_scroll.stop();
+            }
+        }
         let presence = Presence::new("queue-presence", self.open)
             .transition(standard(if self.full { 600 } else { 200 }))
             .sample(window, cx);
@@ -297,6 +483,14 @@ impl Render for QueueView {
             crate::theme::colors(cx).ink
         };
         let full = self.full;
+        let drop_gap = dragging.then_some(self.drop_gap).flatten();
+        let row_height = if full { 72. } else { 56. };
+        let leading_spacer = if full { 32. } else { 0. };
+        let drop_top = drop_gap
+            .map(|gap| px(leading_spacer + gap as f32 * row_height) + self.scroll.offset().y);
+        let drop_left = if full { 14. } else { 12. };
+        let drop_right = if full { 86. } else { 12. };
+        let drop_color = crate::theme::colors(cx).accent;
         let empty = self.entries.is_empty();
         let preferences = cx.global::<crate::preferences::Preferences>();
         let cover_ratio = if preferences.fullscreen_cover {
@@ -372,7 +566,7 @@ impl Render for QueueView {
                                     .text_size(px(if full { 24. } else { 14. }))
                                     .line_height(relative(1.25))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(crate::typography::label("播放列表")),
+                                    .child(crate::typography::label(crate::tr!("queue.playlist"))),
                             )
                             .child(
                                 div()
@@ -383,7 +577,7 @@ impl Render for QueueView {
                                     } else {
                                         rgb(crate::theme::colors(cx).muted).into()
                                     })
-                                    .child(format!("共 {} 首", self.entries.len())),
+                                    .child(crate::tf!("cloud.tracks", a0 = self.entries.len())),
                             ),
                     )
                     .child(
@@ -393,7 +587,7 @@ impl Render for QueueView {
                             .child(
                                 circle(
                                     "queue-locate",
-                                    "定位当前",
+                                    "assets.locate_current_track",
                                     if full { 48. } else { 32. },
                                     ink,
                                 )
@@ -419,22 +613,29 @@ impl Render for QueueView {
                                 )),
                             )
                             .child(
-                                circle("queue-clear", "清空", if full { 48. } else { 32. }, ink)
-                                    .h(px(if full { 40. } else { 32. }))
-                                    .glyph(if full { 20. } else { 16. })
-                                    .fill(if full { 0.16 } else { 0. })
-                                    .hover_fill(if full { 0.22 } else { 0.08 })
-                                    .disabled(empty)
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                circle(
+                                    "queue-clear",
+                                    "assets.clear",
+                                    if full { 48. } else { 32. },
+                                    ink,
+                                )
+                                .h(px(if full { 40. } else { 32. }))
+                                .glyph(if full { 20. } else { 16. })
+                                .fill(if full { 0.16 } else { 0. })
+                                .hover_fill(if full { 0.22 } else { 0.08 })
+                                .disabled(empty)
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
                                         this.confirm_clear = true;
                                         window.focus(&this.confirm_focus, cx);
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             )
                             .child(
                                 circle(
                                     "queue-close",
-                                    "关闭播放队列",
+                                    "assets.close_play_queue",
                                     if full { 48. } else { 32. },
                                     ink,
                                 )
@@ -460,34 +661,80 @@ impl Render for QueueView {
                             .flex_col()
                             .gap(px(if full { 8. } else { 6. }))
                             .child(
-                                crate::assets::icon("播放队列", if full { 40. } else { 32. }, ink)
-                                    .opacity(0.14),
+                                crate::assets::icon(
+                                    "account.play_queue",
+                                    if full { 40. } else { 32. },
+                                    ink,
+                                )
+                                .opacity(0.14),
                             )
-                            .child(crate::typography::label("播放列表为空"))
+                            .child(crate::typography::label(crate::tr!(
+                                "queue.playlist_is_empty"
+                            )))
                     })
                     .when(!empty, |el| {
                         el.child(
-                            v_virtual_list(
-                                cx.entity(),
-                                "queue-list",
-                                self.row_sizes.clone(),
-                                move |this, range, window, cx| {
-                                    range
-                                        .map(|row| {
-                                            if full && (row == 0 || row == this.entries.len() + 1) {
-                                                div().h(px(32.)).into_any_element()
-                                            } else {
-                                                this.entry(row - usize::from(full), window, cx)
-                                                    .unwrap_or_else(|| div().into_any_element())
-                                            }
-                                        })
-                                        .collect::<Vec<_>>()
-                                },
-                            )
-                            .track_scroll(&self.scroll)
-                            .with_sizing_behavior(ListSizingBehavior::Auto)
-                            .h_full()
-                            .pr(px(6.)),
+                            div()
+                                .id("queue-drop-surface")
+                                .relative()
+                                .w_full()
+                                .h_full()
+                                .on_drag_move(cx.listener(
+                                    |this, event: &DragMoveEvent<QueueDrag>, _, cx| {
+                                        this.drag_move(event, cx);
+                                        cx.stop_propagation();
+                                    },
+                                ))
+                                .on_drop(cx.listener(|this, drag: &QueueDrag, _, cx| {
+                                    this.drop_entry(drag, cx);
+                                    cx.stop_propagation();
+                                }))
+                                .capture_any_mouse_up(cx.listener(|this, _, _, _| {
+                                    this.auto_scroll.stop();
+                                }))
+                                .child(
+                                    v_virtual_list(
+                                        cx.entity(),
+                                        "queue-list",
+                                        self.row_sizes.clone(),
+                                        move |this, range, window, cx| {
+                                            range
+                                                .map(|row| {
+                                                    if full
+                                                        && (row == 0
+                                                            || row == this.entries.len() + 1)
+                                                    {
+                                                        div().h(px(32.)).into_any_element()
+                                                    } else {
+                                                        this.entry(
+                                                            row - usize::from(full),
+                                                            window,
+                                                            cx,
+                                                        )
+                                                        .unwrap_or_else(|| div().into_any_element())
+                                                    }
+                                                })
+                                                .collect::<Vec<_>>()
+                                        },
+                                    )
+                                    .track_scroll(&self.scroll)
+                                    .with_sizing_behavior(ListSizingBehavior::Auto)
+                                    .h_full()
+                                    .pr(px(6.)),
+                                )
+                                .when_some(drop_top, |el, top| {
+                                    el.child(
+                                        div()
+                                            .absolute()
+                                            .left(px(drop_left))
+                                            .right(px(drop_right))
+                                            .top(top)
+                                            .h(px(2.))
+                                            .rounded(px(1.))
+                                            .bg(rgb(drop_color))
+                                            .shadow_sm(),
+                                    )
+                                }),
                         )
                         .child(crate::controls::scrollbar(&self.scroll, ink))
                     }),
@@ -508,8 +755,10 @@ impl Render for QueueView {
                 el.child(crate::confirmation::Confirmation::new(
                     "queue-clear",
                     self.confirm_clear,
-                    "清空播放列表",
-                    "确认清空全部播放列表吗？此操作不可撤销！",
+                    crate::tr!("queue.clear_playlist"),
+                    crate::tr!(
+                        "queue.are_you_sure_you_want_to_clear_the_entire_playlist_this_cannot"
+                    ),
                     self.confirm_focus.clone(),
                     move |confirmed, window, cx| {
                         let _ = view.update(cx, |this, cx| {

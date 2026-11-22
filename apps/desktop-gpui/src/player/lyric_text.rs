@@ -1,6 +1,7 @@
 //! Shape static and timed lyrics through one paragraph path. Timed words use
 //! native glyphs with a device-pixel alpha ramp; no duplicated dim/bright layer.
 use crate::desktop_lyrics::timing::{Timeline, Wake};
+use crate::theme::tokens;
 use crate::{controls::tint, model::LyricLine};
 use gpui_kit::*;
 use std::{ops::Range, rc::Rc};
@@ -146,7 +147,7 @@ impl Geometry {
             &line.text,
             style.fonts,
             px(style.size),
-            rgb(0xffffff).into(),
+            rgb(tokens::WHITE).into(),
             px(style.width),
             window,
         )

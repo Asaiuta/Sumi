@@ -1,4 +1,5 @@
 //! Native slider behavior with local previews and one service command on release.
+use crate::theme::tokens;
 mod numeric;
 mod primitive;
 mod range_overlay;
@@ -148,7 +149,7 @@ impl ValueSlider {
             state,
             style: SliderStyle {
                 ink: 0,
-                track: tint(0, 0.25),
+                track: tint(tokens::BLACK, 0.25),
                 height: 20.,
                 rail: 4.,
                 thumb: 12.,
@@ -364,9 +365,9 @@ impl Render for ValueSlider {
                     fill: primitive::Fill::Start,
                     disabled: false,
                     label: if style.vertical {
-                        "音量"
+                        crate::tr!("value_slider.volume")
                     } else {
-                        "播放进度"
+                        crate::tr!("value_slider.playback_progress")
                     }
                     .into(),
                     vertical_bleed: 2.,

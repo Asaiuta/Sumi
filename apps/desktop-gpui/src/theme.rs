@@ -1,5 +1,7 @@
 use gpui_kit::*;
 
+pub mod tokens;
+
 #[derive(Clone, Copy)]
 pub struct Colors {
     pub page: u32,
@@ -89,11 +91,11 @@ fn neutral(dark: bool) -> Colors {
             ink: 0x18181b,
             muted: 0x71717a,
             accent: 0x18181b,
-            on_accent: 0xffffff,
+            on_accent: tokens::WHITE,
             border: 0xe4e4e7,
-            panel: 0xffffff,
+            panel: tokens::WHITE,
             surface: 0xfafafb,
-            bright: 0xffffff,
+            bright: tokens::WHITE,
         }
     }
 }
@@ -111,7 +113,7 @@ pub fn apply(mode: crate::preferences::ColorMode, cx: &mut App) {
     let preferences = cx.global::<crate::preferences::Preferences>();
     use crate::preferences::ThemeSource;
     let source = match preferences.theme_source {
-        ThemeSource::Default => Some(0xfe7971),
+        ThemeSource::Default => Some(tokens::DEFAULT_PRIMARY),
         ThemeSource::Custom => Some(preferences.custom_color),
         ThemeSource::Cover => preferences
             .follow_cover_color
@@ -183,8 +185,8 @@ pub fn cover(edge: f32, radius: f32) -> Div {
         .overflow_hidden()
         .bg(linear_gradient(
             180.,
-            linear_color_stop(rgb(0x565656), 0.),
-            linear_color_stop(rgb(0x171717), 1.),
+            linear_color_stop(rgb(tokens::player::COVER_TOP), 0.),
+            linear_color_stop(rgb(tokens::player::COVER_BOTTOM), 1.),
         ))
         .flex()
         .items_center()

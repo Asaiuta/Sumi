@@ -1,4 +1,5 @@
 //! One owned overlay window, subscribed to the same playback clock and lyrics.
+use crate::theme::tokens;
 mod content;
 mod native;
 mod placement;
@@ -81,7 +82,12 @@ pub fn sync(cx: &mut App) {
     match opened {
         Ok(handle) => cx.global_mut::<Controller>().overlay = Some(handle),
         Err(error) => {
-            crate::feedback::show(format!("无法打开桌面歌词：{error}"), true, cx);
+            crate::feedback::show(
+                crate::i18n::error(&error)
+                    .context("desktop_lyrics.could_not_open_desktop_lyrics", "error"),
+                true,
+                cx,
+            );
             preferences::change(cx, |p| p.desktop_lyric.enabled = false);
         }
     }
@@ -447,8 +453,8 @@ impl Render for DesktopLyric {
             .rounded(px(12.))
             .overflow_hidden()
             .font(crate::theme::app_font(cx))
-            .text_color(rgb(0xffffff))
-            .bg(crate::controls::tint(0, hover * 0.5))
+            .text_color(rgb(tokens::WHITE))
+            .bg(crate::controls::tint(tokens::BLACK, hover * 0.5))
             .when(!self.style.locked, |el| el.cursor(CursorStyle::ClosedHand))
             .on_hover(cx.listener(|this, hovered, _, cx| {
                 if !cfg!(target_os = "windows") && !this.style.locked {

@@ -91,7 +91,7 @@ impl OnlineLikes {
                             }
                             Err(error) => {
                                 if let Ok(mut p) = playback.lock() {
-                                    p.error = Some(error.to_string());
+                                    p.error = Some(crate::i18n::error(&error));
                                     p.revision += 1;
                                 }
                                 events.publish(updates::PLAYBACK);
@@ -150,13 +150,23 @@ impl OnlineLikes {
         let _ = self.wake.try_send(());
     }
     pub fn toggle(&self, user: u64, id: TrackId) -> Result<()> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("喜欢列表暂时不可用"))?;
-        ensure!(state.snapshot.user == Some(user), "账号已切换，请重试");
-        ensure!(state.snapshot.ready, "喜欢列表尚未加载，请稍后重试");
-        ensure!(state.pending.len() < 32, "操作过快，请稍后重试");
+        let mut state = self.state.lock().map_err(|_| {
+            anyhow::anyhow!(crate::tm!(
+                "online_likes.your_liked_list_is_temporarily_unavailable"
+            ))
+        })?;
+        ensure!(
+            state.snapshot.user == Some(user),
+            crate::tr!("online_likes.the_account_changed_try_again")
+        );
+        ensure!(
+            state.snapshot.ready,
+            crate::tr!("likes.the_liked_list_has_not_loaded_yet_try_again_shortly")
+        );
+        ensure!(
+            state.pending.len() < 32,
+            crate::tr!("client.too_many_requests_try_again_shortly")
+        );
         state.pending.push_back(Job::Toggle(id));
         let _ = self.wake.try_send(());
         Ok(())
@@ -169,7 +179,10 @@ fn run(app: &AppServices, user: u64, previous: &Snapshot, job: Job) -> Result<Ve
     match job {
         Job::Refresh => Ok(app.ncm().account_liked_ids(user)?.blocking_result()?),
         Job::Toggle(id) => {
-            ensure!(previous.ready, "喜欢列表尚未加载，请稍后重试");
+            ensure!(
+                previous.ready,
+                crate::tr!("likes.the_liked_list_has_not_loaded_yet_try_again_shortly")
+            );
             let liked = !previous.members.contains(&id);
             app.ncm()
                 .set_online_liked(user, id, liked)?
@@ -196,15 +209,20 @@ pub fn button(
     let liked = snapshot.members.contains(&song);
     let user = snapshot.user;
     let client = client.clone();
-    crate::theme::circle(id, if liked { "已喜欢" } else { "喜欢" }, edge, ink)
-        .glyph(glyph)
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            let result = user
-                .context("请先登录音乐平台")
-                .and_then(|user| client.online_likes.toggle(user, song));
-            if let Err(error) = result {
-                crate::feedback::show(error.to_string(), true, cx);
-            }
-        })
+    crate::theme::circle(
+        id,
+        if liked { "assets.liked" } else { "assets.like" },
+        edge,
+        ink,
+    )
+    .glyph(glyph)
+    .on_click(move |_, _, cx| {
+        cx.stop_propagation();
+        let result = user
+            .context(crate::tm!("actions.sign_in_to_your_music_service_first"))
+            .and_then(|user| client.online_likes.toggle(user, song));
+        if let Err(error) = result {
+            crate::feedback::show(crate::i18n::error(&error), true, cx);
+        }
+    })
 }

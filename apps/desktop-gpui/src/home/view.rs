@@ -1,5 +1,6 @@
 use super::{HomeView, data};
 use crate::surface::{card, hover_card};
+use crate::theme::tokens;
 use crate::{
     assets::icon,
     controls::{ActionButton, tint},
@@ -45,20 +46,20 @@ impl HomeView {
                     .as_ref()
                     .map(|s| format!("{:.1}", s.week_listened_ms as f64 / 3_600_000.)),
                 "h",
-                "本周时长",
+                crate::tr!("home.this_week"),
             ),
             (
                 self.summary
                     .as_ref()
                     .and_then(|s| s.week_favorite_adds)
                     .map(|n| n.to_string()),
-                "首",
-                "新增收藏",
+                crate::tr!("home.songs"),
+                crate::tr!("home.new_favorites"),
             ),
             (
                 self.summary.as_ref().map(|s| s.streak_days.to_string()),
-                "天",
-                "连续收听",
+                crate::tr!("home.days"),
+                crate::tr!("home.streak"),
             ),
         ];
         div()
@@ -84,7 +85,7 @@ impl HomeView {
                             .text_size(px(14.))
                             .line_height(px(20.))
                             .text_color(tint(crate::theme::colors(cx).muted, 0.7))
-                            .child("音乐已就绪，挑一首开始吧"),
+                            .child(crate::tr!("home.music_s_ready_pick_a_track_to_start")),
                     ),
             )
             .child(
@@ -128,17 +129,68 @@ impl HomeView {
     }
 
     fn hero(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let track = self
-            .hero
-            .first()
-            .and_then(|i| self.library.tracks.get(*i))?;
+        let (artwork, title, tag, subtitle, previews) = if let Some(hero) = &self.online_hero {
+            let first = hero.tracks.first()?;
+            (
+                first.cover.as_deref(),
+                if hero.liked {
+                    crate::tr!("home.revisit_your_favorites").to_string()
+                } else {
+                    crate::tf!("home.start_with", a0 = first.name)
+                },
+                if hero.liked {
+                    crate::tr!("home.favorites")
+                } else {
+                    crate::tr!("assets.daily_picks")
+                },
+                crate::tf!(
+                    "home.tracks",
+                    a0 = if hero.liked {
+                        crate::tr!("home.all_your_favorite_music")
+                    } else {
+                        crate::tr!("home.selected_for_your_taste")
+                    },
+                    a1 = hero.total
+                ),
+                hero.tracks
+                    .iter()
+                    .take(4)
+                    .map(|track| (track.name.clone(), track.artist.clone()))
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            let first = self
+                .hero
+                .first()
+                .and_then(|i| self.library.tracks.get(*i))?;
+            (
+                Some(first.media_id.as_str()),
+                crate::tf!("home.rediscover", a0 = first.label()),
+                crate::tr!("home.local"),
+                crate::tf!(
+                    "home.random_picks_from_your_library_tracks",
+                    a0 = self.hero.len()
+                ),
+                self.hero
+                    .iter()
+                    .take(4)
+                    .filter_map(|i| self.library.tracks.get(*i))
+                    .map(|track| {
+                        (
+                            track.label().to_owned(),
+                            track.artist.clone().unwrap_or_default(),
+                        )
+                    })
+                    .collect(),
+            )
+        };
         Some(
             card(cx)
                 .p(px(16.))
                 .flex()
                 .items_center()
                 .gap(px(16.))
-                .child(self.artwork(Some(&track.media_id), 128., window))
+                .child(self.artwork(artwork, 128., window))
                 .child(
                     div()
                         .flex_1()
@@ -155,7 +207,7 @@ impl HomeView {
                                     .bg(tint(crate::theme::colors(cx).ink, 0.12))
                                     .text_size(px(12.))
                                     .line_height(px(20.))
-                                    .child("本地曲库"),
+                                    .child(tag),
                             ),
                         )
                         .child(
@@ -164,16 +216,13 @@ impl HomeView {
                                 .line_height(px(28.))
                                 .font_weight(FontWeight::BOLD)
                                 .truncate()
-                                .child(crate::typography::label(format!(
-                                    "随机翻到了「{}」",
-                                    track.label()
-                                ))),
+                                .child(crate::typography::label(title)),
                         )
                         .child(
                             div()
                                 .text_color(tint(crate::theme::colors(cx).muted, 0.7))
                                 .truncate()
-                                .child(format!("从本地曲库随机精选 · {} 首", self.hero.len())),
+                                .child(subtitle),
                         )
                         .child(
                             div()
@@ -181,25 +230,32 @@ impl HomeView {
                                 .flex()
                                 .gap(px(8.))
                                 .child(
-                                    ActionButton::labeled("hero-play", "立即播放", "播放", 32.)
-                                        .primary()
-                                        .round()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.play_hero(0, false);
+                                    ActionButton::labeled(
+                                        "hero-play",
+                                        crate::tr!("daily.play_now"),
+                                        "assets.play",
+                                        32.,
+                                    )
+                                    .primary()
+                                    .round()
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.play_hero(0, false, cx);
                                             cx.stop_propagation()
-                                        })),
+                                        },
+                                    )),
                                 )
                                 .child(
                                     ActionButton::labeled(
                                         "hero-append",
-                                        "添加到队列",
-                                        "创建歌单",
+                                        crate::tr!("daily.add_to_queue"),
+                                        "assets.create_playlist",
                                         32.,
                                     )
                                     .round()
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
-                                            this.play_hero(0, true);
+                                            this.play_hero(0, true, cx);
                                             cx.stop_propagation()
                                         },
                                     )),
@@ -216,35 +272,48 @@ impl HomeView {
                             .pl(px(16.))
                             .flex()
                             .flex_col()
-                            .children(self.hero.iter().take(4).enumerate().map(|(row, &index)| {
-                                let track = &self.library.tracks[index];
-                                div()
-                                    .id(("home-preview", row))
-                                    .h(px(32.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.))
-                                    .child(
-                                        div()
-                                            .w(px(20.))
-                                            .text_size(px(12.))
-                                            .text_color(tint(crate::theme::colors(cx).muted, 0.35))
-                                            .child(format!("{:02}", row + 1)),
-                                    )
-                                    .child(
-                                        div().flex_1().min_w_0().truncate().child(
-                                            crate::typography::label(track.label().to_owned()),
-                                        ),
-                                    )
-                                    .child(
-                                        div()
-                                            .max_w(px(96.))
-                                            .truncate()
-                                            .text_size(px(12.))
-                                            .text_color(tint(crate::theme::colors(cx).muted, 0.45))
-                                            .child(track.artist.clone().unwrap_or_default()),
-                                    )
-                            })),
+                            .children(previews.into_iter().enumerate().map(
+                                |(row, (title, artist))| {
+                                    div()
+                                        .id(("home-preview", row))
+                                        .h(px(32.))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.play_hero(row, false, cx)
+                                        }))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(10.))
+                                        .child(
+                                            div()
+                                                .w(px(20.))
+                                                .text_size(px(12.))
+                                                .text_color(tint(
+                                                    crate::theme::colors(cx).muted,
+                                                    0.35,
+                                                ))
+                                                .child(format!("{:02}", row + 1)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(crate::typography::label(title)),
+                                        )
+                                        .child(
+                                            div()
+                                                .max_w(px(96.))
+                                                .truncate()
+                                                .text_size(px(12.))
+                                                .text_color(tint(
+                                                    crate::theme::colors(cx).muted,
+                                                    0.45,
+                                                ))
+                                                .child(artist),
+                                        )
+                                },
+                            )),
                     )
                 })
                 .into_any_element(),
@@ -254,17 +323,32 @@ impl HomeView {
     fn quick_actions(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         div().grid().grid_cols(4).gap(px(12.)).children(
             [
-                ("试试手气", "随机播放一首", "试试手气"),
-                ("每日推荐", "每天为你精选", "每日推荐"),
-                ("心动模式", "根据喜好智能播放", "心动模式"),
-                ("私人 FM", "为你不停推荐", "私人 FM"),
+                (
+                    crate::tr!("assets.feeling_lucky"),
+                    crate::tr!("home.play_a_random_track"),
+                    "assets.feeling_lucky",
+                ),
+                (
+                    crate::tr!("assets.daily_picks"),
+                    crate::tr!("home.fresh_picks_every_day"),
+                    "assets.daily_picks",
+                ),
+                (
+                    crate::tr!("assets.heart_mode"),
+                    crate::tr!("home.smart_play_by_your_taste"),
+                    "assets.heart_mode",
+                ),
+                (
+                    crate::tr!("assets.personal_fm"),
+                    crate::tr!("home.endless_recommendations"),
+                    "assets.personal_fm",
+                ),
             ]
             .into_iter()
             .enumerate()
             .map(|(index, (label, sub, glyph))| {
-                hover_card(("home-quick", index), window, cx)
-                    .0
-                    .px(px(16.))
+                let tile = hover_card(("home-quick", index), window, cx).0;
+                tile.px(px(16.))
                     .py(px(12.))
                     .flex()
                     .items_center()
@@ -299,10 +383,16 @@ impl HomeView {
                             ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if index == 0 {
-                            this.play_random();
-                        } else {
-                            crate::feedback::show("请先登录网易云音乐", false, cx);
+                        use crate::recommendations::{self, Action};
+                        match index {
+                            0 => this.play_random(),
+                            1 => cx.emit(Navigate(Route::Daily)),
+                            2 => {
+                                recommendations::run(Action::Heartbeat { toggle: false }, cx);
+                            }
+                            _ => {
+                                recommendations::run(Action::Fm(None), cx);
+                            }
                         }
                     }))
             }),
@@ -313,16 +403,19 @@ impl HomeView {
         let repeated = self.top.first().is_some_and(|t| t.play_count >= 2);
         let subtitle = (!self.top.is_empty()).then(|| {
             if repeated {
-                format!("这 {} 首歌，值得再听一次", self.top.len())
+                crate::tf!("home.tracks_worth_hearing_again", a0 = self.top.len())
             } else {
-                format!("从最近听过的 {} 首开始", self.top.len())
+                crate::tf!(
+                    "home.start_with_recently_played_tracks",
+                    a0 = self.top.len()
+                )
             }
         });
         let mut section = div().flex().flex_col().gap(px(12.)).child(heading(
             if repeated {
-                "反复聆听"
+                crate::tr!("home.on_repeat")
             } else {
-                "继续聆听"
+                crate::tr!("home.continue_listening")
             },
             subtitle.as_deref(),
             cx,
@@ -331,10 +424,13 @@ impl HomeView {
             section = section.child(
                 div()
                     .text_color(rgb(crate::theme::colors(cx).muted))
-                    .child(format!("暂时无法读取收听记录：{error}"))
+                    .child(crate::tf!(
+                        "home.listening_history_is_unavailable",
+                        error = error
+                    ))
                     .child(
                         Button::new("retry-listening")
-                            .child("重试")
+                            .child(crate::tr!("cloud.retry"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.stats_lane.replace(());
                                 this.load_stats(cx)
@@ -354,11 +450,18 @@ impl HomeView {
                     .items_center()
                     .gap(px(8.))
                     .text_color(tint(crate::theme::colors(cx).muted, 0.4))
-                    .child(icon("收听记录", 28., crate::theme::colors(cx).muted).opacity(0.4))
+                    .child(
+                        icon(
+                            "assets.listening_history",
+                            28.,
+                            crate::theme::colors(cx).muted,
+                        )
+                        .opacity(0.4),
+                    )
                     .child(if self.stats_task.is_some() {
-                        "正在读取收听记录…"
+                        crate::tr!("home.reading_listening_history")
                     } else {
-                        "还没有播放记录，去听点什么吧"
+                        crate::tr!("home.no_play_history_yet_go_listen_to_something")
                     }),
             );
         } else {
@@ -393,21 +496,23 @@ impl HomeView {
                                         .absolute()
                                         .inset_0()
                                         .rounded(px(8.))
-                                        .bg(tint(0, 0.45))
+                                        .bg(tint(tokens::BLACK, 0.45))
                                         .opacity(hovered)
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .child(icon("播放", 20., 0xffffff)),
+                                        .child(icon("assets.play", 20., tokens::WHITE)),
                                 ),
                         )
                         .child(
                             div()
                                 .min_w_0()
                                 .flex_1()
-                                .child(div().truncate().child(
-                                    track.title.clone().unwrap_or_else(|| "未知歌曲".into()),
-                                ))
+                                .child(
+                                    div().truncate().child(track.title.clone().unwrap_or_else(
+                                        || crate::tr!("home.unknown_track").into(),
+                                    )),
+                                )
                                 .child(
                                     div()
                                         .truncate()
@@ -423,7 +528,7 @@ impl HomeView {
                                     .flex_shrink_0()
                                     .text_size(px(12.))
                                     .text_color(tint(crate::theme::colors(cx).muted, 0.45))
-                                    .child(format!("{} 次", track.play_count)),
+                                    .child(crate::tf!("home.plays", a0 = track.play_count)),
                             )
                         })
                         .on_click(cx.listener(move |this, _, _, _| this.play_top(index)))
@@ -437,24 +542,39 @@ impl HomeView {
         let mut sections = div().flex().flex_col().gap(px(24.));
         let columns = ((width + 16.) / 156.).floor().max(1.) as u16;
         let edge = (width - (columns as f32 - 1.) * 16.) / columns as f32;
+        let feed = &self.feed.value;
         for (kind, title, subtitle, cards) in [
             (
                 CollectionKind::Playlist,
-                "推荐歌单",
-                "大家都在听的热门歌单",
-                &self.feed.recommended_playlists,
+                if feed.authenticated {
+                    crate::tr!("home.made_for_you")
+                } else {
+                    crate::tr!("home.recommended_playlists")
+                },
+                if feed.authenticated {
+                    crate::tr!("home.playlists_handpicked_for_your_taste")
+                } else {
+                    crate::tr!("home.popular_playlists_everyone_s_listening_to")
+                },
+                &feed.recommended_playlists,
+            ),
+            (
+                CollectionKind::Playlist,
+                crate::tr!("home.radar"),
+                crate::tr!("home.keeps_recommending_music_for_your_taste"),
+                &feed.radar_playlists,
             ),
             (
                 CollectionKind::Artist,
-                "歌手推荐",
-                "发现你可能喜欢的音乐人",
-                &self.feed.featured_artists,
+                crate::tr!("home.artists"),
+                crate::tr!("home.discover_artists_you_may_like"),
+                &feed.featured_artists,
             ),
             (
                 CollectionKind::Album,
-                "新碟上架",
-                "新鲜出炉的专辑",
-                &self.feed.new_albums,
+                crate::tr!("home.new_releases"),
+                crate::tr!("home.freshly_released_albums"),
+                &feed.new_albums,
             ),
         ] {
             if cards.is_empty() {
@@ -487,25 +607,28 @@ impl HomeView {
                     )),
             );
         }
-        if self.feed_error.is_some() || !self.feed.errors.is_empty() {
-            let messages = self.feed_error.clone().unwrap_or_else(|| {
-                self.feed
-                    .errors
+        if self.feed.error.is_some() || !feed.errors.is_empty() {
+            let messages = self.feed.error.clone().unwrap_or_else(|| {
+                feed.errors
                     .iter()
                     .map(|e| format!("{}: {}", e.section, e.message))
                     .collect::<Vec<_>>()
-                    .join("；")
+                    .join("; ")
+                    .into()
             });
             sections = sections.child(
                 div()
                     .text_size(px(12.))
                     .text_color(rgb(crate::theme::colors(cx).muted))
-                    .child(format!("部分推荐暂时无法加载：{messages}"))
+                    .child(crate::tf!(
+                        "home.some_recommendations_could_not_load",
+                        messages = messages
+                    ))
                     .child(
                         Button::new("home-feed-retry")
-                            .child("重试")
+                            .child(crate::tr!("cloud.retry"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.feed_loaded = None;
+                                this.feed.refresh();
                                 this.load_feed(cx)
                             })),
                     ),

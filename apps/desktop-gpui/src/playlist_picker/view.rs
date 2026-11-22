@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::tokens;
 use crate::{
     assets::icon,
     controls::{ActionButton, standard, tint},
@@ -15,7 +16,7 @@ impl PlaylistPicker {
         div().when_some(self.error.clone(), |el, error| {
             el.px(p.unit(20.))
                 .py(p.unit(8.))
-                .text_color(rgb(0xef4444))
+                .text_color(rgb(tokens::ERROR))
                 .child(error)
         })
     }
@@ -52,7 +53,7 @@ impl PlaylistPicker {
         )
         .track_scroll(&self.scroll)
         .h(unit((count as f32 * 64.).min(384.)));
-        p.frame("添加到歌单", 420., busy, window, cx)
+        p.frame(crate::tr!("assets.add_to_playlist"), 420., busy, window, cx)
             .child(div().px(unit(20.)).min_h_0().child(content))
             .child(self.errors(p))
             .when(busy && self.lists.is_empty(), |el| {
@@ -61,7 +62,7 @@ impl PlaylistPicker {
                         .px(unit(20.))
                         .py(unit(8.))
                         .text_color(rgb(colors.muted))
-                        .child("正在加载"),
+                        .child(crate::tr!("cloud.loading")),
                 )
             })
             .child(p.footer().child(p.cancel(busy)))
@@ -103,9 +104,9 @@ impl PlaylistPicker {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(icon("创建歌单", 20. * scale, colors.accent)),
+                        .child(icon("assets.create_playlist", 20. * scale, colors.accent)),
                 )
-                .child(label("新建歌单"))
+                .child(label(crate::tr!("playlist_picker.new_playlist")))
                 .on_click(cx.listener(|this, _, window, cx| this.begin_create(window, cx)))
                 .h(unit(64.))
                 .w_full()
@@ -157,7 +158,7 @@ impl PlaylistPicker {
                             .text_size(unit(12.))
                             .line_height(unit(16.))
                             .text_color(tint(colors.muted, 0.6))
-                            .child(format!("共 {} 首", playlist.track_count)),
+                            .child(crate::tf!("cloud.tracks", a0 = playlist.track_count)),
                     ),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.add(id.clone(), cx)))
@@ -209,7 +210,11 @@ impl PlaylistPicker {
                     .bg(tint(colors.accent, 0.12)),
             )
             .children(
-                [("本地歌单", false), ("在线歌单", true)].map(|(title, value)| {
+                [
+                    (crate::tr!("playlist_picker.local_playlists"), false),
+                    (crate::tr!("playlist_picker.online_playlists"), true),
+                ]
+                .map(|(title, value)| {
                     Button::new(title)
                         .role(Role::Tab)
                         .disabled(busy)
@@ -244,7 +249,7 @@ impl PlaylistPicker {
         );
         let private = crate::controls::toggle_scaled(
             "playlist-private",
-            "设为私密",
+            crate::tr!("playlist_picker.make_private"),
             self.private,
             p.scale,
             window,
@@ -260,50 +265,61 @@ impl PlaylistPicker {
                 });
             }
         });
-        p.frame("新建歌单", 480., busy, window, cx)
-            .child(
-                div().px(unit(20.)).child(tabs).child(
-                    div()
-                        .h(unit(height))
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .pt(unit(16.))
-                                .flex()
-                                .flex_col()
-                                .gap(unit(4.))
-                                .child(
-                                    div()
-                                        .text_size(unit(12.))
-                                        .line_height(unit(16.))
-                                        .text_color(rgb(colors.muted))
-                                        .child(label("歌单名称")),
-                                )
-                                .child(input),
-                        )
-                        .child(
-                            div()
-                                .pt(unit(16.))
-                                .flex()
-                                .items_center()
-                                .gap(unit(8.))
-                                .child(label("设为私密"))
-                                .child(private),
-                        ),
-                ),
-            )
-            .child(self.errors(p))
-            .child(
-                p.footer().child(p.cancel(busy)).child(
-                    ActionButton::labeled("picker-create-confirm", "确认", "", 36.)
-                        .solid(colors.accent, colors.on_accent)
-                        .scaled(p.scale)
-                        .disabled(busy || self.name.read(cx).value().trim().is_empty())
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(Confirm { secondary: false }), cx)
-                        }),
-                ),
-            )
+        p.frame(
+            crate::tr!("playlist_picker.new_playlist"),
+            480.,
+            busy,
+            window,
+            cx,
+        )
+        .child(
+            div().px(unit(20.)).child(tabs).child(
+                div()
+                    .h(unit(height))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .pt(unit(16.))
+                            .flex()
+                            .flex_col()
+                            .gap(unit(4.))
+                            .child(
+                                div()
+                                    .text_size(unit(12.))
+                                    .line_height(unit(16.))
+                                    .text_color(rgb(colors.muted))
+                                    .child(label(crate::tr!("playlist_picker.playlist_name"))),
+                            )
+                            .child(input),
+                    )
+                    .child(
+                        div()
+                            .pt(unit(16.))
+                            .flex()
+                            .items_center()
+                            .gap(unit(8.))
+                            .child(label(crate::tr!("playlist_picker.make_private")))
+                            .child(private),
+                    ),
+            ),
+        )
+        .child(self.errors(p))
+        .child(
+            p.footer().child(p.cancel(busy)).child(
+                ActionButton::labeled(
+                    "picker-create-confirm",
+                    crate::tr!("close.confirm"),
+                    "",
+                    36.,
+                )
+                .solid(colors.accent, colors.on_accent)
+                .scaled(p.scale)
+                .disabled(busy || self.name.read(cx).value().trim().is_empty())
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(Confirm { secondary: false }), cx)
+                }),
+            ),
+        )
     }
 }
 impl Render for PlaylistPicker {

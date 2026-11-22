@@ -23,11 +23,13 @@ mod appearance;
 mod audio;
 mod cache;
 mod color;
+mod download;
 mod external_lyrics;
 mod font_field;
 mod fonts;
 mod general;
 mod hotkeys;
+mod local_lyrics;
 mod lyrics;
 mod media_sources;
 mod navigation;
@@ -40,6 +42,7 @@ mod services;
 mod slider;
 
 struct SettingRow {
+    id: &'static str,
     label: &'static str,
     description: SharedString,
     content: Div,
@@ -49,8 +52,9 @@ struct SettingRow {
 impl SettingRow {
     fn block(label: &'static str, content: Div) -> Self {
         Self {
-            label,
-            description: label.into(),
+            id: label,
+            label: crate::i18n::text(label),
+            description: crate::i18n::text(label).into(),
             content,
             parent: None,
             visible: true,
@@ -75,22 +79,24 @@ struct Section {
     rows: Vec<SettingRow>,
 }
 
-const CATEGORIES: [(&str, &str); 14] = [
-    ("general", "常规设置"),
-    ("appearance", "外观设置"),
-    ("player", "播放设置"),
-    ("lyric", "歌词设置"),
-    ("externalLyric", "外部歌词"),
-    ("hotkeys", "快捷键配置"),
-    ("services", "网络与服务"),
-    ("aiIntegration", "AI 集成"),
-    ("mediaSource", "媒体源配置"),
-    ("download", "下载配置"),
-    ("localCache", "本地与缓存"),
-    ("plugins", "插件管理"),
-    ("other", "其他设置"),
-    ("about", "关于软件"),
-];
+fn categories() -> [(&'static str, &'static str); 14] {
+    [
+        ("general", crate::tr!("settings.general_978")),
+        ("appearance", crate::tr!("settings.appearance")),
+        ("player", crate::tr!("settings.player")),
+        ("lyric", crate::tr!("assets.lyrics")),
+        ("externalLyric", crate::tr!("settings.external_lyrics")),
+        ("hotkeys", crate::tr!("settings.hotkey_settings")),
+        ("services", crate::tr!("settings.services")),
+        ("aiIntegration", crate::tr!("settings.ai_integration")),
+        ("mediaSource", crate::tr!("settings.media_sources")),
+        ("download", crate::tr!("settings.downloads")),
+        ("localCache", crate::tr!("settings.local_cache")),
+        ("plugins", crate::tr!("settings.plugin_manager")),
+        ("other", crate::tr!("settings.other")),
+        ("about", crate::tr!("settings.about")),
+    ]
+}
 
 pub struct SettingsView {
     ai: Entity<ai::Ai>,
@@ -105,6 +111,7 @@ pub struct SettingsView {
     input: Entity<InputState>,
     custom_color: Entity<color::ColorField>,
     fonts: Entity<fonts::FontDialog>,
+    lyric_repository: Entity<local_lyrics::RepositoryDialog>,
     hotkeys: Entity<hotkeys::Hotkeys>,
     data_settings: Entity<general::DataSettings>,
     pub sources: Entity<crate::media_sources::Sources>,
@@ -113,6 +120,7 @@ pub struct SettingsView {
     content_scroll: ScrollHandle,
     ratio: Entity<SliderState>,
     cache_size: Entity<SliderState>,
+    usage: cache::Usage,
     spectrum_width: Entity<SliderState>,
     cache_dragging: bool,
     category: usize,
@@ -120,6 +128,8 @@ pub struct SettingsView {
     external_fields: external_lyrics::Fields,
     audio: Entity<audio::AudioSettings>,
     online: Entity<online::OnlineSettings>,
+    download: Entity<download::Download>,
+    download_picker: Option<Task<()>>,
     exclusive_confirm: bool,
     audio_confirm_focus: FocusHandle,
     audio_restore_focus: Option<FocusHandle>,
@@ -168,12 +178,16 @@ impl SettingsView {
         let sources = cx.new(|_| crate::media_sources::Sources::new(client.clone()));
         let source_editor = cx
             .new(|cx| crate::media_sources::editor::SourceEditor::new(sources.clone(), window, cx));
-        let online = cx.new(|_| online::OnlineSettings::new(client));
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索设置项..."));
+        let usage = cache::Usage::new(client.services.clone(), cx.focus_handle());
+        let download = cx.new(|_| download::Download::new(client.clone()));
+        let online = cx.new(|_| online::OnlineSettings::new(client.clone()));
+        let input =
+            cx.new(|cx| crate::text_input::localized_state("settings.search_settings", window, cx));
         let custom_color = cx.new(|cx| color::ColorField::new(color::Target::Theme, window, cx));
         let fonts = cx.new(|cx| fonts::FontDialog::new(window, cx));
+        let lyric_repository = cx.new(|cx| local_lyrics::RepositoryDialog::new(client.clone(), cx));
         let hotkeys = cx.new(|cx| hotkeys::Hotkeys::new(window, cx));
-        let data_settings = cx.new(general::DataSettings::new);
+        let data_settings = cx.new(|cx| general::DataSettings::new(client.services.clone(), cx));
         let ratio = cx.new(|cx| {
             SliderState::new()
                 .min(0.3)
@@ -238,8 +252,10 @@ impl SettingsView {
             cx.observe(&data_settings, |_, _, cx| cx.notify()),
             cx.observe(&sources, |_, _, cx| cx.notify()),
             cx.observe(&audio, |_, _, cx| cx.notify()),
+            cx.observe(&download, |_, _, cx| cx.notify()),
             cx.observe(&online, |_, _, cx| cx.notify()),
             cx.observe(&ai, |_, _, cx| cx.notify()),
+            cx.observe(&lyric_repository, |_, _, cx| cx.notify()),
             cx.subscribe(&input, |this, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.search_scroll.set_offset(point(px(0.), px(0.)));
@@ -289,6 +305,7 @@ impl SettingsView {
             input,
             custom_color,
             fonts,
+            lyric_repository,
             hotkeys,
             data_settings,
             sources,
@@ -297,6 +314,7 @@ impl SettingsView {
             content_scroll: ScrollHandle::new(),
             ratio,
             cache_size,
+            usage,
             spectrum_width,
             cache_dragging: false,
             category: 1,
@@ -304,6 +322,8 @@ impl SettingsView {
             external_fields: external_lyrics::Fields::new(window, cx),
             audio,
             online,
+            download,
+            download_picker: None,
             exclusive_confirm: false,
             audio_confirm_focus: cx.focus_handle(),
             audio_restore_focus: None,
@@ -317,8 +337,12 @@ impl SettingsView {
         self.sources.update(cx, |model, cx| model.refresh(cx));
         self.audio.update(cx, |model, cx| model.refresh(cx));
         self.online.update(cx, |model, cx| model.refresh(cx));
+        self.download.update(cx, |model, cx| model.refresh(cx));
         self.restore_focus = window.focused(cx);
         self.open = true;
+        if self.category == cache::CATEGORY {
+            self.refresh_cache_usage(cx);
+        }
         self.locate = None;
         self.entered = Instant::now();
         window.focus(&self.input.read(cx).focus_handle(cx), cx);
@@ -332,9 +356,22 @@ impl SettingsView {
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.open(window, cx);
     }
+    fn select_category(&mut self, category: usize, cx: &mut Context<Self>) {
+        if self.category != category && category == cache::CATEGORY {
+            self.refresh_cache_usage(cx);
+        }
+        self.category = category;
+        self.entered = Instant::now();
+        self.content_scroll.set_offset(point(px(0.), px(0.)));
+    }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ai.update(cx, |model, cx| model.suspend(window, cx));
+        self.download.update(cx, |model, _| model.suspend());
+        self.download_picker = None;
         self.open = false;
+        self.usage.confirm = None;
+        self.hotkeys
+            .update(cx, |editor, cx| editor.configure(self.scale, false, cx));
         if let Some(focus) = self.restore_focus.take() {
             window.focus(&focus, cx);
         }
@@ -348,6 +385,17 @@ impl SettingsView {
         cx: &App,
     ) -> SettingRow {
         let description = description.into();
+        let detail = crate::typography::label(description.clone());
+        self.row_with_detail(label, description, detail, control, cx)
+    }
+    fn row_with_detail(
+        &self,
+        label: &'static str,
+        description: SharedString,
+        detail: impl IntoElement,
+        control: impl IntoElement,
+        cx: &App,
+    ) -> SettingRow {
         let row = div()
             .w_full()
             .flex()
@@ -370,14 +418,14 @@ impl SettingsView {
                         div()
                             .text_size(self.unit(16.))
                             .line_height(self.unit(24.))
-                            .child(crate::typography::label(label)),
+                            .child(crate::typography::label(crate::i18n::text(label))),
                     )
                     .child(
                         div()
                             .text_size(self.unit(14.))
                             .line_height(self.unit(20.))
                             .text_color(tint(crate::theme::colors(cx).muted, 0.7))
-                            .child(crate::typography::label(description.clone())),
+                            .child(detail),
                     ),
             )
             .child(
@@ -389,7 +437,8 @@ impl SettingsView {
                     .child(control),
             );
         SettingRow {
-            label,
+            id: label,
+            label: crate::i18n::text(label),
             description,
             content: row,
             parent: None,
@@ -411,7 +460,7 @@ impl SettingsView {
             description,
             crate::controls::toggle_scaled(
                 id,
-                label,
+                crate::i18n::text(label),
                 read(cx.global::<Preferences>()),
                 self.scale,
                 window,
@@ -438,6 +487,9 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::render_probe::record(crate::render_probe::SETTINGS);
         let p = crate::modal::Presentation::sample("settings-dialog", self.open, window, cx);
+        self.hotkeys.update(cx, |editor, cx| {
+            editor.configure(p.scale, self.open && self.category == 5, cx)
+        });
         if !p.visible {
             return div().absolute().into_any_element();
         }
@@ -450,9 +502,10 @@ impl Render for SettingsView {
             self.ratio
                 .update(cx, |state, cx| state.set_value(ratio, window, cx));
         }
-        self.hotkeys.update(cx, |editor, cx| {
-            editor.configure(p.scale, self.open && self.category == 5, cx)
-        });
+        let hotkey_confirmation = self
+            .hotkeys
+            .update(cx, |editor, cx| editor.confirmation(cx));
+        let hotkeys_topmost = !self.hotkeys.read(cx).is_confirming();
         self.custom_color
             .update(cx, |field, cx| field.configure(p.scale, window, cx));
         let nav = self.navigation(window, cx);
@@ -469,7 +522,8 @@ impl Render for SettingsView {
             (6, self.services(window, cx)),
             (8, self.media_source_settings(window, cx)),
             (7, self.ai(window, cx)),
-            (10, self.cache(window, cx)),
+            (9, self.download_settings(window, cx)),
+            (cache::CATEGORY, self.cache(window, cx)),
             (13, self.about(cx)),
         ];
         let search = self.search(&categories, height, window, cx);
@@ -502,7 +556,7 @@ impl Render for SettingsView {
                     .text_size(p.unit(24.))
                     .line_height(p.unit(32.))
                     .font_weight(FontWeight::BOLD)
-                    .child(crate::typography::label("设置")),
+                    .child(crate::typography::label(crate::tr!("assets.settings"))),
             )
             .child(
                 div()
@@ -510,7 +564,9 @@ impl Render for SettingsView {
                     .mt(p.unit(4.))
                     .mb(p.unit(20.))
                     .text_color(tint(crate::theme::colors(cx).muted, 0.8))
-                    .child(crate::typography::label("调整您的专属配置")),
+                    .child(crate::typography::label(crate::tr!(
+                        "settings.tailor_your_experience"
+                    ))),
             )
             .child(
                 div()
@@ -522,8 +578,12 @@ impl Render for SettingsView {
                         crate::text_input::TextInput::new(&self.input)
                             .clearable(true)
                             .prefix(
-                                icon("搜索", 14. * p.scale, crate::theme::colors(cx).muted)
-                                    .opacity(0.5),
+                                icon(
+                                    "assets.search",
+                                    14. * p.scale,
+                                    crate::theme::colors(cx).muted,
+                                )
+                                .opacity(0.5),
                             ),
                         false,
                         crate::text_input::FieldSurface {
@@ -619,10 +679,15 @@ impl Render for SettingsView {
             )
             .child(
                 div().absolute().top(p.unit(12.)).right(p.unit(12.)).child(
-                    circle("close-settings", "关闭", 32., crate::theme::colors(cx).ink)
-                        .glyph(16.)
-                        .scaled(p.scale)
-                        .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx)),
+                    circle(
+                        "close-settings",
+                        "account.close",
+                        32.,
+                        crate::theme::colors(cx).ink,
+                    )
+                    .glyph(16.)
+                    .scaled(p.scale)
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx)),
                 ),
             );
         let view = cx.entity().downgrade();
@@ -630,7 +695,13 @@ impl Render for SettingsView {
             .absolute()
             .child(
                 Dialog::new(cx)
-                    .layer(0, !self.ai.read(cx).is_open())
+                    .layer(
+                        0,
+                        hotkeys_topmost
+                            && self.usage.confirm.is_none()
+                            && !self.ai.read(cx).is_open()
+                            && !self.lyric_repository.read(cx).is_open(),
+                    )
                     .focus_handle(self.focus.clone())
                     .request_close(move |_, window, cx| {
                         let _ = view.update(cx, |this, cx| this.close(window, cx));
@@ -638,8 +709,11 @@ impl Render for SettingsView {
                     .backdrop(p.backdrop())
                     .popup(popup),
             )
+            .child(hotkey_confirmation)
             .child(self.fonts.clone())
+            .child(self.lyric_repository.clone())
             .child(self.audio_confirmation(cx))
+            .child(self.cache_confirmation(cx))
             .child(self.data_settings.clone())
             .child(self.ai.clone())
             .child(self.source_editor.clone())

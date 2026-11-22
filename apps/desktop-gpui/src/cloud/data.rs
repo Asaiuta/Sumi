@@ -25,7 +25,8 @@ pub async fn load(app: &AppServices, user: u64, offset: usize) -> Result<Page> {
             .iter()
             .enumerate()
             .map(|(i, t)| (i, [t.name.as_str(), t.artist.as_str(), t.album.as_str()])),
-    );
+    )
+    .with_values(|i| (&tracks[i]).into());
     Ok(Page {
         tracks,
         index,

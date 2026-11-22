@@ -28,14 +28,20 @@ pub struct PlaylistPicker {
     generation: u64,
     pending: Option<Job>,
     task: Option<Task<()>>,
-    error: Option<String>,
+    error: Option<crate::i18n::Message>,
     _input: Subscription,
     _covers: Task<()>,
 }
 impl EventEmitter<crate::navigation::Navigate> for PlaylistPicker {}
 impl PlaylistPicker {
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("输入歌单名称"));
+        let name = cx.new(|cx| {
+            crate::text_input::localized_state(
+                "playlist_picker.enter_a_playlist_name_546",
+                window,
+                cx,
+            )
+        });
         let input = cx.subscribe(&name, |_, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -93,7 +99,7 @@ impl PlaylistPicker {
         match Target::from_selection(ids, user) {
             Ok(target) => self.target = target,
             Err(e) => {
-                crate::feedback::show(e.to_string(), true, cx);
+                crate::feedback::show(crate::i18n::error(&e), true, cx);
                 return;
             }
         }
@@ -177,7 +183,7 @@ impl PlaylistPicker {
             return;
         }
         if self.create_online && self.user.is_none() {
-            self.error = Some("请先登录音乐平台".into());
+            self.error = Some(crate::tm!("actions.sign_in_to_your_music_service_first"));
             cx.notify();
             return;
         }
@@ -209,7 +215,7 @@ impl PlaylistPicker {
         let work = cx.background_executor().spawn(async move {
             data::run(&app, &target, job)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| crate::i18n::error(&e))
         });
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -247,7 +253,11 @@ impl PlaylistPicker {
                             this.client.updates.publish(crate::updates::PLAYLISTS);
                             this.open = false;
                             this.pending_focus = this.restore_focus.take();
-                            crate::feedback::show("已添加到歌单", false, cx);
+                            crate::feedback::show(
+                                crate::tm!("playlist_picker.added_to_playlist"),
+                                false,
+                                cx,
+                            );
                         }
                         Err(error) => this.error = Some(error),
                     }

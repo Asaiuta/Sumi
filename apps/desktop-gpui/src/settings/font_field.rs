@@ -33,8 +33,9 @@ pub(super) struct FontField {
 }
 impl FontField {
     pub fn new(placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let value = cx.new(|cx| InputState::new(window, cx).placeholder("输入字体名称"));
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索"));
+        let value = cx
+            .new(|cx| crate::text_input::localized_state("settings.enter_a_font_name", window, cx));
+        let query = cx.new(|cx| crate::text_input::localized_state("assets.search", window, cx));
         let subscriptions = vec![
             cx.subscribe(&value, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.subscribe(&query, |this, _, event, cx| {
@@ -280,9 +281,9 @@ impl Render for FontField {
         if chain.is_empty() {
             labels = labels.child(div().text_color(tint(colors.muted, 0.4)).child(
                 crate::typography::label(if self.loading {
-                    "正在加载系统字体"
+                    crate::tr!("settings.loading_system_fonts")
                 } else {
-                    self.placeholder
+                    crate::i18n::text(self.placeholder)
                 }),
             ));
         }
@@ -307,7 +308,7 @@ impl Render for FontField {
                             .size(u(14.))
                             .rounded_full()
                             .hover(|s| s.bg(tint(colors.ink, 0.08)))
-                            .child(icon("关闭", 10. * scale, colors.accent))
+                            .child(icon("account.close", 10. * scale, colors.accent))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.toggle(remove.clone(), window, cx);
                                 cx.stop_propagation();
@@ -464,7 +465,9 @@ impl Render for FontField {
                                 .appearance(false)
                                 .focus_bordered(false)
                                 .px_0()
-                                .prefix(icon("搜索", 14. * scale, colors.muted).opacity(0.5)),
+                                .prefix(
+                                    icon("assets.search", 14. * scale, colors.muted).opacity(0.5),
+                                ),
                             u(36.),
                         )),
                 )
@@ -487,7 +490,7 @@ impl Render for FontField {
                             .py(u(16.))
                             .text_center()
                             .text_color(tint(colors.muted, 0.6))
-                            .child("暂无数据"),
+                            .child(crate::tr!("library.no_data")),
                     )
                 });
             popup = popup.content(content);
@@ -498,7 +501,7 @@ impl Render for FontField {
             .disabled(self.loading)
             .focus_handle(&self.focus)
             .content_focus_handle(&self.query.focus_handle(cx))
-            .accessibility_label(self.placeholder)
+            .accessibility_label(crate::i18n::text(self.placeholder))
             .accessibility_value(self.value(cx))
             .on_open_change(move |open, window, cx| {
                 let _ = owner.update(cx, |this, cx| {

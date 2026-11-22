@@ -13,22 +13,29 @@ pub enum Target {
 }
 impl Target {
     pub fn from_selection(ids: Vec<TrackRef>, user: Option<u64>) -> Result<Self> {
-        ensure!(!ids.is_empty(), "请选择歌曲");
+        ensure!(
+            !ids.is_empty(),
+            crate::tr!("playlist_picker.select_a_track")
+        );
         if matches!(ids[0], TrackRef::Local(_)) {
             let mut local = Vec::with_capacity(ids.len());
             for id in ids {
                 let TrackRef::Local(id) = id else {
-                    anyhow::bail!("不能混合本地和在线歌曲");
+                    anyhow::bail!(crate::tm!(
+                        "playlist_picker.local_and_online_tracks_cannot_be_mixed"
+                    ));
                 };
                 local.push(id);
             }
             Ok(Self::Local(local))
         } else {
-            let user = user.context("请先登录音乐平台")?;
+            let user = user.context(crate::tm!("actions.sign_in_to_your_music_service_first"))?;
             let mut remote = Vec::with_capacity(ids.len());
             for id in ids {
                 let TrackRef::Online(id) = id else {
-                    anyhow::bail!("不能混合本地和在线歌曲");
+                    anyhow::bail!(crate::tm!(
+                        "playlist_picker.local_and_online_tracks_cannot_be_mixed"
+                    ));
                 };
                 remote.push(id);
             }
@@ -73,7 +80,10 @@ pub async fn run(app: &AppServices, target: &Target, job: Job) -> Result<Outcome
             private,
         } => {
             let name = name.trim().to_owned();
-            ensure!(!name.is_empty(), "请输入歌单名称");
+            ensure!(
+                !name.is_empty(),
+                crate::tr!("playlist_picker.enter_a_playlist_name")
+            );
             let id = match user {
                 None => {
                     app.library()
@@ -103,7 +113,8 @@ pub async fn run(app: &AppServices, target: &Target, job: Job) -> Result<Outcome
                     app.ncm()
                         .add_online_playlist_tracks(
                             *user,
-                            id.parse().context("歌单 ID 无效")?,
+                            id.parse()
+                                .context(crate::tm!("playlist_picker.invalid_playlist_id"))?,
                             ids.clone(),
                         )?
                         .result()

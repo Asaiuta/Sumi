@@ -33,7 +33,7 @@ impl LibraryView {
         let work = cx.background_executor().spawn(async move {
             crate::playlists::data::detail(&app, &id)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| crate::i18n::error(&e))
         });
         self.playlist_task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -43,6 +43,14 @@ impl LibraryView {
                     this.catalog.loading = false;
                     match result {
                         Ok(detail) => {
+                            this.selection
+                                .retain_available(detail.ids.iter().filter_map(|id| {
+                                    this.catalog
+                                        .collections
+                                        .media_indices
+                                        .get(id)
+                                        .map(|&i| this.catalog.library.tracks[i].track_key)
+                                }));
                             this.playlist = Some(detail);
                             this.update_playlist_duration();
                             this.filter_playlist(cx);
@@ -57,9 +65,34 @@ impl LibraryView {
     }
     pub(super) fn filter_playlist(&mut self, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value().trim().to_lowercase();
-        self.playlist_filter.update(cx, |filter, cx| {
-            filter.configure(self.playlist_index.clone(), &query, cx)
+        let sort = crate::track_sort::preference(self.sort_scope(), false, cx);
+        let (visible, album) = self.playlist_filter.update(cx, |filter, cx| {
+            filter.configure_sorted(self.playlist_index.clone(), &query, sort, cx);
+            (filter.visible.clone(), filter.album.clone())
         });
+        self.catalog.visible = visible;
+        self.album_layout = album;
+    }
+    pub(super) fn sort_scope(&self) -> &'static str {
+        match self.route {
+            Route::Playlist(_) => "playlist",
+            Route::Album(_) => "album",
+            Route::Artist(_) | Route::ArtistAlbums(_) => "artist",
+            Route::Folders => "folder",
+            _ => "library",
+        }
+    }
+    pub(super) fn rebuild_index(&mut self, cx: &App) {
+        if matches!(self.route, Route::Playlist(_)) {
+            self.update_playlist_duration();
+        } else {
+            self.playlist_index = Arc::new(
+                self.catalog
+                    .collections
+                    .search
+                    .scoped(self.catalog.library.clone(), self.filter(cx)),
+            );
+        }
     }
     pub(super) fn update_playlist_duration(&mut self) {
         let order = self
@@ -81,25 +114,31 @@ impl LibraryView {
         let duration = self.playlist_duration;
         let colors = crate::theme::colors(cx);
         let mut fields = vec![(
-            "播放队列",
-            format!("共 {} 首", playlist.map_or(0, |p| p.track_count)),
+            "account.play_queue",
+            crate::tf!("cloud.tracks", a0 = playlist.map_or(0, |p| p.track_count)),
         )];
         if duration > 0. {
-            fields.push(("时长", format!("约 {}", timestamp(duration))));
+            fields.push((
+                "assets.duration",
+                crate::tf!("library.about", a0 = timestamp(duration)),
+            ));
         }
         if let Some(date) = playlist
             .and_then(|p| chrono::DateTime::from_timestamp(p.updated_at_epoch_secs, 0))
             .filter(|d| d.timestamp() > 0)
         {
             fields.push((
-                "更新时间",
+                "assets.updated",
                 date.with_timezone(&chrono::Local)
                     .format("%Y/%-m/%-d")
                     .to_string(),
             ));
         }
         crate::detail_header::DetailHeader {
-            title: playlist.map_or_else(|| "歌单".into(), |p| p.name.clone()),
+            title: playlist.map_or_else(
+                || crate::tr!("account.playlists").into(),
+                |p| p.name.clone(),
+            ),
             artist: false,
             image: playlist
                 .and_then(|p| p.cover_media_id.as_ref().or(p.cover_url.as_ref()))
@@ -114,12 +153,15 @@ impl LibraryView {
                         playlist
                             .and_then(|p| p.description.clone())
                             .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| "还没有描述哦~".into()),
+                            .unwrap_or_else(|| crate::tr!("library.no_description_yet").into()),
                     )
                     .into_any_element(),
             ),
             metadata: crate::detail_header::metadata(fields, cx).into_any_element(),
-            badges: Some(crate::detail_header::badges("本地", "播放队列", cx).into_any_element()),
+            badges: Some(
+                crate::detail_header::badges("assets.local", "account.play_queue", cx)
+                    .into_any_element(),
+            ),
             actions: self.actions(window, cx).into_any_element(),
         }
         .render(window, cx)

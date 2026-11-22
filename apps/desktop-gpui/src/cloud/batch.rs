@@ -20,42 +20,58 @@ impl CloudView {
         track
             .id
             .track()
-            .is_some_and(|id| self.selection.contains_online(id))
-    }
-    fn visible_ids(&self) -> Vec<TrackRef> {
-        self.visible
-            .iter()
-            .filter_map(|i| self.tracks[*i].id.track())
-            .map(TrackRef::Online)
-            .collect()
+            .is_some_and(|id| self.selection.contains(id))
     }
     fn selected_ids(&self) -> Vec<lyne_app::TrackId> {
         self.visible
             .iter()
             .filter_map(|i| self.tracks[*i].id.track())
-            .filter(|id| self.selection.contains_online(*id))
+            .filter(|id| self.selection.contains(*id))
             .collect()
     }
     pub(super) fn toggle_row(&mut self, row: usize, cx: &mut Context<Self>) {
         if let Some(id) = self.tracks[self.visible[row]].id.track() {
-            self.selection.toggle_visible(TrackRef::Online(id));
+            self.selection.toggle_visible(id);
         }
         cx.notify();
     }
     pub(super) fn batch_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let mut actions = crate::batch_toolbar::CLOUD_ACTIONS.to_vec();
+        if crate::downloads::enabled(cx) {
+            actions.push(crate::batch_toolbar::DOWNLOAD);
+        }
         BatchToolbar {
             count: self.selection.len(),
             all: self.selection.all_visible(self.visible.len()),
             busy: self.mutation.is_some() || self.prepare.is_some(),
-            delete: Some(("从云盘删除", "从云盘删除")),
+            actions: &actions,
         }
         .render(window, cx, Self::batch_action)
     }
     fn batch_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         match action {
-            Action::SelectAll => self.selection.toggle_all(self.visible_ids()),
-            Action::Invert => self.selection.invert(self.visible_ids()),
-            Action::Enqueue => self.enqueue_selected(cx),
+            Action::Download => {
+                let tracks = self
+                    .visible
+                    .iter()
+                    .map(|&i| &self.tracks[i])
+                    .filter(|entry| self.selected(entry))
+                    .filter_map(|entry| crate::downloads::track(&entry.queue_track()))
+                    .collect();
+                crate::downloads::enqueue(tracks, None, cx);
+            }
+            Action::SelectAll | Action::Invert => {
+                let keys = self
+                    .visible
+                    .iter()
+                    .filter_map(|&i| self.tracks[i].id.track());
+                if action == Action::SelectAll {
+                    self.selection.toggle_all(keys);
+                } else {
+                    self.selection.invert(keys);
+                }
+            }
+            Action::EnqueueNext => self.enqueue_selected_next(cx),
             Action::AddToPlaylist => {
                 let ids = self
                     .selected_ids()
@@ -70,7 +86,7 @@ impl CloudView {
                     .visible
                     .iter()
                     .filter_map(|i| Some((self.tracks[*i].id.track()?, &self.tracks[*i].name)))
-                    .filter(|(id, _)| self.selection.contains_online(*id))
+                    .filter(|(id, _)| self.selection.contains(*id))
                     .map(|(id, name)| (id, name.clone()))
                     .collect();
                 if !self.confirm.is_empty() {
@@ -78,11 +94,12 @@ impl CloudView {
                     window.focus(&self.confirm_focus, cx);
                 }
             }
+            Action::RemoveLibrary | Action::RemovePlaylist | Action::EditTags => {}
             Action::Exit => self.selection.exit(),
         }
         cx.notify();
     }
-    fn enqueue_selected(&mut self, cx: &mut Context<Self>) {
+    fn enqueue_selected_next(&mut self, cx: &mut Context<Self>) {
         let ids = self.selected_ids();
         if ids.is_empty() || self.prepare.is_some() {
             return;
@@ -91,28 +108,38 @@ impl CloudView {
         let generation = client.begin_online_preparation();
         let epoch = self.selection.epoch;
         let user = self.user;
-        let work = cx
-            .background_executor()
-            .spawn(async move { crate::online_playback::resolve(&client, &ids, generation).await });
+        let identity = (user, self.account_revision);
+        let ids: HashSet<_> = ids.into_iter().collect();
+        let tracks = self
+            .visible
+            .iter()
+            .map(|&i| &self.tracks[i])
+            .filter(|track| track.id.track().is_some_and(|id| ids.contains(&id)))
+            .map(|track| track.queue_track())
+            .collect();
+        let work = cx.background_executor().spawn(async move {
+            crate::online_playback::queue(
+                &client,
+                tracks,
+                generation,
+                Some(identity),
+                crate::online_playback::QueueAction::BatchNext,
+            )
+            .await
+        });
         self.prepare = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.prepare = None;
                 if this.user == user {
                     match result {
-                        Ok(Some(paths)) => {
-                            this.client.send(Command::PreparedOnline {
-                                generation,
-                                paths,
-                                start: 0,
-                                append: true,
-                            });
+                        Ok(Some(())) => {
                             if this.selection.epoch == epoch {
                                 this.selection.exit();
                             }
                         }
                         Ok(None) => {}
-                        Err(error) => crate::feedback::show(error.to_string(), true, cx),
+                        Err(error) => crate::feedback::show(crate::i18n::error(&error), true, cx),
                     }
                 }
                 cx.notify();
@@ -124,18 +151,21 @@ impl CloudView {
         cx: &mut Context<Self>,
     ) -> crate::confirmation::Confirmation {
         let message = if self.confirm.len() == 1 {
-            format!("确认从云盘删除「{}」？此操作不可撤销", self.confirm[0].1)
+            crate::tf!(
+                "cloud.delete_from_the_cloud_this_cannot_be_undone",
+                a0 = self.confirm[0].1
+            )
         } else {
-            format!(
-                "确认从云盘删除选中的 {} 首歌？此操作不可撤销",
-                self.confirm.len()
+            crate::tf!(
+                "cloud.delete_selected_tracks_from_the_cloud_this_cannot_be_undone",
+                a0 = self.confirm.len()
             )
         };
         let view = cx.entity().downgrade();
         crate::confirmation::Confirmation::new(
             "cloud-delete",
             !self.confirm.is_empty(),
-            "删除云盘歌曲",
+            crate::tr!("cloud.remove_from_cloud"),
             message,
             self.confirm_focus.clone(),
             move |confirmed, window, cx| {
@@ -193,7 +223,9 @@ impl CloudView {
                                 }
                                 this.refresh(cx);
                             }
-                            Err(error) => crate::feedback::show(error.to_string(), true, cx),
+                            Err(error) => {
+                                crate::feedback::show(crate::i18n::error(&error), true, cx)
+                            }
                         }
                     } else if this.active {
                         this.load_more(cx);

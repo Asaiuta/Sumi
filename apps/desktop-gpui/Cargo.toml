@@ -8,6 +8,7 @@ rust-version = "1.99"
 [dependencies]
 lyne-app = { path = "../../crates/lyne-app" }
 futures-lite = "2"
+futures-util = "0.3"
 tokio = { version = "1", features = ["sync", "macros", "rt", "net", "time"] }
 rmcp = { version = "=3.11.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
 hyper = { version = "1", features = ["server", "http1"] }
@@ -22,6 +23,7 @@ gpui-kit = { version = "=0.9.1", default-features = false, features = ["componen
 gpui-component = { version = "=0.9.1", default-features = false, features = ["inspector"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
+rust-i18n = "=4.2.4"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }
 anyhow = "1"
 log = "0.4"
@@ -34,10 +36,12 @@ base64 = "0.22"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 material-colors = "=0.4.2"
 qrcode = { version = "0.14", default-features = false }
+icu_collator = "=2.3.0"
+icu_locale = "=2.3.0"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Media", "Storage_Streams", "Win32_System_Com", "Win32_System_WinRT", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_IO", "Win32_Security_Cryptography"] }
+windows = { version = "0.62", features = ["Media", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_WinRT", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_IO", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_UI_Shell", "Win32_Security_Cryptography"] }
 
 [features]
 default = []

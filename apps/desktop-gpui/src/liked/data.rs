@@ -60,6 +60,7 @@ mod tests {
             cover: None,
             duration: 1.,
             quality: None,
+            download_max_level: None,
             vip: false,
             cloud: false,
             alias: String::new(),

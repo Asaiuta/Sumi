@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::tokens;
 
 /// Responsive rules from the reference ClassicLayout; all geometry stays in logical pixels.
 struct FullLayout {
@@ -102,7 +103,10 @@ impl PlayerView {
         };
         let solid = motion::transition(
             "solid-background",
-            crate::controls::RgbTransition(rgb(self.artwork.color.unwrap_or(0x14141c))),
+            crate::controls::RgbTransition(rgb(self
+                .artwork
+                .color
+                .unwrap_or(tokens::player::FALLBACK_BACKGROUND))),
             ease(500),
             window,
             cx,
@@ -146,7 +150,7 @@ impl PlayerView {
                         artist: self.playback.artist.clone(),
                         album: self.playback.album.clone(),
                         quality: self.quality(),
-                        has_lyrics: !self.lyrics.lines.is_empty(),
+                        lyric_format: self.lyrics.format,
                     },
                     images: [
                         self.previous_scene
@@ -221,7 +225,7 @@ impl PlayerView {
                     .opacity(controls_alpha)
                     .when(controls_alpha < 0.001, |el| el.invisible())
                     .child(
-                        circle("lyric-toggle", "进入纯净歌词", 40., ink)
+                        circle("lyric-toggle", "assets.enter_lyrics_view", 40., ink)
                             .glyph(20.)
                             .hover_fill(0.1)
                             .disabled(fullscreen_cover || self.lyrics.lines.is_empty())
@@ -244,30 +248,35 @@ impl PlayerView {
                     .flex()
                     .gap(px(12.))
                     .child(
-                        circle("full-fullscreen", "进入全屏", 40., ink)
+                        circle("full-fullscreen", "assets.enter_full_screen", 40., ink)
                             .glyph(20.)
                             .hover_fill(0.1)
                             .on_click(|_, window, _| window.toggle_fullscreen()),
                     )
                     .child(
-                        circle("full-minimize", "最小化", 40., ink)
+                        circle("full-minimize", "assets.minimize", 40., ink)
                             .glyph(16.)
                             .on_click(|_, window, _| window.minimize_window()),
                     )
                     .child(
-                        circle("full-maximize", "最大化", 40., ink)
+                        circle("full-maximize", "assets.maximize", 40., ink)
                             .glyph(16.)
                             .on_click(|_, window, _| {
                                 crate::window_chrome::toggle_maximize(window);
                             }),
                     )
-                    .child(circle("full-close", "关闭", 40., ink).glyph(20.).on_click(
-                        |_, _, cx| {
-                            cx.defer(|cx| {
-                                crate::actions::dispatch(crate::actions::Action::RequestClose, cx)
-                            });
-                        },
-                    )),
+                    .child(
+                        circle("full-close", "account.close", 40., ink)
+                            .glyph(20.)
+                            .on_click(|_, _, cx| {
+                                cx.defer(|cx| {
+                                    crate::actions::dispatch(
+                                        crate::actions::Action::RequestClose,
+                                        cx,
+                                    )
+                                });
+                            }),
+                    ),
             );
         if lyric_alpha > 0. {
             view = view.child(
@@ -304,6 +313,7 @@ impl PlayerView {
         } else {
             0.
         };
+        let add_target = playlist_target(&self.playback);
         div()
             .absolute()
             .left_0()
@@ -318,7 +328,7 @@ impl PlayerView {
                     .flex()
                     .gap(px(8.))
                     .child(
-                        circle("close-player", "关闭完整播放器", 40., ink)
+                        circle("close-player", "assets.close_full_player", 40., ink)
                             .on_click(cx.listener(|this, _, _, cx| this.mode(false, cx))),
                     )
                     .child(crate::likes::for_track(
@@ -329,8 +339,41 @@ impl PlayerView {
                         20.,
                         ink,
                     ))
-                    .child(circle("full-comment", "评论", 40., ink))
-                    .child(circle("full-add", "添加到歌单", 40., ink)),
+                    .child(
+                        circle("full-comment", "assets.comments", 40., ink).on_click(
+                            cx.listener(|this, _, window, cx| this.open_comments(window, cx)),
+                        ),
+                    )
+                    .when(crate::downloads::enabled(cx), |el| {
+                        el.when_some(
+                            crate::downloads::playback_track(&self.playback),
+                            |el, track| {
+                                el.child(
+                                    circle("full-download", "assets.download_song", 40., ink)
+                                        .dropdown_menu(move |menu, _, cx| {
+                                            if crate::downloads::enabled(cx) {
+                                                crate::downloads::quality_menu(track.clone())
+                                            } else {
+                                                menu
+                                            }
+                                        }),
+                                )
+                            },
+                        )
+                    })
+                    .when_some(add_target, |el, target| {
+                        el.child(
+                            circle("full-add", "assets.add_to_playlist", 40., ink).on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    this.dismiss_toolbox(window, cx);
+                                    let user = this.client.online_likes.snapshot().user;
+                                    this.playlist_picker.update(cx, |picker, cx| {
+                                        picker.open(vec![target.clone()], user, window, cx);
+                                    });
+                                }),
+                            ),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -415,6 +458,14 @@ impl PlayerView {
     }
 }
 
+pub(super) fn playlist_target(playback: &Playback) -> Option<crate::selection::TrackRef> {
+    match crate::likes::playback_id(playback)? {
+        target @ crate::selection::TrackRef::Local(_) => Some(target),
+        target @ crate::selection::TrackRef::Online(lyne_app::TrackId::Ncm(_)) => Some(target),
+        crate::selection::TrackRef::Online(_) => None,
+    }
+}
+
 /// Snap shared gradient boundaries in device pixels so adjacent segments cannot
 /// leave a fractional-pixel seam at 100%, 125% or 200% scale.
 fn edge_shade(top: bool) -> Div {
@@ -459,8 +510,8 @@ fn edge_shade(top: bool) -> Div {
                             ),
                             linear_gradient(
                                 180.,
-                                linear_color_stop(tint(0, alpha_start), 0.),
-                                linear_color_stop(tint(0, alpha_end), 1.),
+                                linear_color_stop(tint(tokens::BLACK, alpha_start), 0.),
+                                linear_color_stop(tint(tokens::BLACK, alpha_end), 1.),
                             ),
                         ));
                     }
@@ -491,7 +542,7 @@ struct VisualKey {
     artist: String,
     album: String,
     quality: &'static str,
-    has_lyrics: bool,
+    lyric_format: Option<&'static str>,
 }
 struct VisualFrame {
     key: VisualKey,
@@ -532,11 +583,7 @@ impl VisualFrame {
                     [
                         "LOCAL",
                         self.key.quality,
-                        if !self.key.has_lyrics {
-                            "NO-LRC"
-                        } else {
-                            "LRC"
-                        },
+                        self.key.lyric_format.unwrap_or("NO-LRC"),
                     ]
                     .map(|label| {
                         div()
@@ -552,8 +599,18 @@ impl VisualFrame {
                     }),
                 ),
             )
-            .child(self.metadata("歌手", &self.key.artist, info_size, metadata_height))
-            .child(self.metadata("专辑", &self.key.album, info_size, metadata_height))
+            .child(self.metadata(
+                "assets.artists",
+                &self.key.artist,
+                info_size,
+                metadata_height,
+            ))
+            .child(self.metadata(
+                "account.albums",
+                &self.key.album,
+                info_size,
+                metadata_height,
+            ))
     }
 
     fn metadata(&self, glyph: &str, text: &str, font: f32, line_height: Pixels) -> Div {
@@ -611,7 +668,7 @@ impl Render for FullVisuals {
             .absolute()
             .inset_0()
             .bg(frame.key.solid)
-            .child(div().absolute().inset_0().bg(tint(0, 0.5)));
+            .child(div().absolute().inset_0().bg(tint(tokens::BLACK, 0.5)));
         if frame.key.blur {
             if let Some(image) = frame.images[0].as_ref().filter(|_| scene_alpha < 1.) {
                 view = view.child(
@@ -631,7 +688,7 @@ impl Render for FullVisuals {
                         .child(img(image.clone()).w(px(width)).h(px(height))),
                 );
             }
-            view = view.child(div().absolute().inset_0().bg(tint(0, 0.5)));
+            view = view.child(div().absolute().inset_0().bg(tint(tokens::BLACK, 0.5)));
         }
         if frame.key.fullscreen_cover {
             if let Some(image) = &frame.images[2] {
@@ -669,7 +726,7 @@ impl Render for FullVisuals {
                     .rounded(px(radius))
                     .shadow(vec![BoxShadow {
                         inset: false,
-                        color: tint(0, 0.1),
+                        color: tint(tokens::BLACK, 0.1),
                         offset: point(px(0.), px(0.)),
                         blur_radius: px(20.),
                         spread_radius: px(10.),

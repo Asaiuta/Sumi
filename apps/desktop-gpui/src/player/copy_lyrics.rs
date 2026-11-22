@@ -1,4 +1,5 @@
 //! A frozen lyric snapshot and virtual selection list, independent of playback ticks.
+use crate::theme::tokens;
 use crate::{
     controls::{ActionButton, checkbox, tint},
     modal::Presentation,
@@ -64,7 +65,7 @@ impl CopyLyrics {
         let text = self.selection.text();
         if self.selection.count() > 0 && !text.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
-            crate::feedback::show("已复制到剪贴板", false, cx);
+            crate::feedback::show(crate::tm!("player.copied_to_clipboard"), false, cx);
         }
     }
     fn measure(&mut self, width: Pixels, scale: f32, window: &Window, cx: &App) {
@@ -83,7 +84,7 @@ impl CopyLyrics {
                     let runs = crate::typography::runs(
                         text,
                         crate::theme::app_font(cx),
-                        rgb(0xffffff).into(),
+                        rgb(tokens::WHITE).into(),
                     );
                     window
                         .text_system()
@@ -222,9 +223,15 @@ impl Render for CopyLyrics {
         let colors = crate::theme::colors(cx);
         let count = self.selection.count();
         let mut filters = div().flex().items_center().gap(p.unit(12.));
-        for (index, name) in ["翻译", "音译", "空行", "歌名", "歌手"]
-            .into_iter()
-            .enumerate()
+        for (index, name) in [
+            crate::tr!("player.translation"),
+            crate::tr!("player.romaji"),
+            crate::tr!("player.blank_line"),
+            crate::tr!("player.title"),
+            crate::tr!("assets.artists"),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let selected = self.selection.filters[index];
             let view = cx.entity().downgrade();
@@ -285,7 +292,7 @@ impl Render for CopyLyrics {
                             .text_size(p.unit(12.))
                             .line_height(p.unit(16.))
                             .text_color(tint(colors.ink, 0.5))
-                            .child(label("要复制的内容")),
+                            .child(label(crate::tr!("player.content_to_copy"))),
                     )
                     .child(
                         div()
@@ -295,9 +302,14 @@ impl Render for CopyLyrics {
                             .gap(p.unit(8.))
                             .child(filters)
                             .child(
-                                ActionButton::labeled("copy-raw-lyrics", "复制原文", "", 24.)
-                                    .scaled(p.scale)
-                                    .disabled(true),
+                                ActionButton::labeled(
+                                    "copy-raw-lyrics",
+                                    crate::tr!("player.copy_original"),
+                                    "",
+                                    24.,
+                                )
+                                .scaled(p.scale)
+                                .disabled(true),
                             ),
                     ),
             );
@@ -310,15 +322,15 @@ impl Render for CopyLyrics {
                     .text_size(p.unit(12.))
                     .line_height(p.unit(16.))
                     .text_color(tint(colors.ink, 0.5))
-                    .child(label(format!("已选 {count} 行"))),
+                    .child(label(crate::tf!("player.selected_lines", count = count))),
             )
             .child(
                 ActionButton::labeled(
                     "copy-lyrics-select-all",
                     if count == self.selection.lines.len() {
-                        "全不选"
+                        crate::tr!("player.deselect_all")
                     } else {
-                        "全选"
+                        crate::tr!("player.select_all")
                     },
                     "",
                     36.,
@@ -330,7 +342,7 @@ impl Render for CopyLyrics {
                 })),
             )
             .child(
-                ActionButton::labeled("copy-lyrics-invert", "反选", "", 36.)
+                ActionButton::labeled("copy-lyrics-invert", crate::tr!("assets.invert"), "", 36.)
                     .scaled(p.scale)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.selection.invert();
@@ -338,12 +350,17 @@ impl Render for CopyLyrics {
                     })),
             )
             .child(
-                ActionButton::labeled("export-lyric-image", "导出图片", "", 36.)
-                    .scaled(p.scale)
-                    .disabled(true),
+                ActionButton::labeled(
+                    "export-lyric-image",
+                    crate::tr!("player.export_image"),
+                    "",
+                    36.,
+                )
+                .scaled(p.scale)
+                .disabled(true),
             )
             .child(
-                ActionButton::labeled("copy-lyrics-confirm", "复制", "", 36.)
+                ActionButton::labeled("copy-lyrics-confirm", crate::tr!("player.copy"), "", 36.)
                     .scaled(p.scale)
                     .primary()
                     .disabled(count == 0)
@@ -361,7 +378,7 @@ impl Render for CopyLyrics {
                 })
                 .backdrop(p.backdrop())
                 .popup(
-                    p.frame("复制歌词", 540., false, window, cx)
+                    p.frame(crate::tr!("assets.copy_lyrics"), 540., false, window, cx)
                         .child(body)
                         .child(footer),
                 ),

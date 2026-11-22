@@ -1,13 +1,31 @@
 use super::*;
 use crate::controls::{standard, tint};
+use crate::theme::tokens;
 use gpui_kit::base::motion;
 
 impl SearchView {
     fn heading(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let selected = Kind::ALL.iter().position(|k| *k == self.kind).unwrap_or(0);
+        let tab_width = Kind::ALL
+            .iter()
+            .map(|kind| {
+                let text = kind.label();
+                let runs = crate::typography::runs(
+                    text,
+                    window.text_style().font(),
+                    rgb(tokens::BLACK).into(),
+                );
+                f32::from(
+                    window
+                        .text_system()
+                        .shape_line(text.into(), px(14.), &runs, None)
+                        .width,
+                ) + 20.
+            })
+            .fold(52., f32::max);
         let left = motion::transition(
             "search-tab",
-            14. + selected as f32 * 64.,
+            (tab_width - 24.) / 2. + selected as f32 * (tab_width + 12.),
             standard(320),
             window,
             cx,
@@ -46,7 +64,9 @@ impl SearchView {
                                     .line_height(px(28.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(tint(crate::theme::colors(cx).muted, 0.6))
-                                    .child(crate::typography::label("的搜索结果")),
+                                    .child(crate::typography::label(crate::tr!(
+                                        "search.search_results"
+                                    ))),
                             ),
                     )
                     .child(
@@ -99,7 +119,7 @@ impl SearchView {
                         let query = self.keyword.clone();
                         div()
                             .id(("search-kind", i))
-                            .w(px(52.))
+                            .w(px(tab_width))
                             .h(px(32.))
                             .flex()
                             .items_center()
@@ -224,9 +244,9 @@ impl SearchView {
                         .text_color(tint(crate::theme::colors(cx).muted, 0.6))
                         .child(self.error.clone().unwrap_or_else(|| {
                             if self.loading {
-                                "加载中…".into()
+                                crate::tr!("account.loading").into()
                             } else {
-                                "没有找到相关结果".into()
+                                crate::tr!("search.no_matching_results").into()
                             }
                         }))
                         .when(self.error.is_some(), |el| {
@@ -237,7 +257,7 @@ impl SearchView {
                                     .rounded_full()
                                     .bg(tint(crate::theme::colors(cx).ink, 0.08))
                                     .cursor_pointer()
-                                    .child("重试")
+                                    .child(crate::tr!("cloud.retry"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.configure(this.keyword.clone(), this.kind, cx)
                                     })),
@@ -268,13 +288,13 @@ impl SearchView {
                                         }
                                         crate::paged_list::footer(
                                             if this.loading {
-                                                "加载中…"
+                                                crate::tr!("account.loading")
                                             } else if this.error.is_some() {
-                                                "加载失败，点击重试"
+                                                crate::tr!("cloud.could_not_load_click_to_retry")
                                             } else if this.more {
-                                                "加载更多"
+                                                crate::tr!("favorites.load_more")
                                             } else {
-                                                "没有更多了 ~"
+                                                crate::tr!("cloud.no_more")
                                             },
                                             cx,
                                         )

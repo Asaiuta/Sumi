@@ -27,7 +27,7 @@ pub fn cover_edge(cx: &App) -> f32 {
     }
 }
 
-pub fn quality_tag(label: &'static str, color: u32) -> Div {
+pub fn quality_tag(label: impl Into<SharedString>, color: u32) -> Div {
     div()
         .flex_shrink_0()
         .px(px(4.))
@@ -39,10 +39,18 @@ pub fn quality_tag(label: &'static str, color: u32) -> Div {
         .line_height(px(18.))
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(color))
-        .child(label)
+        .child(label.into())
 }
 
 pub fn heading(album: bool, size: bool, cx: &App) -> Div {
+    heading_with(
+        album,
+        size,
+        crate::typography::label(crate::tr!("downloads.title")).into_any_element(),
+        cx,
+    )
+}
+pub fn heading_with(album: bool, size: bool, title: AnyElement, cx: &App) -> Div {
     div()
         .h(px(40.))
         .flex_shrink_0()
@@ -54,32 +62,32 @@ pub fn heading(album: bool, size: bool, cx: &App) -> Div {
         .gap(px(12.))
         .text_color(tint(crate::theme::colors(cx).muted, 0.6))
         .child(div().w(px(32.)).text_center().child("#"))
-        .child(
-            div()
-                .flex_1()
-                .child(div().pl(px(6.)).child(crate::typography::label("标题"))),
-        )
+        .child(div().flex_1().child(div().pl(px(6.)).child(title)))
         .when(album, |el| {
-            el.child(div().flex_1().child(crate::typography::label("专辑")))
+            el.child(
+                div()
+                    .flex_1()
+                    .child(crate::typography::label(crate::tr!("account.albums"))),
+            )
         })
         .child(
             div()
                 .w(px(48.))
                 .text_center()
-                .child(crate::typography::label("操作")),
+                .child(crate::typography::label(crate::tr!("downloads.actions"))),
         )
         .child(
             div()
                 .w(px(64.))
                 .text_center()
-                .child(crate::typography::label("时长")),
+                .child(crate::typography::label(crate::tr!("assets.duration"))),
         )
         .when(size, |el| {
             el.child(
                 div()
                     .w(px(64.))
                     .text_center()
-                    .child(crate::typography::label("大小")),
+                    .child(crate::typography::label(crate::tr!("downloads.size"))),
             )
         })
 }
@@ -209,7 +217,7 @@ impl TrackRow {
             index.child(
                 crate::controls::checkbox(
                     (id.clone(), "select"),
-                    "选择歌曲",
+                    crate::tr!("track_row.select_track"),
                     selected,
                     false,
                     window,
@@ -223,7 +231,15 @@ impl TrackRow {
         } else {
             index
                 .when(hovered || active, |el| {
-                    el.child(icon(if hovered { "播放" } else { "曲目数量" }, 20., ink))
+                    el.child(icon(
+                        if hovered {
+                            "assets.play"
+                        } else {
+                            "assets.tracks"
+                        },
+                        20.,
+                        ink,
+                    ))
                 })
                 .when(!hovered && !active, |el| el.child(self.number.to_string()))
                 .on_click(move |event, window, cx| {

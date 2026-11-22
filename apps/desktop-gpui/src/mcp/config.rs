@@ -69,13 +69,16 @@ pub fn agents(home: &Path) -> Vec<Agent> {
 fn read(path: &Path) -> Result<Option<Vec<u8>>> {
     for ancestor in path.ancestors() {
         if let Ok(metadata) = fs::symlink_metadata(ancestor) {
-            ensure!(!metadata.file_type().is_symlink(), "配置路径不能是符号链接");
+            ensure!(
+                !metadata.file_type().is_symlink(),
+                crate::tr!("mcp.the_configuration_path_cannot_be_a_symbolic_link")
+            );
             #[cfg(windows)]
             {
                 use std::os::windows::fs::MetadataExt;
                 ensure!(
                     metadata.file_attributes() & 0x400 == 0,
-                    "配置路径不能是重解析点"
+                    crate::tr!("mcp.the_configuration_path_cannot_be_a_reparse_point")
                 );
             }
         }
@@ -87,12 +90,18 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>> {
     };
     let mut bytes = Vec::new();
     file.take(LIMIT + 1).read_to_end(&mut bytes)?;
-    ensure!(bytes.len() as u64 <= LIMIT, "客户端配置超过 1 MiB");
+    ensure!(
+        bytes.len() as u64 <= LIMIT,
+        crate::tr!("mcp.the_client_configuration_exceeds_1_mib")
+    );
     Ok(Some(bytes))
 }
 impl Plan {
     pub fn prepare(agent: Agent, config: &str) -> Result<Self> {
-        ensure!(agent.injectable, "此客户端暂不支持直接 HTTP 配置");
+        ensure!(
+            agent.injectable,
+            crate::tr!("mcp.this_client_does_not_support_direct_http_configuration_yet")
+        );
         let before = read(&agent.path)?;
         let value: Value = serde_json::from_str(config)?;
         let entry = &value["mcpServers"]["lyne"];
@@ -104,7 +113,7 @@ impl Plan {
                     .get("mcp_servers")
                     .and_then(|s| s.get("lyne"))
                     .is_none(),
-                "已有 lyne 配置，请手动核对，避免覆盖"
+                crate::tr!("mcp.a_lyne_entry_already_exists_review_it_manually_to_avoid_overwr")
             );
             let mut table = toml_edit::Table::new();
             table["url"] = toml_edit::value(entry["url"].as_str().context("Missing URL")?);
@@ -128,9 +137,9 @@ impl Plan {
                 Some(bytes) => serde_json::from_slice(bytes)?,
                 None => serde_json::json!({}),
             };
-            let root = document
-                .as_object_mut()
-                .context("客户端配置必须是 JSON 对象")?;
+            let root = document.as_object_mut().context(crate::tm!(
+                "mcp.the_client_configuration_must_be_a_json_object"
+            ))?;
             let servers = root
                 .entry("mcpServers")
                 .or_insert_with(|| serde_json::json!({}))
@@ -138,7 +147,7 @@ impl Plan {
                 .context("mcpServers must be an object")?;
             ensure!(
                 !servers.contains_key("lyne"),
-                "已有 lyne 配置，请手动核对，避免覆盖"
+                crate::tr!("mcp.a_lyne_entry_already_exists_review_it_manually_to_avoid_overwr")
             );
             let mut entry = entry.clone();
             if agent.name == "Antigravity" {
@@ -155,7 +164,10 @@ impl Plan {
             servers.insert("lyne".into(), entry);
             serde_json::to_vec_pretty(&document)?
         };
-        ensure!(after.len() as u64 <= LIMIT, "合并后的配置超过 1 MiB");
+        ensure!(
+            after.len() as u64 <= LIMIT,
+            crate::tr!("mcp.the_merged_configuration_exceeds_1_mib")
+        );
         Ok(Self {
             agent,
             before,
@@ -165,7 +177,7 @@ impl Plan {
     pub fn apply(self) -> Result<()> {
         ensure!(
             read(&self.agent.path)? == self.before,
-            "配置已被其他程序修改，请重新确认"
+            crate::tr!("mcp.another_program_changed_the_configuration_review_it_again")
         );
         let parent = self
             .agent
@@ -194,7 +206,7 @@ impl Plan {
             }
             ensure!(
                 read(&self.agent.path)? == self.before,
-                "配置已被其他程序修改，请重新确认"
+                crate::tr!("mcp.another_program_changed_the_configuration_review_it_again")
             );
             fs::rename(&temporary, &self.agent.path)?;
             Ok(())

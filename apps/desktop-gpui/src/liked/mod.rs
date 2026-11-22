@@ -18,6 +18,7 @@ use std::sync::{
 };
 
 pub struct LikedView {
+    row_actions: Entity<crate::list_actions::ListActions>,
     client: Arc<Client>,
     account: Entity<AccountView>,
     active: bool,
@@ -39,13 +40,13 @@ pub struct LikedView {
     scroll: PagedList,
     user: Option<u64>,
     loading: bool,
-    error: Option<String>,
+    error: Option<crate::i18n::Message>,
     lane: LatestRequest<(Arc<crate::online_likes::Snapshot>, u64, bool)>,
     loaded_online: Option<(u64, u64)>,
     generation: Arc<AtomicU64>,
     request: Option<Task<()>>,
     prepare: Option<Task<()>>,
-    selection: crate::selection::Selection,
+    selection: crate::selection::Selection<crate::selection::SelectionKey>,
     confirm: Vec<(String, String)>,
     confirm_focus: FocusHandle,
     restore_focus: Option<FocusHandle>,
@@ -54,6 +55,7 @@ pub struct LikedView {
     _input: Subscription,
     _account: Subscription,
     _updates: Task<()>,
+    _downloads: Subscription,
 }
 impl EventEmitter<Navigate> for LikedView {}
 impl LikedView {
@@ -63,7 +65,7 @@ impl LikedView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索"));
+        let input = cx.new(|cx| crate::text_input::localized_state("assets.search", window, cx));
         let picker =
             cx.new(|cx| crate::playlist_picker::PlaylistPicker::new(client.clone(), window, cx));
         let filter = cx.new(|_| crate::track_filter::TrackFilter::default());
@@ -110,7 +112,15 @@ impl LikedView {
                             || this.online_likes.revision != online.revision;
                         this.online_likes = online;
                         if let Some(catalog) = catalog {
-                            changed |= !Arc::ptr_eq(&this.catalog.library, &catalog.library);
+                            let replaced = !Arc::ptr_eq(&this.catalog.library, &catalog.library);
+                            if replaced && !this.online {
+                                reconcile_local_selection(
+                                    &mut this.selection,
+                                    &this.catalog,
+                                    &catalog,
+                                );
+                            }
+                            changed |= replaced;
                             this.catalog = catalog;
                         }
                         if changed {
@@ -134,6 +144,9 @@ impl LikedView {
         })
         .detach();
         Self {
+            _downloads: cx.observe(&crate::downloads::owner(cx), |_, _, cx| cx.notify()),
+            row_actions: cx
+                .new(|cx| crate::list_actions::ListActions::new(client.clone(), window, cx)),
             client,
             account,
             active: false,
@@ -183,6 +196,9 @@ impl LikedView {
             self.likes = self.client.likes.snapshot();
             self.online_likes = self.client.online_likes.snapshot();
             if let Ok(catalog) = self.client.catalog.lock() {
+                if !self.online && !Arc::ptr_eq(&self.catalog.library, &catalog.library) {
+                    reconcile_local_selection(&mut self.selection, &self.catalog, &catalog);
+                }
                 self.catalog = catalog.clone();
             }
             self.rebuild_local(cx);
@@ -276,11 +292,12 @@ impl LikedView {
                             rows.iter().enumerate().map(|(i, t)| {
                                 (i, [t.name.as_str(), t.artist.as_str(), t.album.as_str()])
                             }),
-                        );
+                        )
+                        .with_values(|i| (&rows[i]).into());
                         (rows, Arc::new(index))
                     })
                 })
-                .map_err(|e| e.to_string())
+                .map_err(|e| crate::i18n::error(&e))
         });
         self.request = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -294,8 +311,15 @@ impl LikedView {
                             this.remote = rows;
                             this.loaded_online = Some(loaded);
                             this.remote_index = index;
-                            this.selection
-                                .retain(|_| true, |id| this.online_likes.members.contains(&id));
+                            if this.online {
+                                this.selection.retain_available(
+                                    this.online_likes
+                                        .members
+                                        .iter()
+                                        .copied()
+                                        .map(crate::selection::SelectionKey::Online),
+                                );
+                            }
                             this.filter(cx);
                         }
                         Ok(None) => {}
@@ -310,13 +334,6 @@ impl LikedView {
     fn rebuild_local(&mut self, cx: &mut Context<Self>) {
         self.local.clear();
         self.local_index = Arc::default();
-        self.selection.retain(
-            |id| {
-                self.likes.members.contains(id)
-                    && self.catalog.collections.media_indices.contains_key(id)
-            },
-            |_| true,
-        );
         if !self.online {
             self.filter(cx);
         }
@@ -334,17 +351,7 @@ impl LikedView {
                 .iter()
                 .filter_map(|id| catalog.collections.media_indices.get(id).copied())
                 .collect();
-            let index = crate::track_filter::SearchIndex::build(local.iter().map(|&i| {
-                let t = &catalog.library.tracks[i];
-                (
-                    i,
-                    [
-                        t.label(),
-                        crate::local_catalog::artist(t),
-                        crate::local_catalog::album(t),
-                    ],
-                )
-            }));
+            let index = catalog.collections.search.in_order(local.clone());
             (local, Arc::new(index))
         });
         self.local_task = Some(cx.spawn(async move |this, cx| {
@@ -355,6 +362,11 @@ impl LikedView {
                     this.local = local;
                     this.local_index = index;
                     if !this.online {
+                        this.selection.retain_available(this.local.iter().map(|&i| {
+                            crate::selection::SelectionKey::Local(
+                                this.catalog.library.tracks[i].track_key,
+                            )
+                        }));
                         this.filter(cx);
                     }
                     if this.active {
@@ -371,14 +383,22 @@ impl LikedView {
             self.summarize_selection();
         }
     }
+    fn sort_scope(&self) -> &'static str {
+        if self.online {
+            "liked.online"
+        } else {
+            "liked.local"
+        }
+    }
     fn filter(&mut self, cx: &mut Context<Self>) {
+        let sort = crate::track_sort::preference(self.sort_scope(), self.online, cx);
         let index = if self.online {
             &self.remote_index
         } else {
             &self.local_index
         };
         let visible = self.filter.update(cx, |filter, cx| {
-            filter.configure(index.clone(), &self.query, cx);
+            filter.configure_sorted(index.clone(), &self.query, sort, cx);
             filter.visible.clone()
         });
         self.accept_visible(visible);
@@ -400,30 +420,90 @@ impl LikedView {
         }
         let client = self.client.clone();
         let generation = client.begin_online_preparation();
-        let ids = self
+        let identity = (self.user, self.account.read(cx).revision());
+        let tracks = self
             .visible
             .iter()
-            .filter_map(|i| self.remote[*i].id.track())
+            .map(|i| self.remote[*i].queue_track())
             .collect::<Vec<_>>();
         let work = cx.background_executor().spawn(async move {
-            if let Some(paths) = crate::online_playback::resolve(&client, &ids, generation).await? {
-                client.send(Command::PreparedOnline {
-                    generation,
-                    paths,
-                    start: row,
-                    append: false,
-                });
-            }
-            anyhow::Ok(())
+            crate::online_playback::queue(
+                &client,
+                tracks,
+                generation,
+                Some(identity),
+                crate::online_playback::QueueAction::Play(row),
+            )
+            .await
         });
         self.prepare = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.prepare = None;
                 if let Err(e) = result {
-                    crate::feedback::show(e.to_string(), true, cx);
+                    crate::feedback::show(crate::i18n::error(&e), true, cx);
                 }
             });
         }));
+    }
+}
+
+/// SQLite rowids may be reused after deletion. Preserve a selected key only when
+/// both the row key and media identity survive the catalog replacement.
+fn reconcile_local_selection(
+    selection: &mut crate::selection::Selection<crate::selection::SelectionKey>,
+    before: &Catalog,
+    after: &Catalog,
+) {
+    use crate::selection::SelectionKey;
+    if selection.len() == 0 {
+        return;
+    }
+    selection.retain_available(before.library.tracks.iter().filter_map(|track| {
+        let index = *after.collections.media_indices.get(&track.media_id)?;
+        (after.library.tracks[index].track_key == track.track_key)
+            .then_some(SelectionKey::Local(track.track_key))
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Catalog, reconcile_local_selection};
+    use crate::selection::{Selection, SelectionKey};
+    use std::sync::Arc;
+
+    fn catalog(rows: &[(u64, &str)]) -> Catalog {
+        let library = crate::model::Library {
+            tracks: rows
+                .iter()
+                .map(|(key, id)| {
+                    serde_json::from_value(serde_json::json!({
+                        "track_key": key, "media_id": id, "file_name": "fixture.wav"
+                    }))
+                    .expect("valid catalog fixture")
+                })
+                .collect(),
+            ..Default::default()
+        };
+        Catalog {
+            collections: Arc::new(crate::local_catalog::Collections::build(&library)),
+            library: Arc::new(library),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn catalog_refresh_preserves_identity_but_rejects_reused_and_reindexed_keys() {
+        let before = catalog(&[(1, "first"), (2, "reindexed"), (3, "deleted")]);
+        let after = catalog(&[(3, "replacement"), (20, "reindexed"), (1, "first")]);
+        let mut selection = Selection::default();
+        selection.enter();
+        selection.toggle_all([1, 2, 3].into_iter().map(SelectionKey::Local));
+        reconcile_local_selection(&mut selection, &before, &after);
+        assert_eq!(selection.len(), 1);
+        assert!(selection.contains(SelectionKey::Local(1)));
+        assert!(!selection.contains(SelectionKey::Local(2)));
+        assert!(!selection.contains(SelectionKey::Local(3)));
+        assert!(!selection.contains(SelectionKey::Local(20)));
     }
 }

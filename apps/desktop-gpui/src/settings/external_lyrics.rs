@@ -59,7 +59,7 @@ impl SettingsView {
         let options: Vec<_> = (20..=96).map(|size| format!("{size} px")).collect();
         let size = crate::select_field::SelectField::new(
             "desktop-lyric-size",
-            "字号",
+            crate::tr!("settings.font_size"),
             &options,
             cx.global::<Preferences>().desktop_lyric.font_size as usize - 20,
         )
@@ -69,8 +69,13 @@ impl SettingsView {
         });
         let align = crate::select_field::SelectField::new(
             "desktop-lyric-align",
-            "对齐方式",
-            &["左对齐", "居中", "右对齐", "交错对齐"],
+            crate::tr!("settings.alignment"),
+            &[
+                crate::tr!("settings.left_aligned"),
+                crate::tr!("settings.center"),
+                crate::tr!("settings.right_aligned"),
+                crate::tr!("settings.alternating_alignment"),
+            ],
             cx.global::<Preferences>().desktop_lyric.alignment,
         )
         .scaled(self.scale)
@@ -78,19 +83,27 @@ impl SettingsView {
         let rows = vec![
             self.toggle(
                 "desktop-lyric-enabled",
-                ("开启桌面歌词", "在桌面显示一个独立的歌词悬浮窗口"),
+                (
+                    "platform.enable_desktop_lyric",
+                    crate::tr!("settings.show_a_floating_lyric_window_on_desktop"),
+                ),
                 |p| p.desktop_lyric.enabled,
                 |p, v| p.desktop_lyric.enabled = v,
                 window,
                 cx,
             ),
-            self.row("字号", "桌面歌词的文字大小（像素）", size, cx),
             self.row(
-                "字重",
-                "桌面歌词的文字粗细",
+                "settings.font_size",
+                crate::tr!("settings.desktop_lyric_text_size_px"),
+                size,
+                cx,
+            ),
+            self.row(
+                "settings.font_weight",
+                crate::tr!("settings.desktop_lyric_text_weight"),
                 slider::SettingSlider::new(
                     &self.external_fields.weight,
-                    "字重",
+                    crate::tr!("settings.font_weight"),
                     &[100., 400., 700., 900.],
                 )
                 .scaled(self.scale),
@@ -98,16 +111,27 @@ impl SettingsView {
             ),
             self.toggle(
                 "desktop-double",
-                ("双行显示", "同时显示当前行与下一行"),
+                (
+                    "settings.double_line",
+                    crate::tr!("settings.show_current_and_next_line_together"),
+                ),
                 |p| p.desktop_lyric.double_line,
                 |p, v| p.desktop_lyric.double_line = v,
                 window,
                 cx,
             ),
-            self.row("对齐方式", "歌词文本的水平对齐", align, cx),
+            self.row(
+                "settings.alignment",
+                crate::tr!("settings.horizontal_alignment_of_lyric_text"),
+                align,
+                cx,
+            ),
             self.toggle(
                 "desktop-word",
-                ("逐字高亮", "按单词进度逐字渲染高亮"),
+                (
+                    "settings.word_highlight",
+                    crate::tr!("settings.render_highlight_progress_per_word"),
+                ),
                 |p| p.desktop_lyric.word_by_word,
                 |p, v| p.desktop_lyric.word_by_word = v,
                 window,
@@ -115,7 +139,10 @@ impl SettingsView {
             ),
             self.toggle(
                 "desktop-auto-timing",
-                ("自动生成逐字效果", "关闭后仅真正的逐字歌词生效"),
+                (
+                    "settings.auto_generate_word_effect",
+                    crate::tr!("settings.when_off_only_true_word_synced_lyrics_are_highlighted"),
+                ),
                 |p| p.desktop_lyric.auto_timing,
                 |p, v| p.desktop_lyric.auto_timing = v,
                 window,
@@ -123,35 +150,40 @@ impl SettingsView {
             ),
             self.toggle(
                 "desktop-translation",
-                ("显示翻译", "在桌面歌词中显示翻译文本"),
+                (
+                    "settings.show_translation",
+                    crate::tr!("settings.display_translated_lyrics_on_desktop_lyric"),
+                ),
                 |p| p.desktop_lyric.translation,
                 |p, v| p.desktop_lyric.translation = v,
                 window,
                 cx,
             ),
             self.row(
-                "已播放颜色",
-                "已播放的歌词文字颜色",
+                "settings.played_color",
+                crate::tr!("settings.color_of_played_lyric_text"),
                 self.external_fields.played.clone(),
                 cx,
             ),
             self.row(
-                "未播放颜色",
-                "未播放的歌词文字颜色",
+                "settings.unplayed_color",
+                crate::tr!("settings.color_of_unplayed_lyric_text"),
                 self.external_fields.unplayed.clone(),
                 cx,
             ),
             self.row(
-                "描边颜色",
-                "歌词文字的描边颜色，透明则视为关闭描边",
+                "settings.stroke_color",
+                crate::tr!("settings.outline_color_of_lyric_text_transparent_means_stroke_is_off"),
                 self.external_fields.stroke.clone(),
                 cx,
             ),
             self.toggle(
                 "desktop-mask",
                 (
-                    "文本背景遮罩",
-                    "为每行歌词文字加半透明背景色块，提升弱对比下的可读性",
+                    "settings.text_background_mask",
+                    crate::tr!(
+                        "settings.add_a_translucent_background_block_behind_each_lyric_line_for"
+                    ),
                 ),
                 |p| p.desktop_lyric.background_mask,
                 |p, v| p.desktop_lyric.background_mask = v,
@@ -159,20 +191,22 @@ impl SettingsView {
                 cx,
             ),
             self.row(
-                "遮罩颜色",
-                "文本背景遮罩的颜色与透明度",
+                "settings.mask_color",
+                crate::tr!("settings.color_and_opacity_of_the_text_background_mask"),
                 self.external_fields.mask.clone(),
                 cx,
             )
             .child_of(
-                "文本背景遮罩",
+                "settings.text_background_mask",
                 cx.global::<Preferences>().desktop_lyric.background_mask,
             ),
             self.toggle(
                 "desktop-song-info",
                 (
-                    "常驻显示歌曲信息",
-                    "始终显示歌曲名与艺术家，关闭后仅悬停时显示",
+                    "settings.always_show_song_info",
+                    crate::tr!(
+                        "settings.always_show_track_title_and_artist_otherwise_show_only_on_hove"
+                    ),
                 ),
                 |p| p.desktop_lyric.song_info,
                 |p, v| p.desktop_lyric.song_info = v,
@@ -181,7 +215,12 @@ impl SettingsView {
             ),
             self.toggle(
                 "desktop-animation",
-                ("切换动画", "歌词行切换时的滑入 / 滑出过渡动画"),
+                (
+                    "settings.line_transition",
+                    crate::tr!(
+                        "settings.enable_slide_in_slide_out_animation_when_lyric_line_switches"
+                    ),
+                ),
                 |p| p.desktop_lyric.animation,
                 |p, v| p.desktop_lyric.animation = v,
                 window,
@@ -190,8 +229,10 @@ impl SettingsView {
             self.toggle(
                 "desktop-limit-bounds",
                 (
-                    "限制在屏幕内",
-                    "拖拽时把窗口边界限制在当前屏幕的工作区范围内",
+                    "settings.confine_to_screen",
+                    crate::tr!(
+                        "settings.clamp_window_position_within_the_current_display_s_work_area_w"
+                    ),
                 ),
                 |p| p.desktop_lyric.limit_bounds,
                 |p, v| p.desktop_lyric.limit_bounds = v,
@@ -200,7 +241,10 @@ impl SettingsView {
             ),
             self.toggle(
                 "desktop-top",
-                ("窗口置顶", "桌面歌词窗口始终保持在最前"),
+                (
+                    "settings.always_on_top",
+                    crate::tr!("settings.keep_desktop_lyric_window_above_others"),
+                ),
                 |p| p.desktop_lyric.always_on_top,
                 |p, v| p.desktop_lyric.always_on_top = v,
                 window,
@@ -208,13 +252,16 @@ impl SettingsView {
             ),
             self.toggle(
                 "desktop-lock",
-                ("锁定窗口", "锁定后鼠标点击将穿透到下层窗口，无法拖动"),
+                (
+                    "settings.lock_window",
+                    crate::tr!("settings.make_window_click_through_and_non_draggable"),
+                ),
                 |p| p.desktop_lyric.locked,
                 |p, v| p.desktop_lyric.locked = v,
                 window,
                 cx,
             ),
         ];
-        vec![self.section("桌面歌词", rows, cx)]
+        vec![self.section("assets.desktop_lyric", rows, cx)]
     }
 }

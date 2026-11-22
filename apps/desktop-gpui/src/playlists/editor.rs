@@ -1,5 +1,6 @@
 //! Local playlist management uses a single dialog-owned mutation lane.
 use super::data::Playlist;
+use crate::theme::tokens;
 use crate::{
     client::Client,
     controls::ActionButton,
@@ -29,7 +30,7 @@ pub struct PlaylistEditor {
     focus: FocusHandle,
     restore: Option<FocusHandle>,
     task: Option<Task<()>>,
-    error: Option<String>,
+    error: Option<crate::i18n::Message>,
     _inputs: Vec<Subscription>,
 }
 impl EventEmitter<Navigate> for PlaylistEditor {}
@@ -128,7 +129,7 @@ impl PlaylistEditor {
                 Ok(())
             }
             .await;
-            result.map_err(|e| e.to_string())
+            result.map_err(|e| crate::i18n::error(&e))
         });
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
@@ -143,9 +144,9 @@ impl PlaylistEditor {
                         }
                         crate::feedback::show(
                             if delete {
-                                "歌单已删除"
+                                crate::tm!("playlists.playlist_deleted")
                             } else {
-                                "歌单已更新"
+                                crate::tm!("playlists.playlist_updated")
                             },
                             false,
                             cx,
@@ -169,15 +170,15 @@ impl Render for PlaylistEditor {
         let view = cx.entity().downgrade();
         let busy = self.task.is_some();
         if self.mode == Mode::Delete {
-            let message = format!(
-                "确认删除歌单「{}」？此操作不可撤销",
-                self.playlist.as_ref().map_or("", |p| p.name.as_str())
+            let message = crate::tf!(
+                "playlists.delete_playlist_this_cannot_be_undone",
+                a0 = self.playlist.as_ref().map_or("", |p| p.name.as_str())
             );
             return div().absolute().child(
                 crate::confirmation::Confirmation::new(
                     "playlist-delete",
                     self.open,
-                    "删除歌单",
+                    crate::tr!("library.delete_playlist"),
                     message,
                     self.focus.clone(),
                     move |confirmed, window, cx| {
@@ -200,8 +201,16 @@ impl Render for PlaylistEditor {
         let colors = crate::theme::colors(cx);
         let mut fields = div().px(p.unit(20.)).flex().flex_col().gap(p.unit(16.));
         for (id, label, input) in [
-            ("edit-playlist-name", "歌单名称", &self.name),
-            ("edit-playlist-description", "歌单描述", &self.description),
+            (
+                "edit-playlist-name",
+                crate::tr!("playlist_picker.playlist_name"),
+                &self.name,
+            ),
+            (
+                "edit-playlist-description",
+                crate::tr!("playlists.playlist_description"),
+                &self.description,
+            ),
         ] {
             fields = fields.child(
                 div()
@@ -239,29 +248,32 @@ impl Render for PlaylistEditor {
                 })
                 .backdrop(p.backdrop())
                 .popup(
-                    p.frame("编辑歌单", 400., busy, window, cx)
+                    p.frame(crate::tr!("library.edit_playlist"), 400., busy, window, cx)
                         .child(fields)
                         .when_some(self.error.clone(), |el, error| {
                             el.child(
                                 div()
                                     .px(p.unit(20.))
                                     .pt(p.unit(8.))
-                                    .text_color(rgb(0xef4444))
+                                    .text_color(rgb(tokens::ERROR))
                                     .child(error),
                             )
                         })
                         .child(
                             p.footer().child(p.cancel(busy)).child(
-                                ActionButton::labeled("playlist-edit-confirm", "确认", "", 36.)
-                                    .solid(colors.accent, colors.on_accent)
-                                    .scaled(p.scale)
-                                    .disabled(busy || self.name.read(cx).value().trim().is_empty())
-                                    .on_click(|_, window, cx| {
-                                        window.dispatch_action(
-                                            Box::new(Confirm { secondary: false }),
-                                            cx,
-                                        )
-                                    }),
+                                ActionButton::labeled(
+                                    "playlist-edit-confirm",
+                                    crate::tr!("close.confirm"),
+                                    "",
+                                    36.,
+                                )
+                                .solid(colors.accent, colors.on_accent)
+                                .scaled(p.scale)
+                                .disabled(busy || self.name.read(cx).value().trim().is_empty())
+                                .on_click(|_, window, cx| {
+                                    window
+                                        .dispatch_action(Box::new(Confirm { secondary: false }), cx)
+                                }),
                             ),
                         ),
                 ),

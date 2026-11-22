@@ -123,7 +123,8 @@ impl AccountView {
                     .justify_center()
                     .child(match image {
                         Some(image) => img(image).size_full().rounded_full().into_any_element(),
-                        None => icon("当前账号：未登录", 20., colors.muted).into_any_element(),
+                        None => icon("account.current_account_signed_out", 20., colors.muted)
+                            .into_any_element(),
                     }),
             )
             .child(
@@ -138,9 +139,21 @@ impl AccountView {
             .child(
                 div().w_full().flex().items_stretch().gap(px(4.)).children(
                     [
-                        (Kind::Playlist, "歌单", self.counts.playlists),
-                        (Kind::Album, "专辑", self.counts.albums),
-                        (Kind::Artist, "艺术家", self.counts.artists),
+                        (
+                            Kind::Playlist,
+                            crate::tr!("account.playlists"),
+                            self.counts.playlists,
+                        ),
+                        (
+                            Kind::Album,
+                            crate::tr!("account.albums"),
+                            self.counts.albums,
+                        ),
+                        (
+                            Kind::Artist,
+                            crate::tr!("account.artists"),
+                            self.counts.artists,
+                        ),
                     ]
                     .into_iter()
                     .enumerate()
@@ -225,7 +238,7 @@ impl AccountView {
                                 svg()
                                     .path(
                                         crate::assets::icon_path(if kind == Kind::Playlist {
-                                            "播放队列"
+                                            "account.play_queue"
                                         } else {
                                             name
                                         })
@@ -252,19 +265,24 @@ impl AccountView {
             )
             .child(divider())
             .child(
-                ActionButton::labeled("account-logout", "退出登录", "退出登录", 32.)
-                    .w_full()
-                    .disabled(self.busy)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if !this.popup_open {
-                            return;
-                        }
-                        this.close_popup(window, cx);
-                        this.logout_confirm = true;
-                        this.restore_focus = window.focused(cx);
-                        window.focus(&this.logout_focus, cx);
-                        cx.notify();
-                    })),
+                ActionButton::labeled(
+                    "account-logout",
+                    crate::tr!("account.sign_out"),
+                    "account.sign_out",
+                    32.,
+                )
+                .w_full()
+                .disabled(self.busy)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if !this.popup_open {
+                        return;
+                    }
+                    this.close_popup(window, cx);
+                    this.logout_confirm = true;
+                    this.restore_focus = window.focused(cx);
+                    window.focus(&this.logout_focus, cx);
+                    cx.notify();
+                })),
             )
     }
     pub(super) fn logout_dialog(
@@ -275,8 +293,8 @@ impl AccountView {
         crate::confirmation::Confirmation::new(
             "account-logout-confirm",
             self.logout_confirm,
-            "退出登录",
-            "确认退出当前账号？",
+            crate::tr!("account.sign_out"),
+            crate::tr!("account.sign_out_of_the_current_account"),
             self.logout_focus.clone(),
             move |confirmed, window, cx| {
                 let _ = view.update(cx, |this, cx| {

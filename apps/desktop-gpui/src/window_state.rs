@@ -89,7 +89,7 @@ impl WindowState {
             }
         });
     }
-    pub fn errors(&self) -> async_channel::Receiver<String> {
+    pub fn errors(&self) -> async_channel::Receiver<crate::i18n::Message> {
         self.store.errors.clone()
     }
 }

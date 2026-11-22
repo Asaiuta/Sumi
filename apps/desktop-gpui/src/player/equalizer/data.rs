@@ -132,7 +132,7 @@ pub(super) enum Edit {
 pub(super) struct Reply {
     pub snapshot: AudioSettingsSnapshot,
     pub accepted: bool,
-    pub error: Option<String>,
+    pub error: Option<crate::i18n::Message>,
 }
 impl Edit {
     pub fn is_terminal(&self) -> bool {
@@ -198,7 +198,7 @@ impl Edit {
                         Ok(Reply {
                             snapshot,
                             accepted: false,
-                            error: Some(format!("{error:#}")),
+                            error: Some(crate::i18n::error(&error)),
                         })
                     }
                 }

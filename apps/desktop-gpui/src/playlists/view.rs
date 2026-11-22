@@ -17,8 +17,11 @@ impl PlaylistSidebar {
             expansion,
             cx.global::<crate::preferences::Preferences>()
                 .sidebar_playlist_cover,
-            cx.global::<crate::preferences::Preferences>()
-                .media_sources_enabled,
+            (
+                cx.global::<crate::preferences::Preferences>()
+                    .media_sources_enabled,
+                crate::downloads::enabled(cx),
+            ),
         );
         self.layout.sizes.clone()
     }
@@ -37,13 +40,16 @@ impl PlaylistSidebar {
             Row::Owned(i) => self.row(&self.groups.owned[i], route, expanded, window, cx),
             Row::Saved(i) => self.row(&self.groups.saved[i], route, expanded, window, cx),
             Row::SavedHeading => self.saved_heading(expanded, cx).into_any_element(),
-            Row::Retry => {
-                ActionButton::labeled("playlist-retry", "加载失败，点击重试", "刷新", 32.)
-                    .mx(px(12.))
-                    .disabled(self.task.is_some())
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
-                    .into_any_element()
-            }
+            Row::Retry => ActionButton::labeled(
+                "playlist-retry",
+                crate::tr!("cloud.could_not_load_click_to_retry"),
+                "assets.refresh",
+                32.,
+            )
+            .mx(px(12.))
+            .disabled(self.task.is_some())
+            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+            .into_any_element(),
             Row::Footer => div().h(px(12.)).into_any_element(),
         }
     }
@@ -64,17 +70,20 @@ impl PlaylistSidebar {
             .child(
                 crate::select_field::SelectField::new(
                     "playlist-source",
-                    "歌单来源",
-                    &["本地歌单", "在线歌单"],
+                    crate::tr!("playlists.playlist_source"),
+                    &[
+                        crate::tr!("playlist_picker.local_playlists"),
+                        crate::tr!("playlist_picker.online_playlists"),
+                    ],
                     usize::from(online),
                 )
-                .inline("我的歌单")
+                .inline(crate::tr!("playlists.my_playlists"))
                 .on_change(move |index, _, cx| {
                     let _ = view.update(cx, |this, cx| this.source(index == 1, cx));
                 }),
             )
             .child(
-                ActionButton::new("sidebar-create", "创建歌单", 26., colors.ink)
+                ActionButton::new("sidebar-create", "assets.create_playlist", 26., colors.ink)
                     .glyph(14.)
                     .fill(0.05)
                     .hover_fill(0.1)
@@ -103,7 +112,7 @@ impl PlaylistSidebar {
                     .items_center()
                     .text_size(px(14.))
                     .text_color(tint(colors.muted, 0.7))
-                    .child("收藏的歌单"),
+                    .child(crate::tr!("playlists.saved_playlists")),
             )
     }
     fn row(
@@ -210,7 +219,7 @@ impl PlaylistSidebar {
             .when(!show_cover, |el| {
                 el.child(
                     crate::assets::icon(
-                        "播放队列",
+                        "account.play_queue",
                         22. - 2. * expanded,
                         if selected { colors.accent } else { colors.ink },
                     )

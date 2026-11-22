@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::tokens;
 use crate::{
     controls::{ActionButton, tint},
     theme,
@@ -58,7 +59,7 @@ impl AccountView {
                             .size(px(160.))
                             .p(px(12.))
                             .rounded(px(16.))
-                            .bg(rgb(0xffffff))
+                            .bg(rgb(tokens::WHITE))
                             .border_1()
                             .border_color(tint(colors.ink, 0.12))
                             .overflow_hidden()
@@ -74,12 +75,12 @@ impl AccountView {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .bg(tint(0xffffff, 0.9))
-                                        .text_color(rgb(0x52525b))
+                                        .bg(tint(tokens::WHITE, 0.9))
+                                        .text_color(rgb(tokens::QR_INK))
                                         .child(label(if self.busy {
-                                            "加载中…"
+                                            crate::tr!("account.loading")
                                         } else {
-                                            "点击刷新"
+                                            crate::tr!("account.click_to_refresh")
                                         })),
                                 )
                             })
@@ -94,14 +95,14 @@ impl AccountView {
                             .text_size(px(12.))
                             .line_height(px(16.))
                             .text_color(rgb(colors.muted))
-                            .child(label(self.status)),
+                            .child(label(crate::i18n::text(self.status))),
                     ),
             )
             .when_some(self.error.clone(), |el, error| {
                 el.child(
                     div()
                         .text_size(px(12.))
-                        .text_color(rgb(0xef4444))
+                        .text_color(rgb(tokens::ERROR))
                         .child(label(error)),
                 )
             })
@@ -112,19 +113,27 @@ impl AccountView {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        ActionButton::labeled("login-browser", "自动获取", "", 32.)
-                            .fill(0.)
-                            .hover_fill(0.08)
-                            .disabled(true),
+                        ActionButton::labeled(
+                            "login-browser",
+                            crate::tr!("account.auto_fetch"),
+                            "",
+                            32.,
+                        )
+                        .fill(0.)
+                        .hover_fill(0.08)
+                        .disabled(true),
                     )
                     .child(div().w(px(1.)).h(px(12.)).bg(tint(colors.border, 0.4)))
                     .child(
-                        ActionButton::labeled("login-manual", "手动输入", "", 32.)
-                            .fill(0.)
-                            .hover_fill(0.08)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.manual(true, window, cx)),
-                            ),
+                        ActionButton::labeled(
+                            "login-manual",
+                            crate::tr!("account.manual_cookie"),
+                            "",
+                            32.,
+                        )
+                        .fill(0.)
+                        .hover_fill(0.08)
+                        .on_click(cx.listener(|this, _, window, cx| this.manual(true, window, cx))),
                     ),
             )
     }
@@ -144,7 +153,7 @@ impl AccountView {
                     }
                 });
             })
-            .backdrop(div().size_full().bg(tint(0, 0.4)))
+            .backdrop(div().size_full().bg(tint(tokens::BLACK, 0.4)))
             .popup(
                 div()
                     .font(theme::app_font(cx))
@@ -166,7 +175,7 @@ impl AccountView {
                             .text_size(px(18.))
                             .line_height(px(28.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(label("手动输入")),
+                            .child(label(crate::tr!("account.manual_cookie"))),
                     )
                     .child(
                         div()
@@ -182,7 +191,7 @@ impl AccountView {
                                     .text_size(px(12.))
                                     .line_height(px(19.5))
                                     .child(label(
-                                        "只需 Cookie 中的 MUSIC_U 字段，例如：MUSIC_U=xxxx;",
+                                        crate::tr!("account.only_the_music_u_field_from_your_cookie_is_needed_e_g_music_u"),
                                     )),
                             )
                             .child(
@@ -201,7 +210,7 @@ impl AccountView {
                                 el.child(
                                     div()
                                         .text_size(px(12.))
-                                        .text_color(rgb(0xef4444))
+                                        .text_color(rgb(tokens::ERROR))
                                         .child(label(error)),
                                 )
                             }),
@@ -215,7 +224,7 @@ impl AccountView {
                             .justify_end()
                             .gap(px(8.))
                             .child(
-                                ActionButton::labeled("manual-cancel", "取消", "", 36.)
+                                ActionButton::labeled("manual-cancel", crate::tr!("account.cancel"), "", 36.)
                                     .fill(0.05)
                                     .hover_fill(0.1)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -225,7 +234,7 @@ impl AccountView {
                             .child(
                                 ActionButton::labeled(
                                     "manual-submit",
-                                    if self.busy { "登录中…" } else { "登录" },
+                                    if self.busy { crate::tr!("account.signing_in") } else { crate::tr!("account.sign_in") },
                                     "",
                                     36.,
                                 )
@@ -236,7 +245,7 @@ impl AccountView {
                     )
                     .child(
                         div().absolute().right(px(12.)).top(px(12.)).child(
-                            theme::circle("manual-close", "关闭", 32., colors.ink)
+                            theme::circle("manual-close", "account.close", 32., colors.ink)
                                 .glyph(16.)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.manual(false, window, cx)
@@ -274,7 +283,11 @@ impl Render for AccountView {
             .request_close(move |_, window, cx| {
                 let _ = view.update(cx, |this, cx| this.close(window, cx));
             })
-            .backdrop(div().size_full().bg(tint(0, 0.4 * presence.progress)))
+            .backdrop(
+                div()
+                    .size_full()
+                    .bg(tint(tokens::BLACK, 0.4 * presence.progress)),
+            )
             .popup(
                 div()
                     .font(theme::app_font(cx))
@@ -297,12 +310,17 @@ impl Render for AccountView {
                             .flex()
                             .justify_center()
                             .child(
-                                ActionButton::labeled("account-cancel", "取消", "关闭", 36.)
-                                    .fill(0.05)
-                                    .hover_fill(0.1)
-                                    .on_click(|_, window, cx| {
-                                        window.dispatch_action(Box::new(Cancel), cx)
-                                    }),
+                                ActionButton::labeled(
+                                    "account-cancel",
+                                    crate::tr!("account.cancel"),
+                                    "account.close",
+                                    36.,
+                                )
+                                .fill(0.05)
+                                .hover_fill(0.1)
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(Cancel), cx)
+                                }),
                             ),
                     ),
             );

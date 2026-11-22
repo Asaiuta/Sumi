@@ -16,6 +16,9 @@ pub const PROVIDERS: u16 = 1024;
 pub const SETTINGS: u16 = 2048;
 /// Transport/output invalidation, excluding periodic position events.
 pub const OUTPUT: u16 = 4096;
+/// Committed queue rows or cursor changes; excludes position ticks and metadata.
+pub const QUEUE: u16 = 8192;
+pub const DOWNLOADS: u16 = 16384;
 
 type Subscribers = Vec<(u16, Sender<()>)>;
 

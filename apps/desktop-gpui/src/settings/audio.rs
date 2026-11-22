@@ -28,24 +28,23 @@ pub(super) struct Snapshot {
 }
 impl Snapshot {
     pub fn description(&self, field: &str, description: &str) -> String {
-        let status = self
-            .apply_status
-            .get(field)
-            .and_then(|status| match status.state {
-                lyne_app::audio_settings::AudioSettingsApplyState::Failed => Some(
-                    status
-                        .message
-                        .as_deref()
-                        .unwrap_or("暂未生效，请检查音频输出"),
-                ),
-                lyne_app::audio_settings::AudioSettingsApplyState::NextTrack => {
-                    Some("将在播放下一首歌曲时生效")
-                }
-                lyne_app::audio_settings::AudioSettingsApplyState::RestartOutput => {
-                    Some("将在重新打开音频输出时生效")
-                }
-                _ => None,
-            });
+        let status =
+            self.apply_status
+                .get(field)
+                .and_then(|status| match status.state {
+                    lyne_app::audio_settings::AudioSettingsApplyState::Failed => {
+                        Some(status.message.as_deref().unwrap_or(crate::tr!(
+                            "settings.not_active_yet_check_the_audio_output"
+                        )))
+                    }
+                    lyne_app::audio_settings::AudioSettingsApplyState::NextTrack => {
+                        Some(crate::tr!("settings.will_apply_when_the_next_track_starts"))
+                    }
+                    lyne_app::audio_settings::AudioSettingsApplyState::RestartOutput => Some(
+                        crate::tr!("settings.will_apply_when_the_audio_output_reopens"),
+                    ),
+                    _ => None,
+                });
         status.map_or_else(
             || description.to_owned(),
             |status| format!("{description}\n{status}"),
@@ -126,7 +125,7 @@ impl Configuration for Audio {
             .commit(change.patch(), Some(self.snapshot.revision), None)?
             .result()
             .await?
-            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            .map_err(|e| anyhow::anyhow!(crate::i18n::error(&e)))?;
         Ok(Self {
             snapshot: Snapshot::from_domain(snapshot),
             devices: self.devices.clone(),

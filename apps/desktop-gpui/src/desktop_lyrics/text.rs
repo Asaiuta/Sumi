@@ -3,6 +3,7 @@ use super::{
     stage::Pose,
     timing::{Timeline, Wake},
 };
+use crate::theme::tokens;
 use crate::{controls::tint, preferences};
 use gpui_kit::*;
 
@@ -36,7 +37,7 @@ impl Geometry {
     ) -> Self {
         let size = style.font_size;
         let text = item.line.text.replace(['\r', '\n'], " ");
-        let runs = crate::typography::runs(&text, font.clone(), rgb(0xffffff).into());
+        let runs = crate::typography::runs(&text, font.clone(), rgb(tokens::WHITE).into());
         let shaped = window
             .text_system()
             .shape_line(text.into(), px(size), &runs, None);

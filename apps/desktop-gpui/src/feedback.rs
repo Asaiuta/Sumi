@@ -1,5 +1,6 @@
 //! A single application-level transient notice, positioned above the player.
 use crate::controls::tint;
+use crate::theme::tokens;
 use gpui_kit::{
     base::motion::{Presence, Transition},
     prelude::FluentBuilder,
@@ -10,21 +11,21 @@ use std::time::Duration;
 pub struct Feedback(pub Entity<Notice>);
 impl Global for Feedback {}
 pub struct Notice {
-    message: String,
+    message: crate::i18n::Message,
     open: bool,
     error: bool,
     timer: Option<Task<()>>,
 }
 pub fn init(cx: &mut App) {
     let view = cx.new(|_| Notice {
-        message: String::new(),
+        message: String::new().into(),
         open: false,
         error: false,
         timer: None,
     });
     cx.set_global(Feedback(view));
 }
-pub fn show(message: impl Into<String>, error: bool, cx: &mut App) {
+pub fn show(message: impl Into<crate::i18n::Message>, error: bool, cx: &mut App) {
     let view = cx.global::<Feedback>().0.clone();
     view.update(cx, |view, cx| {
         view.message = message.into();
@@ -75,17 +76,25 @@ impl Render for Notice {
                             div()
                                 .size(px(16.))
                                 .rounded_full()
-                                .bg(rgb(if self.error { 0xef4444 } else { 0x22c55e }))
+                                .bg(rgb(if self.error {
+                                    tokens::ERROR
+                                } else {
+                                    tokens::SUCCESS
+                                }))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .child(crate::assets::icon(
-                                    if self.error { "关闭" } else { "确认" },
+                                    if self.error {
+                                        "account.close"
+                                    } else {
+                                        "close.confirm"
+                                    },
                                     11.,
-                                    0xffffff,
+                                    tokens::WHITE,
                                 )),
                         )
-                        .child(self.message.clone()),
+                        .child(self.message.to_string()),
                 )
             })
     }

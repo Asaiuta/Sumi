@@ -1,6 +1,6 @@
 //! Selection follows stable identities across filtering and catalog refreshes.
 use lyne_app::TrackId;
-use std::collections::HashSet;
+use std::{collections::HashSet, hash::Hash};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TrackRef {
@@ -8,15 +8,31 @@ pub enum TrackRef {
     Online(TrackId),
 }
 
-#[derive(Default)]
-pub struct Selection {
+/// The liked page can show either local catalog keys or provider identities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SelectionKey {
+    Local(u64),
+    Online(TrackId),
+}
+
+pub struct Selection<K> {
     pub active: bool,
     pub epoch: u64,
-    local: HashSet<String>,
-    online: HashSet<TrackId>,
+    selected: HashSet<K>,
     selected_visible: usize,
 }
-impl Selection {
+impl<K> Default for Selection<K> {
+    fn default() -> Self {
+        Self {
+            active: false,
+            epoch: 0,
+            selected: HashSet::new(),
+            selected_visible: 0,
+        }
+    }
+}
+
+impl<K: Copy + Eq + Hash> Selection<K> {
     pub fn enter(&mut self) {
         self.exit();
         self.active = true;
@@ -24,46 +40,27 @@ impl Selection {
     pub fn exit(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.active = false;
-        self.local.clear();
-        self.online.clear();
+        self.selected.clear();
         self.selected_visible = 0;
     }
     pub fn len(&self) -> usize {
-        self.local.len() + self.online.len()
+        self.selected.len()
     }
-    pub fn contains_local(&self, id: &str) -> bool {
-        self.local.contains(id)
-    }
-    pub fn contains_online(&self, id: TrackId) -> bool {
-        self.online.contains(&id)
-    }
-    pub fn contains(&self, id: &TrackRef) -> bool {
-        match id {
-            TrackRef::Local(id) => self.contains_local(id),
-            TrackRef::Online(id) => self.contains_online(*id),
-        }
+    pub fn contains(&self, id: K) -> bool {
+        self.selected.contains(&id)
     }
     /// Row clicks operate on the current projection, so update its count in O(1).
-    pub fn toggle_visible(&mut self, id: TrackRef) {
-        if self.contains(&id) {
+    pub fn toggle_visible(&mut self, id: K) {
+        if self.contains(id) {
             self.selected_visible -= 1;
         } else {
             self.selected_visible += 1;
         }
         self.toggle(id);
     }
-    pub fn toggle(&mut self, id: TrackRef) {
-        match id {
-            TrackRef::Local(id) => {
-                if !self.local.remove(&id) {
-                    self.local.insert(id);
-                }
-            }
-            TrackRef::Online(id) => {
-                if !self.online.remove(&id) {
-                    self.online.insert(id);
-                }
-            }
+    fn toggle(&mut self, id: K) {
+        if !self.selected.remove(&id) {
+            self.selected.insert(id);
         }
     }
     pub fn summarize(&mut self, selected_visible: usize) {
@@ -72,43 +69,24 @@ impl Selection {
     pub fn all_visible(&self, visible: usize) -> bool {
         visible > 0 && self.selected_visible == visible
     }
-    pub fn toggle_all(&mut self, visible: Vec<TrackRef>) {
-        let clear = !visible.is_empty() && visible.iter().all(|id| self.contains(id));
-        self.local.clear();
-        self.online.clear();
+    pub fn toggle_all(&mut self, visible: impl Iterator<Item = K> + Clone) {
+        let clear = visible.clone().all(|id| self.contains(id));
+        self.selected.clear();
         if !clear {
-            for id in visible {
-                self.insert(id);
-            }
+            self.selected.extend(visible);
         }
         self.selected_visible = self.len();
     }
-    fn insert(&mut self, id: TrackRef) {
-        match id {
-            TrackRef::Local(id) => {
-                self.local.insert(id);
-            }
-            TrackRef::Online(id) => {
-                self.online.insert(id);
-            }
-        }
-    }
-    pub fn invert(&mut self, visible: Vec<TrackRef>) {
-        let inverse: Vec<_> = visible
-            .into_iter()
-            .filter(|id| !self.contains(id))
-            .collect();
-        self.local.clear();
-        self.online.clear();
-        for id in inverse {
-            self.insert(id);
-        }
+    pub fn invert(&mut self, visible: impl Iterator<Item = K>) {
+        self.selected = visible.filter(|id| !self.contains(*id)).collect();
         self.selected_visible = self.len();
     }
-    /// Check only selected identities against existing membership indexes.
-    pub fn retain(&mut self, local: impl Fn(&str) -> bool, online: impl Fn(TrackId) -> bool) {
-        self.local.retain(|id| local(id));
-        self.online.retain(|id| online(*id));
+    /// Reconcile a changed collection without allocating a full membership index.
+    /// The caller summarizes the new visible projection after reconciliation.
+    pub fn retain_available(&mut self, available: impl Iterator<Item = K>) {
+        if !self.selected.is_empty() {
+            self.selected = available.filter(|id| self.contains(*id)).collect();
+        }
     }
 }
 
@@ -117,31 +95,70 @@ mod tests {
     use super::*;
     #[test]
     fn selection_preserves_identity_across_filter_reorder_and_removal() {
-        let a = TrackRef::Local("a".into());
-        let b = TrackRef::Local("b".into());
-        let c = TrackRef::Online(TrackId::Ncm(1));
+        let a = SelectionKey::Local(1);
+        let b = SelectionKey::Local(2);
+        let c = SelectionKey::Online(TrackId::Ncm(1));
         let mut selection = Selection::default();
         selection.enter();
-        selection.toggle(a.clone());
-        selection.toggle(c.clone());
-        selection.retain(|id| id == "a" || id == "b", |id| id == TrackId::Ncm(1));
-        assert!(selection.contains(&a));
-        selection.invert(vec![b.clone(), a.clone()]);
-        assert!(selection.contains(&b));
+        selection.toggle(a);
+        selection.toggle(c);
+        assert_eq!(selection.len(), 2);
+        selection.retain_available([b, a, c].into_iter());
+        assert!(selection.contains(a));
+        selection.invert([b, a].into_iter());
+        assert!(selection.contains(b));
         assert_eq!(selection.len(), 1);
-        selection.retain(|id| id == "a", |id| id == TrackId::Ncm(1));
+        selection.retain_available([a, c].into_iter());
         assert_eq!(selection.len(), 0);
-        selection.toggle_all(vec![a.clone(), a.clone()]);
+        selection.toggle_all([a, a].into_iter());
         assert_eq!(selection.len(), 1);
-        selection.toggle_all(vec![a]);
+        selection.toggle_all([a].into_iter());
         assert_eq!(selection.len(), 0);
         selection.summarize(0);
-        selection.toggle_visible(b.clone());
+        selection.toggle_visible(b);
         assert!(selection.all_visible(1));
         selection.toggle_visible(b);
         assert!(!selection.all_visible(1));
         selection.exit();
         assert!(!selection.active);
         assert!(!selection.all_visible(0));
+    }
+
+    #[test]
+    fn bulk_selection_uses_visible_order_membership_and_discards_hidden_selection() {
+        let mut selection = Selection::<u64>::default();
+        selection.enter();
+        selection.toggle_all([1, 2, 3].into_iter());
+        selection.summarize(1);
+        assert!(!selection.all_visible(2));
+        selection.toggle_all([3, 4].into_iter());
+        assert_eq!(selection.len(), 2);
+        assert!(selection.all_visible(2));
+        assert!(!selection.contains(1));
+        selection.invert([4, 5, 5].into_iter());
+        assert_eq!(selection.len(), 1);
+        assert!(selection.contains(5));
+        selection.toggle_all(std::iter::empty());
+        assert_eq!(selection.len(), 0);
+        assert!(!selection.all_visible(0));
+    }
+
+    #[test]
+    fn refreshed_keys_do_not_inherit_selection_and_new_sessions_change_epoch() {
+        let mut selection = Selection::<u64>::default();
+        selection.enter();
+        let previous = selection.epoch;
+        selection.toggle_all([11, 12].into_iter());
+        // A removed/reindexed file has a new catalog key; it is not reselected.
+        selection.retain_available([12, 31].into_iter());
+        selection.summarize(1);
+        assert!(selection.contains(12));
+        assert!(!selection.contains(11));
+        assert!(!selection.contains(31));
+        selection.enter();
+        assert_ne!(selection.epoch, previous);
+        assert!(selection.active);
+        assert_eq!(selection.len(), 0);
+        assert!(!selection.all_visible(1));
     }
 }

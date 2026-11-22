@@ -14,7 +14,7 @@ impl AccountView {
         let colors = crate::theme::colors(cx);
         let Some(account) = self.accounts.active() else {
             return crate::theme::circle("account", &self.label(), 40., colors.ink)
-                .icon("当前账号：未登录")
+                .icon("account.current_account_signed_out")
                 .glyph(20.)
                 .fill(0.05)
                 .hover_fill(0.1)
@@ -65,7 +65,8 @@ impl AccountView {
                     .justify_center()
                     .child(match avatar {
                         Some(image) => img(image).size_full().rounded_full().into_any_element(),
-                        None => icon("当前账号：未登录", 16., colors.muted).into_any_element(),
+                        None => icon("account.current_account_signed_out", 16., colors.muted)
+                            .into_any_element(),
                     }),
             )
             .when(!compact, |el| {

@@ -56,9 +56,9 @@ impl StatisticsView {
                     .next();
                 let month = first.map_or(0, |d| d.month());
                 let month_label = if month != previous_month {
-                    format!("{month}月")
+                    crate::i18n::month_label(month, crate::i18n::Locale::current())
                 } else {
-                    String::new()
+                    ""
                 };
                 previous_month = month;
                 div()
@@ -104,7 +104,9 @@ impl StatisticsView {
                         crate::tooltip::hint(
                             ("stat-day-hint", week * 7 + row),
                             cell,
-                            date.map_or(String::new(), |d| format!("{d} · {count} 次播放")),
+                            date.map_or(String::new(), |d| {
+                                crate::tf!("statistics.plays", d = d, count = count)
+                            }),
                             gpui_kit::base::Placement::Top,
                             window,
                             cx,
@@ -115,7 +117,11 @@ impl StatisticsView {
         panel(cx)
             .w(px(300.))
             .flex_shrink_0()
-            .child(heading("聆听足迹", "近 90 天".into(), cx))
+            .child(heading(
+                crate::tr!("statistics.listening_activity"),
+                crate::tr!("statistics.last_90_days").into(),
+                cx,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -137,9 +143,9 @@ impl StatisticsView {
                                     .line_height(px(13.))
                                     .text_color(tint(colors.muted, 0.5))
                                     .child(match i {
-                                        1 => "周一",
-                                        3 => "周三",
-                                        5 => "周五",
+                                        1 => crate::tr!("daily.mon"),
+                                        3 => crate::tr!("daily.wed"),
+                                        5 => crate::tr!("daily.fri"),
                                         _ => "",
                                     })
                             })),
@@ -155,7 +161,7 @@ impl StatisticsView {
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .text_color(tint(colors.muted, 0.5))
-                    .child("少")
+                    .child(crate::tr!("statistics.less"))
                     .children((1..=5).map(|level| {
                         let count = (level as f32 / 5. * max).round();
                         let alpha = if count == 0. {
@@ -168,7 +174,7 @@ impl StatisticsView {
                             .rounded(px(3.))
                             .bg(tint(colors.accent, alpha))
                     }))
-                    .child("多"),
+                    .child(crate::tr!("statistics.more")),
             )
     }
 
@@ -192,7 +198,11 @@ impl StatisticsView {
             .gap(px(8.))
             .flex_1()
             .min_w_0()
-            .child(heading("播放时段", String::new(), cx))
+            .child(heading(
+                crate::tr!("statistics.listening_hours"),
+                String::new(),
+                cx,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -222,7 +232,7 @@ impl StatisticsView {
                                         .line_height(px(9.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .opacity(0.8)
-                                        .child(label("最常播放")),
+                                        .child(label(crate::tr!("statistics.most_played"))),
                                 )
                                 .child(
                                     div()
@@ -241,9 +251,9 @@ impl StatisticsView {
                             .text_size(px(14.))
                             .text_color(tint(colors.muted, 0.4))
                             .child(label(if self.activity.is_some() {
-                                "暂无播放时段数据"
+                                crate::tr!("statistics.no_listening_hour_data_yet")
                             } else {
-                                "正在加载"
+                                crate::tr!("cloud.loading")
                             }))
                     }),
             )
@@ -268,8 +278,10 @@ impl StatisticsView {
                         .text_size(px(12.))
                         .line_height(px(16.))
                         .text_color(tint(colors.muted, 0.55))
-                        .child(label(format!(
-                            "你最喜欢在 {hour:02}:00 听歌，共计 {count} 首"
+                        .child(label(crate::tf!(
+                            "statistics.your_favorite_listening_hour_is_00_with_tracks_played",
+                            hour = format!("{:02}", hour),
+                            count = count
                         ))),
                 )
             })
@@ -279,7 +291,11 @@ impl StatisticsView {
         let colors = crate::theme::colors(cx);
         let formats = &self.summary.formats;
         let total_kinds = self.summary.format_kinds;
-        let shell = panel(cx).child(heading("音频格式", format!("{total_kinds} 种格式"), cx));
+        let shell = panel(cx).child(heading(
+            crate::tr!("statistics.audio_formats"),
+            crate::tf!("statistics.formats", total_kinds = total_kinds),
+            cx,
+        ));
         if formats.is_empty() {
             return shell.child(
                 div()
@@ -290,12 +306,10 @@ impl StatisticsView {
                     .justify_center()
                     .gap(px(8.))
                     .text_color(tint(colors.muted, 0.4))
-                    .child(crate::assets::icon("音乐库", 28., colors.muted).opacity(0.4))
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .child(label("暂无数据，去听一些歌吧")),
-                    ),
+                    .child(crate::assets::icon("assets.library", 28., colors.muted).opacity(0.4))
+                    .child(div().text_size(px(14.)).child(label(crate::tr!(
+                        "statistics.no_data_yet_go_listen_to_some_songs"
+                    )))),
             );
         }
         let total = self.summary.known_formats.max(1);
@@ -336,7 +350,7 @@ impl StatisticsView {
                                             div()
                                                 .text_size(px(10.))
                                                 .text_color(tint(colors.muted, 0.55))
-                                                .child(label("无损占比")),
+                                                .child(label(crate::tr!("statistics.lossless"))),
                                         )
                                         .child(
                                             div()
@@ -384,9 +398,13 @@ impl StatisticsView {
                                                     div()
                                                         .text_size(px(10.))
                                                         .text_color(tint(colors.muted, 0.5))
-                                                        .child(format!(
-                                                            "{count} 首 · {:.1}%",
-                                                            *count as f32 / total as f32 * 100.
+                                                        .child(crate::tf!(
+                                                            "statistics.tracks",
+                                                            count = count,
+                                                            a0 = format!(
+                                                                "{:.1}",
+                                                                *count as f32 / total as f32 * 100.
+                                                            )
                                                         )),
                                                 ),
                                         )

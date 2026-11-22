@@ -4,12 +4,8 @@ mod data;
 mod matching;
 mod view;
 use crate::{
-    account::AccountView,
-    client::{Client, Command},
-    latest_request::LatestRequest,
-    navigation::Navigate,
-    ncm::Entry,
-    paged_list::PagedList,
+    account::AccountView, client::Client, latest_request::LatestRequest, navigation::Navigate,
+    ncm::Entry, paged_list::PagedList,
 };
 use gpui_kit::{
     component::input::{InputEvent, InputState},
@@ -17,6 +13,7 @@ use gpui_kit::{
 };
 use std::{collections::HashSet, sync::Arc};
 pub struct CloudView {
+    row_actions: Entity<crate::list_actions::ListActions>,
     client: Arc<Client>,
     account: Entity<AccountView>,
     active: bool,
@@ -36,12 +33,12 @@ pub struct CloudView {
     capacity: u64,
     more: bool,
     loading: bool,
-    error: Option<String>,
+    error: Option<crate::i18n::Message>,
     scroll: PagedList,
     lane: LatestRequest<(u64, usize)>,
     task: Option<Task<()>>,
     prepare: Option<Task<()>>,
-    selection: crate::selection::Selection,
+    selection: crate::selection::Selection<lyne_app::TrackId>,
     picker: Entity<crate::playlist_picker::PlaylistPicker>,
     confirm: Vec<(lyne_app::TrackId, String)>,
     confirm_focus: FocusHandle,
@@ -56,6 +53,7 @@ pub struct CloudView {
     _providers: Task<()>,
     _input: Subscription,
     _updates: Task<()>,
+    _downloads: Subscription,
 }
 impl EventEmitter<Navigate> for CloudView {}
 impl CloudView {
@@ -65,7 +63,7 @@ impl CloudView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索"));
+        let input = cx.new(|cx| crate::text_input::localized_state("assets.search", window, cx));
         let picker =
             cx.new(|cx| crate::playlist_picker::PlaylistPicker::new(client.clone(), window, cx));
         let filter = cx.new(|_| crate::track_filter::TrackFilter::default());
@@ -122,6 +120,9 @@ impl CloudView {
             }
         });
         Self {
+            _downloads: cx.observe(&crate::downloads::owner(cx), |_, _, cx| cx.notify()),
+            row_actions: cx
+                .new(|cx| crate::list_actions::ListActions::new(client.clone(), window, cx)),
             client,
             account,
             active: false,
@@ -234,8 +235,9 @@ impl CloudView {
         }
     }
     fn filter(&mut self, cx: &mut Context<Self>) {
+        let sort = crate::track_sort::preference("cloud", true, cx);
         let visible = self.filter.update(cx, |filter, cx| {
-            filter.configure(self.index.clone(), &self.query, cx);
+            filter.configure_sorted(self.index.clone(), &self.query, sort, cx);
             filter.visible.clone()
         });
         self.accept_visible(visible);
@@ -261,7 +263,7 @@ impl CloudView {
         let work = cx.background_executor().spawn(async move {
             data::load(&app, user, offset)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| crate::i18n::error(&e))
         });
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -306,31 +308,33 @@ impl CloudView {
         if self.prepare.is_some() || self.loading || self.more || self.tracks.is_empty() {
             return;
         }
-        let ids = self
+        let tracks = self
             .tracks
             .iter()
-            .filter_map(|track| track.id.track())
+            .map(|track| track.queue_track())
             .collect::<Vec<_>>();
         let client = self.client.clone();
         let generation = client.begin_online_preparation();
         let user = self.user;
-        let work = cx
-            .background_executor()
-            .spawn(async move { crate::online_playback::resolve(&client, &ids, generation).await });
+        let identity = (user, self.account_revision);
+        let work = cx.background_executor().spawn(async move {
+            crate::online_playback::queue(
+                &client,
+                tracks,
+                generation,
+                Some(identity),
+                crate::online_playback::QueueAction::Play(0),
+            )
+            .await
+        });
         self.prepare = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.prepare = None;
                 if this.user == user {
                     match result {
-                        Ok(Some(paths)) => this.client.send(Command::PreparedOnline {
-                            generation,
-                            paths,
-                            start: 0,
-                            append: false,
-                        }),
-                        Ok(None) => {}
-                        Err(e) => crate::feedback::show(e.to_string(), true, cx),
+                        Ok(_) => {}
+                        Err(e) => crate::feedback::show(crate::i18n::error(&e), true, cx),
                     }
                 }
                 cx.notify();

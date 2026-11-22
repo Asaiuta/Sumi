@@ -2,7 +2,8 @@
 //! this view derives display state from confirmed records and typed tasks only.
 use super::RootManager;
 use super::data::Action;
-use crate::menu::{DropdownMenu, MenuItem};
+use crate::menu::{DropdownMenu, Menu, MenuItem};
+use crate::theme::tokens;
 use crate::{
     assets::icon,
     controls::{ActionButton, tint},
@@ -15,11 +16,10 @@ use gpui_kit::{
 };
 use lyne_app::application::analysis::library::LibraryScanMode;
 use lyne_app::application::analysis::tasks::TaskStatus;
+use lyne_app::cue_sheet::CueTextEncoding;
 
 const ROW_HEIGHT: f32 = 76.;
 const MAX_LIST_HEIGHT: f32 = 360.;
-const ERROR_INK: u32 = 0xef4444;
-const WARNING_INK: u32 = 0xf59e0b;
 
 /// Owned projection so row rendering never borrows the snapshot across listeners.
 struct Row {
@@ -31,6 +31,19 @@ struct Row {
     tone: u32,
     scanning: bool,
     cancellable: bool,
+    local: bool,
+    cue_encoding: CueTextEncoding,
+}
+
+fn cue_encoding_label(encoding: CueTextEncoding) -> &'static str {
+    match encoding {
+        CueTextEncoding::Auto => crate::tr!("library.detect_automatically"),
+        CueTextEncoding::Utf8 => "UTF-8",
+        CueTextEncoding::Utf16Le => "UTF-16 LE",
+        CueTextEncoding::Utf16Be => "UTF-16 BE",
+        CueTextEncoding::Gb18030 => "GB18030",
+        CueTextEncoding::ShiftJis => "Shift-JIS",
+    }
 }
 
 /// Canonicalized local roots carry the Windows verbatim prefix; it is a storage
@@ -65,52 +78,59 @@ impl RootManager {
                 let scanning = self.snapshot.scanning(root);
                 let cancellable = self.snapshot.cancellable(root.root_id);
                 let (status, tone) = match task {
-                    Some(task) if task.status == TaskStatus::Error => ("扫描失败", ERROR_INK),
-                    Some(task) if task.status == TaskStatus::Timeout => ("扫描超时", ERROR_INK),
+                    Some(task) if task.status == TaskStatus::Error => {
+                        (crate::tr!("library.scan_failed"), tokens::ERROR)
+                    }
+                    Some(task) if task.status == TaskStatus::Timeout => {
+                        (crate::tr!("library.scan_timed_out"), tokens::ERROR)
+                    }
                     Some(task) if task.status == TaskStatus::Queued => (
                         if root.scan_status == "scanning" {
-                            "扫描中 · 已排队"
+                            crate::tr!("library.scanning_queued")
                         } else {
-                            "已排队"
+                            crate::tr!("library.queued")
                         },
                         colors.accent,
                     ),
                     Some(task) if task.status == TaskStatus::Canceled => (
                         if scanning && cancellable {
-                            "扫描中"
+                            crate::tr!("library.scanning")
                         } else if scanning {
-                            "正在取消"
+                            crate::tr!("library.cancelling")
                         } else {
-                            "已取消"
+                            crate::tr!("downloads.canceled")
                         },
-                        WARNING_INK,
+                        tokens::WARNING,
                     ),
-                    _ if scanning => ("扫描中", colors.accent),
-                    _ if root.scan_status == "error" => ("目录不可用或扫描失败", ERROR_INK),
-                    _ => ("已就绪", colors.muted),
+                    _ if scanning => (crate::tr!("library.scanning"), colors.accent),
+                    _ if root.scan_status == "error" => (
+                        crate::tr!("library.folder_unavailable_or_scan_failed"),
+                        tokens::ERROR,
+                    ),
+                    _ => (crate::tr!("library.ready"), colors.muted),
                 };
                 let detail = match task {
                     Some(task) if task.status == TaskStatus::Error => {
                         task.error.clone().unwrap_or_default()
                     }
                     Some(task) if task.status == TaskStatus::Queued => {
-                        "等待当前扫描完成后执行".to_string()
+                        crate::tr!("library.waiting_for_the_current_scan_to_finish").to_string()
                     }
                     _ if scanning => progress.map_or_else(
-                        || "等待扫描进度".to_string(),
+                        || crate::tr!("library.waiting_for_scan_progress").to_string(),
                         |progress| {
-                            format!(
-                                "已扫描 {} · 已索引 {} · 已移除 {}",
-                                progress.scanned_files,
-                                progress.indexed_files,
-                                progress.removed_files
+                            crate::tf!(
+                                "library.scanned_indexed_removed",
+                                a0 = progress.scanned_files,
+                                a1 = progress.indexed_files,
+                                a2 = progress.removed_files
                             )
                         },
                     ),
                     _ => {
-                        let mut detail = format!("{} 首曲目", root.track_count);
+                        let mut detail = crate::tf!("library.tracks", a0 = root.track_count);
                         if let Some(reason) = &progress.and_then(|p| p.partial_reason.clone()) {
-                            detail.push_str(" · 部分完成：");
+                            detail.push_str(crate::tr!("library.partially_complete"));
                             detail.push_str(reason);
                         }
                         if let Some(date) = scanned_at(root.last_scan_finished_at_epoch_secs) {
@@ -133,6 +153,8 @@ impl RootManager {
                     tone,
                     scanning,
                     cancellable,
+                    local: root.source_kind == "local",
+                    cue_encoding: CueTextEncoding::parse(&root.cue_encoding).unwrap_or_default(),
                 }
             })
             .collect()
@@ -192,9 +214,29 @@ impl RootManager {
         );
         let view = cx.entity().downgrade();
         let cancellable = row.cancellable;
+        let local = row.local;
+        let cue_encoding = row.cue_encoding;
+        let encoding_menu =
+            CueTextEncoding::ALL
+                .into_iter()
+                .fold(Menu::default(), |menu, encoding| {
+                    let owner = view.clone();
+                    menu.item(MenuItem::new(cue_encoding_label(encoding)).on_click(
+                        move |_, _, cx| {
+                            let _ = owner.update(cx, |this, cx| {
+                                this.change(Action::CueEncoding(id, encoding), cx)
+                            });
+                        },
+                    ))
+                });
+        let encoding_item = MenuItem::new(crate::tf!(
+            "library.cue_encoding",
+            a0 = cue_encoding_label(cue_encoding)
+        ))
+        .submenu(encoding_menu);
         let action = crate::theme::circle(
             SharedString::from(format!("root-more-{id}")),
-            "更多",
+            "assets.more",
             32.,
             colors.ink,
         )
@@ -204,23 +246,35 @@ impl RootManager {
             let incremental = view.clone();
             let full = view.clone();
             let cancel = view.clone();
-            menu.item(MenuItem::new("重新扫描").on_click(move |_, _, cx| {
-                let _ = incremental.update(cx, |this, cx| {
-                    this.change(Action::Rescan(id, LibraryScanMode::Incremental), cx)
-                });
-            }))
-            .item(MenuItem::new("强制全量扫描").on_click(move |_, _, cx| {
-                let _ = full.update(cx, |this, cx| {
-                    this.change(Action::Rescan(id, LibraryScanMode::Full), cx)
-                });
-            }))
-            .item(
-                MenuItem::new("取消扫描及排队")
-                    .disabled(!cancellable)
-                    .on_click(move |_, _, cx| {
-                        let _ = cancel.update(cx, |this, cx| this.change(Action::Cancel(id), cx));
+            let mut menu = menu
+                .item(
+                    MenuItem::new(crate::tr!("library.rescan")).on_click(move |_, _, cx| {
+                        let _ = incremental.update(cx, |this, cx| {
+                            this.change(Action::Rescan(id, LibraryScanMode::Incremental), cx)
+                        });
                     }),
-            )
+                )
+                .item(
+                    MenuItem::new(crate::tr!("library.force_full_scan")).on_click(
+                        move |_, _, cx| {
+                            let _ = full.update(cx, |this, cx| {
+                                this.change(Action::Rescan(id, LibraryScanMode::Full), cx)
+                            });
+                        },
+                    ),
+                )
+                .item(
+                    MenuItem::new(crate::tr!("library.cancel_scan_and_pending_scans"))
+                        .disabled(!cancellable)
+                        .on_click(move |_, _, cx| {
+                            let _ =
+                                cancel.update(cx, |this, cx| this.change(Action::Cancel(id), cx));
+                        }),
+                );
+            if local {
+                menu = menu.item(encoding_item.clone());
+            }
+            menu
         });
         div()
             .h(px(ROW_HEIGHT))
@@ -238,13 +292,13 @@ impl RootManager {
                     .gap(px(12.))
                     .bg(tint(colors.ink, 0.04))
                     .hover(|el| el.bg(tint(colors.accent, 0.06)))
-                    .child(icon("文件夹", 16., colors.muted))
+                    .child(icon("assets.folders", 16., colors.muted))
                     .child(info)
                     .child(action)
                     .child(
                         crate::theme::circle(
                             SharedString::from(format!("root-remove-{id}")),
-                            "移除音乐目录",
+                            "assets.remove_music_folder",
                             32.,
                             colors.ink,
                         )
@@ -267,9 +321,9 @@ impl Render for RootManager {
             .remove
             .and_then(|id| self.snapshot.roots.iter().find(|root| root.root_id == id))
             .map_or_else(String::new, |root| {
-                format!(
-                    "确定移除「{}」吗？仅属于此目录的歌曲及其歌单、喜欢、播放队列、历史和分析记录将一并清理。其他目录仍在使用的歌曲会保留。磁盘上的文件不会被删除。",
-                    root.display_name
+                crate::tf!(
+                    "library.remove_tracks_belonging_only_to_this_folder_will_also_be_remov",
+                    a0 = root.display_name
                 )
             });
         let removing = self.remove.is_some();
@@ -277,7 +331,7 @@ impl Render for RootManager {
         let confirmation = crate::confirmation::Confirmation::new(
             "library-root-remove",
             removing,
-            "移除音乐目录",
+            crate::tr!("assets.remove_music_folder"),
             message,
             self.confirm_focus.clone(),
             move |confirmed, window, cx| {
@@ -305,7 +359,7 @@ impl Render for RootManager {
                 div()
                     .text_size(p.unit(12.))
                     .text_color(rgb(colors.muted))
-                    .child(label(format!("{count} 个音乐目录"))),
+                    .child(label(crate::tf!("library.music_folders", count = count))),
             );
         if count == 0 {
             body = body.child(
@@ -318,17 +372,17 @@ impl Render for RootManager {
                     .items_center()
                     .justify_center()
                     .text_color(tint(colors.muted, 0.5))
-                    .child(icon("文件夹", 44., colors.muted))
+                    .child(icon("assets.folders", 44., colors.muted))
                     .child(div().mt(p.unit(16.)).child(label(if busy {
-                        "正在读取音乐目录"
+                        crate::tr!("library.reading_music_folders")
                     } else {
-                        "尚未添加音乐目录"
+                        crate::tr!("library.no_music_folders_yet")
                     })))
                     .child(
                         div()
                             .mt(p.unit(4.))
                             .text_size(p.unit(12.))
-                            .child(label("添加后会自动扫描其中的音频文件")),
+                            .child(label(crate::tr!("library.audio_files_will_be_scanned_automatically_after_you_add_a_fold"))),
                     ),
             );
         } else {
@@ -352,25 +406,30 @@ impl Render for RootManager {
             );
         }
         body = body.child(
-            ActionButton::labeled("root-add", "添加文件夹", "本地目录管理", 36.)
-                .w_full()
-                .fill(0.12)
-                .hover_fill(0.16)
-                .scaled(p.scale)
-                .disabled(busy)
-                .on_click(cx.listener(|this, _, _, cx| this.choose(cx))),
+            ActionButton::labeled(
+                "root-add",
+                crate::tr!("library.add_folder"),
+                "assets.manage_music_folders",
+                36.,
+            )
+            .w_full()
+            .fill(0.12)
+            .hover_fill(0.16)
+            .scaled(p.scale)
+            .disabled(busy)
+            .on_click(cx.listener(|this, _, _, cx| this.choose(cx))),
         );
         let settings = self.snapshot.settings;
         for (id, title, checked, startup) in [
             (
                 "root-startup-scan",
-                "启动时扫描本地目录",
+                crate::tr!("library.scan_local_folders_on_startup"),
                 settings.scan_on_startup,
                 true,
             ),
             (
                 "root-watch-folders",
-                "自动监听文件变化",
+                crate::tr!("library.watch_for_file_changes"),
                 settings.watch_folders,
                 false,
             ),
@@ -407,19 +466,24 @@ impl Render for RootManager {
                     .flex_col()
                     .items_start()
                     .gap(p.unit(8.))
-                    .child(div().text_color(rgb(ERROR_INK)).child(label(error)))
+                    .child(div().text_color(rgb(tokens::ERROR)).child(label(error)))
                     .child(
-                        ActionButton::labeled("root-retry", "重试", "刷新", 32.)
-                            .scaled(p.scale)
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
+                        ActionButton::labeled(
+                            "root-retry",
+                            crate::tr!("cloud.retry"),
+                            "assets.refresh",
+                            32.,
+                        )
+                        .scaled(p.scale)
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
                     ),
             );
         }
         let popup = p
             .frame_with_description(
-                "音乐目录管理",
-                Some("管理扫描目录与自动同步".into()),
+                crate::tr!("library.music_folders_310"),
+                Some(crate::tr!("library.manage_scan_folders_and_automatic_syncing").into()),
                 480.,
                 false,
                 window,

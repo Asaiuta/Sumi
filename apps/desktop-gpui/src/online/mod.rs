@@ -1,9 +1,10 @@
 //! Online collections have their own bounded I/O lane and virtualized views.
+mod batch;
 pub mod data;
 mod subscription;
 mod view;
 use crate::{
-    client::{Client, Command},
+    client::Client,
     latest_request::LatestRequest,
     navigation::{Navigate, Route},
 };
@@ -24,7 +25,17 @@ enum Response {
 }
 
 pub struct OnlineView {
+    row_actions: Entity<crate::list_actions::ListActions>,
     pub active: bool,
+    selection: crate::selection::Selection<lyne_app::TrackId>,
+    picker: Entity<crate::playlist_picker::PlaylistPicker>,
+    edit_open: bool,
+    edit_delete: bool,
+    edit_remove: Vec<lyne_app::TrackId>,
+    edit_name: Entity<InputState>,
+    edit_focus: FocusHandle,
+    edit_work: Option<Task<()>>,
+    _edit_input: Subscription,
     client: Arc<Client>,
     route: Option<DetailRoute>,
     detail: Option<Detail>,
@@ -32,11 +43,12 @@ pub struct OnlineView {
     query: String,
     visible: Vec<usize>,
     filter: Entity<crate::track_filter::TrackFilter>,
+    album_layout: Arc<crate::track_filter::album::Layout>,
     search: Arc<crate::track_filter::SearchIndex>,
     _filter: Subscription,
     scroll: crate::paged_list::PagedList,
     loading: bool,
-    error: Option<String>,
+    error: Option<crate::i18n::Message>,
     collapsed: bool,
     requests: LatestRequest<Request>,
     fetch: Option<Task<()>>,
@@ -47,12 +59,13 @@ pub struct OnlineView {
     description_focus: FocusHandle,
     restore_focus: Option<FocusHandle>,
     preparing: bool,
-    action_error: Option<String>,
+    action_error: Option<crate::i18n::Message>,
     prepare: Option<Task<()>>,
     subscription: Option<Task<()>>,
     subscription_state: subscription::Projection,
     _input: Subscription,
     _updates: Task<()>,
+    _downloads: Subscription,
     _providers: Task<()>,
 }
 impl EventEmitter<Navigate> for OnlineView {}
@@ -63,10 +76,12 @@ impl OnlineView {
             &filter,
             |this, filter, _: &crate::track_filter::Changed, cx| {
                 this.visible = filter.read(cx).visible.as_ref().clone();
+                this.album_layout = filter.read(cx).album.clone();
+                this.summarize_selection();
                 cx.notify();
             },
         );
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索"));
+        let input = cx.new(|cx| crate::text_input::localized_state("assets.search", window, cx));
         let sub = cx.subscribe(&input, |this, input, event, cx| {
             if matches!(event, InputEvent::Change) {
                 this.query = input.read(cx).value().trim().to_lowercase();
@@ -111,7 +126,17 @@ impl OnlineView {
                 if this
                     .update(cx, |this, cx| {
                         this.requests.invalidate();
-                        if this.active {
+                        // Ownership is hidden until the refreshed account-bound detail arrives.
+                        if let Some(detail) = &mut this.detail {
+                            detail.account = None;
+                        }
+                        this.edit_open = false;
+                        this.selection.exit();
+                        if this.edit_work.is_some() {
+                            // The edit completion owns reload/navigation. A delete
+                            // must not start a detail read for the removed playlist.
+                            this.loading = false;
+                        } else if this.active {
                             this.reload(cx);
                         } else {
                             this.detail = None;
@@ -124,7 +149,22 @@ impl OnlineView {
                 }
             }
         });
+        let edit_name = cx.new(|cx| InputState::new(window, cx));
+        let edit_input = cx.subscribe(&edit_name, |_, _, _: &InputEvent, cx| cx.notify());
         Self {
+            _downloads: cx.observe(&crate::downloads::owner(cx), |_, _, cx| cx.notify()),
+            row_actions: cx
+                .new(|cx| crate::list_actions::ListActions::new(client.clone(), window, cx)),
+            selection: Default::default(),
+            picker: cx
+                .new(|cx| crate::playlist_picker::PlaylistPicker::new(client.clone(), window, cx)),
+            edit_open: false,
+            edit_delete: false,
+            edit_remove: vec![],
+            edit_name,
+            edit_focus: cx.focus_handle(),
+            edit_work: None,
+            _edit_input: edit_input,
             active: false,
             client,
             route: None,
@@ -133,6 +173,7 @@ impl OnlineView {
             query: String::new(),
             visible: vec![],
             filter,
+            album_layout: Arc::default(),
             search: Arc::default(),
             _filter: filter_subscription,
             scroll: crate::paged_list::PagedList::default(),
@@ -158,6 +199,8 @@ impl OnlineView {
         }
     }
     pub fn configure(&mut self, route: DetailRoute, window: &mut Window, cx: &mut Context<Self>) {
+        self.selection.exit();
+        self.edit_open = false;
         let same = self.route.is_some_and(|old| old.same_collection(route));
         self.route = Some(route);
         self.collapsed = route.albums;
@@ -183,9 +226,17 @@ impl OnlineView {
             self.request(Request::Initial(route), cx);
         }
     }
+    fn sort_scope(&self) -> &'static str {
+        match self.route.map(|r| r.kind) {
+            Some(CollectionKind::Album) => "album",
+            Some(CollectionKind::Artist) => "artist",
+            _ => "playlist",
+        }
+    }
     fn filter(&mut self, cx: &mut Context<Self>) {
+        let sort = crate::track_sort::preference(self.sort_scope(), true, cx);
         self.filter.update(cx, |filter, cx| {
-            filter.configure(self.search.clone(), &self.query, cx)
+            filter.configure_sorted(self.search.clone(), &self.query, sort, cx)
         });
     }
     fn request(&mut self, request: Request, cx: &mut Context<Self>) {
@@ -210,7 +261,7 @@ impl OnlineView {
                     data::page(&app, *route, page).await.map(Response::Page)
                 }
             }
-            .map_err(|e| e.to_string());
+            .map_err(|e| crate::i18n::error(&e));
             (request, result)
         });
         self.fetch = Some(cx.spawn(async move |this, cx| {
@@ -275,6 +326,8 @@ impl OnlineView {
                         }
                     }
                     if let Some(detail) = &this.detail {
+                        this.selection
+                            .retain_available(detail.tracks.iter().filter_map(|t| t.id.track()));
                         let added = crate::track_filter::SearchIndex::build(
                             detail
                                 .tracks
@@ -284,13 +337,26 @@ impl OnlineView {
                                 .map(|(i, t)| {
                                     (i, [t.name.as_str(), t.artist.as_str(), t.album.as_str()])
                                 }),
-                        );
+                        )
+                        .with_values(|i| (&detail.tracks[i]).into());
                         let mut index = if first_new == 0 {
                             crate::track_filter::SearchIndex::default()
                         } else {
                             this.search.as_ref().clone()
                         };
                         index.append(added);
+                        if this.route.is_some_and(|r| r.kind == CollectionKind::Album) {
+                            index = index.with_album_discs(
+                                detail
+                                    .tracks
+                                    .iter()
+                                    .enumerate()
+                                    .filter_map(|(i, t)| {
+                                        Some((i, *detail.discs.get(&t.id.track()?)?))
+                                    })
+                                    .collect(),
+                            );
+                        }
                         this.search = Arc::new(index);
                     }
                     this.filter(cx);
@@ -348,35 +414,40 @@ impl OnlineView {
         let Some(detail) = &self.detail else {
             return;
         };
-        let ids: Vec<_> = self
+        let tracks: Vec<_> = self
             .visible
             .iter()
-            .filter_map(|i| detail.tracks[*i].id.track())
+            .map(|i| detail.tracks[*i].queue_track())
             .collect();
-        if ids.is_empty() {
+        if tracks.is_empty() {
             return;
         }
         self.preparing = true;
         self.action_error = None;
         let client = self.client.clone();
         let generation = client.begin_online_preparation();
-        let work = cx
-            .background_executor()
-            .spawn(async move { crate::online_playback::resolve(&client, &ids, generation).await });
+        let work = cx.background_executor().spawn(async move {
+            crate::online_playback::queue(
+                &client,
+                tracks,
+                generation,
+                None,
+                if append {
+                    crate::online_playback::QueueAction::Append
+                } else {
+                    crate::online_playback::QueueAction::Play(0)
+                },
+            )
+            .await
+        });
         self.prepare = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.preparing = false;
                 this.prepare = None;
                 match result {
-                    Ok(Some(paths)) => this.client.send(Command::PreparedOnline {
-                        generation,
-                        paths,
-                        start: 0,
-                        append,
-                    }),
-                    Ok(None) => {}
-                    Err(error) => this.action_error = Some(error.to_string()),
+                    Ok(_) => {}
+                    Err(error) => this.action_error = Some(crate::i18n::error(&error)),
                 }
                 cx.notify();
             });
@@ -394,7 +465,7 @@ impl OnlineView {
         let work = cx.background_executor().spawn(async move {
             data::toggle_subscription(&app, route)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| crate::i18n::error(&e))
         });
         self.subscription = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -410,9 +481,9 @@ impl OnlineView {
                         }
                         crate::feedback::show(
                             if selected {
-                                "收藏成功"
+                                crate::tm!("online.added_to_favorites")
                             } else {
-                                "已取消收藏"
+                                crate::tm!("online.removed_from_favorites")
                             },
                             false,
                             cx,

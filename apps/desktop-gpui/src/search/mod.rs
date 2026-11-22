@@ -59,8 +59,8 @@ pub struct SearchView {
     more: bool,
     next_offset: usize,
     loading: bool,
-    error: Option<String>,
-    dialog_error: Option<String>,
+    error: Option<crate::i18n::Message>,
+    dialog_error: Option<crate::i18n::Message>,
     scroll: crate::paged_list::PagedList,
     body_scroll: ScrollHandle,
     body_height: Pixels,
@@ -81,7 +81,7 @@ impl EventEmitter<Navigate> for SearchView {}
 
 impl SearchView {
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let history = cx.global::<history::HistoryStore>().initial.clone();
+        let history = cx.global::<history::HistoryStore>().values.clone();
         let errors = cx.global::<history::HistoryStore>().errors.clone();
         let history_errors = cx.spawn(async move |this, cx| {
             while let Ok(message) = errors.recv().await {
@@ -122,7 +122,9 @@ impl SearchView {
                 }
             }
         });
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索歌曲、歌手或专辑"));
+        let input = cx.new(|cx| {
+            crate::text_input::localized_state("search.search_songs_artists_or_albums", window, cx)
+        });
         let subscription =
             cx.subscribe_in(
                 &input,
@@ -284,7 +286,7 @@ impl SearchView {
                 })
             }
             .await;
-            result.map_err(|error| error.to_string())
+            result.map_err(|error| crate::i18n::error(&error))
         });
         self.lane(channel).fetch = Some(cx.spawn(async move |this, cx| {
             let response = work.await;
@@ -298,7 +300,7 @@ impl SearchView {
             });
         }));
     }
-    fn receive(&mut self, request: Request, response: Result<Response, String>) {
+    fn receive(&mut self, request: Request, response: Result<Response, crate::i18n::Message>) {
         let is_result = matches!(request, Request::Results { .. });
         let is_hot = matches!(request, Request::Hot);
         let parsed = response.map(|response| match response {
@@ -385,7 +387,7 @@ impl SearchView {
             cx,
         );
     }
-    fn save_history(&self, cx: &App) {
-        cx.global::<history::HistoryStore>().save(&self.history);
+    fn save_history(&self, cx: &mut App) {
+        cx.global_mut::<history::HistoryStore>().save(&self.history);
     }
 }

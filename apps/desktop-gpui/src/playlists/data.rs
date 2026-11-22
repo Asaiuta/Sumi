@@ -78,7 +78,7 @@ pub async fn list(app: &AppServices, user: Option<u64>) -> Result<Groups> {
 }
 pub struct Detail {
     pub playlist: Playlist,
-    pub ids: Vec<String>,
+    pub ids: std::sync::Arc<Vec<String>>,
 }
 pub async fn detail(app: &AppServices, id: &str) -> Result<Detail> {
     let value = app.library().playlist(id.to_owned())?.result().await?;
@@ -91,7 +91,7 @@ pub async fn detail(app: &AppServices, id: &str) -> Result<Detail> {
         .collect();
     Ok(Detail {
         playlist: value.playlist.into(),
-        ids,
+        ids: std::sync::Arc::new(ids),
     })
 }
 
@@ -125,7 +125,7 @@ mod tests {
         };
         let detail = Detail {
             playlist: serde_json::from_value(json!({"playlist_id":"mine","name":"Mine"})).unwrap(),
-            ids: vec!["c".into(), "gone".into(), "b".into(), "a".into()],
+            ids: std::sync::Arc::new(vec!["c".into(), "gone".into(), "b".into(), "a".into()]),
         };
         let index = catalog
             .collections
