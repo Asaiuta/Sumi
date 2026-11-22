@@ -1045,6 +1045,51 @@ report JSON, native launch metadata) carries a versioned provenance block:
 
 ## Dependencies
 
+### Release allocation evidence
+
+The workspace's `assert_no_alloc` dependency enables its default
+`disable_release` feature. A release test wrapped only in
+`assert_no_alloc::assert_no_alloc` does **not** prove allocation freedom.
+For release DSP qualification, install a benchmark/test-only allocator observer
+and verify its positive control (one allocation and one free) in that build.
+Compare both allocation and deallocation counters across startup, processing,
+parameter changes and restart. Production allocation policy stays unchanged.
+See `crates/lyne-app/benches/stretch_candidate/allocations.rs` and
+`cargo test -p lyne-app --test stretch_candidate --release --locked`.
+
+Candidate DSP dependencies belong in dev-dependencies until their format,
+memory, timing and quality gates pass. Record actual achieved speed/pitch and
+compare worst indivisible processing steps against the callback period;
+average throughput alone cannot qualify a callback. Keep constructor heap,
+owned buffer bytes (which can exclude FFT plans) and process RSS distinct.
+
+For worker-based DSP experiments, qualify readiness and output with the same
+epoch. A raw ready-queue length can still count the old seek after a replacement
+is admitted. Exercise a partially consumed old block, paused/full-queue
+backpressure, source starvation without EOF, finite tails and joined shutdown.
+Keep source read-ahead separate from the callback's audible cursor, and observe
+allocation/free on both threads (thread-local observers do not aggregate them).
+
+Record the scheduler policy and concurrent build activity with paced delivery
+results. If the harness moves its next deadline after a late wake, it can consume
+slower than a real device; zero queue shortfalls does not qualify a continuously
+clocked output. Keep output seconds, measured wall time and invocation lateness
+distinct. Reuse `runtime::audio_thread_init` when testing the app's audio policy;
+do not silently compare ordinary-priority workers with registered output threads.
+Keep failed scheduling configurations and change the experiment identity before
+changing scheduling or queue capacity. The worker screen lives in
+`benches/time_stretch_delivery_perf.rs`; production handoff/clock gates are separate.
+
+To close the paced-consumption limitation, use a separately frozen actual-device
+cadence probe (`benches/time_stretch_device_perf.rs`). Record the accepted device,
+rate/channels/sample format and actual callback-size range. A muted final output
+can exercise the full kernel and delivery work without audible test tones, but
+does not establish listening quality, production DSP-chain behavior, other
+devices or exclusive-mode deadlines. Record thread initialization separately,
+stop/drop the stream before reading final counters, then join its worker.
+
+### Dependency selection
+
 | Crate | Purpose | When to use |
 |-------|---------|-------------|
 | `parking_lot` | Mutex/RwLock | All mutex needs (faster than std, no poisoning) |

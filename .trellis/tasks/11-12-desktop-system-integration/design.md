@@ -36,7 +36,7 @@ G/platform/taskbar.rs   缩略图按钮与进度
 G/platform/instance.rs  单实例互斥量与唤醒消息
 ```
 
-非 Windows 下 `platform` 编译为空实现；R9 另行安排。
+非 Windows 下 `platform` 编译为空实现。R9仍由本任务跟踪并阻塞归档，直到Linux/macOS构建与真机媒体控制验收环境可用；不得将其视为已转交或完成。
 
 ### 动作（R1）
 

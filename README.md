@@ -73,11 +73,14 @@ Lyne/
 # 构建单进程 GPUI 桌面，并检查 Windows 运行库依赖
 pwsh -NoProfile -File scripts/build-desktop.ps1
 
+# 手动 Cargo 命令统一使用共享的项目内 Cargo home 和 target
+pwsh -NoProfile -File scripts/cargo.ps1 test --workspace --locked
+
 # 启动原生桌面；音频运行时嵌入同一进程
 pwsh -NoProfile -File apps/desktop-gpui/scripts/run.ps1
 ```
 
-默认产物为 target/release/lyne-desktop-gpui.exe。脚本支持 CARGO_TARGET_DIR；启动脚本支持 -Binary、-DataDir 显式路径。可选服务使用 `cargo build --release --locked -p lyne-audio-server` 单独构建，产物名为 audio_server.exe。当前提供原生可执行文件和启动脚本，安装器尚未完成。
+默认产物为 target/release/lyne-desktop-gpui.exe。脚本支持仓库内的 CARGO_TARGET_DIR；启动脚本支持 -Binary、-DataDir 显式路径。可选服务使用 `pwsh -NoProfile -File scripts/cargo.ps1 build --release --locked -p lyne-audio-server` 单独构建，产物名为 audio_server.exe。当前提供原生可执行文件和启动脚本，安装器尚未完成。
 
 默认数据目录为 %LOCALAPPDATA%/SPlayer/GPUI。更详细的运行与功能边界见 [原生桌面说明](apps/desktop-gpui/README.md)。
 
@@ -88,7 +91,7 @@ pwsh -NoProfile -File apps/desktop-gpui/scripts/run.ps1
 pwsh -NoProfile -File scripts/build-desktop.ps1 -Check
 
 # 整个工作区
-cargo test --workspace --locked
+pwsh -NoProfile -File scripts/cargo.ps1 test --workspace --locked
 
 # 独立临时数据与静音音频的嵌入式集成测试（需要实际输出设备）
 cmd /c apps\desktop-gpui\scripts\build.cmd integration
@@ -159,7 +162,7 @@ npm --prefix tools/performance test
 
 欢迎提交 issue 和 pull request。建议在提交前至少运行与改动相关的检查：
 
-- Rust：`cargo fmt`、`cargo check --workspace --all-targets`、相关 `cargo test`
+- Rust：通过 `scripts/cargo.ps1` 运行 `fmt`、`check --workspace --all-targets` 和相关 `test`
 - GPUI：`cmd /c apps\desktop-gpui\scripts\build.cmd check`
 - 提交信息：建议遵循 [Conventional Commits](https://www.conventionalcommits.org/)
 
@@ -177,7 +180,7 @@ npm --prefix tools/performance test
 
 跑 release bench 时建议用包装脚本（验证实际运行库依赖，使用统一 release profile）：
 
-默认产物写入 `target/benchmarks`（或 `$env:CARGO_TARGET_DIR/benchmarks`），避免基准附带构建覆盖正式服务。使用 `-TargetDir` 时也应指定独立的基准目录。
+默认产物写入 `target/benchmarks`（或仓库内 `$env:CARGO_TARGET_DIR/benchmarks`），避免基准附带构建覆盖正式服务。使用 `-TargetDir` 时也应指定仓库内独立的基准目录。
 
 ```powershell
 .\scripts\run-release-bench.ps1 -Bench source_seek_perf --quick
@@ -191,7 +194,7 @@ npm --prefix tools/performance test
 
 ```powershell
 $env:RUSTFLAGS = "-C target-cpu=native"
-cargo build --release -p lyne-desktop-gpui
+pwsh -NoProfile -File scripts/cargo.ps1 build --release -p lyne-desktop-gpui
 ```
 
 ### 可选 HTTP 服务的 AVX2 / AVX-512 构建
@@ -201,14 +204,14 @@ cargo build --release -p lyne-desktop-gpui
 ```powershell
 .\scripts\build_all.ps1
 
-# 可覆盖构建缓存和导出目录；相对路径以调用者当前目录为基准
-.\scripts\build_all.ps1 -TargetDir D:\Build\LyneVariants -OutputDir D:\Build\LyneServer
+# 可覆盖构建缓存和导出目录；相对路径以主 checkout 根目录为基准
+.\scripts\build_all.ps1 -TargetDir target/server-variants -OutputDir output/audio_engine
 
 # 隔离的脚本回归，不编译、不启动播放器
 pwsh -NoProfile -File scripts/tests/build_all.tests.ps1
 ```
 
-默认构建缓存为 `target/server-variants`（设置 `CARGO_TARGET_DIR` 时改用该目录），两种 CPU 分别使用独立子目录。导出目录默认仍为仓库同级的 `audio_engine`，保留 `audio_server.exe` / `audio_server_avx512.exe` 文件名；导出前验证并附带实际需要的 Windows 运行库，不移动 Cargo 原产物。
+默认构建缓存为 `target/server-variants`（设置仓库内的 `CARGO_TARGET_DIR` 时使用该目录），两种 CPU 分别使用独立子目录。导出目录默认为 `output/audio_engine`，保留 `audio_server.exe` / `audio_server_avx512.exe` 文件名；导出前验证并附带实际需要的 Windows 运行库，不移动 Cargo 原产物。`scripts/cargo.ps1` 为手动 Cargo 命令设置主 checkout 共享的 Cargo home、target 和临时目录。不同 worktree 的 Cargo 构建会串行使用共享 target 锁，完成后可复用已有依赖产物。
 
 额外编译选项使用 `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS`；若存在优先级更高的 `RUSTFLAGS` / `CARGO_ENCODED_RUSTFLAGS`，脚本直接拒绝，避免静默生成错误 CPU 版本。成功和失败都会恢复调用者的环境变量与工作目录。
 

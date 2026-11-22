@@ -1400,3 +1400,65 @@ Completed the approved original MCP PRD: official stateless loopback transport, 
 ### Next Steps
 
 - None - task complete
+
+
+## Session 27: Complete native UI localization acceptance
+
+**Date**: 2026-11-21
+**Task**: Complete native UI localization acceptance
+**Branch**: `master`
+
+### Summary
+
+Implemented zh-CN/en-US runtime localization with 1284 catalog keys, stable identities, retained translated failures, CI guards and preserved input drafts. Strict Clippy and release builds passed; 199 unit tests and 2 required real-device integration tests passed. Final Light/Dark captures each passed 59 stages, persisted restarts and four clean exits; idle render counters all zero. Task marked completed; shared working-tree changes remain uncommitted and unarchived. Evidence: .trellis/tasks/11-12-ui-localization/research/completion-20261121.md.
+
+### Main Changes
+
+- Detailed change bullets were not supplied; see the summary above.
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- Validation was not recorded for this session.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 28: 共享 UI 颜色定义收束完成
+
+**Date**: 2026-11-21
+**Task**: 共享 UI 颜色定义收束完成
+**Branch**: `master`
+
+### Summary
+
+完成 11-21-shared-ui-colors：固定色/状态色/托盘调色板收束到 theme/tokens.rs，保留动态主题和用户歌词覆盖。196 单元 + 2 集成测试、默认/probe 严格 Clippy 和 release 构建通过；Light/Dark 各 59 阶段，4 次正常退出，14 项空闲渲染计数全零。证据见任务 research/completion.md、acceptance.json。保留已有未提交工作，未提交或归档。
+
+### Main Changes
+
+- Detailed change bullets were not supplied; see the summary above.
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- Validation was not recorded for this session.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete

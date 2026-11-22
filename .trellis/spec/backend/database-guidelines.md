@@ -931,6 +931,36 @@ const params = new URLSearchParams({ media_id: mediaId });
 - Keep local scan, lazy cover-art lookup, and runtime metadata persistence on the same local metadata reader. Do not make `/cover_art` depend only on lofty while playback uses Symphonia visuals.
 - Build the frontend after changing `ApiClient` request shapes.
 
+### Persistent queue ordering contract
+
+- `QueuePlacement` supports `End`, `Next`, `After(Option<entry_id>)`, and
+  `Before(entry_id)`; `QueueMovePlacement` supports `End`, `Next`, and
+  `Before(entry_id)`. Insert/move/remove and shuffle changes are single SQLite
+  transactions and identify rows by `entry_id`, never by source path.
+- `position_index` is the original order and `shuffle_index` is the playback
+  order while shuffled. Both use sparse integer keys (initial spacing `2^32`);
+  off-shuffle rows all have a null `shuffle_index`, on-shuffle rows all have a
+  non-null one. Queries choose one order column and break ties by `entry_id`.
+- Insertions assign keys between adjacent rows. A move while shuffled edits
+  only playback order; appending still lands at the playback end. When a key
+  gap is exhausted, rebalance that order column inside the same transaction,
+  then retry once. Materialize the pre-update rank set before rewriting keys;
+  an inlined window CTE can observe earlier row updates and assign duplicate
+  sparse keys. Do not renumber rows after ordinary deletion.
+- Missing anchors, missing entries, and invalid moves fail atomically. Repeated
+  `source_path` values remain valid because the row identity is `entry_id`.
+
+| Case | Required result |
+|---|---|
+| Insert multiple rows at one placement | Preserve input order and allocate distinct stable entry IDs |
+| Move while shuffled | Change `shuffle_index`; leave `position_index` unchanged |
+| Exhaust an insertion gap | Rebalance and complete the operation in the same transaction |
+| Missing anchor or entry | Return an error and leave every row unchanged |
+
+Regression coverage belongs beside `AppDatabase` queue tests: both shuffle
+modes, append/next order, gap exhaustion with distinct ordered keys, duplicate
+paths, and atomic failures.
+
 ### Queue adjacent playback contract
 
 Queue previous/next decisions belong to Rust because the backend owns queue status, shuffle order, media identity normalization, and the currently loaded player path. Frontend controls should trigger commands and render backend-provided adjacent availability instead of computing neighbors from a local queue array.
@@ -957,7 +987,7 @@ POST /domain/queue/play_next
 |------|-------------------|
 | Current path is `NULL` | Adjacent IDs are `null`; play previous/next returns 404 |
 | Current path uses raw or extended Windows syntax | Normalize with `media_id_for_path()` before matching queue entries |
-| Shuffle is enabled | Previous/next use `COALESCE(shuffle_index, position_index)` order |
+| Shuffle is enabled | Previous/next use `shuffle_index`; otherwise use `position_index` |
 | Next entry is `queued` or `preloading` | `/domain/queue/play_next` loads it through `load_queue_entry_for_playback()` |
 | Previous entry is already `played` | `/domain/queue/play_previous` can load it; manual previous should not require `queued` status |
 | No adjacent entry exists | Return 404 with an API error envelope; frontend shows the command error without trying a fallback |

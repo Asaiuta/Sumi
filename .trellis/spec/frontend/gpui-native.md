@@ -51,6 +51,14 @@ is not a verified source match. See the active task's PRD and coverage matrix.
   `completed` status is a different contract.
 - Playback, virtual library and virtual queue have separate invalidation.
   Share large snapshots with `Arc`; avoid rendering whole lists on playback ticks.
+- `client::Artwork` is a shared revisioned snapshot, not a single-consumer queue.
+  Player and native system integration clone its `Arc<Vec<u8>>`; neither may
+  `mem::take` or clear the bytes. Only the guarded metadata producer replaces or
+  clears the snapshot. A destructive player read can render correctly while
+  leaving SMTC permanently empty at the same revision. The Arc clone shares the
+  encoded buffer without copying it. Native regressions must render the actual
+  player and independently read system thumbnails after switching tracks and
+  re-enabling controls; stream-only/unit tests cannot detect this ownership bug.
 - Apply cover radius on `Img`, not only on its parent. Background artwork
   rasterization runs off-thread, has a maximum 640-pixel edge and at most one
   in-flight job per player. Completion re-evaluates the latest size/artwork.
@@ -86,6 +94,17 @@ is not a verified source match. See the active task's PRD and coverage matrix.
 
 ### Native lifecycle ownership
 
+- SMTC callbacks carry the media preference generation. Increment it synchronously
+  in the preference observer on every off/on transition, before the coalesced
+  native wake is processed. The foreground dispatcher rejects old queued or late
+  callbacks even if controls have already been enabled again. Recreate the HWND
+  session when that generation changes; never revive an earlier callback owner.
+- Disabling SMTC, unloading its track or quitting releases the session owner,
+  unregisters all handlers, disables the Windows controls and clears/updates the
+  DisplayUpdater. Dropping Rust wrappers alone does not clear the HWND-scoped
+  Windows object's retained thumbnail stream. Validate with a real hidden owned
+  HWND and COM readback across disable/recreate/missing-art transitions.
+
 - Main-window system close hides once the native owner is ready; startup-close
   before that point requests Quit. Custom close buttons use the stored choice or
   the reviewed close dialog. Cancel never persists a draft choice. `Quit` closes
@@ -95,6 +114,13 @@ is not a verified source match. See the active task's PRD and coverage matrix.
   The channel owner performs mutations on the foreground executor after releasing
   App/Window borrows. Validate typed WindowHandle/WindowId before using a raw HWND;
   an old callback must not close a replacement popup or touch a recycled HWND.
+- Taskbar cover previews use the current shared `Artwork` only when its media ID
+  matches playback. Decode off-thread with the shared 640-pixel image bound and
+  reject stale media/revision results before publishing. The HWND owner retains a
+  bounded premultiplied BGRA DIB and one requested-size thumbnail; DWM callbacks
+  read that cache without entering GPUI or decoding. Replacing artwork or disabling
+  the preference releases cached bitmaps, updates iconic attributes and invalidates
+  DWM's retained preview.
 - GPUI Pre Windows 0.3.12 queues WM_ACTIVATE callbacks on its executor. Successful
   native activation does not imply that `Window::is_window_active()` is current in
   the same task. Arm popup dismissal from verified native success; use read-only
@@ -149,6 +175,14 @@ is not a verified source match. See the active task's PRD and coverage matrix.
   not guess the input source or persist Cancel as Release.
 
 ## 4. Validation / error matrix
+
+Queue projection changes publish `updates::QUEUE`, independently of library
+`CATALOG`. Cursor-only playback changes also publish QUEUE without clearing current
+lyrics/artwork. Compare `current_queue_entry_id` for row highlighting and include
+it in snapshot reply stamps, so duplicate sources cannot revive an older cursor.
+Command completion does not request a second full queue read; committed domain
+revisions and lag recovery own that read. Playback ticks must not clone the queue
+or invalidate unrelated library routes.
 
 | Condition | Required behavior |
 |---|---|
@@ -564,6 +598,21 @@ callbacks, and close through the current typed popup owner on real loss.
   separate per-slider persistence loops.
 - Queue uses explicit virtual spacer rows. Compact and full variants share row
   interaction ownership; compact selection/confirmed clear closes its popup.
+- Queue order is projected by stable `entry_id`; the view consumes the committed
+  queue snapshot and keeps no speculative shadow order. Context-menu and drag
+  actions dispatch typed queue commands, then render the subscribed committed
+  projection.
+- Queue drag payloads carry the source view entity and `entry_id`. Compute the
+  target gap from fixed row height, scroll offset, and the full-player leading
+  spacer; emit `Before(anchor)` or `End`, and treat either adjacent source gap as
+  a no-op. Compact and full panels share the same drop surface and `AutoScroll`.
+- Playback ticks must not clone or scan all queue rows. Queue row identity/status
+  changes use the queue projection; a single-row committed mutation may use a
+  revision-checked sparse delta, with a full read as the stale-revision fallback.
+- Native acceptance for reordering must verify the context-menu and drop paths
+  commit through the same service, the compact backdrop stays open during a
+  drag, and a 10,000-row queue remains responsive. Source-level behavior alone
+  is not visual or frame-time evidence.
 - Statistics reads measured history through its own bounded LatestRequest lane.
   Catalog/cover invalidation updates presentation; cover events must not issue
   history service queries. Aggregate groups before limiting top results.
@@ -864,3 +913,22 @@ calls and allocation traffic separately; neither proves Present/RSS acceptance.
   close paths restore that target; leaving focus on a hidden overlay breaks
   the following shortcuts. Native checks chain queue close -> player open ->
   Escape -> reopen without a pointer click to restore focus.
+
+## Local lyric repositories (2026-11-21)
+
+`Preferences.local_lyrics` persists the disabled-by-default enable flag and at most
+`assets::MAX_LOCAL_LYRIC_DIRECTORIES` directories. Normalize/deduplicate at the
+preference boundary without filesystem work. `Scope::LyricLibrary` has its own
+revision; only Desktop binds it to `Client::configure_lyrics`. It does not rebuild
+the theme or recreate player views. The existing worker owns one shared result
+for both lyric surfaces. Explicit refresh cancels only lyrics, including stale
+errors, and retains artwork generation/Arc. Do not route repository edits through
+`tags_changed` or `account_changed`.
+
+The 480 px repository modal uses shared Presentation/ActionButton/theme colors,
+16 px folder glyphs, 14/12 px name/path text, bounded scroll and an owned folder
+picker task. English/Chinese labels remain stable localization keys. The existing
+full-player format badge participates in its visual cache key; known TTML/LRC/etc.
+formats derive once from the service source. A repository is not a new source
+badge. Native probe `lyrics` reads the actual published native snapshot and reports
+its format/revision and artwork revision, without starting an independent read.

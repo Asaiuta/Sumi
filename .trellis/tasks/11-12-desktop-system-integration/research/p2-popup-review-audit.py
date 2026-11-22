@@ -3,6 +3,9 @@
 Reads evidence only. The original runtime result is never altered and remains a
 failed run; this audit reports runtime and late visual evidence separately.
 """
+if not __debug__:
+    raise SystemExit("Acceptance requires assertions. Run Python without -O or PYTHONOPTIMIZE.")
+
 import argparse
 import hashlib
 import json
