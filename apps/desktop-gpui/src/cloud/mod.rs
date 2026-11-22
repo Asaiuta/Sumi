@@ -2,6 +2,8 @@
 mod batch;
 mod data;
 mod matching;
+mod picker;
+mod upload;
 mod view;
 use crate::{
     account::AccountView, client::Client, latest_request::LatestRequest, navigation::Navigate,
@@ -11,7 +13,10 @@ use gpui_kit::{
     component::input::{InputEvent, InputState},
     *,
 };
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 pub struct CloudView {
     row_actions: Entity<crate::list_actions::ListActions>,
     client: Arc<Client>,
@@ -48,6 +53,15 @@ pub struct CloudView {
     match_lane: LatestRequest<String>,
     match_task: Option<Task<()>>,
     match_restore: Option<FocusHandle>,
+    upload_open: bool,
+    upload_rows: Vec<lyne_app::application::cloud_upload::Row>,
+    upload_sent: HashMap<u64, u64>,
+    upload_focus: FocusHandle,
+    upload_restore: Option<FocusHandle>,
+    upload_scroll: PagedList,
+    upload_poll: Option<Task<()>>,
+    upload_operation: Option<Task<()>>,
+    upload_error: Option<String>,
     provider_dirty: bool,
     _account: Subscription,
     _providers: Task<()>,
@@ -157,6 +171,15 @@ impl CloudView {
             match_lane: LatestRequest::default(),
             match_task: None,
             match_restore: None,
+            upload_open: false,
+            upload_rows: Vec::new(),
+            upload_sent: HashMap::new(),
+            upload_focus: cx.focus_handle(),
+            upload_restore: None,
+            upload_scroll: PagedList::default(),
+            upload_poll: None,
+            upload_operation: None,
+            upload_error: None,
             provider_dirty: false,
             _account: account_sub,
             _providers: providers_task,
@@ -168,6 +191,7 @@ impl CloudView {
         self.active = active;
         if !active {
             self.dismiss_match(cx);
+            self.dismiss_upload();
             self.refresh_providers(cx);
         }
         if active {
@@ -184,6 +208,9 @@ impl CloudView {
             self.user = user;
             self.account_revision = revision;
             self.dismiss_match(cx);
+            self.dismiss_upload();
+            self.upload_rows.clear();
+            self.upload_sent.clear();
             self.reset(cx);
             if self.active {
                 self.load_more(cx);

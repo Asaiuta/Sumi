@@ -169,6 +169,7 @@ pub fn icon_path(label: &str) -> Option<&'static str> {
         "assets.heart_mode" => "icons/next/heart-mode.svg",
         "assets.favorites" => "icons/next/star.svg",
         "assets.upload" => "icons/next/cloud-upload.svg",
+        "cloud.upload.done" => "icons/next/check.svg",
         "assets.my_cloud" => "icons/next/cloud.svg",
         "assets.downloads" | "assets.download_song" | "assets.download" => {
             "icons/next/settings-download.svg"

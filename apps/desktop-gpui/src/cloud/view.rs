@@ -68,7 +68,8 @@ impl CloudView {
                         )
                         .round()
                         .glyph(18.)
-                        .disabled(true),
+                        .disabled(self.user.is_none())
+                        .on_click(cx.listener(|this, _, window, cx| this.open_upload(window, cx))),
                     )
                     .child(
                         crate::theme::circle("cloud-more", "assets.more", 36., colors.ink)
@@ -218,6 +219,7 @@ impl Render for CloudView {
             .child(self.row_actions.clone())
             .child(self.picker.clone())
             .child(self.deletion_dialog(cx))
+            .child(self.upload_dialog(window, cx))
             .child(self.match_dialog(window, cx));
         if self.visible.is_empty() {
             return page.child(self.empty(cx));
