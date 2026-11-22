@@ -215,13 +215,13 @@
     {
       "route": "download",
       "implementation": "partial",
-      "visual": "pending",
+      "visual": "partial",
       "behavior": "partial",
-      "evidence": ".trellis/tasks/11-12-download-manager/research/execution-20261120.md",
+      "evidence": ".trellis/tasks/11-12-download-manager/research/execution-20261120.md, tmp/download-manager-20261120/native-release-acceptance-20261122/native-functional.json, tmp/download-manager-20261120/native-release-acceptance-20261122/release-download-settings.bmp",
       "remaining": [
-        "Terminal-row delete icon source change has not been captured from a rebuilt executable.",
         "Five base tiers only; advanced account entitlement mapping has no observed evidence.",
-        "Current 1.2.1 paired runtime parity and active-scroll performance remain unverified."
+        "Live SPlayer-Next 1.2.1 paired runtime comparison is unavailable; screenshot comparison used the local 1.2.0 renderer.",
+        "Active-transfer scrolling performance has not been measured."
       ]
     },
     {
