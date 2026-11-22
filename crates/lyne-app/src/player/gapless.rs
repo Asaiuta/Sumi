@@ -572,15 +572,91 @@ fn decode_to_buffer_with_cancel(request: DecodeRequest<'_>) -> Result<DecodedPre
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::Ordering;
+    use std::fs;
+    use std::path::Path;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    use super::GaplessManager;
+    use super::{decode_to_buffer_with_cancel, DecodeRequest, GaplessManager};
     use crate::config::{EngineSettings, NormalizationMode};
     use crate::decoder::TrackMetadata;
     use crate::player::buffer_budget::estimated_output_sample_capacity;
-    use crate::player::{CachedLoudness, SharedState};
+    use crate::player::{CachedLoudness, MediaSourceAccess, SharedState};
     use crate::processor::LoudnessNormalizer;
+
+    struct TestAudioFile(std::path::PathBuf);
+
+    impl Drop for TestAudioFile {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    fn write_test_wav(path: &Path) {
+        let frames = 4_096_u32;
+        let data_bytes = frames * 4;
+        let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16_u32.to_le_bytes());
+        wav.extend_from_slice(&1_u16.to_le_bytes());
+        wav.extend_from_slice(&2_u16.to_le_bytes());
+        wav.extend_from_slice(&48_000_u32.to_le_bytes());
+        wav.extend_from_slice(&192_000_u32.to_le_bytes());
+        wav.extend_from_slice(&4_u16.to_le_bytes());
+        wav.extend_from_slice(&16_u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        for frame in 0..frames {
+            for channel in 0..2_i32 {
+                let sample = ((frame as i32 * 31 + channel * 17) % 30_000 - 15_000) as i16;
+                wav.extend_from_slice(&sample.to_le_bytes());
+            }
+        }
+        fs::write(path, wav).expect("write CUE preload fixture");
+    }
+
+    #[test]
+    fn preload_decodes_adjacent_cue_ranges_without_pcm_drift() {
+        let file = TestAudioFile(
+            std::env::current_exe()
+                .expect("resolve test executable path")
+                .with_file_name(format!("lyne-cue-preload-{}.wav", std::process::id())),
+        );
+        write_test_wav(&file.0);
+        let path = file.0.to_string_lossy().into_owned();
+        let shared = SharedState::new();
+        let source_access = MediaSourceAccess::public_only();
+        let config = EngineSettings::default();
+        let canceled = Arc::new(AtomicBool::new(false));
+        let decode_preload = |frame_range_ticks| {
+            let (samples, _reservation, sample_rate, channels, _) =
+                decode_to_buffer_with_cancel(DecodeRequest {
+                    path: &path,
+                    frame_range_ticks,
+                    target_sample_rate: 48_000,
+                    target_channels: 2,
+                    source_access: &source_access,
+                    config: &config,
+                    shared: &shared,
+                    cancel_signal: &canceled,
+                })
+                .expect("decode CUE preload range");
+            assert_eq!((sample_rate, channels), (48_000, 2));
+            samples
+        };
+
+        let whole = decode_preload(None);
+        let first = decode_preload(Some((0, Some(2))));
+        let second = decode_preload(Some((2, Some(4))));
+        let last = decode_preload(Some((4, None)));
+        let mut joined = first;
+        joined.extend(second);
+        joined.extend(last);
+
+        assert_eq!(joined, whole);
+    }
 
     #[test]
     fn swapped_metadata_cannot_be_reused_by_a_new_preload_before_publication() {

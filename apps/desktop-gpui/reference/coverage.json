@@ -928,6 +928,25 @@
     "minor_visual_differences": "Retained as TODO per owner priority; functional gaps remain explicitly separate."
   },
   "route_inventory_note": "routes retains historical migration inventory, including destinations absent from installed Next. installed-route-inventory.json records authoritative Next 1.2.0 routes; absent historical destinations are not automatically visual gaps.",
+  "local_cue_sheets": {
+    "date": "2026-11-22",
+    "implementation": "complete",
+    "validation": "passed",
+    "scope": "Local CUE parsing, virtual tracks, sample-frame range playback and ordinary library/player projection",
+    "evidence": ".trellis/tasks/11-12-cue-sheet-support/research/completion-20261122.md",
+    "implemented_behaviors": [
+      "Bounded single/multi-FILE parser with strict UTF-8, GB18030 and Shift-JIS selection",
+      "Virtual track database records, source deduplication, range metadata and segment-aware analysis",
+      "Native library-root encoding selection and ordinary track projections"
+    ],
+    "acceptance": [
+      "Adjacent CUE ranges decoded through the production preload path produce samples identical to the full-track PCM",
+      "Virtual-track likes, playlist membership, queue entry, history and playback range survive database reopen"
+    ],
+    "limits": [
+      "SPlayer-Next source was reviewed for ordinary track/player projection; no installed reference binary was available for paired runtime screenshots"
+    ]
+  },
   "local_lyric_library": {
     "date": "2026-11-21",
     "implementation": "complete",

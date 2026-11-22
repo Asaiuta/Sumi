@@ -327,7 +327,36 @@ fn encoding_name(encoding: crate::cue_sheet::CueTextEncoding) -> &'static str {
 mod tests {
     use super::*;
     use crate::cue_sheet::{CueFile, CueSheet, CueTextEncoding, CueTrack};
+    use std::fs;
     use std::path::PathBuf;
+
+    struct TestDatabaseDirectory(PathBuf);
+
+    impl TestDatabaseDirectory {
+        fn new() -> Self {
+            let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let directory = workspace.join(".trellis/tmp").join(format!(
+                "cue-sheet-reopen-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir_all(&directory).unwrap();
+            Self(directory)
+        }
+
+        fn database_path(&self) -> PathBuf {
+            self.0.join("state.db")
+        }
+    }
+
+    impl Drop for TestDatabaseDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn stores_eof_as_open_ended_and_projects_segment_duration() {
@@ -395,6 +424,80 @@ mod tests {
             )
             .unwrap();
         assert_eq!(duration, 2.0);
+    }
+
+    #[test]
+    fn cue_track_collections_survive_database_reopen() {
+        let directory = TestDatabaseDirectory::new();
+        let database_path = directory.database_path();
+        let physical_path = "D:/music/disc.flac";
+        let virtual_path = virtual_source_path(physical_path, "fixture-cue", 1);
+        let media_id = media_id_for_path(&virtual_path);
+        let playlist_id;
+
+        {
+            let db = AppDatabase::open(&database_path).unwrap();
+            let physical_media_id = db.record_media_stub(physical_path).unwrap();
+            {
+                let conn = db.conn.lock().unwrap();
+                conn.execute(
+                    "UPDATE media_items SET duration_secs = 4.0, sample_rate = 48000, channels = 2 WHERE media_id = ?1",
+                    params![physical_media_id],
+                )
+                .unwrap();
+            }
+            db.store_cue_sheet(&CueSheet {
+                cue_id: "fixture-cue".into(),
+                source_path: PathBuf::from("D:/music/disc.cue"),
+                encoding: CueTextEncoding::Utf8,
+                title: Some("Album".into()),
+                performer: None,
+                files: vec![CueFile {
+                    path: PathBuf::from(physical_path),
+                    file_type: "WAVE".into(),
+                }],
+                tracks: vec![CueTrack {
+                    number: 1,
+                    file_index: 0,
+                    title: Some("One".into()),
+                    performer: None,
+                    index00: None,
+                    start_frame: 75,
+                    end_frame: Some(150),
+                }],
+            })
+            .unwrap();
+
+            db.set_local_track_liked(&media_id, true).unwrap();
+            let playlist = db.create_local_playlist("CUE", None).unwrap();
+            playlist_id = playlist.playlist_id;
+            db.add_media_to_local_playlist(&playlist_id, std::slice::from_ref(&media_id))
+                .unwrap();
+            db.append_queue_entry("active", &virtual_path).unwrap();
+            db.append_playback_history(None, &virtual_path, "play", Some(0.5), None)
+                .unwrap();
+        }
+
+        let db = AppDatabase::open(&database_path).unwrap();
+        assert_eq!(db.local_liked_media_ids().unwrap(), vec![media_id.clone()]);
+        let playlist = db.get_local_playlist(&playlist_id).unwrap().unwrap();
+        assert_eq!(playlist.items.len(), 1);
+        assert_eq!(playlist.items[0].media_id, media_id);
+        assert_eq!(
+            db.list_queue_entries("active").unwrap()[0].source_path,
+            virtual_path
+        );
+        assert_eq!(
+            db.recent_playback_history(1).unwrap()[0].source_path,
+            virtual_path
+        );
+        assert_eq!(
+            db.cue_playback_source(&virtual_path)
+                .unwrap()
+                .unwrap()
+                .frame_range,
+            (48_000, 96_000)
+        );
     }
 
     #[test]
