@@ -1,5 +1,6 @@
 //! Local catalog, playlists, likes and listening data, independent of transport.
 mod control;
+pub mod tag_edit;
 use super::{changes::Domain, jobs::Ticket, state::AppState, AppError, AppServices};
 use std::sync::{atomic::Ordering, Arc};
 
@@ -115,6 +116,24 @@ impl LibraryService {
 
     pub fn roots(&self) -> Result<Ticket<Vec<LibraryRootRecord>>, AppError> {
         self.read(|state| state.app_db.list_library_roots().map_err(AppError::Failed))
+    }
+
+    pub fn set_cue_encoding(
+        &self,
+        root_id: i64,
+        encoding: crate::cue_sheet::CueTextEncoding,
+    ) -> Result<Ticket<LibraryRootRecord>, AppError> {
+        self.mutate(&[Domain::Catalog], move |state| {
+            state
+                .app_db
+                .set_library_root_cue_encoding(root_id, encoding)
+                .map_err(AppError::Failed)?;
+            state
+                .app_db
+                .library_root(root_id)
+                .map_err(AppError::Failed)?
+                .ok_or_else(|| AppError::NotFound("Library root not found".into()))
+        })
     }
 
     pub fn delete_root(
@@ -359,6 +378,29 @@ impl LibraryService {
                     AppError::Failed(error)
                 }
             })
+        })
+    }
+
+    pub fn move_playlist_item(
+        &self,
+        id: String,
+        media_id: String,
+        before: Option<String>,
+        expected: Vec<String>,
+    ) -> Result<Ticket<bool>, AppError> {
+        self.mutate(&[Domain::Playlists], move |state| {
+            state
+                .app_db
+                .move_local_playlist_item(&id, &media_id, before.as_deref(), &expected)
+                .map_err(|error| {
+                    if error.starts_with("Playlist changed;") {
+                        AppError::Conflict(error)
+                    } else if error.contains("not found") {
+                        AppError::NotFound(error)
+                    } else {
+                        AppError::Failed(error)
+                    }
+                })
         })
     }
 

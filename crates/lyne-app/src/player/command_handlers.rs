@@ -385,9 +385,10 @@ pub(super) fn handle_audio_command<B: AudioCommandBackend>(
             context
                 .shared_state
                 .mark_audio_command_stop_for_load_received();
-            // Slot-published reset: also invalidates any unconsumed seek request.
-            context.shared_state.request_seek_to_frame(0);
-            context.shared_state.state.store(PlayerState::Stopped);
+            // The load owner already reset the clock and published the new
+            // transport intent under load_publication. This queued command only
+            // retires output; replaying Stopped here can erase autoplay or a
+            // pause accepted after the load began.
             backend.stop_for_load(context.shared_state);
             context
                 .shared_state
@@ -938,6 +939,26 @@ mod tests {
         shared.exclusive_mode.store(false, Ordering::Relaxed);
         shared.sample_rate.store(44_100, Ordering::Relaxed);
         assert!(!should_keep_shared_mode_stream_warm(&shared));
+    }
+
+    #[test]
+    fn delayed_stop_for_load_preserves_the_new_transport_intent() {
+        for intent in [PlayerState::Playing, PlayerState::Paused] {
+            let fixture = CommandFixture::new();
+            fixture.shared_state.state.store(intent);
+            fixture.shared_state.request_seek_to_frame(42);
+            let revision = fixture.shared_state.seek_revision.load(Ordering::Acquire);
+            handle_audio_command(
+                AudioCommand::StopForLoad,
+                &mut TestBackend,
+                &fixture.context(),
+            );
+            assert_eq!(fixture.shared_state.state.load(), intent);
+            assert_eq!(
+                fixture.shared_state.seek_revision.load(Ordering::Acquire),
+                revision
+            );
+        }
     }
 
     #[test]

@@ -247,66 +247,7 @@ pub(super) fn parse_eslrc_lyric_text(lyric: &str) -> Vec<LyricLine> {
 }
 
 pub(super) fn parse_ttml_lyric_text(lyric: &str) -> Vec<LyricLine> {
-    let mut lines = Vec::new();
-    for (attributes, body) in tag_blocks(lyric, "p") {
-        let start_time = attr(&attributes, "begin").and_then(|value| parse_clock_timestamp(&value));
-        let end_time = attr(&attributes, "end").and_then(|value| parse_clock_timestamp(&value));
-        let Some(time) = start_time else {
-            continue;
-        };
-
-        let mut translated = None;
-        let mut roman = None;
-        let words = normalize_timed_words(
-            tag_blocks(&body, "span")
-                .into_iter()
-                .filter_map(|(span_attributes, span_body)| {
-                    let text = strip_xml_tags(&span_body);
-                    if let Some(role) = lyric_role(&span_attributes) {
-                        if is_translation_role(&role) {
-                            if !text.is_empty() {
-                                translated = Some(text);
-                            }
-                            return None;
-                        }
-                        if is_roman_role(&role) {
-                            if !text.is_empty() {
-                                roman = Some(text);
-                            }
-                            return None;
-                        }
-                    }
-                    let start_time = attr(&span_attributes, "begin")
-                        .and_then(|value| parse_clock_timestamp(&value))?;
-                    let end_time = attr(&span_attributes, "end")
-                        .and_then(|value| parse_clock_timestamp(&value))?;
-                    (!text.is_empty()).then_some(LyricWord {
-                        start_time,
-                        end_time,
-                        text,
-                    })
-                })
-                .collect::<Vec<_>>(),
-        );
-
-        let text = if words.is_empty() {
-            strip_xml_tags(&strip_auxiliary_ttml_spans(&body))
-        } else {
-            join_words(&words)
-        };
-        if text.is_empty() {
-            continue;
-        }
-        lines.push(LyricLine {
-            time,
-            end_time,
-            text,
-            translated,
-            roman,
-            words: (!words.is_empty()).then_some(words),
-        });
-    }
-    sort_lines(lines)
+    super::ttml::parse(lyric)
 }
 
 fn parse_timestamp_fraction(raw_fraction: Option<&str>) -> f64 {
@@ -321,7 +262,7 @@ fn parse_timestamp_fraction(raw_fraction: Option<&str>) -> f64 {
     }
 }
 
-fn parse_clock_timestamp(raw_value: &str) -> Option<f64> {
+pub(super) fn parse_clock_timestamp(raw_value: &str) -> Option<f64> {
     let text = raw_value.trim();
     if text.is_empty() {
         return None;
@@ -493,7 +434,7 @@ fn collect_lrc_marks(raw_line: &str) -> Vec<LrcMark> {
     marks
 }
 
-fn normalize_timed_words(mut words: Vec<LyricWord>) -> Vec<LyricWord> {
+pub(super) fn normalize_timed_words(mut words: Vec<LyricWord>) -> Vec<LyricWord> {
     words.retain(|word| {
         word.start_time.is_finite()
             && word.end_time.is_finite()
@@ -508,7 +449,7 @@ fn normalize_timed_words(mut words: Vec<LyricWord>) -> Vec<LyricWord> {
     words
 }
 
-fn join_words(words: &[LyricWord]) -> String {
+pub(super) fn join_words(words: &[LyricWord]) -> String {
     collapse_whitespace(
         &words
             .iter()
@@ -517,7 +458,7 @@ fn join_words(words: &[LyricWord]) -> String {
     )
 }
 
-fn collapse_whitespace(value: &str) -> String {
+pub(super) fn collapse_whitespace(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -530,123 +471,7 @@ fn decode_xml_entities(value: &str) -> String {
         .replace("&apos;", "'")
 }
 
-fn strip_xml_tags(value: &str) -> String {
-    let mut output = String::new();
-    let mut in_tag = false;
-    for ch in value.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => output.push(ch),
-            _ => {}
-        }
-    }
-    collapse_whitespace(&decode_xml_entities(&output))
-}
-
-fn strip_auxiliary_ttml_spans(value: &str) -> String {
-    let lower = value.to_lowercase();
-    let open_prefix = "<span";
-    let close_tag = "</span>";
-    let mut output = String::new();
-    let mut cursor = 0;
-
-    while let Some(open_rel) = lower[cursor..].find(open_prefix) {
-        let open = cursor + open_rel;
-        output.push_str(&value[cursor..open]);
-        let Some(open_end_rel) = lower[open..].find('>') else {
-            break;
-        };
-        let open_end = open + open_end_rel;
-        let Some(close_rel) = lower[open_end + 1..].find(close_tag) else {
-            break;
-        };
-        let close = open_end + 1 + close_rel;
-        let attributes = &value[open + open_prefix.len()..open_end];
-        let is_auxiliary = lyric_role(attributes)
-            .as_deref()
-            .map(is_auxiliary_role)
-            .unwrap_or(false);
-        if !is_auxiliary {
-            output.push_str(&value[open..close + close_tag.len()]);
-        }
-        cursor = close + close_tag.len();
-    }
-
-    output.push_str(&value[cursor..]);
-    output
-}
-
-fn tag_blocks(input: &str, tag: &str) -> Vec<(String, String)> {
-    let lower = input.to_lowercase();
-    let open_prefix = format!("<{tag}");
-    let close_tag = format!("</{tag}>");
-    let mut blocks = Vec::new();
-    let mut cursor = 0;
-
-    while let Some(open_rel) = lower[cursor..].find(&open_prefix) {
-        let open = cursor + open_rel;
-        let Some(open_end_rel) = lower[open..].find('>') else {
-            break;
-        };
-        let open_end = open + open_end_rel;
-        let body_start = open_end + 1;
-        let Some(close_rel) = lower[body_start..].find(&close_tag) else {
-            break;
-        };
-        let close = body_start + close_rel;
-        let attrs_start = open + open_prefix.len();
-        blocks.push((
-            input[attrs_start..open_end].to_string(),
-            input[body_start..close].to_string(),
-        ));
-        cursor = close + close_tag.len();
-    }
-
-    blocks
-}
-
-fn attr(attributes: &str, name: &str) -> Option<String> {
-    let lower = attributes.to_lowercase();
-    let name_lower = name.to_lowercase();
-    let mut cursor = 0;
-    while let Some(index_rel) = lower[cursor..].find(&name_lower) {
-        let index = cursor + index_rel;
-        let after_name = index + name_lower.len();
-        let mut rest = attributes[after_name..].trim_start();
-        if !rest.starts_with('=') {
-            cursor = after_name;
-            continue;
-        }
-        rest = rest[1..].trim_start();
-        let quote = rest.chars().next()?;
-        if quote != '"' && quote != '\'' {
-            return None;
-        }
-        let value_start = quote.len_utf8();
-        let value_end = rest[value_start..].find(quote)? + value_start;
-        return Some(rest[value_start..value_end].to_string());
-    }
-    None
-}
-
-fn lyric_role(attributes: &str) -> Option<String> {
-    attr(attributes, "ttm:role").or_else(|| attr(attributes, "role"))
-}
-
-fn is_translation_role(role: &str) -> bool {
-    role.to_lowercase().contains("translation")
-}
-
-fn is_roman_role(role: &str) -> bool {
-    role.to_lowercase().contains("roman")
-}
-
-fn is_auxiliary_role(role: &str) -> bool {
-    is_translation_role(role) || is_roman_role(role)
-}
-
-fn sort_lines(mut lines: Vec<LyricLine>) -> Vec<LyricLine> {
+pub(super) fn sort_lines(mut lines: Vec<LyricLine>) -> Vec<LyricLine> {
     lines.sort_by(|left, right| {
         left.time
             .partial_cmp(&right.time)

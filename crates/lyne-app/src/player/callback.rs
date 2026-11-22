@@ -50,6 +50,7 @@ pub struct CallbackScratch {
     final_output: Vec<f64>,
     spectrum_batch: SpectrumBatch,
     gapless_wait_frames: u64,
+    pending_abandon_generation: u64,
     spectrum_sequence: u64,
 }
 
@@ -110,6 +111,7 @@ impl CallbackScratch {
             final_output: Vec::with_capacity(resample_samples),
             spectrum_batch: SpectrumBatch::new(),
             gapless_wait_frames: 0,
+            pending_abandon_generation: 0,
             spectrum_sequence: 0,
         }
     }
@@ -1451,11 +1453,13 @@ fn request_gapless_preload_if_needed(shared: &SharedState, total: usize, current
     // streaming-v2 preload consumes `streaming_pending_ready`.
     let sr = shared.sample_rate.load(Ordering::Relaxed) as usize;
     let remaining_frames = total.saturating_sub(current_pos);
-    if remaining_frames > 0
+    if !shared.queue_preload_disabled.load(Ordering::Relaxed)
+        && remaining_frames > 0
         && remaining_frames < sr * 5
         && !shared.pending_ready.load(Ordering::Relaxed)
         && !shared.streaming_pending_ready.load(Ordering::Acquire)
         && !shared.needs_preload.load(Ordering::Acquire)
+        && !shared.preload_failed_for_load(shared.load_generation.load(Ordering::Acquire))
     {
         shared.needs_preload.store(true, Ordering::Release);
     }
@@ -1483,20 +1487,26 @@ fn try_activate_pending_v2(
     scratch: &mut CallbackScratch,
     current: &Arc<StreamingRtView>,
 ) -> GaplessTransition {
+    scratch.pending_abandon_generation = 0;
     let pending_guard = shared.streaming_pending_v2_rt.load();
     let Some(pending_arc) = pending_guard.as_ref() else {
+        let in_flight_generation = shared.preload_inflight_generation.load(Ordering::Acquire);
         return if shared.preload_in_progress() {
+            scratch.pending_abandon_generation = in_flight_generation;
             GaplessTransition::Waiting
         } else {
             GaplessTransition::Unavailable
         };
     };
-    if shared.streaming_pending_generation.load(Ordering::Acquire)
-        != shared.load_generation.load(Ordering::Acquire)
+    let Some(identity) = pending_arc.pending_preload_identity() else {
+        return GaplessTransition::Unavailable;
+    };
+    scratch.pending_abandon_generation = identity.preload_generation;
+    if identity.load_generation != shared.load_generation.load(Ordering::Acquire)
+        || identity.preload_generation != shared.preload_generation.load(Ordering::Acquire)
+        || identity.queue_entry_id != shared.pending_queue_entry_id()
+        || shared.streaming_pending_generation.load(Ordering::Acquire) != identity.load_generation
     {
-        shared
-            .streaming_pending_abandon
-            .store(true, Ordering::Release);
         return GaplessTransition::Unavailable;
     }
     use super::streaming::rt_view::StreamingDecodeState;
@@ -1505,7 +1515,7 @@ fn try_activate_pending_v2(
             return GaplessTransition::Waiting
         }
         StreamingDecodeState::Ready | StreamingDecodeState::EndOfStream => {}
-        _ => return GaplessTransition::Unavailable,
+        StreamingDecodeState::Failed => return GaplessTransition::Unavailable,
     }
     if !shared.claim_staged_preload() {
         return GaplessTransition::Unavailable;
@@ -1539,9 +1549,6 @@ fn try_activate_pending_v2(
     if !activated {
         shared.unclaim_staged_preload();
         shared.retire_audio_resource(RetiredAudioResource::StreamingRtView(pending));
-        shared
-            .streaming_pending_abandon
-            .store(true, Ordering::Release);
         return GaplessTransition::Obsolete;
     }
     shared.retire_audio_resource(RetiredAudioResource::StreamingRtView(Arc::clone(current)));
@@ -1577,6 +1584,7 @@ fn try_activate_pending_v2(
     shared
         .streaming_swap_requested
         .store(true, Ordering::Release);
+    scratch.pending_abandon_generation = 0;
     GaplessTransition::Activated
 }
 
@@ -1650,15 +1658,12 @@ fn render_audio_output(
     let mut samples_written = 0;
     let mut natural_eof = false;
     let mut swapped = false;
-    let generation = shared.streaming_generation.load(Ordering::Acquire);
-    if streaming {
-        refresh_streaming_scratch_generation(shared, scratch, resampler, generation);
-    }
     let mut v2_rt = shared
         .streaming_v2_enabled
         .load(Ordering::Acquire)
         .then(|| shared.streaming_v2_rt.load());
     if let Some(rt) = v2_rt.as_ref().and_then(|guard| guard.as_ref()) {
+        refresh_streaming_scratch_generation(shared, scratch, resampler, rt.identity().generation);
         if consume_window_seek(shared, rt, scratch, current_pos) {
             if dsp_chain.reset().is_err() {
                 shared.mark_dsp_stage_error();
@@ -1903,10 +1908,10 @@ fn render_audio_output(
                         .event_flags
                         .fetch_or(EVENT_TRACK_EOF, Ordering::Release);
                 }
-                if streaming {
+                if streaming && scratch.pending_abandon_generation != 0 {
                     shared
-                        .streaming_pending_abandon
-                        .store(true, Ordering::Release);
+                        .streaming_pending_abandon_generation
+                        .fetch_max(scratch.pending_abandon_generation, Ordering::AcqRel);
                 }
             } else if !shared.is_loading.load(Ordering::Acquire) {
                 let silence_frames = ((output_len - samples_written) / channels) as u64;
@@ -2086,19 +2091,17 @@ pub fn audio_callback_lockfree(
     // acknowledgement; waiting for the rendering path leaves the clock frozen
     // until Play. Apply only the cursor here, then reset DSP before returning
     // silence. No samples are rendered or consumed by a paused seek.
-    if shared.streaming_v2_enabled.load(Ordering::Acquire) {
-        refresh_streaming_scratch_generation(
-            shared,
-            scratch,
-            resampler,
-            shared.streaming_generation.load(Ordering::Acquire),
-        );
-    }
     if shared.state.load() == PlayerState::Paused
         && shared.streaming_v2_enabled.load(Ordering::Acquire)
     {
         let rt = shared.streaming_v2_rt.load();
         if let Some(rt) = rt.as_ref() {
+            refresh_streaming_scratch_generation(
+                shared,
+                scratch,
+                resampler,
+                rt.identity().generation,
+            );
             let mut position = shared.position_frames().min(usize::MAX as u64) as usize;
             if consume_window_seek(shared, rt, scratch, &mut position) {
                 shared.reset_render_clock(position as u64);
@@ -2288,6 +2291,43 @@ mod tests {
         shared.channels.store(channels as u64, Ordering::Relaxed);
         shared.state.store(PlayerState::Playing);
         shared
+    }
+
+    #[test]
+    fn radio_preload_gate_stays_quiet_until_normal_queue_playback_resumes() {
+        let shared = prepare_playing_shared(100_000, TEST_CHANNELS);
+        shared.queue_preload_disabled.store(true, Ordering::Release);
+        for current in [90_000, 95_000, 99_000] {
+            request_gapless_preload_if_needed(&shared, 100_000, current);
+            assert!(!shared.needs_preload.load(Ordering::Acquire));
+        }
+        shared
+            .queue_preload_disabled
+            .store(false, Ordering::Release);
+        request_gapless_preload_if_needed(&shared, 100_000, 99_000);
+        assert!(shared.needs_preload.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn failed_preload_suppresses_retries_only_for_its_load_generation() {
+        let shared = prepare_playing_shared(100_000, TEST_CHANNELS);
+        shared.load_generation.store(4, Ordering::Release);
+        shared.preload_generation.store(9, Ordering::Release);
+        shared.set_pending_queue_entry_id(Some(17));
+        shared.report_preload_failure(4, 9, Some(17));
+
+        request_gapless_preload_if_needed(&shared, 100_000, 90_000);
+        assert!(!shared.needs_preload.load(Ordering::Acquire));
+
+        shared.preload_generation.store(10, Ordering::Release);
+        shared.set_pending_queue_entry_id(Some(18));
+        request_gapless_preload_if_needed(&shared, 100_000, 90_000);
+        assert!(shared.needs_preload.load(Ordering::Acquire));
+
+        shared.load_generation.store(5, Ordering::Release);
+        shared.needs_preload.store(false, Ordering::Release);
+        request_gapless_preload_if_needed(&shared, 100_000, 90_000);
+        assert!(shared.needs_preload.load(Ordering::Acquire));
     }
 
     fn run_capacity_probe(
@@ -3625,6 +3665,66 @@ mod tests {
     }
 
     #[test]
+    fn replacement_session_accepts_reused_seek_serial_on_warm_callback() {
+        use crate::player::streaming::pcm_window::{PcmWindow, PcmWindowGeometry};
+        use crate::player::streaming::rt_view::{
+            ProducerSnapshot, StreamingDecodeState, WindowIdentitySnapshot,
+        };
+
+        let shared = SharedState::new();
+        shared.streaming_active.store(true, Ordering::Release);
+        shared.streaming_v2_enabled.store(true, Ordering::Release);
+        let mut scratch = CallbackScratch::new(2);
+        let mut chain = DspChain::with_capacity(0, 44_100).unwrap();
+        let loudness = Arc::new(AtomicLoudnessState::default());
+        let (spectrum_tx, _spectrum_rx) = crossbeam::channel::bounded(4);
+        // The same warm output callback survives both file reloads and ordinary
+        // track changes. Each producer starts its seek serial at one.
+        for (generation, state) in [(1, PlayerState::Playing), (2, PlayerState::Paused)] {
+            let geometry = PcmWindowGeometry::for_slot_count(2, 1).unwrap();
+            let parts =
+                PcmWindow::create(geometry, 1, 100, DecodedMemoryOwner::ActiveWindow).unwrap();
+            let mut writer = parts.writer;
+            let mut slot = writer.try_claim_owned(1, 0, 0).unwrap();
+            slot.append_interleaved(&vec![0.5; geometry.slot_samples()])
+                .unwrap();
+            slot.publish().unwrap();
+            let rt = Arc::new(StreamingRtView::new());
+            rt.install_window(Some(parts.window));
+            rt.publish_identity(WindowIdentitySnapshot {
+                generation,
+                epoch: 1,
+                active: true,
+            });
+            rt.publish_producer(ProducerSnapshot {
+                retained_start_frame: 100,
+                produced_end_frame: 100 + geometry.slot_frames() as u64,
+                decode_state: StreamingDecodeState::Ready,
+            });
+            shared.publish_streaming_v2_rt(Some(rt.clone()));
+            shared.request_seek_to_frame(0);
+            shared.state.store(state);
+            assert_eq!(
+                rt.request_seek(104, generation, 1, WindowSeekKind::Forward),
+                1
+            );
+            audio_callback_lockfree(
+                &mut [0.; 8],
+                &shared,
+                &mut chain,
+                None,
+                &loudness,
+                &spectrum_tx,
+                2,
+                &mut None,
+                &mut scratch,
+            );
+            assert_eq!(rt.applied_seek().unwrap().result, WindowSeekResult::Applied);
+            assert!(shared.position_frames() >= 104);
+        }
+    }
+
+    #[test]
     fn streaming_render_selects_v2_window_and_advances_position() {
         use crate::player::streaming::pcm_window::{PcmWindow, PcmWindowGeometry};
         use crate::player::streaming::rt_view::{
@@ -3654,7 +3754,6 @@ mod tests {
         });
 
         let shared = SharedState::new();
-        shared.streaming_generation.store(1, Ordering::Release);
         shared.streaming_active.store(true, Ordering::Release);
         shared.streaming_v2_enabled.store(true, Ordering::Release);
         shared.publish_streaming_v2_rt(Some(Arc::clone(&rt)));
@@ -4061,7 +4160,13 @@ mod tests {
 
         let shared = SharedState::new();
         shared.begin_preload("next.wav".into(), Some(9)).unwrap();
-        shared.streaming_generation.store(1, Ordering::Release);
+        pending_rt.publish_pending_preload_identity(
+            super::super::streaming::rt_view::PendingPreloadIdentity {
+                load_generation: 1,
+                preload_generation: shared.preload_generation.load(Ordering::Acquire),
+                queue_entry_id: Some(9),
+            },
+        );
         shared.load_generation.store(1, Ordering::Release);
         shared.streaming_active.store(true, Ordering::Release);
         shared.streaming_v2_enabled.store(true, Ordering::Release);
@@ -4223,8 +4328,15 @@ mod tests {
         });
 
         let shared = SharedState::new();
-        shared.streaming_generation.store(1, Ordering::Release);
         shared.load_generation.store(1, Ordering::Release);
+        shared.preload_generation.store(1, Ordering::Release);
+        pending_rt.publish_pending_preload_identity(
+            super::super::streaming::rt_view::PendingPreloadIdentity {
+                load_generation: 1,
+                preload_generation: 1,
+                queue_entry_id: None,
+            },
+        );
         shared.streaming_active.store(true, Ordering::Release);
         shared.streaming_v2_enabled.store(true, Ordering::Release);
         shared.publish_streaming_v2_rt(Some(Arc::clone(&active_rt)));
@@ -4428,9 +4540,16 @@ mod tests {
         });
 
         let shared = SharedState::new();
-        shared.streaming_generation.store(1, Ordering::Release);
         shared.load_generation.store(2, Ordering::Release); // track changed
+        shared.preload_generation.store(1, Ordering::Release);
         shared.streaming_v2_enabled.store(true, Ordering::Release);
+        pending_rt.publish_pending_preload_identity(
+            super::super::streaming::rt_view::PendingPreloadIdentity {
+                load_generation: 1,
+                preload_generation: 1,
+                queue_entry_id: None,
+            },
+        );
         shared.publish_streaming_v2_rt(Some(Arc::clone(&active_rt)));
         shared
             .streaming_pending_v2_rt
@@ -4476,7 +4595,12 @@ mod tests {
         // Stale pending stays owned until the control thread reaps it.
         assert!(!shared.streaming_swap_requested.load(Ordering::Acquire));
         assert!(shared.streaming_pending_v2_rt.load_full().is_some());
-        assert!(shared.streaming_pending_abandon.load(Ordering::Acquire));
+        assert_eq!(
+            shared
+                .streaming_pending_abandon_generation
+                .load(Ordering::Acquire),
+            1
+        );
         assert!(!Arc::ptr_eq(
             shared.streaming_v2_rt.load_full().as_ref().unwrap(),
             &pending_rt
@@ -4490,6 +4614,18 @@ mod tests {
         let old = Arc::new(StreamingRtView::new());
         let next = Arc::new(StreamingRtView::new());
         let pending = Arc::new(StreamingRtView::new());
+        shared.load_generation.store(1, Ordering::Release);
+        shared.preload_generation.store(1, Ordering::Release);
+        shared
+            .streaming_pending_generation
+            .store(1, Ordering::Release);
+        pending.publish_pending_preload_identity(
+            super::super::streaming::rt_view::PendingPreloadIdentity {
+                load_generation: 1,
+                preload_generation: 1,
+                queue_entry_id: None,
+            },
+        );
         pending.publish_producer(ProducerSnapshot {
             retained_start_frame: 0,
             produced_end_frame: 1024,
@@ -4515,6 +4651,50 @@ mod tests {
             0
         );
         assert!(!shared.streaming_swap_requested.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn stale_v2_preload_failure_does_not_suppress_or_requeue_new_successor() {
+        use super::super::streaming::rt_view::{
+            PendingPreloadIdentity, ProducerSnapshot, StreamingDecodeState,
+        };
+
+        let shared = SharedState::new();
+        shared.load_generation.store(4, Ordering::Release);
+        shared.preload_generation.store(10, Ordering::Release);
+        shared
+            .streaming_pending_generation
+            .store(4, Ordering::Release);
+        shared.set_pending_queue_entry_id(Some(18));
+        let old_pending = Arc::new(StreamingRtView::new());
+        old_pending.publish_pending_preload_identity(PendingPreloadIdentity {
+            load_generation: 4,
+            preload_generation: 9,
+            queue_entry_id: Some(17),
+        });
+        old_pending.publish_producer(ProducerSnapshot {
+            retained_start_frame: 0,
+            produced_end_frame: 0,
+            decode_state: StreamingDecodeState::Failed,
+        });
+        shared
+            .streaming_pending_v2_rt
+            .store(Some(Arc::clone(&old_pending)));
+
+        let mut scratch = CallbackScratch::new(2);
+        let transition =
+            try_activate_pending_v2(&shared, &mut scratch, &Arc::new(StreamingRtView::new()));
+
+        assert_eq!(transition, GaplessTransition::Unavailable);
+        assert_eq!(scratch.pending_abandon_generation, 9);
+        assert!(!shared.preload_failed_for_load(4));
+        assert_eq!(shared.failed_preload_entry_for_load(4), None);
+        assert!(shared.lock_preload_publication(9).is_none());
+        assert!(shared.claim_staged_preload());
+        assert!(Arc::ptr_eq(
+            shared.streaming_pending_v2_rt.load().as_ref().unwrap(),
+            &old_pending
+        ));
     }
 
     #[test]

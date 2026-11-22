@@ -10,6 +10,7 @@ pub(crate) mod ncm_scrobble;
 pub(crate) mod queue_state;
 pub(crate) mod sleep_timer;
 pub(crate) mod source_access;
+pub(crate) mod tag_edit;
 
 use crate::player::SharedState;
 use std::sync::{atomic::Ordering, Arc};
@@ -145,7 +146,7 @@ impl PlaybackService {
         self.submit(|state| {
             let mode = match state.player.lock().shared_state().shuffle_mode() {
                 ShuffleMode::Off => ShuffleMode::On,
-                ShuffleMode::On | ShuffleMode::Heartbeat => ShuffleMode::Off,
+                ShuffleMode::On => ShuffleMode::Off,
             };
             apply_shuffle(state, mode)
         })
@@ -158,7 +159,8 @@ impl PlaybackService {
                 current_track_path: shared.current_track_path.read().clone(),
                 pending_track_path: shared.pending_file_path.read().clone(),
                 needs_preload: shared.needs_preload.load(Ordering::Acquire),
-                pending_ready: shared.pending_ready.load(Ordering::Acquire),
+                pending_ready: crate::player::current_preload_readiness(&shared)
+                    == crate::player::PendingPromotionReadiness::Ready,
                 is_preload_canceling: shared.cancel_preload_signal.load(Ordering::Acquire),
             };
             queue_state::sync_queue_snapshot_from_shared(state, &shared);
@@ -181,6 +183,13 @@ impl PlaybackService {
 }
 
 fn apply_repeat(state: &Arc<AppState>, mode: RepeatMode) -> Result<PlaybackSnapshot, AppError> {
+    if state.online.radio.active() {
+        let snapshot = {
+            let player = state.player.lock();
+            state_view::get_player_state(&player)
+        };
+        return Ok(state_view::enrich_player_state(state, snapshot));
+    }
     let snapshot = {
         let player = state.player.lock();
         let changed = player.shared_state().repeat_mode() != mode;
@@ -194,10 +203,19 @@ fn apply_repeat(state: &Arc<AppState>, mode: RepeatMode) -> Result<PlaybackSnaps
 }
 
 fn apply_shuffle(state: &Arc<AppState>, mode: ShuffleMode) -> Result<PlaybackSnapshot, AppError> {
+    if state.playback.heartbeat_user.load(Ordering::Acquire) != 0 || state.online.radio.active() {
+        let snapshot = {
+            let player = state.player.lock();
+            state_view::get_player_state(&player)
+        };
+        return Ok(state_view::enrich_player_state(state, snapshot));
+    }
     match mode {
         ShuffleMode::Off => state.app_db.unshuffle_entries("active"),
-        ShuffleMode::On => state.app_db.shuffle_entries("active"),
-        ShuffleMode::Heartbeat => Ok(()),
+        ShuffleMode::On => state.app_db.shuffle_entries_with_current(
+            "active",
+            queue_state::current_queue_cursor_entry_id(state),
+        ),
     }
     .map_err(AppError::Failed)?;
     queue_state::queue_order_changed(state);
@@ -301,6 +319,10 @@ fn apply_transport(
     Ok(snapshot)
 }
 
+pub(super) fn stop_after_queue_removal(state: &Arc<AppState>) -> Result<(), AppError> {
+    apply_transport(state, Transport::Stop).map(|_| ())
+}
+
 pub(crate) fn now_epoch_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -342,8 +364,12 @@ pub(crate) fn spawn_playback_supervisor(state: &Arc<AppState>) -> tokio::task::J
             let pending_ready = shared_state.pending_ready.load(Ordering::Acquire);
             let streaming_pending_ready =
                 shared_state.streaming_pending_ready.load(Ordering::Acquire);
-            let preload =
-                can_preload && needs_preload && !pending_ready && !streaming_pending_ready;
+            let preload = can_preload
+                && needs_preload
+                && !pending_ready
+                && !streaming_pending_ready
+                && !shared_state
+                    .preload_failed_for_load(shared_state.load_generation.load(Ordering::Acquire));
             let sample = (
                 *data.playback.active_session_id.lock(),
                 shared_state.state.load() == crate::player::PlayerState::Playing
@@ -369,6 +395,8 @@ pub(crate) fn spawn_playback_supervisor(state: &Arc<AppState>) -> tokio::task::J
                         && shared.needs_preload.load(Ordering::Acquire)
                         && !shared.pending_ready.load(Ordering::Acquire)
                         && !shared.streaming_pending_ready.load(Ordering::Acquire)
+                        && !shared
+                            .preload_failed_for_load(shared.load_generation.load(Ordering::Acquire))
                     {
                         if let Err(error) = queue_state::queue_next_from_persistent_queue(&owned) {
                             log::warn!("Supervisor failed to preload next queue entry: {error}");
@@ -460,17 +488,17 @@ mod tests {
             )
             .unwrap();
         let repeat = playback.repeat(RepeatMode::All).unwrap();
-        let shuffle = playback.shuffle(ShuffleMode::Heartbeat).unwrap();
+        let shuffle = playback.shuffle(ShuffleMode::On).unwrap();
         let pause = playback.pause().unwrap();
         let snapshot = playback.snapshot().unwrap().blocking_result().unwrap();
         settings.blocking_result().unwrap().unwrap();
         assert_eq!(repeat.blocking_result().unwrap().repeat_mode, "all");
-        assert_eq!(shuffle.blocking_result().unwrap().shuffle_mode, "heartbeat");
+        assert_eq!(shuffle.blocking_result().unwrap().shuffle_mode, "on");
         assert!(pause.blocking_result().unwrap().is_paused);
         assert_eq!(snapshot.volume, 0.4);
         assert!(snapshot.is_paused);
         assert_eq!(snapshot.repeat_mode, "all");
-        assert_eq!(snapshot.shuffle_mode, "heartbeat");
+        assert_eq!(snapshot.shuffle_mode, "on");
         playback.stop().unwrap().blocking_result().unwrap();
         owner.shutdown().unwrap();
         assert!(matches!(playback.snapshot(), Err(AppError::Closing)));
@@ -515,7 +543,7 @@ mod revision_tests {
         let repeat_one = playback.cycle_repeat().unwrap();
         let repeat_off = playback.cycle_repeat().unwrap();
         let repeat_all = playback.cycle_repeat().unwrap();
-        let heartbeat = playback.shuffle(ShuffleMode::Heartbeat).unwrap();
+        let shuffled = playback.shuffle(ShuffleMode::On).unwrap();
         let shuffle_off = playback.toggle_shuffle().unwrap();
         let shuffle_on = playback.toggle_shuffle().unwrap();
         let pause = playback.toggle_play().unwrap();
@@ -526,10 +554,7 @@ mod revision_tests {
         assert_eq!(repeat_one.blocking_result().unwrap().repeat_mode, "one");
         assert_eq!(repeat_off.blocking_result().unwrap().repeat_mode, "off");
         assert_eq!(repeat_all.blocking_result().unwrap().repeat_mode, "all");
-        assert_eq!(
-            heartbeat.blocking_result().unwrap().shuffle_mode,
-            "heartbeat"
-        );
+        assert_eq!(shuffled.blocking_result().unwrap().shuffle_mode, "on");
         assert_eq!(shuffle_off.blocking_result().unwrap().shuffle_mode, "off");
         assert_eq!(shuffle_on.blocking_result().unwrap().shuffle_mode, "on");
         assert!(pause.blocking_result().unwrap().is_paused);

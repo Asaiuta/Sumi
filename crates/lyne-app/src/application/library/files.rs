@@ -248,6 +248,7 @@ mod tests {
             last_scan_started_at_epoch_secs: None,
             last_scan_finished_at_epoch_secs: None,
             updated_at_epoch_secs: 0,
+            cue_encoding: "auto".into(),
         }
     }
 

@@ -82,9 +82,26 @@ harness = false
 name = "source_seek_perf"
 harness = false
 
+[[bench]]
+name = "queue_sparse_projection_probe"
+harness = false
+
+[[bench]]
+name = "time_stretch_candidate_perf"
+harness = false
+
+[[bench]]
+name = "time_stretch_delivery_perf"
+harness = false
+
+[[bench]]
+name = "time_stretch_device_perf"
+harness = false
+
 [dependencies]
-audio-engine-core = { git = "https://github.com/Asaiuta/audio-engine-core", rev = "be7dad209be6dde2b73c210fdcd89950eb647192" }
-audio-automix = { git = "https://github.com/Asaiuta/audio-engine-core", rev = "be7dad209be6dde2b73c210fdcd89950eb647192" }
+futures-util = "0.3"
+audio-engine-core = { git = "https://github.com/Asaiuta/audio-engine-core", rev = "a4dc54c121289bc12270f95b592bcb9a279e12e3" }
+audio-automix = { git = "https://github.com/Asaiuta/audio-engine-core", rev = "a4dc54c121289bc12270f95b592bcb9a279e12e3" }
 audio-runtime-paths = { path = "../audio-runtime-paths" }
 # --- Core Audio ---
 lofty = "0.22"
@@ -98,7 +115,7 @@ parking_lot = "0.12"
 notify = "8.2.0"
 
 # --- Async application runtime ---
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "fs", "io-util", "net", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
@@ -118,19 +135,24 @@ env_logger = "0.11"
 thiserror = "2"
 dotenv = "0.15"
 sha2 = "0.10"
+sha1 = "0.10"
+md5 = { package = "md-5", version = "0.10" }
+time = { version = "0.3", features = ["parsing"] }
 hex = "0.4"
 crc32fast = "1.4"
+base64 = "0.22"
 encoding_rs = "0.8"
 percent-encoding = "2"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 quick-xml = { version = "0.36", features = ["serialize"] }
 ncm-api-rs = "0.1"
+image = { version = "0.25.9", default-features = false, features = ["jpeg", "png"] }
 
 [dev-dependencies]
-image = { version = "0.25.9", default-features = false, features = ["jpeg"] }
 rustfft = "6.2"
 ebur128 = "0.1"
 loom = "0.7"
+timestretch-core = { version = "=0.16.0", default-features = false }
 
 [features]
 default = []
@@ -139,4 +161,5 @@ loom-tests = []
 
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.22"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Threading", "Win32_System_Variant"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading"] }

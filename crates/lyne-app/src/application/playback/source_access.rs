@@ -6,6 +6,9 @@ use crate::source_policy::validate_path;
 
 pub(crate) struct ResolvedMediaSource {
     pub(crate) path: String,
+    pub(crate) identity_path: String,
+    pub(crate) cue_range_ticks: Option<(u64, Option<u64>)>,
+    pub(crate) cue_range_frames: Option<(u64, u64)>,
     pub(crate) source_key: Option<String>,
     pub(crate) access: MediaSourceAccess,
 }
@@ -15,6 +18,11 @@ pub(crate) fn resolve_media_source(
     raw_path: &str,
     explicit_source_key: Option<&str>,
 ) -> Result<ResolvedMediaSource, String> {
+    if explicit_source_key.is_none() {
+        if let Some(cue) = resolve_cue_media_source(app_db, raw_path)? {
+            return Ok(cue);
+        }
+    }
     if let Some(source_key) = explicit_source_key {
         let source_key = normalize_source_key(source_key)?;
         return resolve_configured_source(app_db, raw_path, &source_key);
@@ -24,6 +32,9 @@ pub(crate) fn resolve_media_source(
     match source_keys.as_slice() {
         [] => Ok(ResolvedMediaSource {
             path: validate_path(raw_path)?,
+            identity_path: raw_path.to_string(),
+            cue_range_ticks: None,
+            cue_range_frames: None,
             source_key: None,
             access: MediaSourceAccess::public_only(),
         }),
@@ -35,6 +46,9 @@ pub(crate) fn resolve_media_source(
 pub(crate) fn resolve_public_media_source(raw_path: &str) -> Result<ResolvedMediaSource, String> {
     Ok(ResolvedMediaSource {
         path: validate_path(raw_path)?,
+        identity_path: raw_path.to_string(),
+        cue_range_ticks: None,
+        cue_range_frames: None,
         source_key: None,
         access: MediaSourceAccess::public_only(),
     })
@@ -44,6 +58,10 @@ pub(crate) fn resolve_queue_media_source(
     app_db: &AppDatabase,
     entry: &QueueEntryRecord,
 ) -> Result<ResolvedMediaSource, String> {
+    if let Some(cue) = resolve_cue_media_source(app_db, &entry.source_path)? {
+        return Ok(cue);
+    }
+
     match entry.source_identity.as_str() {
         "public" => resolve_public_media_source(&entry.source_path),
         "webdav" => {
@@ -61,6 +79,24 @@ pub(crate) fn resolve_queue_media_source(
             entry.entry_id, other
         )),
     }
+}
+
+pub(crate) fn resolve_cue_media_source(
+    app_db: &AppDatabase,
+    identity_path: &str,
+) -> Result<Option<ResolvedMediaSource>, String> {
+    let Some(cue) = app_db.cue_playback_source(identity_path)? else {
+        return Ok(None);
+    };
+    let resolved = resolve_public_media_source(&cue.physical_path)?;
+    Ok(Some(ResolvedMediaSource {
+        path: resolved.path,
+        identity_path: identity_path.to_string(),
+        cue_range_ticks: Some((cue.start_tick, cue.end_tick)),
+        cue_range_frames: Some(cue.frame_range),
+        source_key: None,
+        access: resolved.access,
+    }))
 }
 
 fn resolve_configured_source(
@@ -98,6 +134,9 @@ fn configured_source_access(
     )?;
     Ok(ResolvedMediaSource {
         path,
+        identity_path: raw_path.to_string(),
+        cue_range_ticks: None,
+        cue_range_frames: None,
         source_key: Some(stored.source_key),
         access,
     })

@@ -1,8 +1,8 @@
 use super::emit_playback_event_from_shared;
 use super::ncm_scrobble::{begin_ncm_scrobble_session, finish_ncm_scrobble_session};
 use super::source_access::{
-    resolve_media_source, resolve_public_media_source, resolve_queue_media_source,
-    ResolvedMediaSource,
+    resolve_cue_media_source, resolve_media_source, resolve_public_media_source,
+    resolve_queue_media_source, ResolvedMediaSource,
 };
 use crate::app_database::PlaybackRuntimeSnapshot;
 use crate::app_database::{
@@ -14,8 +14,9 @@ use crate::application::state_view::{
     build_runtime_snapshot, enrich_player_state, get_player_state,
 };
 use crate::player::{
-    pending_promotion_readiness, PendingPromotionReadiness, RepeatMode, SharedState,
+    pending_promotion_readiness, PendingPromotionReadiness, PlayerState, RepeatMode, SharedState,
 };
+use std::future::Future;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,12 +40,17 @@ pub(crate) fn sync_queue_snapshot_from_shared(
     data: &Arc<AppState>,
     shared_state: &Arc<SharedState>,
 ) {
+    if data.online.radio.active() {
+        return;
+    }
     let current_track_path = shared_state.current_track_path.read().clone();
     let pending_track_path = shared_state.pending_file_path.read().clone();
     let needs_preload = shared_state.needs_preload.load(Ordering::Acquire);
-    let pending_ready = shared_state.pending_ready.load(Ordering::Acquire);
+    let pending_ready =
+        crate::player::current_preload_readiness(shared_state) == PendingPromotionReadiness::Ready;
 
     if let Err(e) = data.app_db.upsert_queue_snapshot(
+        shared_state.current_queue_entry_id(),
         current_track_path.as_deref(),
         pending_track_path.as_deref(),
         needs_preload,
@@ -141,41 +147,184 @@ pub(crate) fn reconcile_runtime_after_library_cleanup(
 }
 
 /// The one invalidation point for queue mutations that can change which entry
-/// follows the cursor: remove, clear, replace, shuffle, and later insert/move.
+/// follows the cursor: append, remove, clear, replace, shuffle, and insert/move.
 /// A preload staged for an entry that is no longer the successor is cancelled
 /// and its row returned to `queued`. Inside the end-of-track window the
 /// callback raises `needs_preload` again on its next block, so the supervisor
 /// stages the new successor.
 pub(crate) fn queue_order_changed(data: &Arc<AppState>) {
+    match data.app_db.heartbeat_user() {
+        Ok(user) => {
+            data.playback
+                .heartbeat_user
+                .store(user.unwrap_or(0), Ordering::Release);
+        }
+        Err(error) => log::error!("Cannot read queue mode: {error}"),
+    }
+    data.changes
+        .publish(&[crate::application::changes::Domain::Transport]);
+    let _ = queue_order_changed_with_projection(data, None);
+}
+
+pub(crate) fn queue_order_changed_with_projection(
+    data: &Arc<AppState>,
+    projection: Option<(u64, Vec<QueueEntryRecord>)>,
+) -> Option<Vec<QueueEntryRecord>> {
     data.playback.intent.fetch_add(1, Ordering::AcqRel);
     let shared = data.player.lock().shared_state();
+    let mut projection_valid = projection.is_some();
+    let mut affected_entry_ids = Vec::new();
+    if let Some(current) = shared.current_queue_entry_id() {
+        match data.app_db.queue_entry_exists("active", current) {
+            Ok(true) => {}
+            Ok(false) => shared.set_current_queue_entry_id(None),
+            Err(error) => log::warn!("Failed to validate the queue cursor: {error}"),
+        }
+    }
+    let successor = data
+        .app_db
+        .peek_next_queue_entry("active", shared.current_queue_entry_id())
+        .unwrap_or_else(|error| {
+            log::warn!("Failed to inspect the queue successor: {error}");
+            projection_valid = false;
+            None
+        });
     if let Some(staged) = shared.pending_queue_entry_id() {
         // An unreadable queue cannot vouch for the staged entry: cancel it.
-        let successor = data
-            .app_db
-            .peek_next_queue_entry("active", shared.current_queue_entry_id())
-            .unwrap_or_else(|error| {
-                log::warn!("Failed to inspect the queue successor: {error}");
-                None
-            });
-        if successor.map(|entry| entry.entry_id) != Some(staged) {
+        if successor.as_ref().map(|entry| entry.entry_id) != Some(staged) {
             data.player.lock().cancel_preload();
             if let Err(error) = data
                 .app_db
                 .mark_queue_entry_status("active", staged, "queued")
             {
                 log::warn!("Failed to requeue cancelled preload entry {staged}: {error}");
+                projection_valid = false;
+            } else {
+                affected_entry_ids.push(staged);
             }
             sync_queue_snapshot_from_shared(data, &shared);
         }
     }
-    emit_queue_updated_from_shared(&shared);
+    let successor_id = successor.as_ref().map(|entry| entry.entry_id);
+    if let Some(failed_entry) = shared.clear_preload_failure_if_next_changed(successor_id) {
+        match data.app_db.requeue_preloading_entry("active", failed_entry) {
+            Ok(true) => {
+                sync_queue_snapshot_from_shared(data, &shared);
+                affected_entry_ids.push(failed_entry);
+            }
+            Ok(false) => {}
+            Err(error) => {
+                log::warn!("Failed to requeue displaced preload entry {failed_entry}: {error}");
+                projection_valid = false;
+            }
+        }
+    }
+    sync_queue_snapshot_from_shared(data, &shared);
+    let mut queue_notified = false;
+    let projected_entries = projection.and_then(|(base_revision, mut entries)| {
+        if !projection_valid {
+            return None;
+        }
+        for entry_id in affected_entry_ids {
+            match data.app_db.queue_entry_by_id("active", entry_id) {
+                Ok(Some(entry)) => {
+                    entries.retain(|existing| existing.entry_id != entry_id);
+                    entries.push(entry);
+                }
+                Ok(None) => return None,
+                Err(error) => {
+                    log::warn!("Failed to read changed queue entry {entry_id}: {error}");
+                    return None;
+                }
+            }
+        }
+        queue_notified = true;
+        data.changes
+            .publish_queue_delta(base_revision, entries.clone())
+            .then_some(entries)
+    });
+    if !queue_notified {
+        data.changes
+            .publish(&[crate::application::changes::Domain::Queue]);
+    }
+    let _ = data
+        .playback
+        .events
+        .send(crate::application::messages::Event::QueueUpdated);
+    projected_entries
 }
 
-pub(crate) fn emit_queue_updated(data: &Arc<AppState>) {
-    let player = data.player.lock();
-    let shared = player.shared_state();
+pub(crate) async fn handle_preload_failures(data: &Arc<AppState>, shared: &Arc<SharedState>) {
+    let Some(failure) = shared.take_preload_failure_entry() else {
+        return;
+    };
+
+    let retry_shared = Arc::clone(shared);
+    let owned = Arc::clone(data);
+    let retry = Some(failure);
+    let work = data
+        .control
+        .submit_wait(move || {
+            let (entry_id, preload_generation) = failure;
+            let newer_preload_is_staged = retry_shared.pending_queue_entry_id() == Some(entry_id)
+                && retry_shared.preload_generation.load(Ordering::Acquire) != preload_generation;
+            if newer_preload_is_staged {
+                return Ok(None);
+            }
+            let changed = match owned.app_db.requeue_preloading_entry("active", entry_id) {
+                Ok(updated) => updated,
+                Err(error) => {
+                    log::warn!("Failed to requeue failed preload entry {entry_id}: {error}");
+                    return Ok(Some(failure));
+                }
+            };
+            if changed {
+                sync_queue_snapshot_from_shared(&owned, &retry_shared);
+                emit_queue_updated_from_shared(&retry_shared);
+                owned
+                    .changes
+                    .publish(&[crate::application::changes::Domain::Queue]);
+            }
+            Ok(None)
+        })
+        .await;
+
+    match work {
+        Ok(ticket) => match ticket.result().await {
+            Ok(retry) => shared.restore_preload_failure_entry(retry),
+            Err(crate::application::AppError::Closing) => {}
+            Err(error) => {
+                log::warn!("Failed to process gapless preload failures: {error}");
+                shared.restore_preload_failure_entry(retry);
+            }
+        },
+        Err(crate::application::AppError::Closing) => {}
+        Err(error) => {
+            log::warn!("Failed to schedule gapless preload failure handling: {error}");
+            shared.restore_preload_failure_entry(retry);
+        }
+    }
+}
+
+pub(crate) fn preload_was_cancelled(shared: &SharedState, entry: i64) -> bool {
+    shared.pending_queue_entry_id() != Some(entry)
+        && shared.current_queue_entry_id() != Some(entry)
+        && !shared.preload_swap_claimed()
+}
+
+pub(crate) fn requeue_cancelled_preload(
+    data: &Arc<AppState>,
+    entry: i64,
+) -> Result<(), super::AppError> {
+    data.app_db
+        .mark_queue_entry_status("active", entry, "queued")
+        .map_err(super::AppError::Failed)?;
+    let shared = data.player.lock().shared_state();
+    sync_queue_snapshot_from_shared(data, &shared);
     emit_queue_updated_from_shared(&shared);
+    data.changes
+        .publish(&[crate::application::changes::Domain::Queue]);
+    Ok(())
 }
 
 pub(crate) fn emit_queue_updated_from_shared(shared: &Arc<SharedState>) {
@@ -252,19 +401,234 @@ pub(crate) fn load_queue_entry_for_playback(
     entry: QueueEntryRecord,
     autoplay: bool,
 ) -> Result<(PlaybackSnapshot, Arc<SharedState>), String> {
+    crate::application::ncm::radio::exit(data);
+    data.playback.queue_source_refresh_attempt.lock().take();
+    load_queue_entry(data, entry, autoplay)
+}
+
+pub(crate) fn load_queue_entry_for_playback_with_state(
+    data: &Arc<AppState>,
+    entry: QueueEntryRecord,
+    playback_state: PlayerState,
+) -> Result<(PlaybackSnapshot, Arc<SharedState>), String> {
+    crate::application::ncm::radio::exit(data);
+    data.playback.queue_source_refresh_attempt.lock().take();
+    load_queue_entry_with_state(data, entry, playback_state)
+}
+
+fn load_queue_entry(
+    data: &Arc<AppState>,
+    entry: QueueEntryRecord,
+    autoplay: bool,
+) -> Result<(PlaybackSnapshot, Arc<SharedState>), String> {
+    load_queue_entry_with_state(
+        data,
+        entry,
+        if autoplay {
+            PlayerState::Playing
+        } else {
+            PlayerState::Stopped
+        },
+    )
+}
+
+fn load_queue_entry_with_state(
+    data: &Arc<AppState>,
+    entry: QueueEntryRecord,
+    playback_state: PlayerState,
+) -> Result<(PlaybackSnapshot, Arc<SharedState>), String> {
+    let autoplay = playback_state == PlayerState::Playing;
     data.playback.intent.fetch_add(1, Ordering::AcqRel);
+    if entry.source_path.is_empty() && entry.track_id.is_some() {
+        schedule_online_entry(data, entry, Some(playback_state))?;
+        let (snapshot, shared) = {
+            let player = data.player.lock();
+            (get_player_state(&player), player.shared_state())
+        };
+        return Ok((enrich_player_state(data, snapshot), shared));
+    }
     let resolved = resolve_queue_media_source(&data.app_db, &entry)?;
+    data.playback
+        .queue_load_autoplay
+        .store(autoplay, Ordering::Release);
 
     let (state_response, shared_state) = {
         let mut player = data.player.lock();
-        if autoplay {
-            player.load_with_source_access_and_autoplay(&resolved.path, &resolved.access)?;
-        } else {
-            player.load_with_source_access(&resolved.path, &resolved.access)?;
+        player.load_with_source_identity_and_range(
+            &resolved.path,
+            &resolved.identity_path,
+            &resolved.access,
+            resolved.cue_range_ticks,
+            autoplay,
+        )?;
+        if !autoplay && playback_state == PlayerState::Paused {
+            player.pause()?;
         }
         (get_player_state(&player), player.shared_state())
     };
     finish_queue_entry_playback_start(data, &entry, autoplay, state_response, shared_state)
+}
+
+pub(crate) fn refresh_failed_queue_source(data: &Arc<AppState>, shared: &Arc<SharedState>) {
+    let resolver =
+        crate::application::ncm::NcmService::new(crate::application::AppServices::from_state(data));
+    refresh_failed_queue_source_with(data, shared, move |request| async move {
+        resolver.resolve_track(request)?.result().await
+    });
+}
+
+fn refresh_failed_queue_source_with<F, Fut>(
+    data: &Arc<AppState>,
+    shared: &Arc<SharedState>,
+    resolve: F,
+) where
+    F: FnOnce(crate::application::ncm::types::ResolveNcmTrackRequest) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<crate::application::ncm::types::ResolvedNcmTrack, super::AppError>>
+        + Send
+        + 'static,
+{
+    use crate::application::ncm::types::ResolveNcmTrackRequest;
+
+    let Some(entry_id) = shared.current_queue_entry_id() else {
+        return;
+    };
+    let Some(source_path) = shared.current_track_path.read().clone() else {
+        return;
+    };
+    let generation = shared.load_generation.load(Ordering::Acquire);
+    let intent = data.playback.intent.load(Ordering::Acquire);
+    let Ok(Some(entry)) = data.app_db.queue_entry_by_id("active", entry_id) else {
+        return;
+    };
+    if entry.source_path != source_path || entry.source_identity != "public" {
+        return;
+    }
+    let Ok(Some(track_source)) = data.app_db.online_track_source_for_path(&source_path) else {
+        return;
+    };
+    let Some(song_id) = track_source.track_id.ncm() else {
+        return;
+    };
+    let attempt = (entry_id, generation);
+    {
+        let mut attempted = data.playback.queue_source_refresh_attempt.lock();
+        if *attempted == Some(attempt) {
+            return;
+        }
+        *attempted = Some(attempt);
+    }
+
+    let request = ResolveNcmTrackRequest {
+        song_id: track_source.track_id,
+        failed_source: Some(source_path.clone()),
+        level: None,
+        source_page_url: track_source
+            .source_page_url
+            .unwrap_or_else(|| format!("https://music.163.com/song?id={song_id}")),
+        title: entry.title.clone(),
+        artist: entry.artist.clone(),
+        album: entry.album.clone(),
+        duration_secs: entry.duration_secs,
+        artwork_url: entry.external_artwork_url.clone(),
+    };
+    let owned = Arc::clone(data);
+    let retry_shared = Arc::clone(shared);
+    let autoplay = data.playback.queue_load_autoplay.load(Ordering::Acquire);
+    let job = data.playback.jobs.spawn_drain(async move {
+        let resolved = match resolve(request).await {
+            Ok(track) => track,
+            Err(error) => {
+                clear_queue_source_refresh_attempt(&owned, attempt);
+                log::warn!("Queue source refresh failed for entry {entry_id}: {error}");
+                return Ok(());
+            }
+        };
+        let fresh_path = resolved.stream_url;
+        let mut refreshed = entry;
+        refreshed.source_path = fresh_path.clone();
+        refreshed.media_id = Some(crate::app_database::media_id_for_path(&fresh_path));
+        refreshed.title = resolved.title.or(refreshed.title);
+        refreshed.artist = resolved.artist.or(refreshed.artist);
+        refreshed.album = resolved.album.or(refreshed.album);
+        refreshed.duration_secs = resolved.duration_secs.or(refreshed.duration_secs);
+        refreshed.external_artwork_url = resolved.cover_url.or(refreshed.external_artwork_url);
+        let commit = Arc::clone(&owned);
+        let outcome = owned
+            .control
+            .submit_wait(move || {
+                if !queue_source_refresh_is_current(
+                    &commit,
+                    &retry_shared,
+                    entry_id,
+                    &source_path,
+                    intent,
+                    generation,
+                    attempt,
+                ) {
+                    return Err(super::AppError::Conflict(
+                        "Queue source changed while refreshing an expired URL".into(),
+                    ));
+                }
+                if !commit
+                    .app_db
+                    .refresh_queue_entry_source("active", entry_id, &source_path, &fresh_path)
+                    .map_err(super::AppError::Failed)?
+                {
+                    return Err(super::AppError::Conflict(
+                        "Queue entry changed while refreshing an expired URL".into(),
+                    ));
+                }
+                emit_queue_updated_from_shared(&retry_shared);
+                commit
+                    .changes
+                    .publish(&[crate::application::changes::Domain::Queue]);
+                let retry_generation = generation + 1;
+                *commit.playback.queue_source_refresh_attempt.lock() =
+                    Some((entry_id, retry_generation));
+                if let Err(error) = load_queue_entry(&commit, refreshed, autoplay) {
+                    clear_queue_source_refresh_attempt(&commit, (entry_id, retry_generation));
+                    return Err(super::AppError::Failed(error));
+                }
+                Ok(())
+            })
+            .await;
+        let result = match outcome {
+            Ok(commit) => commit.result().await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            clear_queue_source_refresh_attempt(&owned, attempt);
+            log::warn!("Queue source refresh commit failed for entry {entry_id}: {error}");
+        }
+        Ok(())
+    });
+    if let Err(error) = job {
+        clear_queue_source_refresh_attempt(data, attempt);
+        log::warn!("Failed to start queue source refresh for entry {entry_id}: {error}");
+    }
+}
+
+fn clear_queue_source_refresh_attempt(data: &AppState, attempt: (i64, u64)) {
+    let mut attempted = data.playback.queue_source_refresh_attempt.lock();
+    if *attempted == Some(attempt) {
+        *attempted = None;
+    }
+}
+
+fn queue_source_refresh_is_current(
+    data: &AppState,
+    shared: &SharedState,
+    entry_id: i64,
+    source_path: &str,
+    intent: u64,
+    generation: u64,
+    attempt: (i64, u64),
+) -> bool {
+    data.playback.intent.load(Ordering::Acquire) == intent
+        && shared.load_generation.load(Ordering::Acquire) == generation
+        && shared.current_queue_entry_id() == Some(entry_id)
+        && shared.current_track_path.read().as_deref() == Some(source_path)
+        && *data.playback.queue_source_refresh_attempt.lock() == Some(attempt)
 }
 
 pub(crate) fn promote_ready_queue_entry_for_playback(
@@ -371,10 +735,14 @@ fn finish_queue_entry_playback_start(
     data: &Arc<AppState>,
     entry: &QueueEntryRecord,
     autoplay: bool,
-    state_response: PlaybackSnapshot,
+    mut state_response: PlaybackSnapshot,
     shared_state: Arc<SharedState>,
 ) -> Result<(PlaybackSnapshot, Arc<SharedState>), String> {
+    data.playback
+        .queue_load_autoplay
+        .store(autoplay, Ordering::Release);
     shared_state.set_current_queue_entry_id(Some(entry.entry_id));
+    state_response.current_queue_entry_id = Some(entry.entry_id);
     let state_response = enrich_player_state(data, state_response);
 
     let media_id = data.app_db.record_media_stub(&entry.source_path);
@@ -403,11 +771,16 @@ fn finish_queue_entry_playback_start(
         }
     }
 
-    let session_id = data.app_db.start_playback_session(
-        &entry.source_path,
-        if autoplay { "playing" } else { "loaded" },
-        &snapshot,
-    )?;
+    let session_status = if state_response.is_paused {
+        "paused"
+    } else if autoplay {
+        "playing"
+    } else {
+        "loaded"
+    };
+    let session_id =
+        data.app_db
+            .start_playback_session(&entry.source_path, session_status, &snapshot)?;
     *data.playback.active_session_id.lock() = Some(session_id);
     begin_ncm_scrobble_session(
         data,
@@ -444,6 +817,7 @@ pub(crate) fn load_validated_path_for_playback(
     autoplay: bool,
     history_kind: &'static str,
 ) -> Result<(PlaybackSnapshot, Arc<SharedState>), String> {
+    crate::application::ncm::radio::exit(data);
     let resolved = resolve_media_source(&data.app_db, path, source_key)?;
     load_resolved_media_source_for_playback(data, resolved, autoplay, history_kind)
 }
@@ -454,7 +828,13 @@ pub(crate) fn load_public_path_for_playback(
     autoplay: bool,
     history_kind: &'static str,
 ) -> Result<(PlaybackSnapshot, Arc<SharedState>), String> {
-    let resolved = resolve_public_media_source(path)?;
+    if history_kind != "personal_fm" {
+        crate::application::ncm::radio::exit(data);
+    }
+    let resolved = match resolve_cue_media_source(&data.app_db, path)? {
+        Some(cue) => cue,
+        None => resolve_public_media_source(path)?,
+    };
     load_resolved_media_source_for_playback(data, resolved, autoplay, history_kind)
 }
 
@@ -466,21 +846,24 @@ fn load_resolved_media_source_for_playback(
 ) -> Result<(PlaybackSnapshot, Arc<SharedState>), String> {
     data.playback.intent.fetch_add(1, Ordering::AcqRel);
     let path = resolved.path;
+    let identity_path = resolved.identity_path;
 
     let (state_response, shared_state) = {
         let mut player = data.player.lock();
-        if autoplay {
-            player.load_with_source_access_and_autoplay(&path, &resolved.access)?;
-        } else {
-            player.load_with_source_access(&path, &resolved.access)?;
-        }
+        player.load_with_source_identity_and_range(
+            &path,
+            &identity_path,
+            &resolved.access,
+            resolved.cue_range_ticks,
+            autoplay,
+        )?;
         (get_player_state(&player), player.shared_state())
     };
     let state_response = enrich_player_state(data, state_response);
 
-    let media_id = data.app_db.record_media_stub(&path);
+    let media_id = data.app_db.record_media_stub(&identity_path);
     if let Err(e) = &media_id {
-        log::warn!("Failed to ensure media item for '{}': {}", path, e);
+        log::warn!("Failed to ensure media item for '{}': {}", identity_path, e);
     }
     let snapshot = playback_runtime_snapshot_from_state(&state_response);
 
@@ -501,7 +884,7 @@ fn load_resolved_media_source_for_playback(
     }
 
     match data.app_db.start_playback_session(
-        &path,
+        &identity_path,
         if autoplay { "playing" } else { "loaded" },
         &snapshot,
     ) {
@@ -510,7 +893,7 @@ fn load_resolved_media_source_for_playback(
             begin_ncm_scrobble_session(
                 data,
                 session_id,
-                &path,
+                &identity_path,
                 state_response.is_playing && !state_response.is_loading,
             );
             let payload = serde_json::json!({
@@ -521,7 +904,7 @@ fn load_resolved_media_source_for_playback(
                 data,
                 &shared_state,
                 Some(session_id),
-                &path,
+                &identity_path,
                 "load_requested",
                 snapshot.position_secs,
                 Some(&payload),
@@ -529,7 +912,11 @@ fn load_resolved_media_source_for_playback(
                 log::warn!("Failed to append load history: {}", e);
             }
         }
-        Err(e) => log::warn!("Failed to start playback session for '{}': {}", path, e),
+        Err(e) => log::warn!(
+            "Failed to start playback session for '{}': {}",
+            identity_path,
+            e
+        ),
     }
 
     sync_queue_snapshot_from_shared(data, &shared_state);
@@ -598,11 +985,17 @@ fn finish_active_session_on_natural_end(data: &Arc<AppState>) {
 }
 
 pub(crate) fn handle_natural_playback_end(data: &Arc<AppState>) {
+    requeue_failed_preload_candidate(data);
     if super::sleep_timer::take_pending_end(data) {
         if let Err(error) = super::listening::finish(data) {
             log::error!("Listening finalization failed: {error}");
         }
         finish_active_session_on_natural_end(data);
+        return;
+    }
+    if data.online.radio.active() {
+        finish_active_session_on_natural_end(data);
+        crate::application::ncm::radio::advance_on_end(data);
         return;
     }
     if super::ab_loop::handle_natural_end(data) {
@@ -684,34 +1077,87 @@ pub(crate) fn handle_natural_playback_end(data: &Arc<AppState>) {
     finish_active_session_on_natural_end(data);
 }
 
+fn requeue_failed_preload_candidate(data: &Arc<AppState>) {
+    let shared = data.player.lock().shared_state();
+    let load_generation = shared.load_generation.load(Ordering::Acquire);
+    let Some(entry_id) = shared.failed_preload_entry_for_load(load_generation) else {
+        return;
+    };
+    match data.app_db.requeue_preloading_entry("active", entry_id) {
+        Ok(true) => {
+            sync_queue_snapshot_from_shared(data, &shared);
+            emit_queue_updated_from_shared(&shared);
+            data.changes
+                .publish(&[crate::application::changes::Domain::Queue]);
+        }
+        Ok(false) => {}
+        Err(error) => log::warn!("Failed to requeue failed preload entry {entry_id}: {error}"),
+    }
+}
+
 pub(crate) fn queue_next_from_persistent_queue(
     data: &Arc<AppState>,
 ) -> Result<Option<String>, String> {
+    if data.online.radio.active() {
+        return Ok(None);
+    }
     let (current_entry_id, shared_state) = {
         let player = data.player.lock();
         let shared = player.shared_state();
         (shared.current_queue_entry_id(), shared)
     };
+    let load_generation = shared_state.load_generation.load(Ordering::Acquire);
 
-    let next_entry = data
+    let next_entry = match data
         .app_db
-        .peek_next_queue_entry("active", current_entry_id)?;
+        .peek_next_queue_entry("active", current_entry_id)
+    {
+        Ok(entry) => entry,
+        Err(error) => {
+            shared_state.suppress_preload_after_failure(load_generation, None);
+            return Err(error);
+        }
+    };
 
     let Some(entry) = next_entry else {
+        shared_state.suppress_preload_after_failure(load_generation, None);
         return Ok(None);
     };
 
-    data.app_db
-        .mark_queue_entry_status("active", entry.entry_id, "preloading")?;
+    if entry.source_path.is_empty() && entry.track_id.is_some() {
+        schedule_online_entry(data, entry, None)?;
+        return Ok(None);
+    }
+
+    if let Err(error) = data
+        .app_db
+        .mark_queue_entry_status("active", entry.entry_id, "preloading")
+    {
+        shared_state.suppress_preload_after_failure(load_generation, Some(entry.entry_id));
+        return Err(error);
+    }
     emit_queue_updated_from_shared(&shared_state);
 
-    let resolved = resolve_queue_media_source(&data.app_db, &entry)?;
+    let resolved = match resolve_queue_media_source(&data.app_db, &entry) {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            let preload_generation = shared_state.preload_generation.load(Ordering::Acquire);
+            shared_state.report_preload_failure(
+                load_generation,
+                preload_generation,
+                Some(entry.entry_id),
+            );
+            return Err(error);
+        }
+    };
 
     let (queue_result, shared_state) = {
         let player = data.player.lock();
-        let result = player.queue_next_with_source_access(
+        let result = player.queue_next_with_source_identity_and_range(
             &resolved.path,
+            &resolved.identity_path,
             &resolved.access,
+            resolved.cue_range_ticks,
             Some(entry.entry_id),
         );
         (result, player.shared_state())
@@ -726,41 +1172,98 @@ pub(crate) fn queue_next_from_persistent_queue(
         Err(e) => {
             let _ = data
                 .app_db
-                .mark_queue_entry_status("active", entry.entry_id, "queued");
+                .requeue_preloading_entry("active", entry.entry_id);
+            shared_state.suppress_preload_after_failure(load_generation, Some(entry.entry_id));
             emit_queue_updated_from_shared(&shared_state);
             Err(e)
         }
     }
 }
 
+/// The bridge never waits for a provider on the control lane. The same entry
+/// is checked again before loading/preloading; a new transport intent retires it.
+struct QueuePreparationLease {
+    state: Arc<AppState>,
+    key: (i64, u64, u64),
+}
+impl Drop for QueuePreparationLease {
+    fn drop(&mut self) {
+        let mut pending = self.state.playback.queue_preparation.lock();
+        if *pending == Some(self.key) {
+            *pending = None;
+        }
+    }
+}
+
+fn schedule_online_entry(
+    data: &Arc<AppState>,
+    entry: QueueEntryRecord,
+    playback_state: Option<PlayerState>,
+) -> Result<(), String> {
+    let intent = data.playback.intent.load(Ordering::Acquire);
+    let shared = data.player.lock().shared_state();
+    let generation = shared.load_generation.load(Ordering::Acquire);
+    let key = (entry.entry_id, intent, generation);
+    {
+        let mut pending = data.playback.queue_preparation.lock();
+        if *pending == Some(key) {
+            return Ok(());
+        }
+        *pending = Some(key);
+    }
+    let lease = QueuePreparationLease {
+        state: data.clone(),
+        key,
+    };
+    let owned = data.clone();
+    let service = crate::application::AppServices::from_state(data).ncm();
+    data.playback
+        .jobs
+        .spawn_drain(async move {
+            let _lease = lease;
+            let result = async {
+                let entry = service.prepare_queue_entry(entry, intent)?.result().await?;
+                let commit = owned.clone();
+                owned
+                    .control
+                    .submit_wait(move || {
+                        if commit.playback.intent.load(Ordering::Acquire) != intent
+                            || shared.load_generation.load(Ordering::Acquire) != generation
+                        {
+                            return Err(super::AppError::Conflict(
+                                "Playback changed while preparing online entry".into(),
+                            ));
+                        }
+                        if let Some(playback_state) = playback_state {
+                            load_queue_entry_with_state(&commit, entry, playback_state)
+                                .map_err(super::AppError::Failed)?;
+                        } else {
+                            queue_next_from_persistent_queue(&commit)
+                                .map_err(super::AppError::Failed)?;
+                        }
+                        Ok(())
+                    })
+                    .await?
+                    .result()
+                    .await
+            }
+            .await;
+            if let Err(error) = result {
+                log::warn!("Online queue preparation failed: {error}");
+            }
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 pub(crate) fn append_queue_entries_with_sources_to_persistent_queue(
     data: &Arc<AppState>,
     entries: &[QueueEntryInput],
-) -> Result<Vec<QueueEntryRecord>, String> {
+) -> Result<(), String> {
     data.app_db
         .append_queue_entries_with_sources("active", entries)?;
-    emit_queue_updated(data);
-    data.app_db.list_queue_entries("active")
-}
-
-pub(crate) fn preload_was_cancelled(shared: &SharedState, entry: i64) -> bool {
-    shared.pending_queue_entry_id() != Some(entry)
-        && shared.current_queue_entry_id() != Some(entry)
-        && !shared.preload_swap_claimed()
-}
-
-pub(crate) fn requeue_cancelled_preload(
-    data: &Arc<AppState>,
-    entry: i64,
-) -> Result<(), super::AppError> {
-    data.app_db
-        .mark_queue_entry_status("active", entry, "queued")
-        .map_err(super::AppError::Failed)?;
-    let shared = data.player.lock().shared_state();
-    sync_queue_snapshot_from_shared(data, &shared);
-    emit_queue_updated_from_shared(&shared);
-    data.changes
-        .publish(&[crate::application::changes::Domain::Queue]);
+    queue_order_changed(data);
     Ok(())
 }
 
@@ -770,7 +1273,8 @@ pub(crate) fn resume_preload(state: &Arc<AppState>) {
     let shared = player.shared_state();
     let remaining = shared.duration_secs() - shared.current_time_secs();
     if player.can_preload_next_track()
-        && shared.state.load() == crate::player::PlayerState::Playing
+        && shared.state.load() == PlayerState::Playing
+        && !shared.preload_failed_for_load(shared.load_generation.load(Ordering::Acquire))
         && remaining > 0.0
         && remaining < 5.0
     {
@@ -781,10 +1285,11 @@ pub(crate) fn resume_preload(state: &Arc<AppState>) {
 #[cfg(test)]
 mod tests {
     use super::{
-        reconcile_runtime_after_library_cleanup, same_media_identity, MANUAL_NEXT_PRELOAD_WAIT,
-        MANUAL_NEXT_PROMOTE_WAIT,
+        handle_preload_failures, queue_source_refresh_is_current,
+        reconcile_runtime_after_library_cleanup, refresh_failed_queue_source_with,
+        same_media_identity, MANUAL_NEXT_PRELOAD_WAIT, MANUAL_NEXT_PROMOTE_WAIT,
     };
-    use crate::app_database::LibraryCleanupReport;
+    use crate::app_database::{LibraryCleanupReport, QueueEntryInput};
     use crate::application::{state::AppState, test_support::test_app_state_for_analysis};
     use crate::player::PlayerState;
     use std::path::PathBuf;
@@ -806,12 +1311,263 @@ mod tests {
         (data, temp_dir)
     }
 
+    fn queue_source_refresh_fixture(
+        name: &str,
+    ) -> (
+        Arc<AppState>,
+        PathBuf,
+        Arc<crate::player::SharedState>,
+        String,
+        String,
+        i64,
+    ) {
+        let (data, temp_dir) = cleanup_test_state(name);
+        let expired_path = "https://music.163.com/fixture/expired.mp3".to_string();
+        let fresh_path = temp_dir.join("refreshed.wav");
+        let data_bytes = 44_100_u32 * 2;
+        let mut wave = Vec::with_capacity(44 + data_bytes as usize);
+        wave.extend_from_slice(b"RIFF");
+        wave.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        wave.extend_from_slice(b"WAVEfmt ");
+        wave.extend_from_slice(&16_u32.to_le_bytes());
+        wave.extend_from_slice(&1_u16.to_le_bytes());
+        wave.extend_from_slice(&1_u16.to_le_bytes());
+        wave.extend_from_slice(&44_100_u32.to_le_bytes());
+        wave.extend_from_slice(&88_200_u32.to_le_bytes());
+        wave.extend_from_slice(&2_u16.to_le_bytes());
+        wave.extend_from_slice(&16_u16.to_le_bytes());
+        wave.extend_from_slice(b"data");
+        wave.extend_from_slice(&data_bytes.to_le_bytes());
+        wave.resize(44 + data_bytes as usize, 0);
+        std::fs::write(&fresh_path, wave).unwrap();
+        let fresh_path = fresh_path
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        data.app_db
+            .append_queue_entry_with_source("active", &QueueEntryInput::public(&expired_path))
+            .unwrap();
+        data.app_db
+            .record_online_track_source(
+                &expired_path,
+                crate::TrackId::Ncm(42),
+                Some("https://music.163.com/song?id=42"),
+            )
+            .unwrap();
+        let entry = data.app_db.list_queue_entries("active").unwrap().remove(0);
+        let shared = data.player.lock().shared_state();
+        shared.set_current_queue_entry_id(Some(entry.entry_id));
+        *shared.current_track_path.write() = Some(expired_path.clone());
+        shared.load_generation.store(4, Ordering::Release);
+        data.playback.intent.store(10, Ordering::Release);
+        data.playback
+            .queue_load_autoplay
+            .store(true, Ordering::Release);
+        (
+            data,
+            temp_dir,
+            shared,
+            expired_path,
+            fresh_path,
+            entry.entry_id,
+        )
+    }
+
     #[test]
     fn same_media_identity_normalizes_windows_paths() {
         assert!(same_media_identity(
             r"D:\Music\Artist\Track.FLAC",
             r"\\?\D:\Music\Artist\Track.flac"
         ));
+    }
+
+    #[test]
+    fn refreshed_queue_source_cannot_commit_after_newer_playback_intent() {
+        let (data, temp_dir) = cleanup_test_state("stale-source-refresh");
+        let shared = data.player.lock().shared_state();
+        shared.set_current_queue_entry_id(Some(7));
+        *shared.current_track_path.write() = Some("https://music.example.test/old.mp3".into());
+        shared.load_generation.store(4, Ordering::Release);
+        data.playback.intent.store(10, Ordering::Release);
+        *data.playback.queue_source_refresh_attempt.lock() = Some((7, 4));
+
+        assert!(queue_source_refresh_is_current(
+            &data,
+            &shared,
+            7,
+            "https://music.example.test/old.mp3",
+            10,
+            4,
+            (7, 4),
+        ));
+        data.playback.intent.fetch_add(1, Ordering::AcqRel);
+        assert!(!queue_source_refresh_is_current(
+            &data,
+            &shared,
+            7,
+            "https://music.example.test/old.mp3",
+            10,
+            4,
+            (7, 4),
+        ));
+        assert_eq!(
+            *data.playback.queue_source_refresh_attempt.lock(),
+            Some((7, 4))
+        );
+
+        drop(data);
+        let _ = std::fs::remove_dir_all(temp_dir);
+    }
+
+    #[tokio::test]
+    async fn expired_provider_fixture_refreshes_and_plays_the_same_queue_entry() {
+        let (data, temp_dir, shared, expired_path, fresh_path, entry_id) =
+            queue_source_refresh_fixture("provider-refresh-play");
+        let fixture_data = Arc::clone(&data);
+        let fixture_path = fresh_path.clone();
+        refresh_failed_queue_source_with(&data, &shared, move |request| async move {
+            assert_eq!(request.song_id, crate::TrackId::Ncm(42));
+            assert_eq!(
+                request.failed_source.as_deref(),
+                Some(expired_path.as_str())
+            );
+            fixture_data
+                .app_db
+                .record_online_track_source(
+                    &fixture_path,
+                    crate::TrackId::Ncm(42),
+                    Some("https://music.163.com/song?id=42"),
+                )
+                .unwrap();
+            Ok(crate::application::ncm::types::ResolvedNcmTrack {
+                song_id: crate::TrackId::Ncm(42),
+                stream_url: fixture_path,
+                source_page_url: "https://music.163.com/song?id=42".into(),
+                title: Some("Fixture Song".into()),
+                artist: Some("Fixture Artist".into()),
+                album: None,
+                cover_url: None,
+                duration_secs: Some(1.0),
+                actual_level: Some("standard".into()),
+            })
+        });
+        data.playback.jobs.drain().await.unwrap();
+
+        let entry = data
+            .app_db
+            .queue_entry_by_id("active", entry_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.entry_id, entry_id);
+        assert_eq!(entry.source_path, fresh_path);
+        assert_eq!(entry.status, "playing");
+        assert_eq!(shared.current_queue_entry_id(), Some(entry_id));
+        assert_eq!(
+            shared.current_track_path.read().as_deref(),
+            Some(fresh_path.as_str())
+        );
+        assert_eq!(shared.state.load(), PlayerState::Playing);
+        assert_eq!(
+            *data.playback.queue_source_refresh_attempt.lock(),
+            Some((entry_id, 5))
+        );
+
+        drop(shared);
+        drop(data);
+        std::fs::remove_dir_all(temp_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn expired_provider_fixture_cannot_commit_after_a_newer_intent() {
+        let (data, temp_dir, shared, expired_path, fresh_path, entry_id) =
+            queue_source_refresh_fixture("provider-refresh-stale-intent");
+        let (started, request_ready) = tokio::sync::oneshot::channel();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let fixture_path = fresh_path.clone();
+        refresh_failed_queue_source_with(&data, &shared, move |request| async move {
+            let _ = started.send(request.failed_source);
+            wait.await.unwrap();
+            Ok(crate::application::ncm::types::ResolvedNcmTrack {
+                song_id: crate::TrackId::Ncm(42),
+                stream_url: fixture_path,
+                source_page_url: "https://music.163.com/song?id=42".into(),
+                title: None,
+                artist: None,
+                album: None,
+                cover_url: None,
+                duration_secs: None,
+                actual_level: Some("standard".into()),
+            })
+        });
+        let request = request_ready.await.unwrap();
+        assert_eq!(request.as_deref(), Some(expired_path.as_str()));
+        data.playback.intent.fetch_add(1, Ordering::AcqRel);
+        release.send(()).unwrap();
+        data.playback.jobs.drain().await.unwrap();
+
+        let entry = data
+            .app_db
+            .queue_entry_by_id("active", entry_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.entry_id, entry_id);
+        assert_eq!(entry.source_path, expired_path);
+        assert_eq!(shared.current_queue_entry_id(), Some(entry_id));
+        assert_eq!(
+            shared.current_track_path.read().as_deref(),
+            Some(expired_path.as_str())
+        );
+        assert_eq!(*data.playback.queue_source_refresh_attempt.lock(), None);
+
+        drop(shared);
+        drop(data);
+        std::fs::remove_dir_all(temp_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn preload_failure_requeues_only_the_row_still_marked_preloading() {
+        let (data, temp_dir) = cleanup_test_state("preload-failure");
+        data.app_db
+            .append_queue_entries("active", &["first.wav".to_string(), "next.wav".to_string()])
+            .unwrap();
+        let entries = data.app_db.list_queue_entries("active").unwrap();
+        let shared = data.player.lock().shared_state();
+        shared.load_generation.store(3, Ordering::Release);
+
+        data.app_db
+            .mark_queue_entry_status("active", entries[1].entry_id, "preloading")
+            .unwrap();
+        shared.report_preload_failure(3, 7, Some(entries[1].entry_id));
+        handle_preload_failures(&data, &shared).await;
+        assert_eq!(
+            data.app_db.list_queue_entries("active").unwrap()[1].status,
+            "queued"
+        );
+        assert_eq!(
+            data.app_db
+                .peek_next_queue_entry("active", Some(entries[0].entry_id))
+                .unwrap()
+                .unwrap()
+                .entry_id,
+            entries[1].entry_id
+        );
+
+        data.app_db
+            .mark_queue_entry_status("active", entries[1].entry_id, "preloading")
+            .unwrap();
+        shared.report_preload_failure(3, 8, Some(entries[1].entry_id));
+        data.app_db
+            .mark_queue_entry_status("active", entries[1].entry_id, "playing")
+            .unwrap();
+        handle_preload_failures(&data, &shared).await;
+        assert_eq!(
+            data.app_db.list_queue_entries("active").unwrap()[1].status,
+            "playing"
+        );
+
+        drop(data);
+        let _ = std::fs::remove_dir_all(temp_dir);
     }
 
     #[test]
@@ -830,6 +1586,7 @@ mod tests {
         *data.playback.active_session_id.lock() = Some(42);
         data.app_db
             .upsert_queue_snapshot(
+                None,
                 Some(removed_path),
                 Some(r"D:\Music\Legacy.flac"),
                 true,

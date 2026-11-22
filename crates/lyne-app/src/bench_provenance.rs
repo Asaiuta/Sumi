@@ -415,9 +415,13 @@ mod tests {
 
     #[test]
     fn repo_relative_falls_back_to_basename_outside_repo() {
-        // A path outside the repo (e.g. a temp fixture) must not leak an
-        // absolute user path into provenance; basename only.
-        let outside = std::env::temp_dir().join("lyne-source-seek-bench-12345.wav");
+        // A parent-directory path stays outside the repo regardless of where
+        // the process temp directory is configured.
+        let root = run_git(&["rev-parse", "--show-toplevel"]).expect("repository root");
+        let outside = Path::new(&root)
+            .parent()
+            .expect("repository parent")
+            .join("lyne-source-seek-bench-12345.wav");
         assert_eq!(repo_relative(&outside), "lyne-source-seek-bench-12345.wav");
     }
 

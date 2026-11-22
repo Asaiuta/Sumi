@@ -27,11 +27,13 @@ fn dsp_config_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DspConfigRec
 
 fn queue_snapshot_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueSnapshotRecord> {
     Ok(QueueSnapshotRecord {
-        current_track_path: row.get(0)?,
-        pending_track_path: row.get(1)?,
-        needs_preload: row.get::<_, i64>(2)? != 0,
-        pending_ready: row.get::<_, i64>(3)? != 0,
-        updated_at_epoch_secs: row.get::<_, i64>(4)? as u64,
+        current_entry_id: row.get(0)?,
+        current_track_path: row.get(1)?,
+        pending_track_path: row.get(2)?,
+        shuffle_enabled: row.get::<_, i64>(3)? != 0,
+        needs_preload: row.get::<_, i64>(4)? != 0,
+        pending_ready: row.get::<_, i64>(5)? != 0,
+        updated_at_epoch_secs: row.get::<_, i64>(6)? as u64,
     })
 }
 
@@ -41,6 +43,7 @@ fn library_root_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LibraryRoo
         source_key: row.get(1)?,
         source_path: row.get(2)?,
         source_kind: row.get(3)?,
+        cue_encoding: row.get(10)?,
         display_name: row.get(4)?,
         scan_status: row.get(5)?,
         track_count: row.get::<_, i64>(6)? as u64,
@@ -137,6 +140,7 @@ impl AppDatabase {
 
     pub fn upsert_queue_snapshot(
         &self,
+        current_entry_id: Option<i64>,
         current_track_path: Option<&str>,
         pending_track_path: Option<&str>,
         needs_preload: bool,
@@ -147,9 +151,10 @@ impl AppDatabase {
         conn.execute(
             r#"
             INSERT INTO playback_queue_state
-                (queue_key, current_track_path, pending_track_path, needs_preload, pending_ready, updated_at)
-            VALUES ('active', ?1, ?2, ?3, ?4, ?5)
+                (queue_key, current_entry_id, current_track_path, pending_track_path, needs_preload, pending_ready, updated_at)
+            VALUES ('active', ?1, ?2, ?3, ?4, ?5, ?6)
             ON CONFLICT(queue_key) DO UPDATE SET
+                current_entry_id = excluded.current_entry_id,
                 current_track_path = excluded.current_track_path,
                 pending_track_path = excluded.pending_track_path,
                 needs_preload = excluded.needs_preload,
@@ -157,6 +162,7 @@ impl AppDatabase {
                 updated_at = excluded.updated_at
             "#,
             params![
+                current_entry_id,
                 current_track_path,
                 pending_track_path,
                 bool_to_sqlite(needs_preload),
@@ -172,7 +178,8 @@ impl AppDatabase {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.query_row(
             r#"
-            SELECT current_track_path, pending_track_path, needs_preload, pending_ready, updated_at
+            SELECT current_entry_id, current_track_path, pending_track_path, shuffle_enabled,
+                   needs_preload, pending_ready, updated_at
             FROM playback_queue_state
             WHERE queue_key = 'active'
             "#,
@@ -188,7 +195,7 @@ impl AppDatabase {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.query_row(
             "SELECT root_id, source_key, source_path, source_kind, display_name, scan_status,
-                    track_count, last_scan_started_at, last_scan_finished_at, updated_at
+                    track_count, last_scan_started_at, last_scan_finished_at, updated_at, cue_encoding
              FROM library_roots WHERE root_id = ?1",
             [id],
             library_root_from_row,
@@ -206,13 +213,31 @@ impl AppDatabase {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.query_row(
             "SELECT root_id, source_key, source_path, source_kind, display_name, scan_status,
-                    track_count, last_scan_started_at, last_scan_finished_at, updated_at
+                    track_count, last_scan_started_at, last_scan_finished_at, updated_at, cue_encoding
              FROM library_roots WHERE source_kind = ?1 AND COALESCE(source_key, '') = ?2 AND source_path = ?3",
             params![kind, source_key.unwrap_or(""), path],
             library_root_from_row,
         )
         .optional()
         .map_err(|e| format!("Failed to read library root: {e}"))
+    }
+
+    pub fn set_library_root_cue_encoding(
+        &self,
+        root_id: i64,
+        encoding: crate::cue_sheet::CueTextEncoding,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let changed = conn
+            .execute(
+                "UPDATE library_roots SET cue_encoding = ?2, updated_at = ?3 WHERE root_id = ?1",
+                params![root_id, encoding.as_str(), now_epoch_secs_i64()],
+            )
+            .map_err(|e| format!("Failed to update library CUE encoding: {e}"))?;
+        if changed == 0 {
+            return Err(format!("Library root '{root_id}' does not exist"));
+        }
+        Ok(())
     }
 
     pub fn upsert_library_root(
@@ -299,7 +324,7 @@ impl AppDatabase {
             .prepare(
                 r#"
                 SELECT root_id, source_key, source_path, source_kind, display_name, scan_status, track_count,
-                       last_scan_started_at, last_scan_finished_at, updated_at
+                       last_scan_started_at, last_scan_finished_at, updated_at, cue_encoding
                 FROM library_roots
                 ORDER BY updated_at DESC, root_id DESC
                 "#,

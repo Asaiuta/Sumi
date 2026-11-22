@@ -1,6 +1,6 @@
 use rusqlite::types::ValueRef;
 use rusqlite::{params, params_from_iter, OptionalExtension};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::library_memberships::{
     cleanup_media_targets_tx, resolve_cleanup_targets_for_media_ids_tx,
@@ -26,10 +26,17 @@ fn library_track_summary_from_row(
     Ok(LibraryTrackSummaryRecord {
         track_key: row.get(0)?,
         media_id: row.get(10)?,
+        source_path,
+        modified_at: row.get(17)?,
+        created_at: row.get(19)?,
         title: row.get(2)?,
         artist: row.get(3)?,
         album: row.get(4)?,
         track_number: row.get::<_, Option<i64>>(5)?.map(|value| value as u32),
+        disc_number: row
+            .get::<_, Option<i64>>(18)?
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n > 0),
         file_name,
         codec: row.get(16)?,
         folder_key: stable_key_for_text(&folder_path),
@@ -48,7 +55,10 @@ fn library_track_summary_from_row(
 }
 
 fn split_source_path_for_library(source_path: &str) -> (String, String, String) {
-    let normalized = normalize_media_path_for_id(source_path)
+    let physical_path = source_path
+        .split_once(crate::cue_sheet::VIRTUAL_SOURCE_MARKER)
+        .map_or(source_path, |(physical, _)| physical);
+    let normalized = normalize_media_path_for_id(physical_path)
         .replace('\\', "/")
         .trim_end_matches('/')
         .to_string();
@@ -282,6 +292,22 @@ fn sort_tracks_for_view(
     });
 }
 
+fn unique_media_size_bytes(tracks: &[LibraryTrackSummaryRecord]) -> u64 {
+    let mut assets = HashSet::with_capacity(tracks.len());
+    tracks
+        .iter()
+        .filter_map(|track| {
+            let asset_path = track
+                .source_path
+                .split_once(crate::cue_sheet::VIRTUAL_SOURCE_MARKER)
+                .map_or(track.source_path.as_str(), |(physical, _)| physical);
+            assets
+                .insert(asset_path)
+                .then_some(track.size_bytes.unwrap_or(0))
+        })
+        .sum()
+}
+
 impl AppDatabase {
     pub fn recent_media_items(&self, limit: usize) -> Result<Vec<MediaItemRecord>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
@@ -350,10 +376,7 @@ impl AppDatabase {
         revision: String,
     ) -> LibrarySummaryStatsRecord {
         let total_count = tracks.len() as u64;
-        let total_size_bytes = tracks
-            .iter()
-            .map(|track| track.size_bytes.unwrap_or(0))
-            .sum();
+        let total_size_bytes = unique_media_size_bytes(tracks);
         LibrarySummaryStatsRecord {
             total_count,
             total_size_bytes,
@@ -365,15 +388,33 @@ impl AppDatabase {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.query_row(
             r#"
-            SELECT COUNT(*),
-            COALESCE(SUM(COALESCE(size_bytes, 0)), 0),
+            WITH visible AS (
+                SELECT media_items.media_id,
+                       COALESCE(cue_tracks.physical_media_id, media_items.media_id) AS asset_id,
+                       CASE WHEN cue_tracks.media_id IS NULL
+                            THEN media_items.size_bytes ELSE physical_media.size_bytes END AS asset_size
+                FROM media_items
+                LEFT JOIN cue_tracks ON cue_tracks.media_id = media_items.media_id
+                LEFT JOIN media_items physical_media ON physical_media.media_id = cue_tracks.physical_media_id
+                WHERE EXISTS (
+                    SELECT 1 FROM library_root_memberships membership
+                    WHERE membership.media_id = media_items.media_id
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM cue_tracks
+                          JOIN library_root_memberships cue_membership
+                            ON cue_membership.media_id = cue_tracks.media_id
+                          WHERE cue_tracks.physical_media_id = media_items.media_id
+                            AND cue_membership.root_id = membership.root_id
+                      )
+                )
+            )
+            SELECT (SELECT COUNT(*) FROM visible),
+                   (SELECT COALESCE(SUM(asset_size), 0) FROM (
+                       SELECT asset_id, MAX(COALESCE(asset_size, 0)) AS asset_size
+                       FROM visible GROUP BY asset_id
+                   )),
                    (SELECT revision FROM catalog_revision WHERE id = 1)
-             FROM media_items
-             WHERE EXISTS (
-                 SELECT 1
-                 FROM library_root_memberships
-                 WHERE library_root_memberships.media_id = media_items.media_id
-             )
             "#,
             [],
             |row| {
@@ -440,12 +481,20 @@ impl AppDatabase {
                            LIMIT 1
                        ) AS has_cover_art,
                        external_artwork_url,
-                       size_bytes, codec
+                       size_bytes, codec, mtime, disc_number, file_created_at
                  FROM media_items
                  WHERE EXISTS (
                      SELECT 1
                      FROM library_root_memberships
                      WHERE library_root_memberships.media_id = media_items.media_id
+                       AND NOT EXISTS (
+                           SELECT 1
+                           FROM cue_tracks
+                           JOIN library_root_memberships cue_membership
+                             ON cue_membership.media_id = cue_tracks.media_id
+                           WHERE cue_tracks.physical_media_id = media_items.media_id
+                             AND cue_membership.root_id = library_root_memberships.root_id
+                       )
                  )
                  ORDER BY lower(COALESCE(NULLIF(title, ''), source_path)), media_id
                 "#,
@@ -491,10 +540,7 @@ impl AppDatabase {
         sort_tracks_for_view(&mut folder_filtered, query.sort.field, query.sort.order);
 
         let total_count = folder_filtered.len() as u64;
-        let total_size_bytes = folder_filtered
-            .iter()
-            .map(|track| track.size_bytes.unwrap_or(0))
-            .sum::<u64>();
+        let total_size_bytes = unique_media_size_bytes(&folder_filtered);
         let media_ids = query.include_media_ids.then(|| {
             folder_filtered
                 .iter()
@@ -568,10 +614,7 @@ impl AppDatabase {
             })
             .unwrap_or_default();
         let total_count = folder_filtered.len() as u64;
-        let total_size_bytes = folder_filtered
-            .iter()
-            .map(|track| track.size_bytes.unwrap_or(0))
-            .sum::<u64>();
+        let total_size_bytes = unique_media_size_bytes(&folder_filtered);
 
         Ok(LibraryTrackGroupsRecord {
             revision: stats.revision,

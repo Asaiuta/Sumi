@@ -141,16 +141,20 @@ async fn loudness_analysis(
     store: bool,
 ) -> Result<LoudnessAnalysis, AppError> {
     let compute_state = state.clone();
+    let frame_range = resolved.cue_range_frames;
     let path = resolved.path;
     let access = resolved.access;
     let (track, source) = run_analysis_job_with_token(state, token.clone(), move |cancel| {
         cancel.check()?;
-        if let Some(track) =
-            super::loudness::try_get_cached_loudness(&compute_state, &path, &access)
-        {
-            return Ok((track, AnalysisSource::Cache));
+        if frame_range.is_none() {
+            if let Some(track) =
+                super::loudness::try_get_cached_loudness(&compute_state, &path, &access)
+            {
+                return Ok((track, AnalysisSource::Cache));
+            }
         }
-        let track = super::loudness::analyze_track_loudness(path, access, cancel.clone())?;
+        let track =
+            super::loudness::analyze_track_loudness(path, access, frame_range, cancel.clone())?;
         cancel.check()?;
         Ok((track, AnalysisSource::Fresh))
     })
@@ -160,7 +164,7 @@ async fn loudness_analysis(
         return Err(AppError::Cancelled);
     }
     let result = LoudnessResult::from(&track);
-    if store {
+    if store && frame_range.is_none() {
         let owned = state.clone();
         state
             .control

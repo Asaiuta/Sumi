@@ -20,6 +20,8 @@ use tokio::sync::Semaphore;
 /// NetEase Cloud Music integration state: upstream client, resolved-audio
 /// cache, and app-level online settings.
 pub struct OnlineDomainState {
+    pub(crate) radio: super::ncm::radio::Radio,
+    pub(crate) daily: super::ncm::daily::DailyRequests,
     pub(crate) account_revision: AtomicU64,
     pub(crate) jobs: Arc<super::jobs::Jobs>,
     pub(crate) cache_jobs: Arc<super::jobs::Jobs>,
@@ -28,7 +30,7 @@ pub struct OnlineDomainState {
     /// LRU eviction). Independent of the decoder frame cache.
     pub ncm_audio_cache: Arc<crate::application::online::audio_cache::NcmAudioCache>,
     /// Application-level online settings (NCM cache / quality fallback / trial).
-    pub online_settings: Arc<crate::application::online::OnlineSettingsManager>,
+    pub online_settings: Arc<super::settings_file::SettingsFile<super::online::OnlineSettings>>,
 }
 
 pub struct AppState {
@@ -38,6 +40,8 @@ pub struct AppState {
     pub(crate) closing: crate::application::jobs::Cancellation,
     pub(crate) control: crate::application::ordered::OrderedJobs,
     pub(crate) db_jobs: Arc<crate::application::jobs::Jobs>,
+    pub(crate) lyric_library: super::assets::library::LocalLyricLibrary,
+    pub(crate) tag_jobs: crate::application::jobs::Jobs,
     pub player: Mutex<AudioPlayer>,
     pub webdav_config: Mutex<WebDavConfig>,
     pub app_db: Arc<AppDatabase>,
@@ -50,6 +54,9 @@ pub struct AppState {
     pub playback: PlaybackDomainState,
     /// NetEase Cloud Music integration state.
     pub online: OnlineDomainState,
+    pub(crate) download_settings:
+        super::settings_file::SettingsFile<super::downloads::DownloadSettings>,
+    pub(crate) downloads: super::downloads::DownloadState,
     /// Runtime directories and files, retained for local diagnostics without
     /// exposing their absolute paths.
     pub runtime_paths: RuntimePaths,
@@ -107,8 +114,12 @@ pub struct AnalysisState {
 
 /// Playback-domain state that is shared by handlers and the playback supervisor.
 pub struct PlaybackDomainState {
+    pub(crate) heartbeat_user: AtomicU64,
     pub(crate) ab_loop: playback::ab_loop::AbLoopSupervisor,
     pub(crate) sleep_timer: playback::sleep_timer::SleepTimer,
+    pub(crate) queue_preparation: Mutex<Option<(i64, u64, u64)>>,
+    pub(crate) queue_source_refresh_attempt: Mutex<Option<(i64, u64)>>,
+    pub(crate) queue_load_autoplay: std::sync::atomic::AtomicBool,
     pub(crate) ir_intent: AtomicU64,
     pub(crate) jobs: super::jobs::Jobs,
     pub(crate) intent: AtomicU64,

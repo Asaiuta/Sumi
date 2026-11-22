@@ -36,6 +36,7 @@ impl AppDatabase {
             bitrate_bps: None,
             bits_per_sample: None,
             mtime: None,
+            created_at: None,
             size_bytes: None,
             codec: crate::app_database::MediaCodecUpdate::Unchanged,
             cover_art_file: None,
@@ -437,7 +438,7 @@ fn record_local_scan_metadata_fast_in_conn(
     Ok(media_id)
 }
 
-fn update_media_metadata_in_conn(
+pub(super) fn update_media_metadata_in_conn(
     conn: &Connection,
     media_id: &str,
     record: &MediaMetadataScanInput<'_>,
@@ -452,6 +453,7 @@ fn update_media_metadata_in_conn(
         bitrate_bps,
         bits_per_sample,
         mtime,
+        created_at,
         size_bytes,
         cover_art_file,
         ..
@@ -478,6 +480,7 @@ fn update_media_metadata_in_conn(
             codec = CASE WHEN ?18 THEN ?17 ELSE codec END,
             mtime = COALESCE(?15, mtime),
             size_bytes = COALESCE(?16, size_bytes),
+            file_created_at = COALESCE(?19, file_created_at),
             updated_at = ?14
         WHERE media_id = ?1
         "#,
@@ -500,6 +503,7 @@ fn update_media_metadata_in_conn(
             size_bytes.map(|v| v as i64),
             codec,
             replace_codec,
+            created_at,
         ],
     )
     .map_err(|e| format!("Failed to update media metadata: {}", e))?;

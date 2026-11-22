@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS media_items (
     bits_per_sample INTEGER,
     external_artwork_url TEXT,
     added_at       INTEGER NOT NULL,
+    file_created_at REAL,
     updated_at     INTEGER NOT NULL
 );
 
@@ -99,8 +100,10 @@ CREATE TABLE IF NOT EXISTS dsp_configs (
 
 CREATE TABLE IF NOT EXISTS playback_queue_state (
     queue_key            TEXT PRIMARY KEY,
+    current_entry_id     INTEGER,
     current_track_path   TEXT,
     pending_track_path   TEXT,
+    shuffle_enabled      INTEGER NOT NULL DEFAULT 0,
     needs_preload        INTEGER NOT NULL DEFAULT 0,
     pending_ready        INTEGER NOT NULL DEFAULT 0,
     updated_at           INTEGER NOT NULL
@@ -123,11 +126,13 @@ CREATE TABLE IF NOT EXISTS playback_queue_entries (
     entry_id         INTEGER PRIMARY KEY AUTOINCREMENT,
     queue_id         TEXT NOT NULL,
     position_index   INTEGER NOT NULL,
+    shuffle_index    INTEGER,
     source_path      TEXT NOT NULL,
     source_key       TEXT REFERENCES webdav_sources(source_key) ON DELETE SET NULL,
     source_identity  TEXT NOT NULL DEFAULT 'infer'
                      CHECK (source_identity IN ('infer', 'public', 'webdav')),
     media_id         TEXT,
+    track_id         TEXT,
     status           TEXT NOT NULL DEFAULT 'queued',
     added_at         INTEGER NOT NULL,
     updated_at       INTEGER NOT NULL

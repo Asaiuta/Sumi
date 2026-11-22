@@ -282,6 +282,10 @@ struct CacheEntry {
     modified_epoch_secs: u64,
 }
 
+pub(crate) fn is_resample_cache_file(path: &Path) -> bool {
+    path.extension().and_then(|ext| ext.to_str()) == Some("bin")
+}
+
 fn collect_cache_entries(cache_dir: &Path) -> Result<Vec<CacheEntry>, String> {
     let read_dir = match fs::read_dir(cache_dir) {
         Ok(entries) => entries,
@@ -293,7 +297,7 @@ fn collect_cache_entries(cache_dir: &Path) -> Result<Vec<CacheEntry>, String> {
     for entry in read_dir {
         let entry = entry.map_err(|e| format!("Failed to read cache directory entry: {}", e))?;
         let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("bin") {
+        if !is_resample_cache_file(&path) {
             continue;
         }
         let metadata = entry

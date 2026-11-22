@@ -1,17 +1,16 @@
 use crate::application::accounts::{read_profile_snapshot, NcmProfileSnapshot};
 use crate::application::ncm::parsers::{
-    filter_playlist_summaries, personal_fm_preview, read_artist_tracks, read_daily_song_tracks,
+    filter_playlist_summaries, read_artist_tracks, read_daily_song_tracks,
     read_discover_album_cards, read_discover_artist_cards, read_discover_playlist_cards,
     read_discover_playlist_categories, read_discover_toplists, read_likelist_ids,
     read_newest_album_cards, read_page_has_more, read_personal_fm_tracks,
-    read_personalized_dj_cards, read_personalized_mv_cards, read_personalized_playlist_cards,
-    read_playlist_tracks, read_radar_playlist_card, read_recommend_resource_cards,
-    read_search_playlists, read_search_tracks, read_song_detail, read_song_detail_tracks,
-    read_song_url_rich, read_top_artist_cards, read_top_song_tracks, read_user_playlists,
-    track_covers,
+    read_personalized_playlist_cards, read_playlist_tracks, read_radar_playlist_card,
+    read_recommend_resource_cards, read_search_playlists, read_search_tracks, read_song_detail,
+    read_song_detail_tracks, read_song_url_rich, read_top_artist_cards, read_top_song_tracks,
+    read_user_playlists,
 };
 use crate::application::ncm::types::{
-    NcmArtistSummary, NcmHomeTrackCover, NcmPlaylistSummary, NcmTrackDetail, NcmTrackSummary,
+    NcmArtistSummary, NcmPlaylistSummary, NcmTrackDetail, NcmTrackSummary,
 };
 use crate::application::online::quality::quality_fallback_ladder;
 use serde_json::json;
@@ -652,24 +651,6 @@ fn read_home_feed_cards_support_common_section_shapes() {
             "img1v1Url": "artist.jpg"
         }]
     });
-    let mvs = json!({
-        "result": [{
-            "id": 5,
-            "name": "MV",
-            "artistName": "Director",
-            "cover": "mv.jpg",
-            "playCount": 55
-        }]
-    });
-    let djs = json!({
-        "result": [{
-            "id": 6,
-            "name": "Podcast",
-            "copywriter": "story",
-            "picUrl": "podcast.jpg",
-            "playCount": 66
-        }]
-    });
 
     assert_eq!(
         read_personalized_playlist_cards(&personalized)[0].title,
@@ -689,18 +670,10 @@ fn read_home_feed_cards_support_common_section_shapes() {
         read_top_artist_cards(&artists)[0].cover_url.as_deref(),
         Some("artist.jpg")
     );
-    assert_eq!(
-        read_personalized_mv_cards(&mvs)[0].cover_url.as_deref(),
-        Some("mv.jpg")
-    );
-    assert_eq!(
-        read_personalized_dj_cards(&djs)[0].description.as_deref(),
-        Some("story")
-    );
 }
 
 #[test]
-fn read_home_feed_radar_and_personal_fm_preview() {
+fn read_home_feed_radar() {
     let radar = json!({
         "playlist": {
             "id": 7,
@@ -711,38 +684,9 @@ fn read_home_feed_radar_and_personal_fm_preview() {
             "description": "fresh"
         }
     });
-    let track = NcmTrackSummary {
-        id: "ncm-song-8".to_string(),
-        song_id: crate::TrackId::Ncm(8),
-        source_path: "https://music.163.com/#/song?id=8".to_string(),
-        title: Some("FM".to_string()),
-        artist: Some("Artist".to_string()),
-        album: Some("Album".to_string()),
-        duration_secs: Some(30.0),
-        artwork_url: Some("fm.jpg".to_string()),
-        size_bytes: None,
-        quality_label: None,
-        privilege_tag: None,
-        explicit: false,
-        original_tag: None,
-        mv_id: None,
-        is_cloud: false,
-    };
-
     let card = read_radar_playlist_card(&radar).expect("radar card");
     assert_eq!(card.title, "Radar");
     assert_eq!(card.cover_url.as_deref(), Some("radar.jpg"));
-    assert_eq!(
-        track_covers(std::slice::from_ref(&track)),
-        vec![NcmHomeTrackCover {
-            id: crate::TrackId::Ncm(8),
-            url: Some("fm.jpg".to_string())
-        }]
-    );
-    assert_eq!(
-        personal_fm_preview(&[track]).map(|preview| preview.title),
-        Some("FM".to_string())
-    );
 }
 
 #[test]

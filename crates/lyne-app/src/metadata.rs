@@ -6,6 +6,7 @@ use crate::decoder::{MediaLocation, StreamingDecoder, TrackMetadata};
 
 mod codec;
 pub use codec::read_local_codec;
+pub mod editor;
 
 /// Metadata extracted via `lofty` (more reliable than Symphonia for tags/cover art).
 #[derive(Debug, Clone, Default)]

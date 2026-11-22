@@ -5,8 +5,8 @@ use super::{state::AppState, AppError};
 use crate::player::{
     EVENT_LOAD_COMPLETE, EVENT_LOAD_ERROR, EVENT_NEEDS_PRELOAD_RESET, EVENT_OUTPUT_CHANGED,
     EVENT_PLAYBACK_ENDED, EVENT_PLAYBACK_HISTORY_UPDATED, EVENT_PLAYBACK_PAUSED,
-    EVENT_PLAYBACK_SEEKED, EVENT_PLAYBACK_STARTED, EVENT_PLAYBACK_STOPPED, EVENT_QUEUE_UPDATED,
-    EVENT_TRACK_CHANGED,
+    EVENT_PLAYBACK_SEEKED, EVENT_PLAYBACK_STARTED, EVENT_PLAYBACK_STOPPED, EVENT_PRELOAD_FAILED,
+    EVENT_QUEUE_UPDATED, EVENT_TRACK_CHANGED,
 };
 use std::{
     sync::{atomic::Ordering, Arc},
@@ -93,7 +93,12 @@ async fn handle_control_events(
     }
 
     if events & EVENT_LOAD_ERROR != 0 {
+        super::playback::queue_state::refresh_failed_queue_source(data, shared_state);
         payloads.push(handle_load_error_event(shared_state));
+    }
+
+    if events & EVENT_PRELOAD_FAILED != 0 {
+        super::playback::queue_state::handle_preload_failures(data, shared_state).await;
     }
 
     if events & EVENT_TRACK_CHANGED != 0 {

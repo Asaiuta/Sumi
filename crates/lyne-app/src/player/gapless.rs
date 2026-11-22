@@ -26,6 +26,8 @@ pub struct GaplessManager;
 
 pub(super) struct PreloadRequest<'a> {
     pub path: &'a str,
+    pub identity_path: &'a str,
+    pub frame_range_ticks: Option<(u64, Option<u64>)>,
     pub source_access: MediaSourceAccess,
     pub pending_queue_entry_id: Option<i64>,
     pub loudness_enabled: bool,
@@ -48,6 +50,8 @@ impl GaplessManager {
     ) -> Result<(), String> {
         let PreloadRequest {
             path,
+            identity_path,
+            frame_range_ticks,
             source_access,
             pending_queue_entry_id,
             loudness_enabled,
@@ -63,7 +67,9 @@ impl GaplessManager {
         let cancel = reservation.cancellation();
 
         let path = path.to_string();
-        let generation = shared.begin_preload(path.clone(), pending_queue_entry_id)?;
+        let identity_path = identity_path.to_string();
+        let load_generation = shared.load_generation.load(Ordering::Acquire);
+        let generation = shared.begin_preload(identity_path.clone(), pending_queue_entry_id)?;
         let shared_clone = Arc::clone(shared);
         let loudness_normalizer_clone = Arc::clone(loudness_normalizer);
         let config_clone = config.clone();
@@ -73,8 +79,6 @@ impl GaplessManager {
         let target_sr = shared.sample_rate.load(Ordering::Relaxed) as u32;
         let target_channels = shared.channels.load(Ordering::Relaxed) as usize;
         let target_channels = target_channels.max(1);
-
-        let shared_for_error = Arc::clone(shared);
 
         // Spawn background thread for decoding
         reservation.spawn(move || {
@@ -90,17 +94,18 @@ impl GaplessManager {
             }
 
             let cached_loudness =
-                cached_loudness_from_db(loudness_db.as_deref(), &path, &source_access);
+                cached_loudness_from_db(loudness_db.as_deref(), &identity_path, &source_access);
 
-            match decode_to_buffer_with_cancel(
-                &path,
-                target_sr,
+            match decode_to_buffer_with_cancel(DecodeRequest {
+                path: &path,
+                frame_range_ticks,
+                target_sample_rate: target_sr,
                 target_channels,
-                &source_access,
-                &config_clone,
-                &shared_clone,
-                &cancel,
-            ) {
+                source_access: &source_access,
+                config: &config_clone,
+                shared: &shared_clone,
+                cancel_signal: &cancel,
+            }) {
                 Ok((samples, reservation, sr, channels, metadata)) => {
                     // Check for cancellation after decode (Defect 31 fix)
                     if cancel.load(Ordering::Acquire)
@@ -199,18 +204,21 @@ impl GaplessManager {
                     if !cancel.load(Ordering::Acquire)
                         && !shared_clone.cancel_preload_signal.load(Ordering::Acquire)
                         && shared_clone.preload_generation.load(Ordering::Acquire) == generation
+                        && shared_clone.load_generation.load(Ordering::Acquire) == load_generation
                     {
-                        if shared_clone
+                        if !shared_clone
                             .clear_pending_preload_if_matches(&path, pending_queue_entry_id)
                         {
-                            *shared_clone.pending_metadata.write() = None;
-                            *shared_clone.pending_cached_loudness.write() = None;
+                            return;
                         }
+                        *shared_clone.pending_metadata.write() = None;
+                        *shared_clone.pending_cached_loudness.write() = None;
                         log::error!("Gapless preload failed: {}", e);
-                        // Restore needs_preload so the monitor retries
-                        shared_for_error
-                            .needs_preload
-                            .store(true, Ordering::Release);
+                        shared_clone.report_preload_failure_locked(
+                            load_generation,
+                            generation,
+                            pending_queue_entry_id,
+                        );
                     } else {
                         log::info!("Gapless preload cancelled with error: {}", e);
                     }
@@ -258,6 +266,7 @@ impl GaplessManager {
         *shared.pending_cached_loudness.write() = None;
         shared.pending_ready.store(false, Ordering::Relaxed);
         shared.needs_preload.store(false, Ordering::Relaxed);
+        shared.clear_preload_failure();
         shared
             .pending_target_gain_db
             .store(0.0_f64.to_bits(), Ordering::Relaxed);
@@ -314,26 +323,53 @@ type DecodedPreload = (
     crate::decoder::TrackMetadata,
 );
 
+struct DecodeRequest<'a> {
+    path: &'a str,
+    frame_range_ticks: Option<(u64, Option<u64>)>,
+    target_sample_rate: u32,
+    target_channels: usize,
+    source_access: &'a MediaSourceAccess,
+    config: &'a EngineSettings,
+    shared: &'a SharedState,
+    cancel_signal: &'a Arc<std::sync::atomic::AtomicBool>,
+}
+
 /// Auto-resamples to target_sr, normalizes channels to target_channels.
 /// Checks cancel_signal during decode loop for early termination (Defect 31 fix).
-fn decode_to_buffer_with_cancel(
-    path: &str,
-    target_sr: u32,
-    target_channels: usize,
-    source_access: &MediaSourceAccess,
-    config: &EngineSettings,
-    shared: &SharedState,
-    cancel_signal: &Arc<std::sync::atomic::AtomicBool>,
-) -> Result<DecodedPreload, String> {
+fn decode_to_buffer_with_cancel(request: DecodeRequest<'_>) -> Result<DecodedPreload, String> {
+    let DecodeRequest {
+        path,
+        frame_range_ticks,
+        target_sample_rate: target_sr,
+        target_channels,
+        source_access,
+        config,
+        shared,
+        cancel_signal,
+    } = request;
     let location = source_access.media_location(path)?;
-    let mut decoder = StreamingDecoder::open_with_credentials_and_cancel(
+    let cancel_token = crate::decoder::DecodeCancelToken::from_flag(Arc::clone(cancel_signal));
+    let opened = crate::decoder::OpenedMediaSource::open_with_credentials_and_cancel(
         location,
         source_access.credentials(),
-        Some(crate::decoder::DecodeCancelToken::from_flag(Arc::clone(
-            cancel_signal,
-        ))),
+        Some(cancel_token.clone()),
     )
     .map_err(|e| e.to_string())?;
+    let mut builder = StreamingDecoder::probe_opened_source(opened, Some(cancel_token))
+        .map_err(|error| error.to_string())?;
+    if let Some((start_tick, end_tick)) = frame_range_ticks {
+        let (start_frame, end_frame) = crate::cue_sheet::frame_range_for_audio(
+            start_tick,
+            end_tick,
+            builder.info().sample_rate,
+            builder.info().total_frames,
+            builder.info().duration_secs,
+        )?;
+        builder = builder
+            .with_frame_range(start_frame, end_frame)
+            .map_err(|error| error.to_string())?;
+    }
+    let mut decoder = builder.build().map_err(|error| error.to_string())?;
 
     let info = decoder.info();
     let original_sr = info.sample_rate;

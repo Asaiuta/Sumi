@@ -3,12 +3,11 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, LineWriter, Write};
 use std::path::{Path, PathBuf};
 
-#[cfg(debug_assertions)]
-pub use audio_engine_core::runtime::audio_thread_float_mode_is_enabled;
 pub use audio_engine_core::runtime::flush_subnormal_sample;
 pub use audio_runtime_paths::{
     ENV_APP_DATA_LEGACY, ENV_AUDIO_APP_DATA_DIR, ENV_AUDIO_APP_DB_PATH, ENV_AUDIO_CACHE_DIR,
     ENV_AUDIO_LOG_DIR, ENV_AUDIO_LOUDNESS_DB_PATH, ENV_AUDIO_SETTINGS_PATH, FILE_AUDIO_SETTINGS,
+    FILE_ONLINE_SETTINGS,
 };
 
 const DEFAULT_APP_DIR_NAME: &str = "AudioPlayer";
@@ -80,6 +79,7 @@ mod realtime {
 pub struct RuntimePaths {
     pub app_data_dir: PathBuf,
     pub cache_dir: PathBuf,
+    pub cover_cache_dir: PathBuf,
     pub log_dir: PathBuf,
     pub settings_path: PathBuf,
     pub loudness_db_path: PathBuf,
@@ -93,6 +93,7 @@ impl RuntimePaths {
         let app_data_dir = app_data_dir.into();
         Self {
             cache_dir: app_data_dir.join("cache"),
+            cover_cache_dir: app_data_dir.join("cache/local-cover-art"),
             log_dir: app_data_dir.join("logs"),
             settings_path: app_data_dir.join(FILE_AUDIO_SETTINGS),
             loudness_db_path: app_data_dir.join("loudness.db"),
@@ -117,6 +118,7 @@ impl RuntimePaths {
 
         Self {
             app_data_dir,
+            cover_cache_dir: cache_dir.join("local-cover-art"),
             cache_dir,
             log_dir,
             settings_path,

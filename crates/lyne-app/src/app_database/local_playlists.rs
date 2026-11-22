@@ -463,4 +463,142 @@ impl AppDatabase {
             .map_err(|e| format!("Failed to commit local playlist removal transaction: {}", e))?;
         Ok(removed)
     }
+
+    /// Move by identity, rejecting a drag captured from a stale playlist snapshot.
+    /// `before=None` denotes the final gap. All positions commit together.
+    pub fn move_local_playlist_item(
+        &self,
+        playlist_id: &str,
+        media_id: &str,
+        before: Option<&str>,
+        expected: &[String],
+    ) -> Result<bool, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        if read_local_playlist_by_id(&tx, playlist_id)?.is_none() {
+            return Err("Local playlist not found".into());
+        }
+        let mut ids = {
+            let mut stmt = tx.prepare(
+                "SELECT media_id FROM local_playlist_items WHERE playlist_id = ?1 ORDER BY position_index, added_at, media_id",
+            ).map_err(|e| e.to_string())?;
+            let ids = stmt
+                .query_map([playlist_id], |row| row.get::<_, String>(0))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            ids
+        };
+        if ids != expected {
+            return Err("Playlist changed; reload before reordering".into());
+        }
+        let from = ids
+            .iter()
+            .position(|id| id == media_id)
+            .ok_or("Playlist item not found")?;
+        if before == Some(media_id) {
+            return Ok(false);
+        }
+        let item = ids.remove(from);
+        let to = match before {
+            Some(id) => ids
+                .iter()
+                .position(|item| item == id)
+                .ok_or("Playlist target not found")?,
+            None => ids.len(),
+        };
+        ids.insert(to, item);
+        if ids == expected {
+            return Ok(false);
+        }
+        // Use a disjoint temporary range before assigning contiguous final positions.
+        tx.execute(
+            "UPDATE local_playlist_items SET position_index = -position_index - 1 WHERE playlist_id = ?1",
+            [playlist_id],
+        ).map_err(|e| e.to_string())?;
+        {
+            let mut update = tx.prepare(
+                "UPDATE local_playlist_items SET position_index = ?3 WHERE playlist_id = ?1 AND media_id = ?2",
+            ).map_err(|e| e.to_string())?;
+            for (position, id) in ids.iter().enumerate() {
+                update
+                    .execute(params![playlist_id, id, position as i64])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.execute(
+            "UPDATE local_playlists SET updated_at = ?2 WHERE playlist_id = ?1",
+            params![playlist_id, now_epoch_secs_i64()],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod reorder_tests {
+    use super::AppDatabase;
+
+    fn ids(db: &AppDatabase, playlist: &str) -> Vec<String> {
+        db.get_local_playlist(playlist)
+            .unwrap()
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|t| t.media_id)
+            .collect()
+    }
+
+    #[test]
+    fn moves_commit_together_reject_stale_order_and_survive_reopen() {
+        let path = std::env::temp_dir().join(format!("lyne-reorder-{}.db", rand::random::<u64>()));
+        let db = AppDatabase::open(&path).unwrap();
+        let songs: Vec<_> = ["a", "b", "c"]
+            .map(|s| {
+                db.record_media_stub(&format!("D:/fixture/{s}.wav"))
+                    .unwrap()
+            })
+            .into();
+        let playlist = db.create_local_playlist("Order", None).unwrap().playlist_id;
+        db.add_media_to_local_playlist(&playlist, &songs).unwrap();
+        assert!(db
+            .move_local_playlist_item(&playlist, &songs[0], None, &songs)
+            .unwrap());
+        let moved = vec![songs[1].clone(), songs[2].clone(), songs[0].clone()];
+        assert_eq!(ids(&db, &playlist), moved);
+        assert!(db
+            .move_local_playlist_item(&playlist, &songs[1], None, &songs)
+            .is_err());
+        assert!(!db
+            .move_local_playlist_item(&playlist, &songs[1], Some(&songs[2]), &moved)
+            .unwrap());
+        assert_eq!(ids(&db, &playlist), moved);
+        db.conn.lock().unwrap().execute_batch("CREATE TRIGGER reject_reorder BEFORE UPDATE OF position_index ON local_playlist_items WHEN NEW.position_index = 1 BEGIN SELECT RAISE(ABORT,'fixture failure'); END;").unwrap();
+        assert!(db
+            .move_local_playlist_item(&playlist, &songs[0], Some(&songs[1]), &moved)
+            .is_err());
+        assert_eq!(ids(&db, &playlist), moved);
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER reject_reorder")
+            .unwrap();
+        drop(db);
+        let db = AppDatabase::open(&path).unwrap();
+        assert_eq!(ids(&db, &playlist), moved);
+        let positions: Vec<i64> = db
+            .conn
+            .lock()
+            .unwrap()
+            .prepare("SELECT position_index FROM local_playlist_items ORDER BY position_index")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(positions, [0, 1, 2]);
+        drop(db);
+        std::fs::remove_file(path).unwrap();
+    }
 }

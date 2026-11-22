@@ -4,8 +4,10 @@ pub mod accounts;
 pub mod analysis;
 pub mod assets;
 pub(crate) mod bootstrap;
+pub mod cache_usage;
 pub mod changes;
 pub mod diagnostics;
+pub mod downloads;
 pub mod effects;
 pub(crate) mod events;
 pub mod jobs;
@@ -19,6 +21,7 @@ pub(crate) mod ordered;
 pub mod queue;
 mod runtime;
 pub mod settings;
+pub(crate) mod settings_file;
 pub(crate) mod state;
 pub mod webdav;
 

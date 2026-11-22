@@ -43,6 +43,7 @@ pub(crate) fn try_store_loudness(data: &AppState, track: &crate::loudness_db::Tr
 pub(crate) fn analyze_track_loudness(
     path: String,
     source_access: crate::player::MediaSourceAccess,
+    frame_range: Option<(u64, u64)>,
     cancel_token: AnalysisCancelToken,
 ) -> Result<crate::loudness_db::TrackLoudness, String> {
     use crate::analysis::LoudnessMeter;
@@ -51,12 +52,21 @@ pub(crate) fn analyze_track_loudness(
 
     cancel_token.check()?;
     let location = source_access.media_location(&path)?;
-    let mut decoder = StreamingDecoder::open_with_credentials_and_cancel(
+    let opened = crate::decoder::OpenedMediaSource::open_with_credentials_and_cancel(
         location.clone(),
         source_access.credentials(),
         Some(cancel_token.decode_token()),
     )
     .map_err(|e| format!("Failed to open file: {}", e))?;
+    let mut builder =
+        StreamingDecoder::probe_opened_source(opened, Some(cancel_token.decode_token()))
+            .map_err(|error| format!("Failed to probe file: {error}"))?;
+    if let Some((start, end)) = frame_range {
+        builder = builder
+            .with_frame_range(start, end)
+            .map_err(|error| format!("Failed to apply CUE range: {error}"))?;
+    }
+    let mut decoder = builder.build().map_err(|error| error.to_string())?;
 
     let sample_rate = decoder.info().sample_rate;
     let channels = decoder.info().channels;

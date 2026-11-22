@@ -2,10 +2,8 @@ use crate::application::{
     analysis::library_worker::metadata_with_external_cover, lyrics,
     playback::queue_state::same_media_identity, state::AppState,
 };
-use crate::source_policy::validate_path;
 use encoding_rs::{GBK, UTF_16BE, UTF_16LE, UTF_8};
 use std::path::{Path, PathBuf};
-const LOCAL_OVERRIDE_LYRIC_EXTENSIONS: [&str; 2] = ["ttml", "lrc"];
 pub(super) fn runtime_cover_art_for_media(
     data: &AppState,
     media_id: &str,
@@ -85,48 +83,9 @@ pub(super) fn read_current_local_lyrics(
     }
 }
 
-pub(super) fn read_local_override_lyrics(
-    lyric_dirs: &[String],
-    song_id: u64,
-) -> Result<Option<(Vec<lyrics::LyricLine>, String)>, String> {
-    if song_id == 0 || lyric_dirs.is_empty() {
-        return Ok(None);
-    }
-
-    let dirs = canonical_local_lyric_dirs(lyric_dirs);
-    if dirs.is_empty() {
-        return Ok(None);
-    }
-
-    for extension in LOCAL_OVERRIDE_LYRIC_EXTENSIONS {
-        for dir in &dirs {
-            let Some(candidate) = find_local_override_lyric_file(dir, song_id, extension)? else {
-                continue;
-            };
-            let content = read_lyric_file_lossy(&candidate).map_err(|error| {
-                format!(
-                    "Failed to read local lyric override '{}': {}",
-                    candidate.display(),
-                    error
-                )
-            })?;
-            if content.trim().is_empty() {
-                continue;
-            }
-
-            let lyric_lines = parse_lyric_text_for_display(&content, extension);
-            if !lyric_lines.is_empty() {
-                return Ok(Some((lyric_lines, format!("local-override:{extension}"))));
-            }
-        }
-    }
-
-    Ok(None)
-}
-
 fn parse_lyric_text_for_display(lyric_text: &str, source: &str) -> Vec<lyrics::LyricLine> {
     let mut lyric_lines = lyrics::read_lyric_lines_from_source(lyric_text, source);
-    if lyric_lines.is_empty() {
+    if lyric_lines.is_empty() && source != "ttml" {
         lyric_lines = lyrics::read_embedded_lyric_lines(lyric_text);
     }
     lyric_lines
@@ -135,116 +94,6 @@ fn parse_lyric_text_for_display(lyric_text: &str, source: &str) -> Vec<lyrics::L
 pub(super) fn read_embedded_lyrics_if_present(lyric_text: &str) -> Option<Vec<lyrics::LyricLine>> {
     let lyric_lines = lyrics::read_embedded_lyric_lines(lyric_text);
     (!lyric_lines.is_empty()).then_some(lyric_lines)
-}
-
-fn canonical_local_lyric_dirs(lyric_dirs: &[String]) -> Vec<PathBuf> {
-    lyric_dirs
-        .iter()
-        .filter_map(|raw_dir| {
-            let dir = raw_dir.trim();
-            if dir.is_empty()
-                || dir
-                    .get(..7)
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
-                || dir
-                    .get(..8)
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
-            {
-                return None;
-            }
-            match validate_path(dir) {
-                Ok(path) => {
-                    let path = PathBuf::from(path);
-                    if path.is_dir() {
-                        Some(path)
-                    } else {
-                        log::debug!("Local lyric override path is not a directory: '{}'", dir);
-                        None
-                    }
-                }
-                Err(error) => {
-                    log::debug!(
-                        "Local lyric override directory rejected '{}': {}",
-                        dir,
-                        error
-                    );
-                    None
-                }
-            }
-        })
-        .collect()
-}
-
-fn find_local_override_lyric_file(
-    root: &Path,
-    song_id: u64,
-    extension: &str,
-) -> Result<Option<PathBuf>, String> {
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(error) => {
-                log::debug!(
-                    "Failed to read local lyric override directory '{}': {}",
-                    dir.display(),
-                    error
-                );
-                continue;
-            }
-        };
-
-        for entry in entries {
-            let entry = entry.map_err(|error| {
-                format!(
-                    "Failed to read local lyric override entry under '{}': {}",
-                    dir.display(),
-                    error
-                )
-            })?;
-            let file_type = match entry.file_type() {
-                Ok(file_type) => file_type,
-                Err(error) => {
-                    log::debug!(
-                        "Failed to inspect local lyric override entry '{}': {}",
-                        entry.path().display(),
-                        error
-                    );
-                    continue;
-                }
-            };
-
-            if file_type.is_symlink() {
-                continue;
-            }
-
-            let path = entry.path();
-            if file_type.is_dir() {
-                stack.push(path);
-                continue;
-            }
-            if file_type.is_file() && matches_local_override_lyric_name(&path, song_id, extension) {
-                return Ok(Some(path));
-            }
-        }
-    }
-
-    Ok(None)
-}
-
-fn matches_local_override_lyric_name(path: &Path, song_id: u64, extension: &str) -> bool {
-    let Some(file_extension) = path.extension().and_then(|value| value.to_str()) else {
-        return false;
-    };
-    if !file_extension.eq_ignore_ascii_case(extension) {
-        return false;
-    }
-
-    let Some(stem) = path.file_stem().and_then(|value| value.to_str()) else {
-        return false;
-    };
-    let song_id = song_id.to_string();
-    stem == song_id || stem.ends_with(&format!(".{song_id}"))
 }
 
 fn read_sidecar_lyrics(path: &str) -> Result<Option<(String, String)>, String> {
@@ -323,7 +172,7 @@ fn read_lyric_file_lossy(path: &Path) -> Result<String, std::io::Error> {
     Ok(decode_lyric_bytes(&bytes))
 }
 
-fn decode_lyric_bytes(bytes: &[u8]) -> String {
+pub(super) fn decode_lyric_bytes(bytes: &[u8]) -> String {
     if let Some(content) = decode_bom_prefixed_lyric_bytes(bytes) {
         return content;
     }
@@ -388,7 +237,7 @@ fn decode_utf16_without_bom(bytes: &[u8]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_lyric_bytes, read_current_local_lyrics, read_local_override_lyrics};
+    use super::{decode_lyric_bytes, read_current_local_lyrics};
     use std::fs;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -461,51 +310,6 @@ mod tests {
         let _ = fs::remove_file(track_path);
         let _ = fs::remove_file(lyric_path);
         let _ = fs::remove_dir(dir);
-    }
-
-    #[test]
-    fn read_local_override_lyrics_finds_nested_splayer_id_suffix() {
-        let dir = temp_lyric_dir("override_nested");
-        let nested = dir.join("artist").join("album");
-        fs::create_dir_all(&nested).unwrap();
-        let lyric_path = nested.join("Artist - Title.12345.lrc");
-        fs::write(&lyric_path, "[00:01.00]Override lyric").unwrap();
-
-        let result =
-            read_local_override_lyrics(&[dir.to_string_lossy().to_string()], 12345).unwrap();
-
-        let Some((lines, source)) = result else {
-            panic!("expected local override lyrics");
-        };
-        assert_eq!(source, "local-override:lrc");
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].text, "Override lyric");
-
-        let _ = fs::remove_file(lyric_path);
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn read_local_override_lyrics_prefers_ttml_over_lrc() {
-        let dir = temp_lyric_dir("override_priority");
-        fs::write(dir.join("12345.lrc"), "[00:01.00]LRC lyric").unwrap();
-        fs::write(
-            dir.join("12345.ttml"),
-            "<tt><body><p begin=\"00:01.000\" end=\"00:02.000\">TTML lyric</p></body></tt>",
-        )
-        .unwrap();
-
-        let result =
-            read_local_override_lyrics(&[dir.to_string_lossy().to_string()], 12345).unwrap();
-
-        let Some((lines, source)) = result else {
-            panic!("expected local override lyrics");
-        };
-        assert_eq!(source, "local-override:ttml");
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].text, "TTML lyric");
-
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

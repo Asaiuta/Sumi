@@ -2,8 +2,16 @@ use crate::server::request_types::{application_error_response, complete};
 use actix_web::{web, HttpResponse};
 use lyne_app::application::{ncm::types::*, AppServices};
 
-pub(super) async fn list_ncm_daily_song_tracks(data: web::Data<AppServices>) -> HttpResponse {
-    match complete(data.ncm().daily_tracks()).await {
+#[derive(serde::Deserialize)]
+pub(super) struct AccountQuery {
+    user_id: u64,
+}
+
+pub(super) async fn list_ncm_daily_song_tracks(
+    data: web::Data<AppServices>,
+    account: web::Query<AccountQuery>,
+) -> HttpResponse {
+    match complete(data.ncm().daily_tracks(account.user_id)).await {
         Ok(value) => {
             HttpResponse::Ok().json(serde_json::json!({"status":"success", "tracks": value}))
         }
@@ -23,8 +31,11 @@ pub(super) async fn list_ncm_song_detail_tracks(
     }
 }
 
-pub(super) async fn list_ncm_personal_fm_tracks(data: web::Data<AppServices>) -> HttpResponse {
-    match complete(data.ncm().personal_fm()).await {
+pub(super) async fn list_ncm_personal_fm_tracks(
+    data: web::Data<AppServices>,
+    account: web::Query<AccountQuery>,
+) -> HttpResponse {
+    match complete(data.ncm().personal_fm(account.user_id)).await {
         Ok(value) => {
             HttpResponse::Ok().json(serde_json::json!({"status":"success", "tracks": value}))
         }

@@ -6,7 +6,10 @@ use super::{
     favorites_page, ncm_id, NcmService, RequestContext,
 };
 use crate::{
-    application::{jobs::Ticket, AppError},
+    application::{
+        jobs::{Cancellation, Ticket},
+        AppError,
+    },
     TrackId,
 };
 use ncm_api_rs::{ApiResponse, CryptoType, Query, RequestOption};
@@ -54,17 +57,20 @@ impl NcmService {
         kind: Kind,
         offset: usize,
     ) -> Result<Ticket<browse::Page>, AppError> {
-        self.perform(false, move |context| async move {
-            let query = query(&context)
-                .param("keywords", keyword(&keywords)?)
-                .param("type", &kind.code().to_string())
-                .param("limit", "50")
-                .param("offset", &offset.to_string());
-            browse::results(
-                &checked(context.client.cloudsearch(&query).await?)?,
-                kind,
-                offset,
-            )
+        self.perform(false, move |context| {
+            search_catalog_request(context, keywords, kind, offset)
+        })
+    }
+
+    pub fn search_catalog_with_cancellation(
+        &self,
+        keywords: String,
+        kind: Kind,
+        offset: usize,
+        cancel: Cancellation,
+    ) -> Result<Ticket<browse::Page>, AppError> {
+        self.perform_cancellable(cancel, move |context| {
+            search_catalog_request(context, keywords, kind, offset)
         })
     }
 
@@ -77,6 +83,10 @@ impl NcmService {
                 CollectionKind::Playlist => context.client.playlist_detail(&query).await?,
             };
             let mut detail = collection::parse(route, &checked(response)?)?;
+            detail.account = context
+                .user_id
+                .and_then(|id| u64::try_from(id).ok())
+                .map(|id| (id, context.revision));
             if route.kind == CollectionKind::Artist {
                 let page =
                     collection_page(&context, route, PageRequest::Albums { offset: 0 }).await?;
@@ -151,7 +161,7 @@ impl NcmService {
                 Kind::Album => context.client.album_sublist(&query).await?,
                 Kind::Artist => context.client.artist_sublist(&query).await?,
                 Kind::Song => {
-                    return Err(AppError::InvalidInput("Unsupported collection kind".into()))
+                    return Err(AppError::InvalidInput("Unsupported collection kind".into()));
                 }
             };
             favorites_page::parse(&checked(response)?, user, kind)
@@ -352,11 +362,368 @@ impl NcmService {
             Ok(())
         })
     }
+
+    /// Destructive playlist edits bind to the account revision shown in the detail.
+    pub fn edit_online_playlist(
+        &self,
+        account: (u64, u64),
+        playlist: u64,
+        edit: PlaylistEdit,
+    ) -> Result<Ticket<()>, AppError> {
+        self.perform(true, move |context| async move {
+            let data = &context;
+            edit_playlist_with(
+                &context,
+                account,
+                playlist,
+                edit,
+                |q| async move { data.client.playlist_detail(&q).await },
+                |edit, q| async move {
+                    match edit {
+                        PlaylistEdit::RemoveTracks(_) => data.client.playlist_tracks(&q).await,
+                        PlaylistEdit::Rename(_) => data.client.playlist_name_update(&q).await,
+                        PlaylistEdit::Delete => data.client.playlist_delete(&q).await,
+                    }
+                },
+            )
+            .await
+        })
+    }
 }
 
-fn require_user(context: &RequestContext, user: u64) -> Result<(), AppError> {
+async fn search_catalog_request(
+    context: RequestContext,
+    keywords: String,
+    kind: Kind,
+    offset: usize,
+) -> Result<browse::Page, AppError> {
+    let query = query(&context)
+        .param("keywords", keyword(&keywords)?)
+        .param("type", &kind.code().to_string())
+        .param("limit", "50")
+        .param("offset", &offset.to_string());
+    browse::results(
+        &checked(context.client.cloudsearch(&query).await?)?,
+        kind,
+        offset,
+    )
+}
+
+#[derive(Clone)]
+pub enum PlaylistEdit {
+    RemoveTracks(Vec<TrackId>),
+    Rename(String),
+    Delete,
+}
+
+// Keep account, ownership and response checks on the same path for provider calls
+// and deterministic tests that hold a detail response across an account switch.
+async fn edit_playlist_with<D, DF, M, MF>(
+    context: &RequestContext,
+    account: (u64, u64),
+    playlist: u64,
+    edit: PlaylistEdit,
+    detail: D,
+    mutate: M,
+) -> Result<(), AppError>
+where
+    D: FnOnce(Query) -> DF,
+    DF: std::future::Future<Output = Result<ApiResponse, ncm_api_rs::NcmError>>,
+    M: FnOnce(PlaylistEdit, Query) -> MF,
+    MF: std::future::Future<Output = Result<ApiResponse, ncm_api_rs::NcmError>>,
+{
+    require_playlist_account(context, account)?;
+    let id = positive(playlist)?.to_string();
+    let mutation = match &edit {
+        PlaylistEdit::RemoveTracks(ids) => query(context)
+            .param("pid", &id)
+            .param("tracks", &id_list(ids)?)
+            .param("op", "del"),
+        PlaylistEdit::Rename(name) => query(context)
+            .param("id", &id)
+            .param("name", keyword(name)?),
+        PlaylistEdit::Delete => query(context).param("id", &id),
+    };
+    let detail = checked(detail(query(context).param("id", &id)).await?)?;
+    if detail["playlist"]["id"].as_u64() != Some(playlist)
+        || detail["playlist"]["creator"]["userId"].as_u64() != Some(account.0)
+        || detail["playlist"]["specialType"].as_u64() == Some(5)
+    {
+        return Err(AppError::Conflict(
+            "Only the playlist owner may edit it".into(),
+        ));
+    }
+    require_playlist_account(context, account)?;
+    checked(mutate(edit, mutation).await?)?;
+    context
+        .commit(|state| {
+            state.changes.publish(&[super::Domain::Playlists]);
+            Ok(())
+        })
+        .await
+}
+
+fn require_playlist_account(context: &RequestContext, account: (u64, u64)) -> Result<(), AppError> {
+    require_user(context, account.0)?;
+    if context.revision != account.1
+        || context
+            .state
+            .online
+            .account_revision
+            .load(std::sync::atomic::Ordering::Acquire)
+            != account.1
+    {
+        return Err(AppError::Conflict("Playlist account changed".into()));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod playlist_account_tests {
+    use super::{edit_playlist_with, PlaylistEdit};
+    use crate::application::{AppError, AppOptions, AppRuntime, AppServices};
+    use ncm_api_rs::ApiResponse;
+    use serde_json::{json, Value};
+
+    fn account(app: &AppServices, id: i64) -> u64 {
+        app.accounts()
+            .save(crate::app_database::NcmAccountUpsert {
+                user_id: id,
+                cookie: "local-fixture".into(),
+                nickname: None,
+                avatar_url: None,
+                vip_type: None,
+                level: None,
+                signin_at_ms: None,
+            })
+            .unwrap()
+            .blocking_result()
+            .unwrap()
+            .revision
+    }
+    fn response(body: Value) -> ApiResponse {
+        ApiResponse {
+            status: 200,
+            body,
+            cookie: vec![],
+        }
+    }
+    fn detail() -> Value {
+        json!({"code":200,"playlist":{"id":9,"creator":{"userId":1},"specialType":0}})
+    }
+
+    #[test]
+    fn ownership_and_special_playlists_reject_before_mutation() {
+        let directory =
+            std::env::temp_dir().join(format!("lyne-playlist-owner-{}", rand::random::<u64>()));
+        let (owner, app) = AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
+        let revision = account(&app, 1);
+        for body in [
+            json!({"code":200,"playlist":{"id":9,"creator":{"userId":2}}}),
+            json!({"code":200,"playlist":{"id":10,"creator":{"userId":1}}}),
+            json!({"code":200,"playlist":{"id":9,"creator":{"userId":1},"specialType":5}}),
+            json!({"code":200}),
+        ] {
+            let result = app
+                .ncm()
+                .perform(true, move |context| async move {
+                    edit_playlist_with(
+                        &context,
+                        (1, revision),
+                        9,
+                        PlaylistEdit::Delete,
+                        |_| async move { Ok(response(body)) },
+                        |_, _| async { panic!("unowned playlist reached mutation") },
+                    )
+                    .await
+                })
+                .unwrap()
+                .blocking_result();
+            assert!(matches!(result, Err(AppError::Conflict(_))));
+        }
+        owner.shutdown().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn edit_payloads_and_business_results_publish_only_confirmed_success() {
+        let directory =
+            std::env::temp_dir().join(format!("lyne-playlist-edit-{}", rand::random::<u64>()));
+        let (owner, app) = AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
+        let revision = account(&app, 1);
+        for edit in [
+            PlaylistEdit::Rename("  New name  ".into()),
+            PlaylistEdit::Delete,
+            PlaylistEdit::RemoveTracks(vec![crate::TrackId::Ncm(7), crate::TrackId::Ncm(8)]),
+        ] {
+            for success in [false, true] {
+                let edit = edit.clone();
+                let before = app.subscribe().unwrap().initial;
+                let result = app
+                    .ncm()
+                    .perform(true, move |context| async move {
+                        edit_playlist_with(
+                            &context,
+                            (1, revision),
+                            9,
+                            edit,
+                            |q| async move {
+                                assert_eq!(q.params["id"], "9");
+                                assert_eq!(q.cookie.as_deref(), Some("local-fixture"));
+                                Ok(response(detail()))
+                            },
+                            move |edit, q| async move {
+                                assert_eq!(q.cookie.as_deref(), Some("local-fixture"));
+                                match edit {
+                                    PlaylistEdit::RemoveTracks(_) => {
+                                        assert_eq!(q.params["pid"], "9");
+                                        assert_eq!(q.params["tracks"], "7,8");
+                                        assert_eq!(q.params["op"], "del");
+                                    }
+                                    PlaylistEdit::Rename(_) => {
+                                        assert_eq!(q.params["id"], "9");
+                                        assert_eq!(q.params["name"], "New name");
+                                    }
+                                    PlaylistEdit::Delete => assert_eq!(q.params["id"], "9"),
+                                }
+                                Ok(response(if success {
+                                    json!({"code":200})
+                                } else {
+                                    json!({"code":403,"message":"owned rejection"})
+                                }))
+                            },
+                        )
+                        .await
+                    })
+                    .unwrap()
+                    .blocking_result();
+                assert_eq!(
+                    result,
+                    if success {
+                        Ok(())
+                    } else {
+                        Err(AppError::Upstream("owned rejection".into()))
+                    }
+                );
+                let after = app.subscribe().unwrap().initial;
+                assert_eq!(after.providers > before.providers, success);
+                assert_eq!(after.playlists > before.playlists, success);
+            }
+        }
+        owner.shutdown().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn account_round_trip_while_fetching_detail_prevents_mutation() {
+        let directory =
+            std::env::temp_dir().join(format!("lyne-playlist-race-{}", rand::random::<u64>()));
+        let (owner, app) = AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
+        let revision = account(&app, 1);
+        let before = app.subscribe().unwrap().initial.providers;
+        let (entered, observed) = std::sync::mpsc::channel();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let pending = app
+            .ncm()
+            .perform(true, move |context| async move {
+                edit_playlist_with(
+                    &context,
+                    (1, revision),
+                    9,
+                    PlaylistEdit::Delete,
+                    move |_| async move {
+                        entered.send(()).unwrap();
+                        wait.await.unwrap();
+                        Ok(response(detail()))
+                    },
+                    |_, _| async { panic!("stale detail dispatched mutation") },
+                )
+                .await
+            })
+            .unwrap();
+        observed
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        account(&app, 2);
+        account(&app, 1);
+        release.send(()).unwrap();
+        assert!(matches!(
+            pending.blocking_result(),
+            Err(AppError::Conflict(_))
+        ));
+        assert_eq!(app.subscribe().unwrap().initial.providers, before);
+        owner.shutdown().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn stale_account_and_relogin_reject_all_edits_before_network_dispatch() {
+        let directory =
+            std::env::temp_dir().join(format!("lyne-playlist-account-{}", rand::random::<u64>()));
+        let (owner, app) = AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
+        let save = |id| {
+            app.accounts()
+                .save(crate::app_database::NcmAccountUpsert {
+                    user_id: id,
+                    cookie: "local-fixture".into(),
+                    nickname: None,
+                    avatar_url: None,
+                    vip_type: None,
+                    level: None,
+                    signin_at_ms: None,
+                })
+                .unwrap()
+                .blocking_result()
+                .unwrap()
+        };
+        save(1);
+        let old = app
+            .accounts()
+            .snapshot()
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        save(2);
+        let revision = app.subscribe().unwrap().initial.providers;
+        for edit in [
+            PlaylistEdit::Rename("Name".into()),
+            PlaylistEdit::Delete,
+            PlaylistEdit::RemoveTracks(vec![crate::TrackId::Ncm(7)]),
+        ] {
+            assert!(matches!(
+                app.ncm()
+                    .edit_online_playlist((1, old.revision), 9, edit)
+                    .unwrap()
+                    .blocking_result(),
+                Err(AppError::Conflict(_))
+            ));
+        }
+        save(1);
+        assert!(matches!(
+            app.ncm()
+                .edit_online_playlist((1, old.revision), 9, PlaylistEdit::Delete)
+                .unwrap()
+                .blocking_result(),
+            Err(AppError::Conflict(_))
+        ));
+        assert_eq!(app.subscribe().unwrap().initial.providers, revision);
+        owner.shutdown().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+pub(super) fn require_user(context: &RequestContext, user: u64) -> Result<(), AppError> {
     if context.user_id != Some(positive(user)?) {
         return Err(AppError::Conflict("NCM account changed".into()));
+    }
+    if context
+        .cookie
+        .as_deref()
+        .is_none_or(|cookie| cookie.trim().is_empty())
+    {
+        return Err(AppError::Conflict(
+            "NCM account is not authenticated".into(),
+        ));
     }
     Ok(())
 }

@@ -76,6 +76,20 @@ pub struct PreviewResult {
 }
 
 impl SettingsService {
+    pub fn backup_settings(
+        &self,
+    ) -> Result<Ticket<(crate::config::EngineSettings, super::online::OnlineSettings)>, AppError>
+    {
+        let state = self.0.state()?;
+        let owned = state.clone();
+        state.control.submit(move || {
+            Ok((
+                owned.audio_settings.persisted(),
+                owned.online.online_settings.get(),
+            ))
+        })
+    }
+
     pub(crate) fn new(services: AppServices) -> Self {
         Self(services)
     }

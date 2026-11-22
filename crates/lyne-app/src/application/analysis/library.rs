@@ -281,9 +281,15 @@ fn run_scan(
             .result()
             .await
     })?;
+    let cue_encoding = state
+        .app_db
+        .library_root(root_id)
+        .map_err(AppError::Failed)?
+        .and_then(|root| crate::cue_sheet::CueTextEncoding::parse(&root.cue_encoding))
+        .unwrap_or_default();
     match root {
         LibraryScanRoot::Local { path } => {
-            library_worker::scan_local_library(state, id, started_at, root_id, path, token, mode)
+            library_worker::scan_local_library(state, id, root_id, path, token, mode, cue_encoding)
         }
         LibraryScanRoot::WebDav { path, source_key } => library_worker::scan_webdav_library(
             state, id, started_at, root_id, path, source_key, token,

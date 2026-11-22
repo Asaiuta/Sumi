@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
 mod parsers;
+pub(crate) mod ttml;
 
 use parsers::{
     parse_ass_lyric_text, parse_eslrc_lyric_text, parse_lys_lyric_text, parse_qrc_lyric_text,

@@ -466,27 +466,29 @@ fn cleanup_media_targets_in(
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("Failed to decode queue entries for cleanup: {}", e))?
     };
-    let mut affected_queue_ids = HashSet::new();
+    let mut removed_queue_entry_ids = HashMap::<String, HashSet<i64>>::new();
     for (entry_id, queue_id, media_id, source_path) in queue_rows {
         if identities.matches(media_id.as_deref(), Some(&source_path)) {
-            report.removed_queue_entry_count += conn
+            let removed = conn
                 .execute(
                     "DELETE FROM playback_queue_entries WHERE entry_id = ?1",
                     params![entry_id],
                 )
-                .map_err(|e| format!("Failed to delete queue entry '{}': {}", entry_id, e))?
-                as u64;
-            affected_queue_ids.insert(queue_id);
+                .map_err(|e| format!("Failed to delete queue entry '{}': {}", entry_id, e))?;
+            report.removed_queue_entry_count += removed as u64;
+            if removed > 0 {
+                removed_queue_entry_ids
+                    .entry(queue_id)
+                    .or_default()
+                    .insert(entry_id);
+            }
         }
-    }
-    for queue_id in affected_queue_ids {
-        reindex_queue_entries_in_conn(conn, &queue_id)?;
     }
     let queue_states = {
         let mut stmt = conn
             .prepare(
                 r#"
-                SELECT queue_key, current_track_path, pending_track_path,
+                SELECT queue_key, current_entry_id, current_track_path, pending_track_path,
                        needs_preload, pending_ready
                 FROM playback_queue_state
                 "#,
@@ -496,18 +498,26 @@ fn cleanup_media_targets_in(
             .query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<i64>>(1)?,
                     row.get::<_, Option<String>>(2)?,
-                    row.get::<_, i64>(3)?,
+                    row.get::<_, Option<String>>(3)?,
                     row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
                 ))
             })
             .map_err(|e| format!("Failed to query queue state for cleanup: {}", e))?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("Failed to decode queue state for cleanup: {}", e))?
     };
-    for (queue_key, current, pending, needs_preload, pending_ready) in queue_states {
-        let clear_current = identities.matches(None, current.as_deref());
+    for (queue_key, current_entry_id, current, pending, needs_preload, pending_ready) in
+        queue_states
+    {
+        let clear_current = identities.matches(None, current.as_deref())
+            || current_entry_id.is_some_and(|entry_id| {
+                removed_queue_entry_ids
+                    .get(&queue_key)
+                    .is_some_and(|entry_ids| entry_ids.contains(&entry_id))
+            });
         let clear_pending = identities.matches(None, pending.as_deref());
         if clear_current || clear_pending {
             let next_current = if clear_current {
@@ -523,15 +533,21 @@ fn cleanup_media_targets_in(
             conn.execute(
                 r#"
                 UPDATE playback_queue_state
-                SET current_track_path = ?2,
-                    pending_track_path = ?3,
-                    needs_preload = ?4,
-                    pending_ready = ?5,
-                    updated_at = ?6
+                SET current_entry_id = ?2,
+                    current_track_path = ?3,
+                    pending_track_path = ?4,
+                    needs_preload = ?5,
+                    pending_ready = ?6,
+                    updated_at = ?7
                 WHERE queue_key = ?1
                 "#,
                 params![
                     queue_key,
+                    if clear_current {
+                        None
+                    } else {
+                        current_entry_id
+                    },
                     next_current,
                     next_pending,
                     if clear_current || clear_pending {
@@ -697,35 +713,6 @@ fn cleanup_media_targets_in(
     Ok(report)
 }
 
-fn reindex_queue_entries_in_conn(conn: &Connection, queue_id: &str) -> Result<(), String> {
-    let entry_ids = {
-        let mut stmt = conn
-            .prepare(
-                r#"
-                SELECT entry_id
-                FROM playback_queue_entries
-                WHERE queue_id = ?1
-                ORDER BY position_index ASC, entry_id ASC
-                "#,
-            )
-            .map_err(|e| format!("Failed to prepare queue reindex query: {}", e))?;
-        let rows = stmt
-            .query_map(params![queue_id], |row| row.get::<_, i64>(0))
-            .map_err(|e| format!("Failed to query queue order: {}", e))?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("Failed to decode queue order: {}", e))?
-    };
-    let now = now_epoch_secs_i64();
-    for (index, entry_id) in entry_ids.iter().enumerate() {
-        conn.execute(
-            "UPDATE playback_queue_entries SET position_index = ?2, updated_at = ?3 WHERE entry_id = ?1",
-            params![entry_id, index as i64, now],
-        )
-        .map_err(|e| format!("Failed to reindex queue entry '{}': {}", entry_id, e))?;
-    }
-    Ok(())
-}
-
 pub(super) fn reindex_local_playlist_items_in_conn(
     conn: &Connection,
     playlist_id: &str,
@@ -800,11 +787,46 @@ impl AppDatabase {
     pub fn begin_library_scan_seen_set(&self, scan_task_id: u64) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         ensure_library_scan_seen_table(&conn)?;
+        ensure_library_cue_scan_seen_table(&conn)?;
         conn.execute(
             "DELETE FROM temp.library_scan_seen WHERE task_id = ?1",
             params![scan_task_id as i64],
         )
         .map_err(|e| format!("Failed to reset library scan seen set: {}", e))?;
+        conn.execute(
+            "DELETE FROM temp.library_cue_scan_seen WHERE task_id = ?1",
+            params![scan_task_id as i64],
+        )
+        .map_err(|e| format!("Failed to reset library CUE scan seen set: {}", e))?;
+        Ok(())
+    }
+
+    pub fn mark_library_scan_seen_cue_ids(
+        &self,
+        scan_task_id: u64,
+        cue_ids: &[String],
+    ) -> Result<(), String> {
+        if cue_ids.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        ensure_library_cue_scan_seen_table(&conn)?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Failed to start library CUE seen transaction: {e}"))?;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT OR IGNORE INTO temp.library_cue_scan_seen (task_id, cue_id) VALUES (?1, ?2)",
+                )
+                .map_err(|e| format!("Failed to prepare library CUE seen insert: {e}"))?;
+            for cue_id in cue_ids {
+                stmt.execute(params![scan_task_id as i64, cue_id])
+                    .map_err(|e| format!("Failed to mark CUE sheet '{cue_id}' seen: {e}"))?;
+            }
+        }
+        tx.commit()
+            .map_err(|e| format!("Failed to commit library CUE seen set: {e}"))?;
         Ok(())
     }
 
@@ -843,11 +865,17 @@ impl AppDatabase {
     pub fn clear_library_scan_seen_set(&self, scan_task_id: u64) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         ensure_library_scan_seen_table(&conn)?;
+        ensure_library_cue_scan_seen_table(&conn)?;
         conn.execute(
             "DELETE FROM temp.library_scan_seen WHERE task_id = ?1",
             params![scan_task_id as i64],
         )
         .map_err(|e| format!("Failed to clear library scan seen set: {}", e))?;
+        conn.execute(
+            "DELETE FROM temp.library_cue_scan_seen WHERE task_id = ?1",
+            params![scan_task_id as i64],
+        )
+        .map_err(|e| format!("Failed to clear library CUE scan seen set: {}", e))?;
         Ok(())
     }
 
@@ -872,6 +900,10 @@ impl AppDatabase {
                 JOIN media_items ON media_items.media_id = library_root_memberships.media_id
                 JOIN library_roots ON library_roots.root_id = library_root_memberships.root_id
                 WHERE library_root_memberships.root_id = ?1
+                  AND NOT EXISTS (
+                      SELECT 1 FROM cue_tracks
+                      WHERE cue_tracks.media_id = media_items.media_id
+                  )
                   AND (
                       (library_roots.source_kind = 'local' AND media_items.source_kind = 'local')
                       OR (
@@ -942,6 +974,7 @@ impl AppDatabase {
     ) -> Result<LibraryScanFinalizeRecord, String> {
         let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
         ensure_library_scan_seen_table(&conn)?;
+        ensure_library_cue_scan_seen_table(&conn)?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("Failed to start library scan finalize transaction: {}", e))?;
@@ -987,6 +1020,37 @@ impl AppDatabase {
         } else {
             Vec::new()
         };
+        tx.execute(
+            r#"
+            INSERT INTO cue_sheet_memberships (root_id, cue_id, created_at, updated_at)
+            SELECT ?1, seen.cue_id, ?3, ?3
+            FROM temp.library_cue_scan_seen seen
+            JOIN cue_sheets ON cue_sheets.cue_id = seen.cue_id
+            WHERE seen.task_id = ?2
+            ON CONFLICT(root_id, cue_id) DO UPDATE SET updated_at = excluded.updated_at
+            "#,
+            params![root_id, scan_task_id as i64, now_epoch_secs_i64()],
+        )
+        .map_err(|e| format!("Failed to commit seen CUE memberships: {e}"))?;
+        if mode == LibraryScanFinalizeMode::Complete {
+            tx.execute(
+                r#"
+                DELETE FROM cue_sheet_memberships
+                WHERE root_id = ?1
+                  AND NOT EXISTS (
+                      SELECT 1 FROM temp.library_cue_scan_seen seen
+                      WHERE seen.task_id = ?2 AND seen.cue_id = cue_sheet_memberships.cue_id
+                  )
+                "#,
+                params![root_id, scan_task_id as i64],
+            )
+            .map_err(|e| format!("Failed to remove stale CUE memberships: {e}"))?;
+            tx.execute(
+                "DELETE FROM cue_sheets WHERE NOT EXISTS (SELECT 1 FROM cue_sheet_memberships WHERE cue_sheet_memberships.cue_id = cue_sheets.cue_id)",
+                [],
+            )
+            .map_err(|e| format!("Failed to remove stale CUE sheets: {e}"))?;
+        }
         let now = now_epoch_secs_i64();
         tx.execute(
             r#"
@@ -1035,7 +1099,20 @@ impl AppDatabase {
         };
         let track_count = tx
             .query_row(
-                "SELECT COUNT(*) FROM library_root_memberships WHERE root_id = ?1",
+                r#"
+                SELECT COUNT(*)
+                FROM library_root_memberships membership
+                JOIN media_items ON media_items.media_id = membership.media_id
+                WHERE membership.root_id = ?1
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM cue_tracks
+                      JOIN library_root_memberships cue_membership
+                        ON cue_membership.media_id = cue_tracks.media_id
+                      WHERE cue_tracks.physical_media_id = media_items.media_id
+                        AND cue_membership.root_id = membership.root_id
+                  )
+                "#,
                 params![root_id],
                 |row| row.get::<_, i64>(0),
             )
@@ -1064,6 +1141,11 @@ impl AppDatabase {
             params![scan_task_id as i64],
         )
         .map_err(|e| format!("Failed to clear finalized library scan seen set: {}", e))?;
+        tx.execute(
+            "DELETE FROM temp.library_cue_scan_seen WHERE task_id = ?1",
+            params![scan_task_id as i64],
+        )
+        .map_err(|e| format!("Failed to clear finalized CUE scan seen set: {e}"))?;
         tx.commit()
             .map_err(|e| format!("Failed to commit library scan finalize transaction: {}", e))?;
         Ok(LibraryScanFinalizeRecord {
@@ -1121,6 +1203,11 @@ impl AppDatabase {
             params![root_id],
         )
         .map_err(|e| format!("Failed to delete library root '{}': {}", root_id, e))?;
+        tx.execute(
+            "DELETE FROM cue_sheets WHERE NOT EXISTS (SELECT 1 FROM cue_sheet_memberships WHERE cue_sheet_memberships.cue_id = cue_sheets.cue_id)",
+            [],
+        )
+        .map_err(|e| format!("Failed to delete orphaned CUE sheets: {e}"))?;
         let orphaned_targets = targets_without_memberships(&tx, candidates)?;
         let cleanup = cleanup_media_targets_tx(&tx, &orphaned_targets)?;
         tx.commit()
@@ -1140,6 +1227,19 @@ fn ensure_library_scan_seen_table(conn: &Connection) -> Result<(), String> {
         "#,
     )
     .map_err(|e| format!("Failed to prepare library scan seen table: {}", e))
+}
+
+fn ensure_library_cue_scan_seen_table(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        r#"
+        CREATE TEMP TABLE IF NOT EXISTS library_cue_scan_seen (
+            task_id INTEGER NOT NULL,
+            cue_id TEXT NOT NULL,
+            PRIMARY KEY (task_id, cue_id)
+        );
+        "#,
+    )
+    .map_err(|e| format!("Failed to prepare library CUE scan seen table: {e}"))
 }
 
 #[cfg(test)]

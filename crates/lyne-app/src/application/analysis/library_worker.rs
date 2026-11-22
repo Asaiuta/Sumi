@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 const UNKNOWN_SONG_TITLE: &str = "Unknown Song";
 const LOCAL_SCAN_CHANNEL_CAPACITY: usize = 64;
+const LOCAL_SCAN_MAX_CUE_FILES: usize = 4096;
 const LOCAL_SCAN_DB_BATCH_SIZE: usize = 500;
 const LOCAL_SCAN_DB_BATCH_MAX_BYTES: usize = 64 * 1024 * 1024;
 const LOCAL_SCAN_EMBEDDED_COVER_FILE_CACHE_MIN_BYTES: usize = 64 * 1024;
@@ -55,6 +56,7 @@ struct ParsedTrack {
     bits_per_sample: Option<u32>,
     mtime: f64,
     modified: Option<std::time::SystemTime>,
+    created_at: Option<f64>,
     size: u64,
 }
 
@@ -307,11 +309,11 @@ pub(crate) fn metadata_with_external_cover(
 pub(super) fn scan_local_library(
     data: &Arc<AppState>,
     scan_task_id: u64,
-    _started_at: u64,
     root_id: i64,
     root_path: &str,
     cancel_token: AnalysisCancelToken,
     mode: LibraryScanMode,
+    cue_encoding: crate::cue_sheet::CueTextEncoding,
 ) -> Result<(), String> {
     cancel_token.check()?;
     data.app_db
@@ -326,7 +328,7 @@ pub(super) fn scan_local_library(
     let scanned_count = Arc::new(AtomicU64::new(0));
     let worker_count = data.analysis.library_scan_max_workers.max(1);
     let cover_max_bytes = data.analysis.library_scan_cover_max_bytes.max(1);
-    let cover_cache_dir = data.runtime_paths.cache_dir.join("local-cover-art");
+    let cover_cache_dir = data.runtime_paths.cover_cache_dir.clone();
     let (path_tx, path_rx) = bounded::<PathBuf>(LOCAL_SCAN_CHANNEL_CAPACITY);
     let (write_tx, write_rx) = bounded::<LocalScanWriteItem>(LOCAL_SCAN_CHANNEL_CAPACITY);
 
@@ -352,7 +354,13 @@ pub(super) fn scan_local_library(
     );
     drop(write_tx);
 
-    let walk_result = walk_supported_local_media_paths(root_path, &path_tx, &cancel_token);
+    let mut cue_paths = Vec::new();
+    let walk_result = walk_supported_local_media_paths_with_cues(
+        root_path,
+        &path_tx,
+        &cancel_token,
+        &mut cue_paths,
+    );
     drop(path_tx);
 
     let worker_result = join_local_scan_workers(worker_handles);
@@ -382,6 +390,17 @@ pub(super) fn scan_local_library(
     }
 
     cancel_token.check()?;
+    if let Err(error) = scan_local_cue_sheets(
+        data,
+        root_path,
+        &cue_paths,
+        scan_task_id,
+        &cancel_token,
+        cue_encoding,
+    ) {
+        clear_library_scan_seen_set(data, scan_task_id);
+        return Err(error);
+    }
     let final_scanned = scanned_count.load(Ordering::Relaxed);
     finalize_scan(
         data,
@@ -394,10 +413,20 @@ pub(super) fn scan_local_library(
     Ok(())
 }
 
+#[cfg(test)]
 fn walk_supported_local_media_paths(
     root_path: &str,
     tx: &Sender<PathBuf>,
     cancel_token: &AnalysisCancelToken,
+) -> Result<(), String> {
+    walk_supported_local_media_paths_with_cues(root_path, tx, cancel_token, &mut Vec::new())
+}
+
+fn walk_supported_local_media_paths_with_cues(
+    root_path: &str,
+    tx: &Sender<PathBuf>,
+    cancel_token: &AnalysisCancelToken,
+    cue_paths: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
     // A scan-scoped pool: the default walks on the global rayon pool, which
     // leaves one idle thread per core alive for the rest of the process.
@@ -417,9 +446,91 @@ fn walk_supported_local_media_paths(
             );
             continue;
         }
-        if file_type.is_file() && is_supported_media_path(&path) {
+        if !file_type.is_file() {
+            continue;
+        }
+        if path
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("cue"))
+        {
+            if cue_paths.len() == LOCAL_SCAN_MAX_CUE_FILES {
+                return Err(format!(
+                    "Local library scan contains more than {LOCAL_SCAN_MAX_CUE_FILES} CUE files"
+                ));
+            }
+            cue_paths.push(path);
+        } else if is_supported_media_path(&path) {
             send_with_cancel(tx, path, cancel_token)?;
         }
+    }
+    Ok(())
+}
+
+fn scan_local_cue_sheets(
+    data: &Arc<AppState>,
+    root_path: &str,
+    cue_paths: &[PathBuf],
+    scan_task_id: u64,
+    cancel_token: &AnalysisCancelToken,
+    encoding: crate::cue_sheet::CueTextEncoding,
+) -> Result<(), String> {
+    let root = PathBuf::from(root_path);
+    for cue_path in cue_paths {
+        cancel_token.check()?;
+        let sheet = crate::cue_sheet::parse_file(cue_path, std::slice::from_ref(&root), encoding)
+            .map_err(|error| {
+            format!("Failed to parse CUE '{}': {error}", cue_path.display())
+        })?;
+
+        let mut seen_media = HashSet::new();
+        for file in &sheet.files {
+            cancel_token.check()?;
+            let path = file.path.to_string_lossy().into_owned();
+            let current = data.app_db.media_metadata_for_path(&path)?;
+            let needs_probe = current.as_ref().is_none_or(|record| {
+                record.sample_rate.is_none() || record.duration_secs.is_none()
+            });
+            if needs_probe {
+                let local = crate::metadata::read_local_metadata(&path)?;
+                let mut metadata = local.metadata;
+                metadata.cover_art = None;
+                let codec = crate::metadata::read_local_codec(&path);
+                let file_metadata = std::fs::metadata(&path).ok();
+                let record = crate::app_database::MediaMetadataScanInput {
+                    source_path: &path,
+                    metadata: &metadata,
+                    codec: crate::app_database::MediaCodecUpdate::Probed(codec.as_deref()),
+                    duration_secs: local.duration_secs,
+                    sample_rate: local.sample_rate,
+                    channels: local.channels,
+                    bitrate_bps: local.bitrate_bps,
+                    bits_per_sample: local.bits_per_sample,
+                    mtime: None,
+                    created_at: file_metadata
+                        .as_ref()
+                        .and_then(|metadata| metadata.created().ok())
+                        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|duration| duration.as_secs_f64()),
+                    size_bytes: file_metadata.map(|metadata| metadata.len()),
+                    cover_art_file: None,
+                };
+                data.app_db.record_media_metadata_with_scan_info(record)?;
+            }
+            let media = data
+                .app_db
+                .media_metadata_for_path(&path)?
+                .ok_or_else(|| format!("CUE audio file was not indexed: {path}"))?;
+            seen_media.insert(media.media_id);
+        }
+
+        seen_media.extend(data.app_db.store_cue_sheet(&sheet)?);
+        let seen_media = seen_media.into_iter().collect::<Vec<_>>();
+        cancel_token.check()?;
+        data.app_db
+            .mark_library_scan_seen_media_ids(scan_task_id, &seen_media)?;
+        data.app_db
+            .mark_library_scan_seen_cue_ids(scan_task_id, std::slice::from_ref(&sheet.cue_id))?;
     }
     Ok(())
 }
@@ -588,6 +699,11 @@ fn process_local_scan_path(
         bits_per_sample,
         mtime,
         modified: file_meta.modified().ok(),
+        created_at: file_meta
+            .created()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_secs_f64()),
         size,
     }))))
 }
@@ -712,6 +828,7 @@ fn write_local_scan_batch(
                     bitrate_bps: track.bitrate_bps,
                     bits_per_sample: track.bits_per_sample,
                     mtime: Some(track.mtime),
+                    created_at: track.created_at,
                     size_bytes: Some(track.size),
                     cover_art_file: track.cover_art_file.as_ref().map(|cover| {
                         crate::app_database::MediaMetadataCoverArtFileInput {

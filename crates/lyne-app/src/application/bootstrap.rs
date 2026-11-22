@@ -90,6 +90,22 @@ pub(crate) fn create_state(
     .map_err(|error| {
         std::io::Error::other(format!("Failed to initialize audio player: {error}"))
     })?;
+    let queue_snapshot = app_db.get_queue_snapshot().map_err(std::io::Error::other)?;
+    if let Some(snapshot) = queue_snapshot {
+        if let Some(entry_id) = snapshot.current_entry_id {
+            if app_db
+                .queue_entry_exists("active", entry_id)
+                .map_err(std::io::Error::other)?
+            {
+                player
+                    .shared_state()
+                    .set_current_queue_entry_id(Some(entry_id));
+            }
+        }
+        if snapshot.shuffle_enabled {
+            player.set_shuffle_mode(crate::player::ShuffleMode::On);
+        }
+    }
 
     let analysis_parallelism = config.server.analysis_max_concurrency;
     let analysis_blocking_threads = config.server.analysis_max_blocking_threads;
@@ -111,8 +127,10 @@ pub(crate) fn create_state(
 
     let ncm_client = Arc::new(ncm_api_rs::create_client(None));
 
-    let online_settings = Arc::new(crate::application::online::OnlineSettingsManager::load(
-        runtime_paths.app_data_dir.join(FILE_ONLINE_SETTINGS),
+    let online_settings = Arc::new(super::settings_file::SettingsFile::<
+        super::online::OnlineSettings,
+    >::load(
+        runtime_paths.app_data_dir.join(FILE_ONLINE_SETTINGS)
     ));
     let online_cfg = online_settings.get();
 
@@ -126,6 +144,8 @@ pub(crate) fn create_state(
         control: super::ordered::OrderedJobs::new("lyne-control", 64)
             .map_err(std::io::Error::other)?,
         db_jobs: Arc::clone(&db_jobs),
+        lyric_library: Default::default(),
+        tag_jobs: Jobs::new(tokio::runtime::Handle::current(), 1),
         player: Mutex::new(player),
         webdav_config: Mutex::new(webdav_config),
         app_db,
@@ -163,8 +183,12 @@ pub(crate) fn create_state(
             webdav_error_count: AtomicU64::new(0),
         },
         playback: PlaybackDomainState {
+            heartbeat_user: AtomicU64::new(0),
             ab_loop: Default::default(),
             sleep_timer: Default::default(),
+            queue_preparation: Mutex::new(None),
+            queue_source_refresh_attempt: Mutex::new(None),
+            queue_load_autoplay: std::sync::atomic::AtomicBool::new(false),
             jobs: Jobs::new(tokio::runtime::Handle::current(), 8),
             intent: AtomicU64::new(0),
             ir_intent: AtomicU64::new(0),
@@ -174,6 +198,8 @@ pub(crate) fn create_state(
             listening: Mutex::new(Default::default()),
         },
         online: OnlineDomainState {
+            radio: Default::default(),
+            daily: Default::default(),
             account_revision: std::sync::atomic::AtomicU64::new(0),
             jobs: Arc::new(Jobs::new(tokio::runtime::Handle::current(), 32)),
             cache_jobs: Arc::new(Jobs::new(tokio::runtime::Handle::current(), 2)),
@@ -185,6 +211,12 @@ pub(crate) fn create_state(
             )),
             online_settings,
         },
+        downloads: Default::default(),
+        download_settings: super::settings_file::SettingsFile::load(
+            runtime_paths
+                .app_data_dir
+                .join(audio_runtime_paths::FILE_DOWNLOAD_SETTINGS),
+        ),
         library_watch: super::library_watch::WatchState::load(&runtime_paths.app_data_dir),
         runtime_paths: runtime_paths.clone(),
     });
@@ -197,6 +229,10 @@ pub(crate) fn create_state(
         .analysis
         .scan_task_counter
         .store(highest_task_id, std::sync::atomic::Ordering::Relaxed);
+    state
+        .app_db
+        .prune_daily_archive()
+        .map_err(std::io::Error::other)?;
     restore_domain_state(&state);
     Ok(state)
 }

@@ -121,7 +121,7 @@ impl AccountService {
                                 user_id, cookie, nickname: profile.nickname, avatar_url: profile.avatar_url,
                                 vip_type: profile.vip_type, level: profile.level, signin_at_ms: None,
                             }).map_err(AppError::Failed)?;
-                            identity_changed(&commit);
+                            identity_changed(&commit)?;
                             Ok(LoginResult::SignedIn(snapshot(&commit)?))
                         }
                     }

@@ -99,7 +99,7 @@ impl AccountService {
                 .app_db
                 .upsert_ncm_account(&input)
                 .map_err(AppError::Failed)?;
-            identity_changed(state);
+            identity_changed(state)?;
             snapshot(state)
         })
     }
@@ -110,18 +110,27 @@ impl AccountService {
                 .app_db
                 .clear_active_ncm_account()
                 .map_err(AppError::Failed)?;
-            identity_changed(state);
+            identity_changed(state)?;
             snapshot(state)
         })
     }
 
     pub fn delete(&self, user_id: i64) -> Result<Ticket<AccountSnapshot>, AppError> {
         self.submit(move |state| {
+            let active = state
+                .app_db
+                .active_ncm_account()
+                .map_err(AppError::Failed)?
+                .is_some_and(|account| account.user_id == user_id);
             state
                 .app_db
                 .delete_ncm_account(user_id)
                 .map_err(AppError::Failed)?;
-            identity_changed(state);
+            if active {
+                identity_changed(state)?;
+            } else {
+                state.changes.publish(&[Domain::Accounts]);
+            }
             snapshot(state)
         })
     }
@@ -208,7 +217,7 @@ impl AccountService {
                         .app_db
                         .set_active_ncm_account(user_id)
                         .map_err(AppError::NotFound)?;
-                    identity_changed(&prepare);
+                    identity_changed(&prepare)?;
                     Some(account)
                 }
                 RemoteAction::Logout => {
@@ -220,7 +229,7 @@ impl AccountService {
                         .app_db
                         .clear_active_ncm_account()
                         .map_err(AppError::Failed)?;
-                    identity_changed(&prepare);
+                    identity_changed(&prepare)?;
                     account
                 }
                 _ => prepare
@@ -247,9 +256,44 @@ fn snapshot(state: &Arc<AppState>) -> Result<AccountSnapshot, AppError> {
     })
 }
 
-fn identity_changed(state: &AppState) {
+fn identity_changed(state: &Arc<AppState>) -> Result<(), AppError> {
     state.online.account_revision.fetch_add(1, Ordering::AcqRel);
-    state.changes.publish(&[Domain::Accounts]);
+    super::downloads::account_changed(state)?;
+    state.playback.intent.fetch_add(1, Ordering::AcqRel);
+    super::ncm::radio::exit(state);
+    state
+        .app_db
+        .set_heartbeat_user(None)
+        .map_err(AppError::Failed)?;
+    state.playback.heartbeat_user.store(0, Ordering::Release);
+    let shared = state.player.lock().shared_state();
+    let path = shared.file_path.read().clone();
+    let online = path
+        .as_deref()
+        .map(|path| state.app_db.online_track_source_for_path(path))
+        .transpose()
+        .map_err(AppError::Failed)?
+        .flatten()
+        .is_some();
+    if online {
+        super::playback::stop_after_queue_removal(state)?;
+        state.player.lock().clear_stopped_track();
+        super::playback::queue_state::sync_queue_snapshot_from_shared(state, &shared);
+    }
+    let user = state
+        .app_db
+        .active_ncm_account()
+        .map_err(AppError::Failed)?
+        .map(|account| account.user_id as u64);
+    state
+        .app_db
+        .reconcile_online_queue_account(user)
+        .map_err(AppError::Failed)?;
+    super::playback::queue_state::queue_order_changed(state);
+    state
+        .changes
+        .publish(&[Domain::Accounts, Domain::Transport]);
+    Ok(())
 }
 
 async fn request_update(
@@ -379,6 +423,73 @@ mod tests {
             level: None,
             signin_at_ms: None,
         }
+    }
+
+    #[test]
+    fn account_change_retires_loaded_online_identity_and_preserves_local_rows() {
+        let directory =
+            std::env::temp_dir().join(format!("lyne-account-playback-{}", rand::random::<u64>()));
+        let (owner, services) = AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
+        services
+            .accounts()
+            .save(input(7, "fixture"))
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        let state = services.state().unwrap();
+        let path = "https://fixture.invalid/owned.wav";
+        state
+            .app_db
+            .record_online_track_source(path, crate::TrackId::Ncm(10), None)
+            .unwrap();
+        state
+            .app_db
+            .replace_queue_entries("active", &["local.wav".into()])
+            .unwrap();
+        let shared = state.player.lock().shared_state();
+        *shared.file_path.write() = Some(path.into());
+        *shared.current_track_path.write() = Some(path.into());
+        shared.track_metadata.write().title = Some("Old account song".into());
+        shared.total_frames.store(44100, Ordering::Relaxed);
+        shared.publish_audio_buffer(Arc::new(vec![0.; 64]));
+        services
+            .accounts()
+            .save(input(8, "fixture"))
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        let snapshot = services
+            .playback()
+            .snapshot()
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        assert!(
+            snapshot.file_path.is_none() && snapshot.track_id.is_none() && snapshot.title.is_none()
+        );
+        assert_eq!(snapshot.duration, 0.);
+        assert!(!snapshot.is_playing && !snapshot.is_paused);
+        assert!(shared.audio_buffer.load().is_empty());
+        assert_eq!(
+            services
+                .queue()
+                .entries()
+                .unwrap()
+                .blocking_result()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(state
+            .app_db
+            .get_queue_snapshot()
+            .unwrap()
+            .unwrap()
+            .current_entry_id
+            .is_none());
+        drop(state);
+        owner.shutdown().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

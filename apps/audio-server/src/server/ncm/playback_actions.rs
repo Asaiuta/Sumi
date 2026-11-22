@@ -31,9 +31,11 @@ pub(super) async fn enqueue_ncm_track(
     body: web::Json<ResolveNcmTrackRequest>,
 ) -> HttpResponse {
     match complete(data.ncm().enqueue_track(body.into_inner())).await {
-        Ok(value) => HttpResponse::Ok().json(
-            serde_json::json!({"status":"success", "track": value.track, "queue": value.queue}),
-        ),
+        Ok(track) => match complete(data.queue().entries()).await {
+            Ok(queue) => HttpResponse::Ok()
+                .json(serde_json::json!({"status":"success", "track": track, "queue": queue})),
+            Err(error) => application_error_response(error),
+        },
         Err(error) => application_error_response(error),
     }
 }

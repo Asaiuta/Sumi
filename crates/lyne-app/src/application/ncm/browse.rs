@@ -4,7 +4,7 @@ type Result<T> = std::result::Result<T, AppError>;
 use crate::TrackId;
 use serde_json::Value;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     #[default]
     Song,
@@ -41,7 +41,7 @@ impl Kind {
 }
 
 /// A song is a provider-qualified track; collections keep NetEase numeric ids.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Id {
     Track(TrackId),
     Collection(u64),
@@ -61,7 +61,7 @@ impl Id {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Entry {
     pub id: Id,
     pub kind: Kind,
@@ -70,13 +70,39 @@ pub struct Entry {
     pub album: String,
     pub cover: Option<String>,
     pub duration: f64,
-    pub quality: Option<&'static str>,
+    pub quality: Option<String>,
+    /// Explicit provider download ceiling; display-quality badges are not rights.
+    #[serde(default)]
+    pub download_max_level: Option<String>,
     pub vip: bool,
     pub cloud: bool,
     pub alias: String,
     pub artists: Vec<(u64, String)>,
     pub album_id: Option<u64>,
     pub track_count: Option<u64>,
+}
+
+impl Entry {
+    /// Identity-only rows acquire metadata when their playback source is resolved.
+    pub fn unresolved(id: TrackId) -> Self {
+        Self {
+            id: Id::Track(id),
+            kind: Kind::Song,
+            name: format!("歌曲 {}", id.local()),
+            artist: String::new(),
+            album: String::new(),
+            cover: None,
+            duration: 0.0,
+            quality: None,
+            download_max_level: None,
+            vip: false,
+            cloud: false,
+            alias: String::new(),
+            artists: Vec::new(),
+            album_id: None,
+            track_count: None,
+        }
+    }
 }
 fn names(value: &Value) -> String {
     value
@@ -132,6 +158,7 @@ pub(crate) fn entry(value: &Value, kind: Kind) -> Option<Entry> {
     .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
     .map(str::to_owned);
     Some(Entry {
+        download_max_level: crate::application::downloads::download_ceiling(value),
         cloud: value["cloud"].as_bool().unwrap_or(false),
         id: if kind == Kind::Song {
             Id::Track(TrackId::Ncm(id))
@@ -155,11 +182,11 @@ pub(crate) fn entry(value: &Value, kind: Kind) -> Option<Entry> {
             .unwrap_or(0.)
             / 1000.,
         quality: if value["hr"].is_object() {
-            Some("Hi-Res")
+            Some("Hi-Res".into())
         } else if value["sq"].is_object() {
-            Some("Lossless")
+            Some("Lossless".into())
         } else if value["h"].is_object() {
-            Some("HQ")
+            Some("HQ".into())
         } else {
             None
         },

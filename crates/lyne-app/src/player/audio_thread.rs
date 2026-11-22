@@ -236,6 +236,7 @@ impl AudioThreadRuntime {
                     metadata,
                     *session,
                 );
+                self.drain_abandoned_pending_streaming();
                 return ThreadControl::Continue;
             }
             AudioCommand::CancelPendingStreamingV2Session => {
@@ -431,6 +432,13 @@ impl AudioThreadRuntime {
             .pending_streaming_session
             .as_ref()
             .expect("pending session was just installed");
+        pending.rt.publish_pending_preload_identity(
+            super::streaming::rt_view::PendingPreloadIdentity {
+                load_generation: generation,
+                preload_generation,
+                queue_entry_id: shared.pending_queue_entry_id(),
+            },
+        );
         self.shared_state
             .streaming_pending_total_frames
             .store(pending.total_frames, Ordering::Release);
@@ -486,13 +494,71 @@ impl AudioThreadRuntime {
     /// Consume the callback's end-of-queue abandon signal and retire any
     /// staged v2 preload session (ledger hygiene: no dead pending window).
     fn drain_abandoned_pending_streaming(&mut self) {
-        if self
+        let generation = self
             .shared_state
-            .streaming_pending_abandon
-            .swap(false, Ordering::AcqRel)
-        {
-            self.clear_pending_streaming(false);
+            .streaming_pending_abandon_generation
+            .load(Ordering::Acquire);
+        if generation == 0 {
+            return;
         }
+        let Some((identity, failed)) =
+            self.pending_streaming_session.as_ref().and_then(|session| {
+                session.rt.pending_preload_identity().map(|identity| {
+                    (
+                        identity,
+                        session.rt.producer().decode_state
+                            == super::streaming::rt_view::StreamingDecodeState::Failed,
+                    )
+                })
+            })
+        else {
+            return;
+        };
+        let shared = Arc::clone(&self.shared_state);
+        match pending_abandon_disposition(
+            identity,
+            generation,
+            shared.load_generation.load(Ordering::Acquire),
+        ) {
+            PendingAbandonDisposition::WaitForSession => return,
+            PendingAbandonDisposition::ClearStaleRequest => {
+                let _ = shared
+                    .streaming_pending_abandon_generation
+                    .compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire);
+                return;
+            }
+            PendingAbandonDisposition::RetireSession => {}
+        }
+        if identity.queue_entry_id != shared.pending_queue_entry_id() {
+            let _ = shared
+                .streaming_pending_abandon_generation
+                .compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire);
+            return;
+        }
+        let Some(_publication) = shared.lock_preload_publication(generation) else {
+            let _ = shared
+                .streaming_pending_abandon_generation
+                .compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire);
+            return;
+        };
+        if !shared.withdraw_staged_preload() {
+            self.sync_pending_swap();
+            let _ = shared
+                .streaming_pending_abandon_generation
+                .compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire);
+            return;
+        }
+        if failed {
+            shared.report_preload_failure_locked(
+                identity.load_generation,
+                identity.preload_generation,
+                identity.queue_entry_id,
+            );
+        }
+        self.clear_pending_streaming(false);
+        let _ = shared
+            .streaming_pending_abandon_generation
+            .compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire);
     }
 
     fn sync_pending_swap(&mut self) {
@@ -854,6 +920,29 @@ impl AudioThreadRuntime {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PendingAbandonDisposition {
+    WaitForSession,
+    ClearStaleRequest,
+    RetireSession,
+}
+
+fn pending_abandon_disposition(
+    identity: super::streaming::rt_view::PendingPreloadIdentity,
+    requested_generation: u64,
+    current_load_generation: u64,
+) -> PendingAbandonDisposition {
+    if identity.preload_generation < requested_generation {
+        PendingAbandonDisposition::WaitForSession
+    } else if identity.preload_generation > requested_generation
+        || identity.load_generation != current_load_generation
+    {
+        PendingAbandonDisposition::ClearStaleRequest
+    } else {
+        PendingAbandonDisposition::RetireSession
+    }
+}
+
 pub(crate) fn apply_streaming_session_state(
     shared_state: &SharedState,
     session: &PersistentStreamingSession,
@@ -1082,6 +1171,28 @@ pub fn audio_thread_main(startup: AudioThreadStartup) {
 #[cfg(test)]
 mod watchdog_tests {
     use super::*;
+
+    #[test]
+    fn future_abandon_token_waits_for_its_session_instead_of_being_lost() {
+        let identity = super::super::streaming::rt_view::PendingPreloadIdentity {
+            load_generation: 4,
+            preload_generation: 8,
+            queue_entry_id: Some(17),
+        };
+        assert_eq!(
+            pending_abandon_disposition(identity, 9, 4),
+            PendingAbandonDisposition::WaitForSession
+        );
+        assert_eq!(
+            pending_abandon_disposition(identity, 7, 4),
+            PendingAbandonDisposition::ClearStaleRequest
+        );
+        assert_eq!(
+            pending_abandon_disposition(identity, 8, 4),
+            PendingAbandonDisposition::RetireSession
+        );
+    }
+
     #[test]
     fn watchdog_covers_midtrack_loss_but_ignores_pause_and_activity() {
         let mut watchdog = OutputWatchdog::new();

@@ -51,6 +51,10 @@ impl DetailRoute {
 
 #[derive(Clone, Debug)]
 pub struct Detail {
+    pub discs: std::collections::HashMap<TrackId, u32>,
+    pub creator_id: Option<u64>,
+    pub favorite: bool,
+    pub account: Option<(u64, u64)>,
     pub entry: Entry,
     pub description: String,
     pub tracks: Vec<Entry>,
@@ -116,6 +120,28 @@ pub fn parse(route: DetailRoute, value: &Value) -> Result<Detail> {
         !missing.is_empty()
     };
     Ok(Detail {
+        discs: songs
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|song| {
+                let id = song["id"].as_u64().filter(|id| *id > 0)?;
+                let raw = song["cd"].as_str()?.trim();
+                let raw = raw
+                    .strip_prefix("CD")
+                    .or_else(|| raw.strip_prefix("cd"))
+                    .or_else(|| raw.strip_prefix("Disc"))
+                    .or_else(|| raw.strip_prefix("disc"))
+                    .unwrap_or(raw)
+                    .trim_start();
+                let digits = raw.bytes().take_while(u8::is_ascii_digit).count();
+                let disc = raw[..digits].parse::<u32>().ok().filter(|n| *n > 0)?;
+                Some((TrackId::Ncm(id), disc))
+            })
+            .collect(),
+        creator_id: raw["creator"]["userId"].as_u64().filter(|id| *id > 0),
+        favorite: raw["specialType"].as_u64() == Some(5),
+        account: None,
         entry,
         description: raw["description"].as_str().unwrap_or_default().to_owned(),
         duration: tracks.iter().map(|t| t.duration).sum(),
@@ -147,6 +173,18 @@ pub struct Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn album_disc_metadata_accepts_numeric_prefixes_and_leaves_unknown_at_default() {
+        let value = json!({"code":200,"album":{"id":3,"name":"Double"},"songs":[
+            {"id":1,"name":"A","cd":"1"},{"id":2,"name":"B","cd":"CD2 Bonus"},
+            {"id":3,"name":"C","cd":"Disc 3"},{"id":4,"name":"D","cd":"unknown"}
+        ]});
+        let detail = parse(DetailRoute::new(CollectionKind::Album, 3), &value).unwrap();
+        assert_eq!(detail.discs.len(), 3);
+        assert_eq!(detail.discs[&TrackId::Ncm(2)], 2);
+        assert_eq!(detail.discs[&TrackId::Ncm(3)], 3);
+        assert!(!detail.discs.contains_key(&TrackId::Ncm(4)));
+    }
     #[test]
     fn playlists_preserve_missing_ids_without_duplicating_first_page() {
         let route = DetailRoute::new(CollectionKind::Playlist, 7);

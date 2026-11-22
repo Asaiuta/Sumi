@@ -158,6 +158,131 @@ mod tests {
     }
 
     #[actix_web::test]
+    async fn queue_mutation_envelopes_return_committed_entries_and_preserve_failures() {
+        let root =
+            std::env::temp_dir().join(format!("lyne-queue-contract-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("queue.wav");
+        std::fs::write(&path, b"").unwrap();
+        let (owner, readiness) = lyne_app::application::AppRuntime::launch(
+            lyne_app::application::AppOptions::in_directory(&root),
+        )
+        .unwrap();
+        let state = readiness.await.unwrap().unwrap();
+        let app = actix_test::init_service(
+            App::new()
+                .app_data(web::Data::new(state.clone()))
+                .configure(configure_routes),
+        )
+        .await;
+        for (uri, payload, count) in [
+            ("/domain/queue", serde_json::json!({"paths":[path]}), 1),
+            ("/domain/queue/enqueue", serde_json::json!({"path":path}), 2),
+            (
+                "/domain/queue/enqueue_many",
+                serde_json::json!({"entries":[{"path":path}]}),
+                3,
+            ),
+        ] {
+            let response = actix_test::call_service(
+                &app,
+                actix_test::TestRequest::post()
+                    .uri(uri)
+                    .set_json(payload)
+                    .to_request(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: serde_json::Value = actix_test::read_body_json(response).await;
+            assert_eq!(body["status"], "success");
+            assert!(body.get("queue").is_none());
+            let response = actix_test::call_service(
+                &app,
+                actix_test::TestRequest::get()
+                    .uri("/domain/queue")
+                    .to_request(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: serde_json::Value = actix_test::read_body_json(response).await;
+            assert_eq!(body["queue"].as_array().unwrap().len(), count);
+        }
+        let response = actix_test::call_service(
+            &app,
+            actix_test::TestRequest::post()
+                .uri("/domain/queue/enqueue_many")
+                .set_json(serde_json::json!({"paths":[path], "entries":[{"path":path}]}))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let entries = state.queue().entries().unwrap().result().await.unwrap();
+        assert_eq!(entries.len(), 3);
+
+        let response = actix_test::call_service(
+            &app,
+            actix_test::TestRequest::post()
+                .uri("/domain/queue/enqueue")
+                .set_json(serde_json::json!({"path":"https://127.0.0.1/blocked.wav"}))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let entries = state.queue().entries().unwrap().result().await.unwrap();
+        assert_eq!(entries.len(), 3);
+
+        assert_ne!(entries[0].entry_id, entries[1].entry_id);
+        let response = actix_test::call_service(
+            &app,
+            actix_test::TestRequest::delete()
+                .uri(&format!("/domain/queue/{}", entries[0].entry_id))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value = actix_test::read_body_json(response).await;
+        assert_eq!(body["status"], "success");
+        assert!(body.get("queue").is_none());
+        let response = actix_test::call_service(
+            &app,
+            actix_test::TestRequest::get()
+                .uri("/domain/queue")
+                .to_request(),
+        )
+        .await;
+        let body: serde_json::Value = actix_test::read_body_json(response).await;
+        assert_eq!(body["queue"].as_array().unwrap().len(), 2);
+        assert_eq!(body["queue"][0]["entry_id"], entries[1].entry_id);
+        let response = actix_test::call_service(
+            &app,
+            actix_test::TestRequest::post()
+                .uri("/domain/queue/clear")
+                .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value = actix_test::read_body_json(response).await;
+        assert_eq!(body["status"], "success");
+        assert!(body.get("queue").is_none());
+        let response = actix_test::call_service(
+            &app,
+            actix_test::TestRequest::get()
+                .uri("/domain/queue")
+                .to_request(),
+        )
+        .await;
+        let body: serde_json::Value = actix_test::read_body_json(response).await;
+        assert_eq!(body["queue"], serde_json::json!([]));
+        drop(app);
+        drop(state);
+        tokio::task::spawn_blocking(move || owner.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[actix_web::test]
     async fn history_tracks_and_clear_round_trip_preserves_media() {
         let root =
             std::env::temp_dir().join(format!("lyne-history-contract-{}", rand::random::<u64>()));

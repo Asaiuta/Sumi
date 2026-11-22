@@ -6,6 +6,8 @@ use super::{
     AppError, AppServices,
 };
 use std::sync::Arc;
+pub const MAX_LOCAL_LYRIC_DIRECTORIES: usize = 16;
+pub(crate) mod library;
 mod local;
 mod lyrics;
 
@@ -35,6 +37,11 @@ pub struct AssetService(AppServices);
 impl AssetService {
     pub(crate) fn new(services: AppServices) -> Self {
         Self(services)
+    }
+
+    pub fn refresh_local_lyrics(&self) -> Result<(), AppError> {
+        self.0.state()?.lyric_library.invalidate();
+        Ok(())
     }
 
     pub fn cover(&self, media_id: String) -> Result<Ticket<CoverArt>, AppError> {

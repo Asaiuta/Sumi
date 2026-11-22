@@ -291,6 +291,10 @@ impl Drop for StateMutation<'_> {
 }
 
 impl AudioSettingsCoordinator {
+    pub(crate) fn persisted(&self) -> EngineSettings {
+        self.repository.lock().get_settings()
+    }
+
     pub fn new(repository: SharedSettingsManager) -> Self {
         Self::with_preview_ttl(repository, DEFAULT_PREVIEW_TTL)
     }

@@ -1,6 +1,5 @@
 use super::{
-    queue_state, resolve_inputs, AppError, PlaybackSnapshot, QueueEntryRecord, QueueService,
-    QueueSource, Ticket,
+    queue_state, resolve_inputs, AppError, PlaybackSnapshot, QueueService, QueueSource, Ticket,
 };
 use crate::app_database::QueueEntryInput;
 
@@ -64,10 +63,7 @@ impl QueueService {
             })
         })
     }
-    pub fn enqueue_media(
-        &self,
-        ids: Vec<String>,
-    ) -> Result<Ticket<Vec<QueueEntryRecord>>, AppError> {
+    pub fn enqueue_media(&self, ids: Vec<String>) -> Result<Ticket<()>, AppError> {
         if ids.is_empty() {
             return Err(AppError::InvalidInput("media_ids cannot be empty".into()));
         }
@@ -87,11 +83,60 @@ impl QueueService {
                 })
                 .collect::<Vec<_>>();
             let entries = resolve_inputs(state, &sources)?;
-            let result =
-                queue_state::append_queue_entries_with_sources_to_persistent_queue(state, &entries)
-                    .map_err(AppError::Failed)?;
-            queue_state::queue_order_changed(state);
-            Ok(result)
+            queue_state::append_queue_entries_with_sources_to_persistent_queue(state, &entries)
+                .map_err(AppError::Failed)
+        })
+    }
+
+    pub fn insert_media_next(&self, ids: Vec<String>) -> Result<Ticket<()>, AppError> {
+        let move_single = ids.len() == 1;
+        self.insert_media_after_current(ids, move_single)
+    }
+    pub fn insert_media_batch_next(&self, ids: Vec<String>) -> Result<Ticket<()>, AppError> {
+        self.insert_media_after_current(ids, false)
+    }
+    fn insert_media_after_current(
+        &self,
+        ids: Vec<String>,
+        move_single_existing: bool,
+    ) -> Result<Ticket<()>, AppError> {
+        if ids.is_empty() {
+            return Err(AppError::InvalidInput("media_ids cannot be empty".into()));
+        }
+        self.submit(move |state| {
+            let rows = state
+                .app_db
+                .source_paths_for_media_ids(&ids)
+                .map_err(AppError::Failed)?;
+            if rows.is_empty() {
+                return Err(AppError::NotFound("Library tracks not found".into()));
+            }
+            let sources = rows
+                .into_iter()
+                .map(|(_, path)| QueueSource {
+                    path,
+                    source_key: None,
+                })
+                .collect::<Vec<_>>();
+            let entries = resolve_inputs(state, &sources)?;
+            let base_revision = state.changes.snapshot().queue;
+            let result = state
+                .app_db
+                .insert_or_move_queue_entries_next_with_sources(
+                    "active",
+                    &entries,
+                    move_single_existing,
+                )
+                .map_err(AppError::Failed)?;
+            if !result.entry_ids.is_empty() {
+                super::queue_order_changed_for_entries(
+                    state,
+                    base_revision,
+                    &result.entry_ids,
+                    result.projection_requires_reload,
+                );
+            }
+            Ok(())
         })
     }
     pub fn load_playlist(

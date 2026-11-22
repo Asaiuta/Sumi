@@ -94,6 +94,8 @@ fn effective_resample_plan(
 /// Internal decode function for async loading.
 pub(super) struct DecodeSource<'a> {
     pub path: &'a str,
+    pub identity_path: &'a str,
+    pub frame_range_ticks: Option<(u64, Option<u64>)>,
     pub source_access: &'a MediaSourceAccess,
     pub config: &'a EngineSettings,
     pub device_id: Option<usize>,
@@ -107,6 +109,8 @@ pub(super) fn decode_file_internal(
 ) -> Result<LoadResult, String> {
     let DecodeSource {
         path,
+        identity_path,
+        frame_range_ticks,
         source_access,
         config,
         device_id,
@@ -116,27 +120,48 @@ pub(super) fn decode_file_internal(
     shared_state.mark_decode_started();
     let cancel_token = DecodeCancelToken::from_flag(Arc::clone(load_cancel));
     let location = source_access.media_location(path)?;
-    let mut decoder = StreamingDecoder::open_with_credentials_and_cancel(
+    let opened = crate::decoder::OpenedMediaSource::open_with_credentials_and_cancel(
         location,
         source_access.credentials(),
-        Some(cancel_token),
+        Some(cancel_token.clone()),
     )
     .map_err(|e| {
         log::error!("Failed to open decoder for {}: {}", path, e);
         e.to_string()
     })?;
+    let mut builder = StreamingDecoder::probe_opened_source(opened, Some(cancel_token.clone()))
+        .map_err(|error| format!("Failed to probe audio source '{}': {error}", path))?;
+    if let Some((start_tick, end_tick)) = frame_range_ticks {
+        let (start_frame, end_frame) = crate::cue_sheet::frame_range_for_audio(
+            start_tick,
+            end_tick,
+            builder.info().sample_rate,
+            builder.info().total_frames,
+            builder.info().duration_secs,
+        )?;
+        builder = builder
+            .with_frame_range(start_frame, end_frame)
+            .map_err(|error| {
+                format!(
+                    "Failed to apply CUE frame range for '{}': {error}",
+                    identity_path
+                )
+            })?;
+    }
+    let mut decoder = builder.build().map_err(|error| error.to_string())?;
 
     let info = decoder.info().clone();
     let original_sr = info.sample_rate;
     let channels = info.channels;
-    let cached_loudness = cached_loudness_from_db(loudness_db.as_deref(), path, source_access);
+    let cached_loudness =
+        cached_loudness_from_db(loudness_db.as_deref(), identity_path, source_access);
 
     let target_sr = target_sample_rate_for_device(original_sr, config, device_id);
     let estimated_input_frames = info.total_frames.unwrap_or(0) as usize;
     let (final_target_sr, final_need_resample) =
         effective_resample_plan(original_sr, target_sr, config);
 
-    let cache_path = if config.use_cache && final_need_resample {
+    let cache_path = if config.use_cache && final_need_resample && frame_range_ticks.is_none() {
         let cache_dir = &cache.directory;
         use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
@@ -145,7 +170,7 @@ pub(super) fn decode_file_internal(
         hasher.update(b"audio-engine-core/2.1.0/resampler\0");
         hasher.update(crate::processor::RESAMPLER_BACKEND_NAME.as_bytes());
         hasher.update([0]);
-        hasher.update(source_access.cache_key(path).as_bytes());
+        hasher.update(source_access.cache_key(identity_path).as_bytes());
         hasher.update(final_target_sr.to_le_bytes());
         let q_byte = match config.resample_quality {
             ResampleQuality::Low => 0,
@@ -221,7 +246,7 @@ pub(super) fn decode_file_internal(
                     sample_rate: final_target_sr,
                     channels,
                     total_frames: total_frames as u64,
-                    file_path: path.to_string(),
+                    file_path: identity_path.to_string(),
                     cached_loudness,
                     metadata: info.metadata,
                 });
@@ -434,11 +459,15 @@ pub(super) fn decode_file_internal(
 
     if final_need_resample {
         if let Some(ref cp) = cache_path {
-            if let Err(e) = save_cache_with_header(cp, &samples, final_target_sr, channels as u32) {
-                log::warn!("Failed to save cache: {}", e);
-            } else if let Some(cache_dir) = cp.parent() {
-                if let Err(e) = prune_cache_dir_to_limit(cache_dir, cache.max_bytes) {
-                    log::warn!("Failed to prune resample cache: {}", e);
+            if let Some(_writer) = shared_state.cache_writes.try_read() {
+                if let Err(e) =
+                    save_cache_with_header(cp, &samples, final_target_sr, channels as u32)
+                {
+                    log::warn!("Failed to save cache: {}", e);
+                } else if let Some(cache_dir) = cp.parent() {
+                    if let Err(e) = prune_cache_dir_to_limit(cache_dir, cache.max_bytes) {
+                        log::warn!("Failed to prune resample cache: {}", e);
+                    }
                 }
             }
         }
@@ -452,7 +481,7 @@ pub(super) fn decode_file_internal(
         sample_rate: final_target_sr,
         channels,
         total_frames: total_frames as u64,
-        file_path: path.to_string(),
+        file_path: identity_path.to_string(),
         cached_loudness,
         metadata: info.metadata,
     })

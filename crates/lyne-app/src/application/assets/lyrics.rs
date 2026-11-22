@@ -97,19 +97,49 @@ fn prepare(
         ));
     }
     let song_id = stored_id.or(input.song_id);
-    // User override files are named after the NetEase numeric id.
-    if let Some(song_id) = song_id.and_then(|id| id.ncm()) {
-        if let Some((lyrics, source)) =
-            local::read_local_override_lyrics(&input.lyric_dirs, song_id)
-                .map_err(AppError::Failed)?
-        {
-            return Ok(PreparedLyrics::Ready(CurrentLyrics {
-                lyrics,
-                source: Some(source),
-            }));
-        }
+    let is_local =
+        song_id.is_none() && !crate::application::analysis::library_root::is_http_url(path);
+    // Restored playback can expose the path before decoder tags are populated.
+    // Match the same persisted metadata used by the playback projection, without
+    // reopening the audio file or depending on a later UI refresh.
+    let catalog = if is_local && !input.lyric_dirs.is_empty() {
+        state
+            .app_db
+            .media_metadata_for_path(path)
+            .map_err(AppError::Failed)?
+    } else {
+        None
+    };
+    let title = track
+        .title
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| catalog.as_ref().and_then(|item| item.title.as_deref()));
+    let artist = track
+        .artist
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| catalog.as_ref().and_then(|item| item.artist.as_deref()));
+    if let Some(value) = state.lyric_library.read(
+        &input.lyric_dirs,
+        super::library::Identity {
+            id: song_id.and_then(|id| id.ncm()),
+            title: is_local.then_some(title).flatten(),
+            artist: is_local.then_some(artist).flatten(),
+        },
+        cancel,
+        &state.closing,
+    )? {
+        return Ok(PreparedLyrics::Ready(value));
     }
-    let remote = crate::application::analysis::library_root::is_http_url(path);
+    let cue = state
+        .app_db
+        .cue_playback_source(path)
+        .map_err(AppError::Failed)?;
+    let lyric_path = cue
+        .as_ref()
+        .map_or(path, |source| source.physical_path.as_str());
+    let remote = crate::application::analysis::library_root::is_http_url(lyric_path);
     let local = if remote {
         track
             .lyrics
@@ -117,13 +147,20 @@ fn prepare(
             .and_then(local::read_embedded_lyrics_if_present)
             .map(|lyrics| (lyrics, "embedded".to_owned()))
     } else {
-        local::read_current_local_lyrics(path, track.lyrics.as_deref()).map_err(AppError::Failed)?
+        local::read_current_local_lyrics(lyric_path, track.lyrics.as_deref())
+            .map_err(AppError::Failed)?
     };
     if let Some((lyrics, source)) = local {
-        return Ok(PreparedLyrics::Ready(CurrentLyrics {
-            lyrics,
-            source: Some(source),
-        }));
+        let lyrics = match cue.as_ref() {
+            Some(segment) => slice_cue_lyrics(lyrics, segment),
+            None => lyrics,
+        };
+        if !lyrics.is_empty() {
+            return Ok(PreparedLyrics::Ready(CurrentLyrics {
+                lyrics,
+                source: Some(source),
+            }));
+        }
     }
     let key = match song_id {
         Some(song_id) => Some(OnlineLyricKey::Track(song_id)),
@@ -143,6 +180,92 @@ fn prepare(
         }),
         None => PreparedLyrics::Online(key),
     })
+}
+
+fn slice_cue_lyrics(
+    mut lyrics: Vec<LyricLine>,
+    segment: &crate::app_database::CuePlaybackSource,
+) -> Vec<LyricLine> {
+    let start = segment.start_tick as f64 / 75.0;
+    let end = segment
+        .end_tick
+        .map_or(segment.duration_secs, |tick| tick as f64 / 75.0);
+    if !start.is_finite() || !end.is_finite() || end <= start {
+        return Vec::new();
+    }
+    let mut sliced = Vec::with_capacity(lyrics.len());
+    for index in 0..lyrics.len() {
+        let next_start = lyrics.get(index + 1).map(|line| line.time);
+        let line = &mut lyrics[index];
+        let line_end = line.end_time.or(next_start).unwrap_or(f64::INFINITY);
+        if line.time >= end || line_end <= start {
+            continue;
+        }
+        line.time = (line.time.max(start) - start).max(0.0);
+        line.end_time = Some(line_end.min(end) - start);
+        if let Some(words) = &mut line.words {
+            words.retain_mut(|word| {
+                if word.end_time <= start || word.start_time >= end {
+                    return false;
+                }
+                word.start_time = (word.start_time.max(start) - start).max(0.0);
+                word.end_time = (word.end_time.min(end) - start).max(word.start_time);
+                word.end_time > word.start_time
+            });
+        }
+        sliced.push(line.clone());
+    }
+    sliced
+}
+
+#[cfg(test)]
+mod cue_tests {
+    use super::slice_cue_lyrics;
+    use crate::{
+        app_database::CuePlaybackSource,
+        application::lyrics::{LyricLine, LyricWord},
+    };
+
+    #[test]
+    fn cue_lyrics_are_clipped_and_shifted_to_segment_time() {
+        let source = CuePlaybackSource {
+            physical_path: "D:/music/disc.flac".into(),
+            start_tick: 375,
+            end_tick: Some(750),
+            frame_range: (0, 1),
+            duration_secs: 20.0,
+        };
+        let lyrics = vec![
+            LyricLine {
+                time: 4.0,
+                end_time: None,
+                text: "continues into track".into(),
+                translated: None,
+                roman: None,
+                words: Some(vec![LyricWord {
+                    start_time: 4.5,
+                    end_time: 5.5,
+                    text: "word".into(),
+                }]),
+            },
+            LyricLine {
+                time: 10.5,
+                end_time: None,
+                text: "after track".into(),
+                translated: None,
+                roman: None,
+                words: None,
+            },
+        ];
+
+        let result = slice_cue_lyrics(lyrics, &source);
+
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].time, 0.0);
+        assert_eq!(result[0].end_time, Some(5.0));
+        let word = &result[0].words.as_ref().unwrap()[0];
+        assert_eq!((word.start_time, word.end_time), (0.0, 0.5));
+    }
 }
 
 pub(super) fn current_lyrics(
@@ -224,7 +347,14 @@ where
                             closing.check()?;
                             cache_cancel.check()?;
                             cache_track.check(&cache_state)?;
-                            cache::write(&cache_state.runtime_paths.cache_dir, &key, &cache_lyrics);
+                            let shared = cache_state.player.lock().shared_state();
+                            if let Some(_writer) = shared.cache_writes.try_read() {
+                                cache::write(
+                                    &cache_state.runtime_paths.cache_dir,
+                                    &key,
+                                    &cache_lyrics,
+                                );
+                            }
                             Ok(())
                         }) {
                             Ok(ticket) => ticket.result().await,

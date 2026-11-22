@@ -109,6 +109,15 @@ impl PersistentStreamingSession {
         capacity_bytes: usize,
         config: LocalSessionConfig,
     ) -> Result<Self, StreamingSessionError> {
+        Self::start_local_with_capacity_and_range(opened, capacity_bytes, config, None)
+    }
+
+    pub(crate) fn start_local_with_capacity_and_range(
+        opened: OpenedSource,
+        capacity_bytes: usize,
+        config: LocalSessionConfig,
+        frame_range_ticks: Option<(u64, Option<u64>)>,
+    ) -> Result<Self, StreamingSessionError> {
         let OpenedSource {
             generation,
             source,
@@ -116,8 +125,21 @@ impl PersistentStreamingSession {
             identity,
             recovery,
         } = opened;
-        let builder = StreamingDecoder::probe_opened_source(source, None)
+        let mut builder = StreamingDecoder::probe_opened_source(source, None)
             .map_err(|error| StreamingSessionError::Decoder(error.to_string()))?;
+        if let Some((start_tick, end_tick)) = frame_range_ticks {
+            let (start_frame, end_frame) = crate::cue_sheet::frame_range_for_audio(
+                start_tick,
+                end_tick,
+                builder.info().sample_rate,
+                builder.info().total_frames,
+                builder.info().duration_secs,
+            )
+            .map_err(StreamingSessionError::Decoder)?;
+            builder = builder
+                .with_frame_range(start_frame, end_frame)
+                .map_err(|error| StreamingSessionError::Decoder(error.to_string()))?;
+        }
         let geometry = session_window_geometry(
             builder.info().channels,
             config
@@ -1707,6 +1729,7 @@ mod tests {
         });
         assert!(shared.streaming_v2_enabled.load(Ordering::Acquire));
 
+        shared.load_complete_applied_ms.store(0, Ordering::Release);
         player.stop_for_track_load();
         shared.load_generation.store(2, Ordering::Release);
         player

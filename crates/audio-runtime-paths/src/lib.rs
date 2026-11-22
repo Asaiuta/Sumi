@@ -3,6 +3,7 @@
 
 // --- Runtime directory / file locations ---
 pub const FILE_AUDIO_SETTINGS: &str = "audio_settings.json";
+pub const FILE_DOWNLOAD_SETTINGS: &str = "download-settings.json";
 pub const FILE_ONLINE_SETTINGS: &str = "online-settings.json";
 pub const ENV_AUDIO_APP_DATA_DIR: &str = "AUDIO_APP_DATA_DIR";
 pub const ENV_APP_DATA_LEGACY: &str = "APP_DATA";

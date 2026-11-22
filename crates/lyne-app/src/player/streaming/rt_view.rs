@@ -1,6 +1,6 @@
 //! Cache-line-isolated realtime coordination for the streaming PCM window.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
@@ -16,6 +16,15 @@ pub(crate) enum StreamingDecodeState {
     EndOfStream = 3,
     Failed = 4,
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct PendingPreloadIdentity {
+    pub(crate) load_generation: u64,
+    pub(crate) preload_generation: u64,
+    pub(crate) queue_entry_id: Option<i64>,
+}
+
+const NO_PENDING_QUEUE_ENTRY: i64 = -1;
 
 impl StreamingDecodeState {
     fn from_raw(raw: u8) -> Self {
@@ -178,6 +187,9 @@ pub(crate) struct StreamingRtView {
     telemetry: StreamingSeekTelemetry,
     /// Producer reclaim floor; never consulted by the realtime callback.
     retention_floor: AtomicU64,
+    preload_load_generation: AtomicU64,
+    preload_generation: AtomicU64,
+    preload_queue_entry_id: AtomicI64,
 }
 
 impl StreamingRtView {
@@ -185,6 +197,9 @@ impl StreamingRtView {
         Self {
             window: ArcSwapOption::empty(),
             retention_floor: AtomicU64::new(u64::MAX),
+            preload_load_generation: AtomicU64::new(0),
+            preload_generation: AtomicU64::new(0),
+            preload_queue_entry_id: AtomicI64::new(NO_PENDING_QUEUE_ENTRY),
             identity: WindowIdentity {
                 generation: AtomicU64::new(0),
                 epoch: AtomicU64::new(0),
@@ -238,6 +253,30 @@ impl StreamingRtView {
     pub(crate) fn retention_floor(&self) -> Option<u64> {
         let frame = self.retention_floor.load(Ordering::Acquire);
         (frame != u64::MAX).then_some(frame)
+    }
+
+    pub(crate) fn publish_pending_preload_identity(&self, identity: PendingPreloadIdentity) {
+        self.preload_generation.store(0, Ordering::Release);
+        self.preload_load_generation
+            .store(identity.load_generation, Ordering::Relaxed);
+        self.preload_queue_entry_id.store(
+            identity.queue_entry_id.unwrap_or(NO_PENDING_QUEUE_ENTRY),
+            Ordering::Relaxed,
+        );
+        self.preload_generation
+            .store(identity.preload_generation, Ordering::Release);
+    }
+
+    pub(crate) fn pending_preload_identity(&self) -> Option<PendingPreloadIdentity> {
+        let preload_generation = self.preload_generation.load(Ordering::Acquire);
+        (preload_generation != 0).then(|| PendingPreloadIdentity {
+            load_generation: self.preload_load_generation.load(Ordering::Relaxed),
+            preload_generation,
+            queue_entry_id: match self.preload_queue_entry_id.load(Ordering::Relaxed) {
+                NO_PENDING_QUEUE_ENTRY => None,
+                entry_id => Some(entry_id),
+            },
+        })
     }
 
     pub(crate) fn install_window(&self, window: Option<Arc<PcmWindow>>) {

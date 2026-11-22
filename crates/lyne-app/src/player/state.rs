@@ -6,7 +6,7 @@ use crate::config::ResampleQuality;
 use crate::processor::{DspChain, NoiseShaperCurve};
 use arc_swap::{ArcSwap, ArcSwapOption};
 use crossbeam::queue::ArrayQueue;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -41,6 +41,7 @@ pub const EVENT_PLAYBACK_STOPPED: u32 = 1 << 10;
 pub const EVENT_PLAYBACK_SEEKED: u32 = 1 << 11;
 pub const EVENT_PLAYBACK_HISTORY_UPDATED: u32 = 1 << 12;
 pub(crate) const EVENT_OUTPUT_CHANGED: u32 = 1 << 13;
+pub(crate) const EVENT_PRELOAD_FAILED: u32 = 1 << 14;
 
 /// The accepted format of an opened output stream, published off the realtime path.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -395,14 +396,12 @@ impl RepeatMode {
 pub enum ShuffleMode {
     Off = 0,
     On = 1,
-    Heartbeat = 2,
 }
 
 impl ShuffleMode {
     pub fn from_u8(value: u8) -> Self {
         match value {
             1 => ShuffleMode::On,
-            2 => ShuffleMode::Heartbeat,
             _ => ShuffleMode::Off,
         }
     }
@@ -411,7 +410,6 @@ impl ShuffleMode {
         match self {
             ShuffleMode::Off => "off",
             ShuffleMode::On => "on",
-            ShuffleMode::Heartbeat => "heartbeat",
         }
     }
 
@@ -419,7 +417,6 @@ impl ShuffleMode {
         match value.to_ascii_lowercase().as_str() {
             "off" => Some(ShuffleMode::Off),
             "on" => Some(ShuffleMode::On),
-            "heartbeat" => Some(ShuffleMode::Heartbeat),
             _ => None,
         }
     }
@@ -591,14 +588,13 @@ pub struct SharedState {
     /// Set by the callback when v2 playback ends without a consumable pending
     /// slot (end-of-queue); the audio thread then retires the staged preload
     /// session so the ledger does not keep charging a dead 128 MiB window.
-    pub(crate) streaming_pending_abandon: AtomicBool,
+    pub(crate) streaming_pending_abandon_generation: AtomicU64,
     /// Channel count of the pending v2 session (source-resolved). The callback
     /// must publish it alongside the RT swap because the window engine renders
     /// at the source channel count (no channel resampling).
     pub(crate) streaming_pending_channels: AtomicU64,
     pub streaming_active: AtomicBool,
     pub streaming_decode_finished: AtomicBool,
-    pub streaming_generation: AtomicU64,
     pub streaming_first_chunk_ms: AtomicU64,
     pub streaming_ready_sent_ms: AtomicU64,
     pub streaming_ready_ms: AtomicU64,
@@ -609,6 +605,7 @@ pub struct SharedState {
     pub device_id: std::sync::atomic::AtomicI64,
     pub volume: std::sync::atomic::AtomicU64,
     pub file_path: RwLock<Option<String>>,
+    pub(crate) cache_writes: parking_lot::RwLock<()>,
     pub eq_type: RwLock<String>,
     pub noise_shaper_curve: RwLock<NoiseShaperCurve>,
 
@@ -624,6 +621,7 @@ pub struct SharedState {
     pub pending_file_path: RwLock<Option<String>>,
     pending_queue_entry_id: AtomicI64,
     pub needs_preload: AtomicBool,
+    pub(crate) queue_preload_disabled: AtomicBool,
     pub pending_ready: AtomicBool,
     pub dsp_reset_pending: AtomicBool,
     /// Signal to cancel ongoing preload thread (Defect 31 fix)
@@ -759,6 +757,10 @@ pub struct SharedState {
     /// new preload invalidates older preload worker threads.
     pub preload_generation: AtomicU64,
     pub preload_inflight_generation: AtomicU64,
+    preload_failed_load_generation: AtomicU64,
+    preload_failed_preload_generation: AtomicU64,
+    preload_failed_entry_id: AtomicI64,
+    preload_failure_entry: Mutex<Option<(i64, u64)>>,
     /// Who owns the staged preload: see [`SharedState::claim_staged_preload`].
     preload_claim: AtomicU8,
     /// Off-RT publication/cancellation barrier. Never acquired by a callback.
@@ -828,6 +830,7 @@ impl SharedState {
             return Err("Gapless preload is ready or awaiting metadata publication".into());
         }
         let generation = self.preload_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.clear_preload_failure();
         self.preload_claim.store(PRELOAD_STAGED, Ordering::Release);
         self.needs_preload.store(false, Ordering::Release);
         self.cancel_preload_signal.store(false, Ordering::Release);
@@ -934,6 +937,122 @@ impl SharedState {
         true
     }
 
+    pub(crate) fn preload_failed_for_load(&self, load_generation: u64) -> bool {
+        self.preload_failed_load_generation.load(Ordering::Acquire) == load_generation
+            && self
+                .preload_failed_preload_generation
+                .load(Ordering::Acquire)
+                == self.preload_generation.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn clear_preload_failure(&self) {
+        self.preload_failed_load_generation
+            .store(u64::MAX, Ordering::Release);
+        self.preload_failed_preload_generation
+            .store(0, Ordering::Release);
+        self.preload_failed_entry_id
+            .store(NO_QUEUE_ENTRY_ID, Ordering::Release);
+    }
+
+    pub(crate) fn clear_preload_failure_if_next_changed(
+        &self,
+        next_entry_id: Option<i64>,
+    ) -> Option<i64> {
+        let _publication = self.preload_publication.lock();
+        if self.preload_failed_load_generation.load(Ordering::Acquire) != u64::MAX
+            && decode_queue_entry_id(self.preload_failed_entry_id.load(Ordering::Acquire))
+                != next_entry_id
+        {
+            let failed_entry =
+                decode_queue_entry_id(self.preload_failed_entry_id.load(Ordering::Acquire));
+            self.preload_failed_load_generation
+                .store(u64::MAX, Ordering::Release);
+            self.preload_failed_preload_generation
+                .store(0, Ordering::Release);
+            self.preload_failed_entry_id
+                .store(NO_QUEUE_ENTRY_ID, Ordering::Release);
+            return failed_entry;
+        }
+        None
+    }
+
+    pub(crate) fn failed_preload_entry_for_load(&self, load_generation: u64) -> Option<i64> {
+        if !self.preload_failed_for_load(load_generation) {
+            return None;
+        }
+        decode_queue_entry_id(self.preload_failed_entry_id.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn report_preload_failure(
+        &self,
+        load_generation: u64,
+        preload_generation: u64,
+        entry_id: Option<i64>,
+    ) {
+        let _publication = self.preload_publication.lock();
+        self.report_preload_failure_locked(load_generation, preload_generation, entry_id);
+    }
+
+    pub(crate) fn report_preload_failure_locked(
+        &self,
+        load_generation: u64,
+        preload_generation: u64,
+        entry_id: Option<i64>,
+    ) {
+        self.suppress_preload_after_failure_for_generation(
+            load_generation,
+            preload_generation,
+            entry_id,
+        );
+        if let Some(entry_id) = entry_id {
+            *self.preload_failure_entry.lock() = Some((entry_id, preload_generation));
+            self.event_flags
+                .fetch_or(EVENT_PRELOAD_FAILED, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn suppress_preload_after_failure(
+        &self,
+        load_generation: u64,
+        entry_id: Option<i64>,
+    ) {
+        self.suppress_preload_after_failure_for_generation(
+            load_generation,
+            self.preload_generation.load(Ordering::Acquire),
+            entry_id,
+        );
+    }
+
+    pub(crate) fn suppress_preload_after_failure_for_generation(
+        &self,
+        load_generation: u64,
+        preload_generation: u64,
+        entry_id: Option<i64>,
+    ) {
+        self.needs_preload.store(false, Ordering::Release);
+        self.preload_failed_entry_id
+            .store(encode_queue_entry_id(entry_id), Ordering::Relaxed);
+        self.preload_failed_load_generation
+            .store(load_generation, Ordering::Release);
+        self.preload_failed_preload_generation
+            .fetch_max(preload_generation, Ordering::AcqRel);
+    }
+
+    pub(crate) fn take_preload_failure_entry(&self) -> Option<(i64, u64)> {
+        self.preload_failure_entry.lock().take()
+    }
+
+    pub(crate) fn restore_preload_failure_entry(&self, entry: Option<(i64, u64)>) {
+        if let Some(entry) = entry {
+            let mut pending = self.preload_failure_entry.lock();
+            if pending.is_none() {
+                *pending = Some(entry);
+            }
+            self.event_flags
+                .fetch_or(EVENT_PRELOAD_FAILED, Ordering::Release);
+        }
+    }
+
     pub(crate) fn take_pending_queue_entry_id(&self) -> Option<i64> {
         decode_queue_entry_id(
             self.pending_queue_entry_id
@@ -978,13 +1097,12 @@ impl SharedState {
             manual_next_unavailable_count: AtomicU64::new(0),
             legacy_decode_disabled_count: AtomicU64::new(0),
             legacy_decode_scheme_fallback_count: AtomicU64::new(0),
-            streaming_pending_abandon: AtomicBool::new(false),
+            streaming_pending_abandon_generation: AtomicU64::new(0),
             streaming_pending_total_frames: AtomicU64::new(0),
             streaming_pending_generation: AtomicU64::new(0),
             streaming_pending_channels: AtomicU64::new(0),
             streaming_active: AtomicBool::new(false),
             streaming_decode_finished: AtomicBool::new(false),
-            streaming_generation: AtomicU64::new(0),
             streaming_first_chunk_ms: AtomicU64::new(0),
             streaming_ready_sent_ms: AtomicU64::new(0),
             streaming_ready_ms: AtomicU64::new(0),
@@ -995,6 +1113,7 @@ impl SharedState {
             device_id: std::sync::atomic::AtomicI64::new(-1),
             volume: std::sync::atomic::AtomicU64::new(1_000_000),
             file_path: RwLock::new(None),
+            cache_writes: parking_lot::RwLock::new(()),
             eq_type: RwLock::new("IIR".to_string()),
             noise_shaper_curve: RwLock::new(NoiseShaperCurve::Lipshitz5),
 
@@ -1006,6 +1125,7 @@ impl SharedState {
             pending_file_path: RwLock::new(None),
             pending_queue_entry_id: AtomicI64::new(NO_QUEUE_ENTRY_ID),
             needs_preload: AtomicBool::new(false),
+            queue_preload_disabled: AtomicBool::new(false),
             pending_ready: AtomicBool::new(false),
             dsp_reset_pending: AtomicBool::new(false),
             cancel_preload_signal: AtomicBool::new(false),
@@ -1115,6 +1235,10 @@ impl SharedState {
             load_generation: AtomicU64::new(0),
             preload_generation: AtomicU64::new(0),
             preload_inflight_generation: AtomicU64::new(0),
+            preload_failed_load_generation: AtomicU64::new(u64::MAX),
+            preload_failed_preload_generation: AtomicU64::new(0),
+            preload_failed_entry_id: AtomicI64::new(NO_QUEUE_ENTRY_ID),
+            preload_failure_entry: Mutex::new(None),
             preload_claim: AtomicU8::new(PRELOAD_STAGED),
             preload_publication: parking_lot::Mutex::new(()),
             load_publication: parking_lot::Mutex::new(()),
@@ -2233,19 +2357,15 @@ mod tests {
     fn shuffle_mode_parses_and_round_trips_atomic_value() {
         assert_eq!(ShuffleMode::parse("off"), Some(ShuffleMode::Off));
         assert_eq!(ShuffleMode::parse("on"), Some(ShuffleMode::On));
-        assert_eq!(
-            ShuffleMode::parse("heartbeat"),
-            Some(ShuffleMode::Heartbeat)
-        );
+        assert_eq!(ShuffleMode::parse("heartbeat"), None);
         assert_eq!(ShuffleMode::parse("bogus"), None);
         assert_eq!(ShuffleMode::from_u8(99), ShuffleMode::Off);
-        assert_eq!(ShuffleMode::from_u8(2), ShuffleMode::Heartbeat);
+        assert_eq!(ShuffleMode::from_u8(2), ShuffleMode::Off);
         assert_eq!(ShuffleMode::On.as_str(), "on");
-        assert_eq!(ShuffleMode::Heartbeat.as_str(), "heartbeat");
 
         let shared = SharedState::new();
-        shared.set_shuffle_mode(ShuffleMode::Heartbeat);
-        assert_eq!(shared.shuffle_mode(), ShuffleMode::Heartbeat);
+        shared.set_shuffle_mode(ShuffleMode::On);
+        assert_eq!(shared.shuffle_mode(), ShuffleMode::On);
     }
 
     #[test]

@@ -330,3 +330,60 @@ fn optional_cache_admission_failure_does_not_discard_fetched_lyrics() {
     }
     assert_eq!(result.unwrap().lyrics[0].text, "display despite busy cache");
 }
+
+#[test]
+fn local_metadata_repository_override_replaces_embedded_and_refreshes() {
+    let f = Fixture::new();
+    let path = f.directory.join("track.wav");
+    std::fs::write(&path, b"fixture").unwrap();
+    f.activate(path.to_str().unwrap(), None, Some("[00:01]embedded"));
+    let directory = f.directory.join("lyrics");
+    std::fs::create_dir(&directory).unwrap();
+    let file = directory.join("repository.ttml");
+    let text = |lyric| {
+        format!(
+            r#"<tt><head><meta key="musicName" value="Same title"/><meta key="artists" value="Same artist"/></head><body><p begin="1s" end="2s">{lyric}</p></body></tt>"#
+        )
+    };
+    std::fs::write(&file, text("override")).unwrap();
+    let state = f.app.state().unwrap();
+    state
+        .app_db
+        .record_media_metadata(
+            path.to_str().unwrap(),
+            &crate::decoder::TrackMetadata {
+                title: Some("Same title".into()),
+                artist: Some("Same artist".into()),
+                ..Default::default()
+            },
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    // Startup has a persisted library row before the decoder has its tags.
+    let shared = state.player.lock().shared_state();
+    shared.track_metadata.write().title = None;
+    shared.track_metadata.write().artist = None;
+    let read = || {
+        resolve_with(
+            &f.app,
+            CurrentLyricsRequest {
+                song_id: None,
+                lyric_dirs: vec![directory.to_string_lossy().into_owned()],
+            },
+            Cancellation::default(),
+            |_, _| async { panic!("local match must not call provider") },
+        )
+        .unwrap()
+        .blocking_result()
+        .unwrap()
+    };
+    assert_eq!(read().lyrics[0].text, "override");
+    std::fs::write(&file, text("replacement")).unwrap();
+    f.app.assets().refresh_local_lyrics().unwrap();
+    assert_eq!(read().lyrics[0].text, "replacement");
+    assert_eq!(read().source.as_deref(), Some("local-override:ttml"));
+    std::fs::remove_file(file).unwrap();
+    assert_eq!(read().lyrics[0].text, "embedded");
+}

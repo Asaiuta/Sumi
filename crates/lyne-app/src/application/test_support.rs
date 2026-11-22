@@ -20,6 +20,7 @@ pub(crate) fn test_app_state_for_analysis(
     let runtime_paths = RuntimePaths {
         app_data_dir: temp_dir.to_path_buf(),
         cache_dir: temp_dir.join("cache"),
+        cover_cache_dir: temp_dir.join("cache/local-cover-art"),
         log_dir: temp_dir.join("logs"),
         settings_path: temp_dir.join("settings.json"),
         loudness_db_path: temp_dir.join("loudness.db"),
@@ -42,6 +43,8 @@ pub(crate) fn test_app_state_for_analysis(
         control: crate::application::ordered::OrderedJobs::new("lyne-test-control", 64)
             .expect("test control queue"),
         db_jobs: Arc::clone(&db_jobs),
+        lyric_library: Default::default(),
+        tag_jobs: crate::application::jobs::Jobs::new(job_runtime.clone(), 1),
         player: Mutex::new(
             AudioPlayer::new(crate::config::EngineSettings::default()).expect("player"),
         ),
@@ -83,8 +86,12 @@ pub(crate) fn test_app_state_for_analysis(
             webdav_error_count: AtomicU64::new(0),
         },
         playback: PlaybackDomainState {
+            heartbeat_user: AtomicU64::new(0),
             ab_loop: Default::default(),
             sleep_timer: Default::default(),
+            queue_preparation: Mutex::new(None),
+            queue_source_refresh_attempt: Mutex::new(None),
+            queue_load_autoplay: std::sync::atomic::AtomicBool::new(false),
             jobs: crate::application::jobs::Jobs::new(job_runtime.clone(), 8),
             intent: AtomicU64::new(0),
             ir_intent: AtomicU64::new(0),
@@ -94,6 +101,8 @@ pub(crate) fn test_app_state_for_analysis(
             listening: Mutex::new(Default::default()),
         },
         online: OnlineDomainState {
+            daily: Default::default(),
+            radio: Default::default(),
             account_revision: std::sync::atomic::AtomicU64::new(0),
             jobs: Arc::new(crate::application::jobs::Jobs::new(job_runtime.clone(), 32)),
             cache_jobs: Arc::new(crate::application::jobs::Jobs::new(job_runtime, 2)),
@@ -103,10 +112,18 @@ pub(crate) fn test_app_state_for_analysis(
                 crate::application::online::audio_cache::DEFAULT_NCM_AUDIO_CACHE_MAX_BYTES,
                 true,
             )),
-            online_settings: Arc::new(crate::application::online::OnlineSettingsManager::load(
-                runtime_paths.app_data_dir.join(FILE_ONLINE_SETTINGS),
+            online_settings: Arc::new(super::settings_file::SettingsFile::<
+                super::online::OnlineSettings,
+            >::load(
+                runtime_paths.app_data_dir.join(FILE_ONLINE_SETTINGS)
             )),
         },
+        downloads: Default::default(),
+        download_settings: super::settings_file::SettingsFile::load(
+            runtime_paths
+                .app_data_dir
+                .join(audio_runtime_paths::FILE_DOWNLOAD_SETTINGS),
+        ),
         library_watch: super::library_watch::WatchState::load(&runtime_paths.app_data_dir),
         runtime_paths,
     })
@@ -191,4 +208,49 @@ pub(crate) fn write_wave(path: &std::path::Path, seconds: u32) {
         bytes.extend_from_slice(&sample.to_le_bytes());
     }
     std::fs::write(path, bytes).unwrap();
+}
+
+pub(crate) fn serve_http_once(
+    status: u16,
+    body: &'static str,
+) -> (String, std::thread::JoinHandle<Vec<u8>>) {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/fixture", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut buffer = [0_u8; 4096];
+        let body_start = loop {
+            let count = stream.read(&mut buffer).unwrap();
+            request.extend_from_slice(&buffer[..count]);
+            if let Some(index) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                break index + 4;
+            }
+        };
+        let headers = String::from_utf8_lossy(&request[..body_start]);
+        let content_length = headers
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().unwrap())
+            })
+            .unwrap_or(0);
+        while request.len() < body_start + content_length {
+            let count = stream.read(&mut buffer).unwrap();
+            request.extend_from_slice(&buffer[..count]);
+        }
+        let response = format!(
+            "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+        request
+    });
+    (endpoint, server)
 }

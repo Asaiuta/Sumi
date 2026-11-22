@@ -13,6 +13,17 @@ exclude = ["vendor/gpui-base"]
 [patch.crates-io]
 gpui-base = { path = "vendor/gpui-base" }
 
+[profile.dev]
+# Backtraces keep line numbers; dropping variable/type info keeps the PDB small.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+# Dependencies never need debuginfo for our own debugging.
+debug = false
+# Dependencies are compiled once and then cached, so optimizing them costs one
+# build and keeps the dev binary responsive while our own crates stay at O0.
+opt-level = 2
+
 [profile.release]
 opt-level = 3
 lto = "thin"
@@ -34,4 +45,6 @@ inherits = "release"
 incremental = true
 
 [profile.release.build-override]
-opt-level = 3
+# Build scripts and proc-macros run once at build time; optimizing them only
+# slows the build down.
+opt-level = 0

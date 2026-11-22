@@ -5,9 +5,6 @@
 //! concerns — online audio cache, quality fallback, trial playback — so they
 //! live in their own JSON file and manager.
 
-use std::path::{Path, PathBuf};
-
-use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -39,62 +36,9 @@ impl Default for OnlineSettings {
 }
 
 impl OnlineSettings {
-    fn load_from_file(path: &Path) -> Self {
-        match std::fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|err| {
-                log::warn!("Invalid online settings ({}); using defaults", err);
-                Self::default()
-            }),
-            Err(_) => Self::default(),
-        }
-    }
-
-    fn save(&self, path: &Path) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(self)
-            .map_err(|e| format!("Failed to serialize online settings: {e}"))?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                format!(
-                    "Failed to create online settings directory '{}': {e}",
-                    parent.display()
-                )
-            })?;
-        }
-        crate::config::atomic_write_settings(path, text.as_bytes())
-    }
-}
-
-/// Thread-safe holder that persists changes to disk.
-pub struct OnlineSettingsManager {
-    settings: Mutex<OnlineSettings>,
-    path: PathBuf,
-}
-
-impl OnlineSettingsManager {
-    pub fn load(path: PathBuf) -> Self {
-        let settings = OnlineSettings::load_from_file(&path);
-        Self {
-            settings: Mutex::new(settings),
-            path,
-        }
-    }
-
-    pub fn get(&self) -> OnlineSettings {
-        self.settings.lock().clone()
-    }
-
-    /// Serialize persistence and runtime publication so a slower writer cannot
-    /// publish an older cache configuration after a newer successful write.
-    pub fn update(
-        &self,
-        next: OnlineSettings,
-        apply: impl FnOnce(&OnlineSettings),
-    ) -> Result<OnlineSettings, String> {
-        let mut guard = self.settings.lock();
-        next.save(&self.path)?;
-        *guard = next.clone();
-        apply(&next);
-        Ok(next)
+    pub fn valid_for_backup(&self) -> bool {
+        (1024_u64.pow(3)..=50 * 1024_u64.pow(3)).contains(&self.cache_max_bytes)
+            && quality::quality_rank(&self.default_level).is_some()
     }
 }
 
@@ -159,7 +103,8 @@ mod tests {
         let path = std::env::temp_dir().join("lyne_online_settings_missing.json");
         let _ = std::fs::remove_file(&path);
         assert_eq!(
-            OnlineSettings::load_from_file(&path),
+            crate::application::settings_file::SettingsFile::<OnlineSettings>::load(path.clone())
+                .get(),
             OnlineSettings::default()
         );
     }
@@ -169,7 +114,8 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("lyne_online_settings_{}.json", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        let manager = OnlineSettingsManager::load(path.clone());
+        let manager =
+            crate::application::settings_file::SettingsFile::<OnlineSettings>::load(path.clone());
 
         let next = OnlineSettings {
             allow_trial_playback: true,
@@ -180,7 +126,8 @@ mod tests {
         manager.update(next.clone(), |_| {}).unwrap();
 
         // Reloading from disk preserves the change.
-        let reloaded = OnlineSettingsManager::load(path.clone());
+        let reloaded =
+            crate::application::settings_file::SettingsFile::<OnlineSettings>::load(path.clone());
         assert_eq!(reloaded.get(), next);
 
         let _ = std::fs::remove_file(&path);
@@ -207,7 +154,8 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir(&path).unwrap();
-        let manager = OnlineSettingsManager::load(path.clone());
+        let manager =
+            crate::application::settings_file::SettingsFile::<OnlineSettings>::load(path.clone());
         let before = manager.get();
         let next = OnlineSettings {
             cache_enabled: false,
@@ -228,9 +176,12 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("lyne-online-locked-{}.json", rand::random::<u64>()));
         let before = OnlineSettings::default();
-        before.save(&path).unwrap();
+        crate::application::settings_file::SettingsFile::<OnlineSettings>::load(path.clone())
+            .update(before.clone(), |_| {})
+            .unwrap();
         let bytes = std::fs::read(&path).unwrap();
-        let manager = OnlineSettingsManager::load(path.clone());
+        let manager =
+            crate::application::settings_file::SettingsFile::<OnlineSettings>::load(path.clone());
         // Deny replacement while still allowing reads of the previous file.
         let guard = std::fs::OpenOptions::new()
             .read(true)

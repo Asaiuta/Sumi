@@ -1,5 +1,10 @@
-use super::{ncm_id, parsers::*, types::*, AppError, RequestContext};
-use crate::application::{changes::Domain, lyrics, online::quality::quality_fallback_ladder};
+use super::{native_operations::checked, ncm_id, parsers::*, types::*, AppError, RequestContext};
+use crate::application::{
+    changes::Domain,
+    lyrics,
+    online::quality::{quality_fallback_ladder, select_quality_batch},
+};
+use futures_util::{stream, StreamExt};
 use ncm_api_rs::{NcmError, Query};
 
 async fn persist_resolved_track(
@@ -123,6 +128,39 @@ pub(super) async fn resolve(
         .unwrap_or(online.default_level.as_str());
     let cookie = data.cookie.clone();
 
+    if !bypass_cache {
+        let state = data.state.clone();
+        let id = request.song_id;
+        let quality = level.to_owned();
+        let downloaded = data
+            .state
+            .db_jobs
+            .spawn_blocking(move |cancel| {
+                cancel.check()?;
+                state
+                    .app_db
+                    .downloaded_file_for(id, &quality)
+                    .map_err(AppError::Failed)
+            })?
+            .result()
+            .await?;
+        if let Some((path, quality)) = downloaded {
+            if let Ok(local_path) = crate::source_policy::validate_path(&path.to_string_lossy()) {
+                return Ok(ResolvedNcmTrack {
+                    song_id: request.song_id,
+                    stream_url: local_path,
+                    source_page_url: request.source_page_url,
+                    title: request.title,
+                    artist: request.artist,
+                    album: request.album,
+                    cover_url: request.artwork_url,
+                    duration_secs: request.duration_secs,
+                    actual_level: Some(quality),
+                });
+            }
+        }
+    }
+
     // Fallback descends the quality ladder when a tier yields no playable URL;
     // trial-only (grey) previews are rejected (unless explicitly allowed) so we
     // never play a 30s clip as if it were the full track.
@@ -162,7 +200,11 @@ pub(super) async fn resolve(
         if let Some(cached) = cached {
             match crate::source_policy::validate_path(&cached.path.to_string_lossy()) {
                 Ok(local_path) => {
-                    let detail = fetch_ncm_detail(data, ncm, cookie.as_deref()).await;
+                    let detail = if needs_track_detail(&request) {
+                        fetch_ncm_detail(data, ncm, cookie.as_deref()).await
+                    } else {
+                        NcmTrackDetail::default()
+                    };
                     let track = ResolvedNcmTrack {
                         song_id: request.song_id,
                         stream_url: local_path,
@@ -225,25 +267,48 @@ pub(super) async fn resolve(
 
     // Walk the rest of the ladder only when the requested tier was unusable.
     if chosen.is_none() && fallback_enabled {
-        for tier in quality_fallback_ladder(level)
+        let tiers: Vec<_> = quality_fallback_ladder(level)
             .into_iter()
             .filter(|tier| !tier.eq_ignore_ascii_case(level))
-        {
-            match fetch_ncm_url_info(data, ncm, tier, cookie.as_deref()).await {
-                Ok(info) => {
-                    if let Some(found) = accept_ncm_url(info, allow_trial) {
-                        chosen = Some(found);
-                        break;
+            .collect();
+        for batch in tiers.chunks(2) {
+            let requests = batch
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(index, tier): (usize, &'static str)| {
+                    let data = data.clone();
+                    let cookie = cookie.clone();
+                    async move {
+                        (
+                            index,
+                            tier,
+                            fetch_ncm_url_info(&data, ncm, tier, cookie.as_deref()).await,
+                        )
                     }
-                }
-                Err(err) => {
-                    log::warn!(
-                        "NCM resolve track {} fallback tier {} -> ERROR: {}",
-                        request.song_id,
-                        tier,
-                        err
-                    );
-                }
+                })
+                .collect::<Vec<_>>();
+            let requests =
+                stream::iter(requests)
+                    .buffer_unordered(2)
+                    .map(|(index, tier, result)| {
+                        let result = match result {
+                            Ok(info) => Ok(accept_ncm_url(info, allow_trial)),
+                            Err(err) => {
+                                log::warn!(
+                                    "NCM resolve track {} fallback tier {} -> ERROR: {}",
+                                    request.song_id,
+                                    tier,
+                                    err
+                                );
+                                Ok::<_, AppError>(None)
+                            }
+                        };
+                        (index, result)
+                    });
+            chosen = select_quality_batch(requests, batch.len()).await?;
+            if chosen.is_some() {
+                break;
             }
         }
     }
@@ -310,6 +375,12 @@ pub(super) async fn resolve(
     );
 
     Ok(track)
+}
+
+fn needs_track_detail(request: &ResolveNcmTrackRequest) -> bool {
+    [&request.title, &request.artist, &request.album]
+        .into_iter()
+        .any(|value| value.as_deref().is_none_or(|text| text.trim().is_empty()))
 }
 
 pub(super) async fn resolve_ncm_track_supplement(
@@ -428,20 +499,15 @@ pub(super) async fn resolve_ncm_track_lyrics(
     }
 }
 
-/// Search NCM by `title` (optionally narrowed by `artist`) and return parsed
-/// lyric lines for the best-matching song. Returns an empty vec when nothing is
-/// found or the upstream call fails — callers treat empty as "no online lyrics".
-///
-/// Used as an online fallback for local tracks that ship no embedded/sidecar
-/// lyrics (see `playback::resolve_current_lyrics`).
-pub(super) async fn fetch_online_lyrics_for_metadata(
+pub(super) async fn search_ncm_song_for_metadata(
     data: &RequestContext,
     title: &str,
     artist: Option<&str>,
-) -> Vec<crate::application::lyrics::LyricLine> {
+    limit: usize,
+) -> Result<Option<crate::TrackId>, AppError> {
     let title = title.trim();
     if title.is_empty() {
-        return Vec::new();
+        return Ok(None);
     }
     let artist = artist.map(str::trim).filter(|value| !value.is_empty());
     let keywords = match artist {
@@ -452,18 +518,28 @@ pub(super) async fn fetch_online_lyrics_for_metadata(
     let mut search_query = Query::new()
         .param("keywords", &keywords)
         .param("type", "1")
-        .param("limit", "10");
+        .param("limit", &limit.to_string());
     super::inject_active_ncm_cookie(data, &mut search_query);
+    let payload = checked(data.client.search(&search_query).await?)?;
+    Ok(pick_best_lyrics_match(
+        &read_search_tracks(&payload),
+        title,
+        artist,
+    ))
+}
 
-    let song_id = match data.client.search(&search_query).await {
-        Ok(response) => {
-            match pick_best_lyrics_match(&read_search_tracks(&response.body), title, artist) {
-                Some(song_id) => song_id,
-                None => return Vec::new(),
-            }
-        }
-        Err(err) => {
-            log::warn!("Online lyric search for '{keywords}' -> ERROR: {err}");
+/// Search NCM by `title` and `artist`, then return the matched track's lyrics.
+/// Used for local tracks without embedded or sidecar lyrics.
+pub(super) async fn fetch_online_lyrics_for_metadata(
+    data: &RequestContext,
+    title: &str,
+    artist: Option<&str>,
+) -> Vec<crate::application::lyrics::LyricLine> {
+    let song_id = match search_ncm_song_for_metadata(data, title, artist, 10).await {
+        Ok(Some(song_id)) => song_id,
+        Ok(None) => return Vec::new(),
+        Err(error) => {
+            log::warn!("Online lyric search for '{title}' -> ERROR: {error}");
             return Vec::new();
         }
     };
@@ -482,32 +558,15 @@ pub(super) async fn fetch_online_lyrics_for_metadata(
 /// Pick the NCM song id whose title/artist best match the local track. Scores an
 /// exact title match highest, a partial title match next, and adds a point when
 /// the artist also overlaps; falls back to the first usable result on a tie.
-fn pick_best_lyrics_match(
+pub(super) fn pick_best_lyrics_match(
     tracks: &[NcmTrackSummary],
     title: &str,
     artist: Option<&str>,
 ) -> Option<crate::TrackId> {
-    let title_lc = title.to_lowercase();
-    let artist_lc = artist.map(str::to_lowercase);
+    let matcher = MetadataMatch::new(title, artist);
     let mut best: Option<(i32, crate::TrackId)> = None;
     for track in tracks {
-        let mut score = 0;
-        if let Some(track_title) = track.title.as_deref() {
-            let track_title = track_title.to_lowercase();
-            if track_title == title_lc {
-                score += 4;
-            } else if track_title.contains(&title_lc) || title_lc.contains(&track_title) {
-                score += 2;
-            }
-        }
-        if let (Some(artist_lc), Some(track_artist)) =
-            (artist_lc.as_deref(), track.artist.as_deref())
-        {
-            let track_artist = track_artist.to_lowercase();
-            if track_artist.contains(artist_lc) || artist_lc.contains(&track_artist) {
-                score += 1;
-            }
-        }
+        let score = matcher.score(track.title.as_deref(), track.artist.as_deref());
         if best.is_none_or(|(best_score, _)| score > best_score) {
             best = Some((score, track.song_id));
         }
@@ -515,9 +574,49 @@ fn pick_best_lyrics_match(
     best.map(|(_, song_id)| song_id)
 }
 
+pub(super) struct MetadataMatch {
+    title: String,
+    artist: Option<String>,
+}
+
+impl MetadataMatch {
+    pub(super) fn new(title: &str, artist: Option<&str>) -> Self {
+        Self {
+            title: title.to_lowercase(),
+            artist: artist.map(str::to_lowercase),
+        }
+    }
+
+    pub(super) fn score(
+        &self,
+        candidate_title: Option<&str>,
+        candidate_artist: Option<&str>,
+    ) -> i32 {
+        let mut score = candidate_title.map_or(0, |candidate| {
+            let candidate = candidate.to_lowercase();
+            if candidate == self.title {
+                4
+            } else if candidate.contains(&self.title) || self.title.contains(&candidate) {
+                2
+            } else {
+                0
+            }
+        });
+        if let (Some(artist), Some(candidate_artist)) = (self.artist.as_deref(), candidate_artist) {
+            let artist = artist.to_lowercase();
+            let candidate_artist = candidate_artist.to_lowercase();
+            if candidate_artist.contains(&artist) || artist.contains(&candidate_artist) {
+                score += 1;
+            }
+        }
+        score
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_remote_url;
+    use super::{is_remote_url, needs_track_detail};
+    use crate::{application::ncm::types::ResolveNcmTrackRequest, TrackId};
 
     #[test]
     fn is_remote_url_distinguishes_urls_from_local_paths() {
@@ -527,5 +626,23 @@ mod tests {
         assert!(!is_remote_url(r"D:\AI\cache\42_lossless.flac"));
         assert!(!is_remote_url("/home/user/cache/42_lossless.flac"));
         assert!(!is_remote_url(r"\\?\D:\cache\song.mp3"));
+    }
+
+    #[test]
+    fn complete_cached_track_metadata_skips_detail_lookup() {
+        let mut request = ResolveNcmTrackRequest {
+            song_id: TrackId::Ncm(1),
+            failed_source: None,
+            level: None,
+            source_page_url: String::new(),
+            title: Some("Title".into()),
+            artist: Some("Artist".into()),
+            album: Some("Album".into()),
+            duration_secs: Some(180.0),
+            artwork_url: None,
+        };
+        assert!(!needs_track_detail(&request));
+        request.album = Some("  ".into());
+        assert!(needs_track_detail(&request));
     }
 }

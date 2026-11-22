@@ -288,12 +288,7 @@ pub(super) async fn enqueue_queue_from_media_ids(
     data: web::Data<AppServices>,
     body: web::Json<LibraryQueueMediaIdsRequest>,
 ) -> HttpResponse {
-    match complete(data.queue().enqueue_media(body.media_ids.clone())).await {
-        Ok(value) => {
-            HttpResponse::Ok().json(serde_json::json!({"status":"success", "queue":value}))
-        }
-        Err(error) => application_error_response(error),
-    }
+    super::queue_mutation_response(data.queue().enqueue_media(body.media_ids.clone())).await
 }
 
 pub(super) async fn delete_media_items(

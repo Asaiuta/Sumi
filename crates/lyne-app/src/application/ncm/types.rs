@@ -6,6 +6,7 @@ use std::collections::HashMap;
 #[derive(Deserialize)]
 pub struct HomeFeedRequest {
     pub user_id: Option<i64>,
+    pub account_revision: u64,
 }
 
 #[derive(Deserialize)]
@@ -84,11 +85,14 @@ pub struct EntityTracksRequest {
 
 #[derive(Deserialize)]
 pub struct PersonalFmTrashRequest {
+    pub played_secs: Option<f64>,
+    pub user_id: u64,
     pub song_id: TrackId,
 }
 
 #[derive(Deserialize)]
 pub struct HeartbeatTracksRequest {
+    pub user_id: u64,
     pub song_id: TrackId,
     pub playlist_id: i64,
     pub start_song_id: Option<TrackId>,
@@ -97,6 +101,7 @@ pub struct HeartbeatTracksRequest {
 
 #[derive(Deserialize)]
 pub struct DailySongDislikeRequest {
+    pub user_id: u64,
     pub song_id: TrackId,
 }
 
@@ -232,17 +237,10 @@ pub struct NcmCloudTracksPage {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct NcmHomeFeed {
-    pub daily_picks: Vec<NcmHomeFeedCard>,
-    pub daily_song_covers: Vec<NcmHomeTrackCover>,
-    pub liked_song_covers: Vec<NcmHomeTrackCover>,
-    pub personal_fm_covers: Vec<NcmHomeTrackCover>,
-    pub personal_fm_preview: Option<NcmHomePersonalFmPreview>,
     pub radar_playlists: Vec<NcmHomeFeedCard>,
     pub recommended_playlists: Vec<NcmHomeFeedCard>,
     pub new_albums: Vec<NcmHomeFeedCard>,
     pub featured_artists: Vec<NcmHomeFeedCard>,
-    pub recommended_mvs: Vec<NcmHomeFeedCard>,
-    pub podcasts: Vec<NcmHomeFeedCard>,
     pub errors: Vec<NcmHomeFeedError>,
 }
 
@@ -254,20 +252,6 @@ pub struct NcmHomeFeedCard {
     pub cover_url: Option<String>,
     pub play_count: Option<f64>,
     pub description: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct NcmHomeTrackCover {
-    pub id: TrackId,
-    pub url: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct NcmHomePersonalFmPreview {
-    pub title: String,
-    pub artist: Option<String>,
-    pub album: Option<String>,
-    pub cover_url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -383,11 +367,6 @@ pub struct ResolveNcmTrackLyricsRequest {
 pub struct PlayedNcmTrack {
     pub track: ResolvedNcmTrack,
     pub state: crate::application::playback::PlaybackSnapshot,
-}
-
-pub struct EnqueuedNcmTrack {
-    pub track: ResolvedNcmTrack,
-    pub queue: Vec<crate::app_database::QueueEntryRecord>,
 }
 
 #[cfg(test)]

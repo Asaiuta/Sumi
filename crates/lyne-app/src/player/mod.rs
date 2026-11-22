@@ -9,6 +9,7 @@ mod audio_thread;
 pub mod bench_support;
 mod buffer_budget;
 mod cache;
+pub(crate) use cache::is_resample_cache_file;
 pub(crate) mod callback;
 mod command_handlers;
 mod effects_api;
@@ -36,10 +37,13 @@ pub use callback::{
     LockfreeDspContext,
 };
 pub use gapless::GaplessManager;
-pub(crate) use playback_config::{pending_promotion_readiness, PendingPromotionReadiness};
+pub(crate) use playback_config::{
+    current_preload_readiness, pending_promotion_readiness, PendingPromotionReadiness,
+};
 pub use source_access::MediaSourceAccess;
 pub use spectrum::{SpectrumBatch, SpectrumFrame};
 pub(crate) use state::EVENT_OUTPUT_CHANGED;
+pub(crate) use state::EVENT_PRELOAD_FAILED;
 pub use state::{
     AtomicPlayerState, AudioCommand, AudioDeviceInfo, CachedLoudness, OutputInfo, PlayerState,
     RepeatMode, SharedState, ShuffleMode, EVENT_LOAD_COMPLETE, EVENT_LOAD_ERROR,
@@ -438,21 +442,26 @@ impl AudioPlayer {
         path: &str,
         access: &MediaSourceAccess,
     ) -> Result<(), String> {
-        self.load_with_source_access_inner(path, access, false)
+        self.load_with_source_access_inner(path, path, access, None, false)
     }
 
-    pub(crate) fn load_with_source_access_and_autoplay(
+    pub(crate) fn load_with_source_identity_and_range(
         &mut self,
         path: &str,
+        identity_path: &str,
         access: &MediaSourceAccess,
+        frame_range_ticks: Option<(u64, Option<u64>)>,
+        autoplay: bool,
     ) -> Result<(), String> {
-        self.load_with_source_access_inner(path, access, true)
+        self.load_with_source_access_inner(path, identity_path, access, frame_range_ticks, autoplay)
     }
 
     fn load_with_source_access_inner(
         &mut self,
         path: &str,
+        identity_path: &str,
         access: &MediaSourceAccess,
+        frame_range_ticks: Option<(u64, Option<u64>)>,
         autoplay: bool,
     ) -> Result<(), String> {
         log::info!(
@@ -476,11 +485,12 @@ impl AudioPlayer {
             self.retire_current_load();
             self.current_load_cancel = Some(Arc::clone(&load_cancel));
             let generation = shared.load_generation.fetch_add(1, Ordering::AcqRel) + 1;
-            self.begin_loading_track(path, autoplay);
+            self.begin_loading_track(identity_path, autoplay);
             generation
         };
 
         let path_owned = path.to_string();
+        let identity_path_owned = identity_path.to_string();
         let access_owned = access.clone();
         let shared_state = Arc::clone(&self.shared_state);
         let cmd_tx = self.cmd_tx.clone();
@@ -526,18 +536,19 @@ impl AudioPlayer {
                         .ok()
                         .and_then(|mib| mib.checked_mul(1024 * 1024))
                         .ok_or_else(|| "streaming PCM window capacity overflow".to_string())?;
-                    let session = crate::player::streaming::session::PersistentStreamingSession::start_local_with_capacity(
-                    opened,
-                    capacity_bytes,
-                    crate::player::streaming::session::LocalSessionConfig {
-                        target_output_sample_rate: config.target_samplerate,
-                        epoch: 1,
-                        origin_frame: 0,
-                        phase_response: config.phase_response,
-                        resample_quality: config.resample_quality,
-                        window_owner: crate::player::streaming::memory::DecodedMemoryOwner::ActiveWindow,
-                    },
-                )
+                    let session = crate::player::streaming::session::PersistentStreamingSession::start_local_with_capacity_and_range(
+                        opened,
+                        capacity_bytes,
+                        crate::player::streaming::session::LocalSessionConfig {
+                            target_output_sample_rate: config.target_samplerate,
+                            epoch: 1,
+                            origin_frame: 0,
+                            phase_response: config.phase_response,
+                            resample_quality: config.resample_quality,
+                            window_owner: crate::player::streaming::memory::DecodedMemoryOwner::ActiveWindow,
+                        },
+                        frame_range_ticks,
+                    )
                 .map_err(|error| error.to_string())?;
                     // Resolved here, not on the audio thread: the lookup is
                     // blocking SQLite and `loudness_db` lives on the loading
@@ -545,7 +556,7 @@ impl AudioPlayer {
                     // track, so this table is the only source of a gain.
                     let cached_loudness = loading::cached_loudness_from_db(
                         loudness_db.as_deref(),
-                        &path_owned,
+                        &identity_path_owned,
                         &access_owned,
                     );
                     cmd_tx
@@ -560,7 +571,7 @@ impl AudioPlayer {
                     Ok(None)
                 })()
             } else {
-                decode_file_internal(crate::player::loading::DecodeSource { path: &path_owned, source_access: &access_owned, config: &config, device_id }, &shared_state, &cache, &load_cancel, loudness_db.clone())
+                decode_file_internal(crate::player::loading::DecodeSource { path: &path_owned, identity_path: &identity_path_owned, frame_range_ticks, source_access: &access_owned, config: &config, device_id }, &shared_state, &cache, &load_cancel, loudness_db.clone())
                 .map(Some)
             };
 
@@ -601,7 +612,7 @@ impl AudioPlayer {
                         );
                         return;
                     }
-                    log::error!("Async load failed: {}", e);
+                    log::error!("Async load failed for '{}': {}", identity_path_owned, e);
                     #[cfg(test)]
                     shared_state.before_publish(state::PublishPoint::LoadWorkerError);
                     let _ = cmd_tx.send(AudioCommand::LoadError {
@@ -797,12 +808,37 @@ impl AudioPlayer {
         let _ = self.cmd_tx.send(AudioCommand::Stop);
     }
 
+    /// Retire an account-owned source so it cannot be displayed or resumed.
+    /// The caller has finalized listening history before releasing this identity.
+    pub(crate) fn clear_stopped_track(&mut self) {
+        self.cancel_preload();
+        let shared = self.shared_state.clone();
+        let _publication = shared.load_publication.lock();
+        shared.load_generation.fetch_add(1, Ordering::AcqRel);
+        self.retire_current_load();
+        shared.set_current_queue_entry_id(None);
+        shared.total_frames.store(0, Ordering::Relaxed);
+        shared.publish_audio_buffer(Arc::new(Vec::new()));
+        *shared.file_path.write() = None;
+        *shared.current_track_path.write() = None;
+        *shared.track_metadata.write() = Default::default();
+        *shared.current_cached_loudness.write() = None;
+        *shared.load_error.write() = None;
+    }
+
     fn stop_for_track_load(&self) {
         self.shared_state.reset_streaming_state();
         // Slot-published reset: also invalidates any unconsumed seek request.
         self.shared_state.request_seek_to_frame(0);
         self.shared_state.state.store(PlayerState::Stopped);
         let _ = self.cmd_tx.send(AudioCommand::StopForLoad);
+    }
+
+    /// A tag edit needs the stopped decoder retired before replacing its file.
+    /// Reuse the normal load retirement path; the caller restores playback.
+    pub(crate) fn release_stopped_file(&mut self) {
+        self.cancel_preload();
+        self.stop_for_track_load();
     }
 
     pub fn seek(&mut self, time_secs: f64) -> Result<(), String> {
@@ -913,6 +949,10 @@ impl AudioPlayer {
 
     pub(crate) fn can_preload_next_track(&self) -> bool {
         self.config.use_next_prefetch
+            && !self
+                .shared_state
+                .queue_preload_disabled
+                .load(Ordering::Acquire)
             && !self.shared_state.settings_runtime.requires_fresh_load()
             && !self.ab_loop_snapshot().enabled
             && !self.stop_after_current

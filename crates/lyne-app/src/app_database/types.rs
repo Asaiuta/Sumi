@@ -135,6 +135,7 @@ pub struct MediaMetadataScanInput<'a> {
     pub bitrate_bps: Option<f64>,
     pub bits_per_sample: Option<u32>,
     pub mtime: Option<f64>,
+    pub created_at: Option<f64>,
     pub size_bytes: Option<u64>,
     pub cover_art_file: Option<MediaMetadataCoverArtFileInput<'a>>,
 }
@@ -172,10 +173,19 @@ pub struct MediaItemRecord {
 pub struct LibraryTrackSummaryRecord {
     pub track_key: i64,
     pub media_id: String,
+    // Native clients need exact paths; keep the lightweight HTTP contract unchanged.
+    #[serde(skip_serializing, default)]
+    pub source_path: String,
+    #[serde(skip_serializing, default)]
+    pub modified_at: Option<f64>,
+    #[serde(skip_serializing, default)]
+    pub created_at: Option<f64>,
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
     pub track_number: Option<u32>,
+    #[serde(skip_serializing, default)]
+    pub disc_number: Option<u32>,
     pub file_name: String,
     pub codec: Option<String>,
     pub folder_key: String,
@@ -398,8 +408,10 @@ pub struct DspConfigRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueueSnapshotRecord {
+    pub current_entry_id: Option<i64>,
     pub current_track_path: Option<String>,
     pub pending_track_path: Option<String>,
+    pub shuffle_enabled: bool,
     pub needs_preload: bool,
     pub pending_ready: bool,
     pub updated_at_epoch_secs: u64,
@@ -411,6 +423,8 @@ pub struct LibraryRootRecord {
     pub source_key: Option<String>,
     pub source_path: String,
     pub source_kind: String,
+    #[serde(default)]
+    pub cue_encoding: String,
     pub display_name: String,
     pub scan_status: String,
     pub track_count: u64,
@@ -421,6 +435,8 @@ pub struct LibraryRootRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueueEntryRecord {
+    pub track_id: Option<crate::TrackId>,
+    pub online_user_id: Option<u64>,
     pub queue_id: String,
     pub entry_id: i64,
     pub position_index: i64,
@@ -442,14 +458,48 @@ pub struct QueueEntryRecord {
 
 #[derive(Debug, Clone)]
 pub struct QueueEntryInput {
+    pub online: Option<OnlineQueueTrack>,
     pub source_path: String,
     pub source_key: Option<String>,
     pub infer_source_key: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct OnlineQueueTrack {
+    pub track_id: crate::TrackId,
+    pub user_id: Option<u64>,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_secs: f64,
+    pub artwork_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueuePlacement {
+    End,
+    Next,
+    After(Option<i64>),
+    Before(i64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueMovePlacement {
+    End,
+    Next,
+    Before(i64),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QueueMutationResult {
+    pub entry_ids: Vec<i64>,
+    pub projection_requires_reload: bool,
+}
+
 impl QueueEntryInput {
     pub fn new(source_path: impl Into<String>) -> Self {
         Self {
+            online: None,
             source_path: source_path.into(),
             source_key: None,
             infer_source_key: true,
@@ -458,6 +508,7 @@ impl QueueEntryInput {
 
     pub fn public(source_path: impl Into<String>) -> Self {
         Self {
+            online: None,
             source_path: source_path.into(),
             source_key: None,
             infer_source_key: false,
@@ -466,6 +517,7 @@ impl QueueEntryInput {
 
     pub fn with_source_key(source_path: impl Into<String>, source_key: impl Into<String>) -> Self {
         Self {
+            online: None,
             source_path: source_path.into(),
             source_key: Some(source_key.into()),
             infer_source_key: false,

@@ -1043,7 +1043,6 @@ pub mod wasapi_exclusive {
                 decode_state: StreamingDecodeState::Ready,
             });
             let shared = Arc::new(SharedState::new());
-            shared.streaming_generation.store(1, Ordering::Release);
             shared.streaming_active.store(true, Ordering::Release);
             shared.streaming_v2_enabled.store(true, Ordering::Release);
             shared.publish_streaming_v2_rt(Some(Arc::clone(&rt)));

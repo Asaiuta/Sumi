@@ -20,6 +20,34 @@ pub const WS_POSITION_EVERY_TICKS: u32 = 20;
 pub struct DiagnosticsService(AppServices);
 
 impl DiagnosticsService {
+    pub fn clear_cache(
+        &self,
+        category: super::cache_usage::ClearCache,
+    ) -> Result<Ticket<super::cache_usage::CacheUsage>, AppError> {
+        let state = self.0.state()?;
+        let jobs = Arc::clone(&state.db_jobs);
+        jobs.spawn_blocking(move |cancel| {
+            cancel.check()?;
+            let _pause = state.online.ncm_audio_cache.pause_downloads()?;
+            let shared = state.player.lock().shared_state();
+            let _cache_write = shared.cache_writes.write();
+            super::cache_usage::CacheUsage::scan(
+                state.runtime_paths.cache_dir.clone(),
+                &cancel,
+                Some(category),
+                Some(&shared),
+            )
+        })
+    }
+
+    pub fn cache_usage(&self) -> Result<Ticket<super::cache_usage::CacheUsage>, AppError> {
+        let state = self.0.state()?;
+        let root = state.runtime_paths.cache_dir.clone();
+        state
+            .db_jobs
+            .spawn_blocking(move |cancel| super::cache_usage::CacheUsage::read(root, &cancel))
+    }
+
     pub(crate) fn new(services: AppServices) -> Self {
         Self(services)
     }

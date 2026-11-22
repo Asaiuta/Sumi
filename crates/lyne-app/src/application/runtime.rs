@@ -85,6 +85,10 @@ impl AppServices {
         super::online::OnlineService::new(self.clone())
     }
 
+    pub fn downloads(&self) -> super::downloads::DownloadService {
+        super::downloads::DownloadService::new(self.clone())
+    }
+
     pub fn library(&self) -> super::library::LibraryService {
         super::library::LibraryService::new(self.clone())
     }
@@ -134,6 +138,23 @@ impl AppRuntime {
     pub fn launch(
         options: AppOptions,
     ) -> Result<(Self, oneshot::Receiver<Result<AppServices, AppError>>), AppError> {
+        Self::launch_inner(options, None)
+    }
+
+    pub fn launch_prepared(
+        mut options: AppOptions,
+        prepare: impl FnOnce(&mut RuntimePaths) -> Result<(), AppError>,
+    ) -> Result<(Self, oneshot::Receiver<Result<AppServices, AppError>>), AppError> {
+        let lease =
+            DataDirectoryLease::acquire(&options.paths.app_data_dir).map_err(AppError::Failed)?;
+        prepare(&mut options.paths)?;
+        Self::launch_inner(options, Some(lease))
+    }
+
+    fn launch_inner(
+        options: AppOptions,
+        lease: Option<DataDirectoryLease>,
+    ) -> Result<(Self, oneshot::Receiver<Result<AppServices, AppError>>), AppError> {
         let closing = Cancellation::default();
         let (stop, stopped) = oneshot::channel();
         let (ready, readiness) = oneshot::channel();
@@ -143,7 +164,7 @@ impl AppRuntime {
             .name("lyne-application".into())
             .spawn(move || {
                 let startup_started = Instant::now();
-                let prepared = Owned::prepare(options, &owner_cancel);
+                let prepared = Owned::prepare(options, lease, &owner_cancel);
                 let mut owned = match prepared {
                     Ok(owned) => owned,
                     Err(error) => {
@@ -248,10 +269,17 @@ struct Owned {
 }
 
 impl Owned {
-    fn prepare(options: AppOptions, closing: &Cancellation) -> Result<Self, AppError> {
+    fn prepare(
+        options: AppOptions,
+        lease: Option<DataDirectoryLease>,
+        closing: &Cancellation,
+    ) -> Result<Self, AppError> {
         closing.check()?;
-        let lease =
-            DataDirectoryLease::acquire(&options.paths.app_data_dir).map_err(AppError::Failed)?;
+        let lease = match lease {
+            Some(lease) => lease,
+            None => DataDirectoryLease::acquire(&options.paths.app_data_dir)
+                .map_err(AppError::Failed)?,
+        };
         options.paths.ensure().map_err(AppError::Failed)?;
         if options.initialize_logging {
             crate::runtime::init_file_logger(&options.paths).map_err(AppError::Failed)?;
@@ -284,6 +312,7 @@ impl Owned {
                 super::events::spawn_engine_event_bridge(&state),
                 super::settings::spawn_preview_supervisor(&state),
                 super::library_watch::spawn_supervisor(&state),
+                super::downloads::spawn_supervisor(&state),
             ];
         }
         Ok(Self {
@@ -296,6 +325,7 @@ impl Owned {
 
     fn shutdown(&mut self) -> Result<(), AppError> {
         self.state.closing.cancel();
+        self.state.tag_jobs.close();
         self.state.online.jobs.close();
         self.state.online.cache_jobs.close();
         self.state.playback.jobs.close();
@@ -337,6 +367,7 @@ impl Owned {
         });
         self.runtime.block_on(async {
             for jobs in [
+                &self.state.tag_jobs,
                 self.state.online.cache_jobs.as_ref(),
                 &self.state.analysis.background_jobs,
                 &self.state.analysis.scan_jobs,

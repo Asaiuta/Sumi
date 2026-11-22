@@ -17,15 +17,16 @@ use crate::{
     },
     TrackId,
 };
+use parking_lot::{Condvar, Mutex};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use super::quality::quality_rank;
+use super::quality::cached_quality_ladder;
 
 /// Default online-audio cache budget (4 GiB). Independent of the decoder frame
 /// cache (`DEFAULT_CACHE_MAX_BYTES`), which governs in-memory decoded frames.
@@ -48,8 +49,28 @@ pub struct NcmAudioCache {
     enabled: AtomicBool,
     /// Cache keys (`{track}_{level}`) with an in-flight background download,
     /// so concurrent resolves of the same track download it only once.
-    in_flight: Mutex<HashSet<String>>,
+    downloads: Mutex<Downloads>,
+    /// Serializes lookup recency updates with cache publication and eviction.
+    cache_files: Mutex<()>,
+    drained: Condvar,
     client: std::sync::OnceLock<Result<reqwest::blocking::Client, String>>,
+}
+
+#[derive(Default)]
+struct Downloads {
+    keys: HashSet<String>,
+    cancel: Cancellation,
+    paused: bool,
+}
+
+pub(crate) struct DownloadPause<'a>(&'a NcmAudioCache);
+
+impl Drop for DownloadPause<'_> {
+    fn drop(&mut self) {
+        let mut downloads = self.0.downloads.lock();
+        downloads.cancel = Cancellation::default();
+        downloads.paused = false;
+    }
 }
 
 impl NcmAudioCache {
@@ -58,7 +79,9 @@ impl NcmAudioCache {
             root,
             max_bytes: AtomicU64::new(max_bytes),
             enabled: AtomicBool::new(enabled),
-            in_flight: Mutex::new(HashSet::new()),
+            downloads: Mutex::default(),
+            cache_files: Mutex::default(),
+            drained: Condvar::new(),
             client: std::sync::OnceLock::new(),
         }
     }
@@ -70,7 +93,20 @@ impl NcmAudioCache {
     }
 
     fn dir(&self, provider: &str) -> PathBuf {
-        self.root.join(format!("{provider}-audio"))
+        crate::application::cache_usage::song_directory(&self.root, provider)
+    }
+
+    pub(crate) fn pause_downloads(&self) -> Result<DownloadPause<'_>, AppError> {
+        let mut downloads = self.downloads.lock();
+        if downloads.paused {
+            return Err(AppError::Busy);
+        }
+        downloads.paused = true;
+        downloads.cancel.cancel();
+        while !downloads.keys.is_empty() {
+            self.drained.wait(&mut downloads);
+        }
+        Ok(DownloadPause(self))
     }
 
     /// Returns the cached file for `track` at the highest tier that is at or
@@ -79,36 +115,23 @@ impl NcmAudioCache {
         if !self.enabled.load(Ordering::Relaxed) {
             return None;
         }
-        // Unknown requested tier -> accept any cached tier.
-        let requested_rank = quality_rank(requested_level).unwrap_or(usize::MAX);
-
-        let mut best: Option<(usize, PathBuf, String)> = None;
-        for entry in fs::read_dir(self.dir(track.provider())).ok()?.flatten() {
-            let file_name = entry.file_name();
-            let name = file_name.to_string_lossy();
-            let Some((cached, level)) = parse_cache_name(track.provider(), &name) else {
-                continue;
-            };
-            if cached != track {
-                continue;
-            }
-            let Some(rank) = quality_rank(&level) else {
-                continue;
-            };
-            // Accept tiers at least as good as requested (rank <= requested_rank).
-            if rank > requested_rank {
-                continue;
-            }
-            // Among acceptable tiers prefer the highest quality (smallest rank).
-            if best
-                .as_ref()
-                .is_none_or(|(best_rank, _, _)| rank < *best_rank)
-            {
-                best = Some((rank, entry.path(), level));
+        let _cache_files = self.cache_files.lock();
+        let directory = self.dir(track.provider());
+        let track_id = track.local();
+        for level in cached_quality_ladder(requested_level) {
+            for extension in CACHEABLE_EXTENSIONS {
+                let path = directory.join(format!("{track_id}_{level}.{extension}"));
+                if !fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+                    continue;
+                }
+                touch_cache_file(&path);
+                return Some(CachedAudio {
+                    path,
+                    level: level.to_owned(),
+                });
             }
         }
-
-        best.map(|(_, path, level)| CachedAudio { path, level })
+        None
     }
 
     /// Discards only the cache entry that this song would resolve to, and only
@@ -144,15 +167,13 @@ impl NcmAudioCache {
         }
         let key = format!("{track}_{level}");
 
-        {
-            let mut in_flight = match self.in_flight.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if !in_flight.insert(key.clone()) {
-                return; // already downloading
+        let generation = {
+            let mut downloads = self.downloads.lock();
+            if downloads.paused || !downloads.keys.insert(key.clone()) {
+                return;
             }
-        }
+            downloads.cancel.clone()
+        };
 
         let pending = PendingDownload {
             cache: Arc::clone(self),
@@ -163,10 +184,9 @@ impl NcmAudioCache {
             // task is cancelled before it begins any network/filesystem work.
             let pending = pending;
             cancel.check()?;
-            match pending
-                .cache
-                .download_blocking(track, &level, &url, &cancel)
-            {
+            match pending.cache.download_blocking(track, &level, &url, || {
+                cancel.check().and_then(|()| generation.check())
+            }) {
                 Ok(path) => log::info!(
                     "NCM audio cache stored {} ({})",
                     pending.key,
@@ -186,9 +206,9 @@ impl NcmAudioCache {
         track: TrackId,
         level: &str,
         url: &str,
-        cancel: &Cancellation,
+        check: impl Fn() -> Result<(), AppError>,
     ) -> Result<PathBuf, AppError> {
-        cancel.check()?;
+        check()?;
         let dir = self.dir(track.provider());
         fs::create_dir_all(&dir).map_err(|e| AppError::Failed(format!("create cache dir: {e}")))?;
         let name = format!("{}_{level}.{}", track.local(), infer_extension(url));
@@ -222,7 +242,7 @@ impl NcmAudioCache {
                 "Download exceeds online cache budget".into(),
             ));
         }
-        cancel.check()?;
+        check()?;
         let tmp_path = dir.join(format!("{name}.part"));
         let result = (|| {
             let mut file = fs::File::create(&tmp_path)
@@ -230,7 +250,7 @@ impl NcmAudioCache {
             let mut buffer = [0u8; 64 * 1024];
             let mut written = 0u64;
             loop {
-                cancel.check()?;
+                check()?;
                 let bytes = response
                     .read(&mut buffer)
                     .map_err(|e| AppError::Failed(format!("download body: {e}")))?;
@@ -249,22 +269,34 @@ impl NcmAudioCache {
             if written == 0 {
                 return Err(AppError::Failed("Empty download body".into()));
             }
-            cancel.check()?;
+            check()?;
             drop(file);
+            let _cache_files = self.cache_files.lock();
+            check()?;
+            if final_path.exists() {
+                let _ = fs::remove_file(&tmp_path);
+                return Ok(());
+            }
             fs::rename(&tmp_path, &final_path)
                 .map_err(|e| AppError::Failed(format!("publish cache file: {e}")))?;
+            self.enforce_budget_locked();
             Ok(())
         })();
         if result.is_err() {
             let _ = fs::remove_file(&tmp_path);
         }
         result?;
-        self.enforce_budget();
         Ok(final_path)
     }
 
     /// Evicts least-recently-modified files until all providers fit the budget.
+    #[cfg(test)]
     fn enforce_budget(&self) {
+        let _cache_files = self.cache_files.lock();
+        self.enforce_budget_locked();
+    }
+
+    fn enforce_budget_locked(&self) {
         let entries = TrackId::PROVIDERS
             .iter()
             .filter_map(|provider| fs::read_dir(self.dir(provider)).ok())
@@ -303,6 +335,15 @@ impl NcmAudioCache {
     }
 }
 
+fn set_cache_file_modified(path: &Path, modified: SystemTime) -> std::io::Result<()> {
+    let file = fs::OpenOptions::new().write(true).open(path)?;
+    file.set_times(fs::FileTimes::new().set_modified(modified))
+}
+
+fn touch_cache_file(path: &Path) {
+    let _ = set_cache_file_modified(path, SystemTime::now());
+}
+
 struct PendingDownload {
     cache: Arc<NcmAudioCache>,
     key: String,
@@ -310,27 +351,12 @@ struct PendingDownload {
 
 impl Drop for PendingDownload {
     fn drop(&mut self) {
-        self.cache
-            .in_flight
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&self.key);
+        let mut downloads = self.cache.downloads.lock();
+        downloads.keys.remove(&self.key);
+        if downloads.paused && downloads.keys.is_empty() {
+            self.cache.drained.notify_one();
+        }
     }
-}
-
-/// Parses `{id}_{level}.{ext}` in a provider directory into `(track, level)`.
-/// Returns `None` for partial (`.part`) files or any name not matching the pattern.
-fn parse_cache_name(provider: &str, name: &str) -> Option<(TrackId, String)> {
-    let (file_stem, ext) = name.rsplit_once('.')?;
-    if ext.eq_ignore_ascii_case("part") {
-        return None;
-    }
-    let (id, level) = file_stem.split_once('_')?;
-    let track = TrackId::from_parts(provider, id)?;
-    if level.is_empty() {
-        return None;
-    }
-    Some((track, level.to_string()))
 }
 
 fn infer_extension(url: &str) -> String {
@@ -365,7 +391,7 @@ mod tests {
             "standard".into(),
             "http://127.0.0.1:1/unused.mp3".into(),
         );
-        assert!(cache.in_flight.lock().unwrap().is_empty());
+        assert!(cache.downloads.lock().keys.is_empty());
         runtime.block_on(jobs.drain()).unwrap();
     }
 
@@ -396,7 +422,7 @@ mod tests {
                 TrackId::Ncm(id),
                 "standard",
                 &format!("http://{address}/song.mp3"),
-                &cancel,
+                || cancel.check(),
             );
             server.join().unwrap();
             assert_eq!(result.is_ok(), accepted);
@@ -409,27 +435,32 @@ mod tests {
     }
 
     #[test]
-    fn parse_cache_name_extracts_id_and_level() {
-        assert_eq!(
-            parse_cache_name("ncm", "12345_lossless.flac"),
-            Some((TrackId::Ncm(12345), "lossless".to_string()))
-        );
-        assert_eq!(
-            parse_cache_name("ncm", "7_standard.mp3"),
-            Some((TrackId::Ncm(7), "standard".to_string()))
-        );
-        assert_eq!(
-            parse_cache_name("qq", "001qvvgF38HVc4_exhigh.mp3"),
-            Some(("qq:001qvvgF38HVc4".parse().unwrap(), "exhigh".to_string()))
-        );
-    }
-
-    #[test]
-    fn parse_cache_name_rejects_partial_and_malformed() {
-        assert_eq!(parse_cache_name("ncm", "12345_lossless.flac.part"), None);
-        assert_eq!(parse_cache_name("ncm", "nodot"), None);
-        assert_eq!(parse_cache_name("ncm", "nounderscore.mp3"), None);
-        assert_eq!(parse_cache_name("ncm", "abc_lossless.flac"), None);
+    fn cleanup_cancels_and_waits_for_the_last_writer_before_reopening_admission() {
+        let cache = Arc::new(NcmAudioCache::new(std::env::temp_dir(), 4, true));
+        let key = "fixture".to_owned();
+        cache.downloads.lock().keys.insert(key.clone());
+        let writer = PendingDownload {
+            cache: cache.clone(),
+            key,
+        };
+        let generation = cache.downloads.lock().cancel.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let jobs = Jobs::new(runtime.handle().clone(), 1);
+        std::thread::scope(|scope| {
+            let paused = scope.spawn(|| cache.pause_downloads().unwrap());
+            runtime.block_on(generation.cancelled());
+            assert!(!paused.is_finished());
+            cache.spawn_download(&jobs, TrackId::Ncm(1), "standard".into(), String::new());
+            assert_eq!(cache.downloads.lock().keys.len(), 1);
+            drop(writer);
+            let guard = paused.join().unwrap();
+            assert!(matches!(cache.pause_downloads(), Err(AppError::Busy)));
+            drop(guard);
+            assert!(!cache.downloads.lock().cancel.is_cancelled());
+            assert!(!cache.downloads.lock().paused);
+        });
     }
 
     #[test]
@@ -476,6 +507,33 @@ mod tests {
     fn lookup_disabled_cache_returns_none() {
         let cache = NcmAudioCache::new(std::env::temp_dir(), 1024, false);
         assert!(cache.lookup(TrackId::Ncm(1), "standard").is_none());
+    }
+
+    #[test]
+    fn lookup_refreshes_recency_before_budget_eviction() {
+        let root = std::env::temp_dir().join(format!(
+            "lyne_ncm_lru_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let directory = root.join("ncm-audio");
+        fs::create_dir_all(&directory).unwrap();
+        let hot = directory.join("42_standard.mp3");
+        let cold = directory.join("43_standard.mp3");
+        fs::write(&hot, b"h").unwrap();
+        fs::write(&cold, b"c").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        set_cache_file_modified(&cold, old).unwrap();
+
+        let cache = NcmAudioCache::new(root.clone(), 1, true);
+        assert!(cache.lookup(TrackId::Ncm(42), "standard").is_some());
+        cache.enforce_budget();
+        assert!(hot.exists());
+        assert!(!cold.exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

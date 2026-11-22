@@ -11,15 +11,24 @@ pub mod browse;
 mod cloud;
 pub mod cloud_page;
 pub mod collection;
+pub mod comments;
+pub mod daily;
 mod discover;
 pub mod favorites_page;
+mod heartbeat;
+mod home;
+mod http;
 pub mod native_operations;
 pub(crate) mod parsers;
 mod playlists;
+pub mod queue;
+pub mod radio;
 #[cfg(any(feature = "http-adapter", test))]
 mod raw;
+pub mod recognition;
 mod resolution;
 pub(crate) mod search;
+mod signature;
 mod tracks;
 pub mod types;
 
@@ -99,9 +108,9 @@ impl NcmService {
         })
     }
 
-    pub fn daily_tracks(&self) -> Result<Ticket<Vec<NcmTrackSummary>>, AppError> {
+    pub fn daily_tracks(&self, user: u64) -> Result<Ticket<Vec<NcmTrackSummary>>, AppError> {
         self.perform(false, move |context| async move {
-            tracks::list_ncm_daily_song_tracks(&context).await
+            tracks::list_ncm_daily_song_tracks(&context, user).await
         })
     }
 
@@ -114,9 +123,9 @@ impl NcmService {
         })
     }
 
-    pub fn personal_fm(&self) -> Result<Ticket<Vec<NcmTrackSummary>>, AppError> {
+    pub fn personal_fm(&self, user: u64) -> Result<Ticket<Vec<NcmTrackSummary>>, AppError> {
         self.perform(false, move |context| async move {
-            tracks::list_ncm_personal_fm_tracks(&context).await
+            tracks::list_ncm_personal_fm_tracks(&context, user).await
         })
     }
 
@@ -233,7 +242,7 @@ impl NcmService {
 
     pub fn home_feed(&self, request: HomeFeedRequest) -> Result<Ticket<NcmHomeFeed>, AppError> {
         self.perform(false, move |context| async move {
-            discover::get_ncm_home_feed(&context, request).await
+            home::get_ncm_home_feed(&context, request).await
         })
     }
 
@@ -325,7 +334,7 @@ impl NcmService {
         self.track_lyrics_with_cancellation(request, super::jobs::Cancellation::default())
     }
 
-    pub(crate) fn track_lyrics_with_cancellation(
+    pub fn track_lyrics_with_cancellation(
         &self,
         request: ResolveNcmTrackLyricsRequest,
         cancel: super::jobs::Cancellation,
@@ -338,14 +347,14 @@ impl NcmService {
     pub fn enqueue_track(
         &self,
         request: ResolveNcmTrackRequest,
-    ) -> Result<Ticket<EnqueuedNcmTrack>, AppError> {
+    ) -> Result<Ticket<ResolvedNcmTrack>, AppError> {
         self.perform_with_intent(false, true, move |context| async move {
             let track = resolution::resolve(&context, request, false).await?;
             context.commit(move |state| {
-                let queue = super::playback::queue_state::append_queue_entries_with_sources_to_persistent_queue(
+                super::playback::queue_state::append_queue_entries_with_sources_to_persistent_queue(
                     state, &[crate::app_database::QueueEntryInput::public(track.stream_url.clone())],
                 ).map_err(AppError::Failed)?;
-                Ok(EnqueuedNcmTrack { track, queue })
+                Ok(track)
             }).await
         })
     }
@@ -496,12 +505,6 @@ fn inject_active_ncm_cookie(context: &RequestContext, query: &mut Query) {
     query.cookie = context.cookie.clone();
 }
 
-fn attach_cookie(query: &mut Query, cookie: Option<&str>) {
-    query.cookie = cookie
-        .filter(|value| !value.trim().is_empty())
-        .map(str::to_string);
-}
-
 /// NetEase endpoints address a track by its numeric id.
 fn ncm_id(id: crate::TrackId) -> Result<u64, AppError> {
     id.ncm()
@@ -634,7 +637,7 @@ mod tests {
         observed.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(matches!(ticket.blocking_result(), Err(AppError::Cancelled)));
         assert!(matches!(
-            services.ncm().daily_tracks(),
+            services.ncm().daily_tracks(42),
             Err(AppError::Closing)
         ));
         std::fs::remove_dir_all(directory).unwrap();
@@ -722,12 +725,18 @@ mod tests {
         let (owner, services) = AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
         let path = directory.join("queued.wav");
         std::fs::write(&path, b"local invalid audio fixture").unwrap();
-        let entries = services
+        services
             .queue()
             .replace(vec![crate::application::queue::QueueSource {
                 path: path.to_string_lossy().into_owned(),
                 source_key: None,
             }])
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        let entries = services
+            .queue()
+            .entries()
             .unwrap()
             .blocking_result()
             .unwrap();
@@ -749,12 +758,13 @@ mod tests {
             })
             .unwrap();
         started.recv_timeout(Duration::from_secs(2)).unwrap();
-        services
+        let played = services
             .queue()
             .play(Some(entries[0].entry_id), None)
             .unwrap()
             .blocking_result()
             .unwrap();
+        assert_eq!(played.current_queue_entry_id, Some(entries[0].entry_id));
         release.send(()).unwrap();
         assert!(matches!(
             ticket.blocking_result(),

@@ -5,7 +5,9 @@ use super::{
     state::AppState,
     AppError, AppServices,
 };
-use crate::app_database::{QueueEntryInput, QueueEntryRecord, QueueSnapshotRecord};
+use crate::app_database::{
+    QueueEntryInput, QueueEntryRecord, QueueMovePlacement, QueuePlacement, QueueSnapshotRecord,
+};
 use std::sync::{atomic::Ordering, Arc};
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -34,40 +36,46 @@ impl QueueService {
     }
 
     pub fn entries(&self) -> Result<Ticket<Vec<QueueEntryRecord>>, AppError> {
-        self.submit(|state| {
-            state
-                .app_db
+        let state = self.0.state()?;
+        let app_db = Arc::clone(&state.app_db);
+        state.db_jobs.spawn_blocking(move |cancel| {
+            cancel.check()?;
+            app_db
                 .list_queue_entries("active")
                 .map_err(AppError::Failed)
         })
+    }
+
+    pub fn revision(&self) -> Result<u64, AppError> {
+        Ok(self.0.state()?.changes.snapshot().queue)
+    }
+
+    pub fn projection_delta(
+        &self,
+        from_revision: u64,
+        revision: u64,
+    ) -> Result<Option<super::changes::QueueProjectionDelta>, AppError> {
+        Ok(self.0.state()?.changes.queue_delta(from_revision, revision))
     }
 
     pub fn snapshot(&self) -> Result<Ticket<Option<QueueSnapshotRecord>>, AppError> {
         self.submit(|state| state.app_db.get_queue_snapshot().map_err(AppError::Failed))
     }
 
-    pub fn replace(
-        &self,
-        sources: Vec<QueueSource>,
-    ) -> Result<Ticket<Vec<QueueEntryRecord>>, AppError> {
+    pub fn replace(&self, sources: Vec<QueueSource>) -> Result<Ticket<()>, AppError> {
         self.submit(move |state| {
             let entries = resolve_inputs(state, &sources)?;
             state
                 .app_db
                 .replace_queue_entries_with_sources("active", &entries)
                 .map_err(AppError::Failed)?;
+            super::ncm::radio::exit(state);
             queue_state::queue_order_changed(state);
-            state
-                .app_db
-                .list_queue_entries("active")
-                .map_err(AppError::Failed)
+            Ok(())
         })
     }
 
-    pub fn enqueue(
-        &self,
-        sources: Vec<QueueSource>,
-    ) -> Result<Ticket<Vec<QueueEntryRecord>>, AppError> {
+    pub fn enqueue(&self, sources: Vec<QueueSource>) -> Result<Ticket<()>, AppError> {
         if sources.is_empty() {
             return Err(AppError::InvalidInput(
                 "queue entries cannot be empty".into(),
@@ -75,36 +83,113 @@ impl QueueService {
         }
         self.submit(move |state| {
             let entries = resolve_inputs(state, &sources)?;
-            let result =
-                queue_state::append_queue_entries_with_sources_to_persistent_queue(state, &entries)
-                    .map_err(AppError::Failed)?;
-            state.playback.intent.fetch_add(1, Ordering::AcqRel);
-            Ok(result)
+            queue_state::append_queue_entries_with_sources_to_persistent_queue(state, &entries)
+                .map_err(AppError::Failed)
         })
     }
 
-    pub fn remove(&self, entry_id: i64) -> Result<Ticket<Vec<QueueEntryRecord>>, AppError> {
+    pub fn insert(
+        &self,
+        sources: Vec<QueueSource>,
+        placement: QueuePlacement,
+    ) -> Result<Ticket<Vec<i64>>, AppError> {
+        if sources.is_empty() {
+            return Err(AppError::InvalidInput(
+                "queue entries cannot be empty".into(),
+            ));
+        }
         self.submit(move |state| {
+            let entries = resolve_inputs(state, &sources)?;
+            let base_revision = state.changes.snapshot().queue;
+            let result = if placement == QueuePlacement::Next {
+                state.app_db.insert_or_move_queue_entries_next_with_sources(
+                    "active",
+                    &entries,
+                    entries.len() == 1,
+                )
+            } else {
+                state
+                    .app_db
+                    .insert_queue_entries_with_sources("active", &entries, placement)
+            }
+            .map_err(AppError::Failed)?;
+            if !result.entry_ids.is_empty() {
+                queue_order_changed_for_entries(
+                    state,
+                    base_revision,
+                    &result.entry_ids,
+                    result.projection_requires_reload,
+                );
+            }
+            Ok(result.entry_ids)
+        })
+    }
+
+    pub fn move_entry(
+        &self,
+        entry_id: i64,
+        placement: QueueMovePlacement,
+    ) -> Result<Ticket<()>, AppError> {
+        self.submit(move |state| {
+            let base_revision = state.changes.snapshot().queue;
+            let projection_requires_reload = state
+                .app_db
+                .move_queue_entry("active", entry_id, placement)
+                .map_err(AppError::InvalidInput)?;
+            queue_order_changed_for_entries(
+                state,
+                base_revision,
+                &[entry_id],
+                projection_requires_reload,
+            );
+            Ok(())
+        })
+    }
+
+    pub fn remove(&self, entry_id: i64) -> Result<Ticket<()>, AppError> {
+        self.submit(move |state| {
+            let (cursor, playback_state) = {
+                let player = state.player.lock();
+                let shared = player.shared_state();
+                (shared.current_queue_entry_id(), shared.state.load())
+            };
+            let successor = if cursor == Some(entry_id) {
+                state
+                    .app_db
+                    .peek_next_queue_entry("active", cursor)
+                    .map_err(AppError::Failed)?
+            } else {
+                None
+            };
             state
                 .app_db
                 .remove_queue_entry("active", entry_id)
                 .map_err(AppError::Failed)?;
             queue_state::queue_order_changed(state);
-            state
-                .app_db
-                .list_queue_entries("active")
-                .map_err(AppError::Failed)
+            if cursor == Some(entry_id) {
+                if let Some(successor) = successor {
+                    queue_state::load_queue_entry_for_playback_with_state(
+                        state,
+                        successor,
+                        playback_state,
+                    )
+                    .map_err(AppError::Failed)?;
+                } else {
+                    super::playback::stop_after_queue_removal(state)?;
+                }
+            }
+            Ok(())
         })
     }
 
-    pub fn clear(&self) -> Result<Ticket<Vec<QueueEntryRecord>>, AppError> {
+    pub fn clear(&self) -> Result<Ticket<()>, AppError> {
         self.submit(|state| {
             state
                 .app_db
                 .clear_queue("active")
                 .map_err(AppError::Failed)?;
             queue_state::queue_order_changed(state);
-            Ok(Vec::new())
+            Ok(())
         })
     }
 
@@ -135,7 +220,7 @@ impl QueueService {
         entry_id: Option<i64>,
         source_path: Option<String>,
     ) -> Result<Ticket<PlaybackSnapshot>, AppError> {
-        self.submit(move |state| {
+        self.start_entry(move |state| {
             let entries = if let Some(id) = entry_id {
                 state
                     .app_db
@@ -151,14 +236,15 @@ impl QueueService {
             };
             let entry = select_queue_entry_for_play(entries, entry_id, source_path.as_deref())
                 .ok_or_else(|| AppError::NotFound("Queue entry not found".into()))?;
-            queue_state::load_queue_entry_for_playback(state, entry, true)
-                .map(|(snapshot, _)| snapshot)
-                .map_err(|error| AppError::Failed(format!("Failed to play queue entry: {error}")))
+            Ok(entry)
         })
     }
 
     pub fn previous(&self) -> Result<Ticket<PlaybackSnapshot>, AppError> {
-        self.submit(|state| {
+        self.start_entry(|state| {
+            if state.online.radio.active() {
+                return Err(AppError::Conflict("私人 FM 不支持上一首".into()));
+            }
             let cursor = queue_state::current_queue_cursor_entry_id(state)
                 .ok_or_else(|| AppError::NotFound("Previous queue entry not found".into()))?;
             let entry = state
@@ -166,16 +252,15 @@ impl QueueService {
                 .peek_previous_queue_entry("active", Some(cursor))
                 .map_err(AppError::Failed)?
                 .ok_or_else(|| AppError::NotFound("Previous queue entry not found".into()))?;
-            queue_state::load_queue_entry_for_playback(state, entry, true)
-                .map(|(snapshot, _)| snapshot)
-                .map_err(|error| {
-                    AppError::Failed(format!("Failed to play previous queue entry: {error}"))
-                })
+            Ok(entry)
         })
     }
 
     pub fn next(&self) -> Result<Ticket<QueueStart>, AppError> {
         let state = self.0.state()?;
+        if state.online.radio.active() {
+            return self.0.ncm().next_fm(false);
+        }
         let owned = state.clone();
         type NextPreparation = (QueueEntryRecord, u64, u64, Arc<crate::player::SharedState>);
         let (start, prepared) =
@@ -184,6 +269,10 @@ impl QueueService {
             let prepared = prepared.await
                 .map_err(|_| AppError::Failed("Next-track admission terminated".into()))?;
             let (entry, intent, generation, shared) = prepared?.result().await?;
+            let entry = if entry.source_path.is_empty() {
+                super::ncm::NcmService::new(AppServices::from_state(&owned))
+                    .prepare_queue_entry(entry, intent)?.result().await?
+            } else { entry };
             // This wait must never hold the control lane. Pause/seek/new loads
             // remain admitted while the decoder prepares a pending buffer.
             tokio::select! {
@@ -214,6 +303,9 @@ impl QueueService {
         // to subsequent pause/seek/settings commands, without awaiting capacity.
         let prepare = state.clone();
         let preparation = state.control.submit(move || {
+            if prepare.online.radio.active() {
+                return Err(AppError::Conflict("播放模式已变更，请重试".into()));
+            }
             let cursor = queue_state::current_queue_cursor_entry_id(&prepare)
                 .ok_or_else(|| AppError::NotFound("Next queue entry not found".into()))?;
             let entry = prepare
@@ -248,6 +340,7 @@ impl QueueService {
         entry_id: Option<i64>,
     ) -> Result<Ticket<()>, AppError> {
         self.submit(move |state| {
+            if state.online.radio.active() { return Ok(()); }
             let candidate = if let Some(entry_id) = entry_id {
                 state.app_db.queue_entry_by_id("active", entry_id).map_err(AppError::Failed)?
             } else {
@@ -284,6 +377,55 @@ impl QueueService {
         })
     }
 
+    fn start_entry(
+        &self,
+        select: impl FnOnce(&Arc<AppState>) -> Result<QueueEntryRecord, AppError> + Send + 'static,
+    ) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        let state = self.0.state()?;
+        let owned = state.clone();
+        let (send, receive) =
+            tokio::sync::oneshot::channel::<Result<Ticket<(QueueEntryRecord, u64)>, AppError>>();
+        let ticket = state.playback.jobs.spawn_drain(async move {
+            let (entry, intent) = receive
+                .await
+                .map_err(|_| AppError::Cancelled)??
+                .result()
+                .await?;
+            let entry = if entry.source_path.is_empty() {
+                super::ncm::NcmService::new(AppServices::from_state(&owned))
+                    .prepare_queue_entry(entry, intent)?
+                    .result()
+                    .await?
+            } else {
+                entry
+            };
+            let commit = owned.clone();
+            owned
+                .control
+                .submit_wait(move || {
+                    if commit.playback.intent.load(Ordering::Acquire) != intent {
+                        return Err(AppError::Conflict(
+                            "Playback changed while preparing queue entry".into(),
+                        ));
+                    }
+                    queue_state::load_queue_entry_for_playback(&commit, entry, true)
+                        .map(|(snapshot, _)| snapshot)
+                        .map_err(AppError::Failed)
+                })
+                .await?
+                .result()
+                .await
+        })?;
+        let prepare = state.clone();
+        let preparation = state.control.submit(move || {
+            let entry = select(&prepare)?;
+            let intent = prepare.playback.intent.fetch_add(1, Ordering::AcqRel) + 1;
+            Ok((entry, intent))
+        });
+        let _ = send.send(preparation);
+        Ok(ticket)
+    }
+
     fn submit<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&Arc<AppState>) -> Result<T, AppError> + Send + 'static,
@@ -291,6 +433,40 @@ impl QueueService {
         let state = self.0.state()?;
         let owned = state.clone();
         state.control.submit(move || operation(&owned))
+    }
+}
+
+pub(super) fn queue_order_changed_for_entries(
+    state: &Arc<AppState>,
+    base_revision: u64,
+    entry_ids: &[i64],
+    projection_requires_reload: bool,
+) {
+    if projection_requires_reload {
+        queue_state::queue_order_changed(state);
+        return;
+    }
+    if entry_ids.is_empty() {
+        return;
+    }
+    let entries = entry_ids
+        .iter()
+        .map(|entry_id| {
+            state
+                .app_db
+                .queue_entry_by_id("active", *entry_id)
+                .map_err(AppError::Failed)?
+                .ok_or_else(|| AppError::NotFound(format!("Queue entry {entry_id} not found")))
+        })
+        .collect::<Result<Vec<_>, _>>();
+    match entries {
+        Ok(entries) => {
+            queue_state::queue_order_changed_with_projection(state, Some((base_revision, entries)));
+        }
+        Err(error) => {
+            log::warn!("Failed to prepare incremental queue projection: {error}");
+            queue_state::queue_order_changed(state);
+        }
     }
 }
 
@@ -341,6 +517,136 @@ fn select_queue_entry_for_play(
 mod tests {
     use super::select_queue_entry_for_play;
     use crate::app_database::QueueEntryRecord;
+
+    #[tokio::test]
+    async fn queue_entries_read_returns_the_committed_play_order() {
+        use crate::application::AppServices;
+        let directory =
+            std::env::temp_dir().join(format!("lyne-queue-entries-{}", rand::random::<u64>()));
+        let state =
+            crate::application::test_support::test_app_state_for_analysis(&directory, 30, 1);
+        let services = AppServices::from_state(&state);
+        services
+            .queue()
+            .replace(vec![
+                super::QueueSource {
+                    path: "https://queue.example.test/first.wav".into(),
+                    source_key: None,
+                },
+                super::QueueSource {
+                    path: "https://queue.example.test/second.wav".into(),
+                    source_key: None,
+                },
+            ])
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+
+        let entries = services.queue().entries().unwrap().result().await.unwrap();
+
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.source_path.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "https://queue.example.test/first.wav",
+                "https://queue.example.test/second.wav"
+            ]
+        );
+        state.db_jobs.drain().await.unwrap();
+        state.control.drain().unwrap();
+        drop(services);
+        drop(state);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn sparse_key_rebalance_invalidates_chained_queue_projection_delta() {
+        use crate::{app_database::QueuePlacement, application::AppServices};
+
+        let directory = std::env::temp_dir().join(format!(
+            "lyne-queue-rebalance-projection-{}",
+            rand::random::<u64>()
+        ));
+        let state =
+            crate::application::test_support::test_app_state_for_analysis(&directory, 30, 1);
+        state
+            .app_db
+            .append_queue_entries(
+                "active",
+                &[
+                    "https://queue.example.test/first.wav".into(),
+                    "https://queue.example.test/anchor.wav".into(),
+                ],
+            )
+            .unwrap();
+        let anchor_id = state.app_db.list_queue_entries("active").unwrap()[1].entry_id;
+        let services = AppServices::from_state(&state);
+        let queue = services.queue();
+        let from_revision = queue.revision().unwrap();
+        let mut rebalance_revision = None;
+        let mut incremental_delta_count = 0;
+
+        for index in 0..40 {
+            queue
+                .insert(
+                    vec![super::QueueSource {
+                        path: format!("https://queue.example.test/insert-{index}.wav"),
+                        source_key: None,
+                    }],
+                    QueuePlacement::Before(anchor_id),
+                )
+                .unwrap()
+                .result()
+                .await
+                .unwrap();
+            let revision = queue.revision().unwrap();
+            match queue.projection_delta(from_revision, revision).unwrap() {
+                Some(delta) => {
+                    incremental_delta_count += 1;
+                    assert_eq!(delta.entries.len(), incremental_delta_count);
+                }
+                None => {
+                    assert!(incremental_delta_count > 1);
+                    rebalance_revision = Some(revision);
+                    break;
+                }
+            }
+        }
+
+        let rebalance_revision = rebalance_revision.expect("sparse gap should rebalance");
+        assert!(incremental_delta_count > 1);
+        assert!(queue
+            .projection_delta(from_revision, rebalance_revision)
+            .unwrap()
+            .is_none());
+        let entries = queue.entries().unwrap().result().await.unwrap();
+        let shuffle_enabled = state
+            .app_db
+            .get_queue_snapshot()
+            .unwrap()
+            .is_some_and(|snapshot| snapshot.shuffle_enabled);
+        let entry_order = entries
+            .iter()
+            .map(|entry| (entry.entry_id, entry.position_index, entry.shuffle_index))
+            .collect::<Vec<_>>();
+        assert!(!shuffle_enabled, "fixture unexpectedly enabled shuffle");
+        assert!(
+            entries
+                .windows(2)
+                .all(|pair| { pair[0].position_index < pair[1].position_index }),
+            "shuffle_enabled={shuffle_enabled}; entries={entry_order:?}"
+        );
+        assert_eq!(entries.last().map(|entry| entry.entry_id), Some(anchor_id));
+
+        drop(services);
+        state.db_jobs.drain().await.unwrap();
+        state.control.drain().unwrap();
+        drop(state);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[tokio::test]
     async fn next_wait_does_not_block_pause_or_commit_after_new_playback_intent() {
@@ -408,6 +714,7 @@ mod tests {
         let shared = state.player.lock().shared_state();
         shared.set_current_queue_entry_id(Some(entries[0].entry_id));
         *shared.current_track_path.write() = Some(entries[0].source_path.clone());
+        super::queue_state::sync_queue_snapshot_from_shared(&state, &shared);
         crate::application::test_support::stage_ready_gapless_preload(
             &shared,
             &entries[1].source_path,
@@ -458,13 +765,14 @@ mod tests {
         let staged = stage_next_entry(&["first.wav", "second.wav", "third.wav"]);
         let services = crate::application::AppServices::from_state(&staged.state);
 
-        let remaining = services
+        services
             .queue()
             .remove(staged.entries[1].entry_id)
             .unwrap()
             .result()
             .await
             .unwrap();
+        let remaining = services.queue().entries().unwrap().result().await.unwrap();
         assert_eq!(remaining.len(), 2);
 
         let output = render_across_track_end(&staged.shared);
@@ -475,6 +783,111 @@ mod tests {
             "the removed queue entry was swapped in at the track boundary: {output:?}"
         );
         staged.close();
+    }
+
+    #[tokio::test]
+    async fn removing_last_current_entry_stops_playback_and_clears_cursor() {
+        use crate::player::PlayerState;
+
+        let directory = std::env::temp_dir().join(format!(
+            "lyne-queue-remove-current-{}",
+            rand::random::<u64>()
+        ));
+        let state =
+            crate::application::test_support::test_app_state_for_analysis(&directory, 30, 1);
+        state
+            .app_db
+            .replace_queue_entries("active", &["current.wav".to_string()])
+            .unwrap();
+        let entry = state.app_db.list_queue_entries("active").unwrap().remove(0);
+        let shared = state.player.lock().shared_state();
+        shared.set_current_queue_entry_id(Some(entry.entry_id));
+        shared.state.store(PlayerState::Playing);
+        let services = crate::application::AppServices::from_state(&state);
+
+        services
+            .queue()
+            .remove(entry.entry_id)
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+
+        assert_eq!(shared.state.load(), PlayerState::Stopped);
+        assert_eq!(shared.current_queue_entry_id(), None);
+        assert_eq!(
+            state
+                .app_db
+                .get_queue_snapshot()
+                .unwrap()
+                .unwrap()
+                .current_entry_id,
+            None
+        );
+
+        drop(services);
+        drop(shared);
+        drop(state);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn removing_current_entry_keeps_successor_paused() {
+        use crate::player::PlayerState;
+
+        let directory = std::env::temp_dir().join(format!(
+            "lyne-queue-remove-paused-{}",
+            rand::random::<u64>()
+        ));
+        let state =
+            crate::application::test_support::test_app_state_for_analysis(&directory, 30, 1);
+        let successor_path = directory.join("successor.wav");
+        let mut wav = Vec::with_capacity(48);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&40_u32.to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16_u32.to_le_bytes());
+        wav.extend_from_slice(&1_u16.to_le_bytes());
+        wav.extend_from_slice(&1_u16.to_le_bytes());
+        wav.extend_from_slice(&44_100_u32.to_le_bytes());
+        wav.extend_from_slice(&88_200_u32.to_le_bytes());
+        wav.extend_from_slice(&2_u16.to_le_bytes());
+        wav.extend_from_slice(&16_u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&4_u32.to_le_bytes());
+        wav.extend_from_slice(&[0, 0, 0, 0]);
+        std::fs::write(&successor_path, wav).unwrap();
+        state
+            .app_db
+            .replace_queue_entries(
+                "active",
+                &[
+                    "removed.wav".to_string(),
+                    successor_path.to_string_lossy().into_owned(),
+                ],
+            )
+            .unwrap();
+        let entries = state.app_db.list_queue_entries("active").unwrap();
+        let shared = state.player.lock().shared_state();
+        shared.set_current_queue_entry_id(Some(entries[0].entry_id));
+        shared.state.store(PlayerState::Paused);
+        let services = crate::application::AppServices::from_state(&state);
+
+        services
+            .queue()
+            .remove(entries[0].entry_id)
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+
+        assert_eq!(shared.state.load(), PlayerState::Paused);
+        assert_eq!(shared.current_queue_entry_id(), Some(entries[1].entry_id));
+
+        drop(services);
+        drop(shared);
+        drop(state);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[tokio::test]
@@ -502,7 +915,7 @@ mod tests {
     #[tokio::test]
     async fn invalidated_preload_is_requeued_and_requested_again_near_the_track_end() {
         use std::sync::atomic::Ordering;
-        let staged = stage_next_entry(&["first.wav", "second.wav"]);
+        let staged = stage_next_entry(&["first.wav", "second.wav", "third.wav"]);
         let services = crate::application::AppServices::from_state(&staged.state);
         let entry_id = staged.entries[1].entry_id;
         staged
@@ -512,8 +925,11 @@ mod tests {
             .unwrap();
 
         services
-            .playback()
-            .shuffle(crate::player::ShuffleMode::On)
+            .queue()
+            .move_entry(
+                staged.entries[2].entry_id,
+                crate::app_database::QueueMovePlacement::Next,
+            )
             .unwrap()
             .result()
             .await
@@ -574,7 +990,7 @@ mod tests {
         let appended = staged.directory.join("appended.wav");
         std::fs::write(&appended, b"").unwrap();
 
-        let entries = services
+        services
             .queue()
             .enqueue(vec![super::QueueSource {
                 path: appended.to_string_lossy().into_owned(),
@@ -584,6 +1000,7 @@ mod tests {
             .result()
             .await
             .unwrap();
+        let entries = services.queue().entries().unwrap().result().await.unwrap();
         assert_eq!(entries.len(), 3);
 
         // Appending cannot change which entry follows the cursor, so the
@@ -596,6 +1013,8 @@ mod tests {
 
     fn entry(entry_id: i64, source_path: &str) -> QueueEntryRecord {
         QueueEntryRecord {
+            track_id: None,
+            online_user_id: None,
             queue_id: "active".to_string(),
             entry_id,
             position_index: entry_id,

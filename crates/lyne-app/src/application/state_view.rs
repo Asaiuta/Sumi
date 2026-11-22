@@ -17,6 +17,8 @@ use super::state::AppState;
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct PlaybackSnapshot {
+    pub heartbeat: bool,
+    pub fm: Option<super::ncm::radio::FmOptions>,
     pub is_playing: bool,
     pub is_paused: bool,
     pub is_loading: bool,
@@ -28,6 +30,7 @@ pub struct PlaybackSnapshot {
     pub file_path: Option<String>,
     pub media_id: Option<String>,
     pub track_id: Option<crate::TrackId>,
+    pub current_queue_entry_id: Option<i64>,
     pub ncm_source_page_url: Option<String>,
     pub volume: f32,
     pub device_id: Option<usize>,
@@ -122,6 +125,8 @@ pub(crate) fn get_player_state(player: &AudioPlayer) -> PlaybackSnapshot {
     let noise_shaper_curve = player.get_noise_shaper_curve();
 
     PlaybackSnapshot {
+        heartbeat: false,
+        fm: None,
         is_playing: state == PlayerState::Playing,
         is_paused: state == PlayerState::Paused,
         is_loading: shared.is_loading.load(std::sync::atomic::Ordering::Relaxed),
@@ -133,6 +138,7 @@ pub(crate) fn get_player_state(player: &AudioPlayer) -> PlaybackSnapshot {
         file_path,
         media_id,
         track_id: None,
+        current_queue_entry_id: shared.current_queue_entry_id(),
         ncm_source_page_url: None,
         volume,
         device_id: if device_id >= 0 {
@@ -190,6 +196,8 @@ pub(crate) fn get_player_state(player: &AudioPlayer) -> PlaybackSnapshot {
 }
 
 pub(crate) fn enrich_player_state(app: &AppState, mut state: PlaybackSnapshot) -> PlaybackSnapshot {
+    state.fm = app.online.radio.options();
+    state.heartbeat = app.playback.heartbeat_user.load(Ordering::Acquire) != 0;
     state.sleep_timer = app.playback.sleep_timer.snapshot();
     enrich_state_from_media_database(&app.app_db, &mut state);
     state
@@ -203,9 +211,23 @@ fn enrich_state_from_media_database(app_db: &AppDatabase, state: &mut PlaybackSn
     let Ok(Some(item)) = app_db.media_metadata_for_path(path) else {
         return;
     };
+    let is_cue_track = path.contains(crate::cue_sheet::VIRTUAL_SOURCE_MARKER)
+        && app_db.cue_playback_source(path).ok().flatten().is_some();
 
     if state.media_id.is_none() {
         state.media_id = Some(item.media_id);
+    }
+    if is_cue_track {
+        state.title = item.title;
+        state.artist = item.artist;
+        state.album = item.album;
+        state.track_number = item.track_number;
+        if state.duration <= 0.0 {
+            state.duration = item.duration_secs.unwrap_or_default();
+        }
+        state.has_cover_art = item.has_cover_art;
+        state.external_artwork_url = item.external_artwork_url;
+        return;
     }
     if state
         .title
@@ -263,6 +285,18 @@ pub(crate) fn build_runtime_snapshot(player: &AudioPlayer) -> PlaybackRuntimeSna
 }
 
 pub(crate) fn restore_domain_state(state: &Arc<AppState>) {
+    let restored = (|| {
+        let user = state.app_db.active_ncm_account()?.map(|a| a.user_id as u64);
+        state.app_db.reconcile_online_queue_account(user)?;
+        state.app_db.heartbeat_user()
+    })();
+    match restored {
+        Ok(user) => state
+            .playback
+            .heartbeat_user
+            .store(user.unwrap_or(0), Ordering::Release),
+        Err(error) => log::error!("Cannot restore online queue ownership: {error}"),
+    }
     match state.app_db.latest_open_playback_session() {
         Ok(Some(session)) => {
             *state.playback.active_session_id.lock() = Some(session.session_id);
@@ -325,6 +359,8 @@ mod tests {
 
     fn raw_state_for_path(path: &str) -> PlaybackSnapshot {
         PlaybackSnapshot {
+            heartbeat: false,
+            fm: None,
             is_playing: false,
             is_paused: false,
             is_loading: false,
@@ -336,6 +372,7 @@ mod tests {
             file_path: Some(path.to_string()),
             media_id: None,
             track_id: None,
+            current_queue_entry_id: None,
             ncm_source_page_url: None,
             volume: 1.0,
             device_id: None,

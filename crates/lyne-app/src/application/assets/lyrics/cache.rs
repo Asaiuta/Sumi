@@ -47,7 +47,9 @@ impl OnlineLyricKey {
                 format!("{:016x}.json", hasher.finish())
             }
         };
-        cache_dir.join("online-lyrics").join(name)
+        cache_dir
+            .join(crate::application::cache_usage::LYRIC_DIRECTORY)
+            .join(name)
     }
 }
 

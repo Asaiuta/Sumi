@@ -293,6 +293,23 @@ impl AudioPlayer {
         source_access: &super::MediaSourceAccess,
         pending_queue_entry_id: Option<i64>,
     ) -> Result<(), String> {
+        self.queue_next_with_source_identity_and_range(
+            path,
+            path,
+            source_access,
+            None,
+            pending_queue_entry_id,
+        )
+    }
+
+    pub(crate) fn queue_next_with_source_identity_and_range(
+        &self,
+        path: &str,
+        identity_path: &str,
+        source_access: &super::MediaSourceAccess,
+        frame_range_ticks: Option<(u64, Option<u64>)>,
+        pending_queue_entry_id: Option<i64>,
+    ) -> Result<(), String> {
         if !self.can_preload_next_track() {
             return Err("Preload disabled or awaiting a fresh load for audio settings".to_string());
         }
@@ -306,7 +323,9 @@ impl AudioPlayer {
         {
             return self.queue_next_streaming_v2(
                 path,
+                identity_path,
                 source_access.clone(),
+                frame_range_ticks,
                 pending_queue_entry_id,
             );
         }
@@ -318,6 +337,8 @@ impl AudioPlayer {
             &self.config,
             super::gapless::PreloadRequest {
                 path,
+                identity_path,
+                frame_range_ticks,
                 source_access: source_access.clone(),
                 pending_queue_entry_id,
                 loudness_enabled: self.loudness_enabled,
@@ -333,7 +354,9 @@ impl AudioPlayer {
     fn queue_next_streaming_v2(
         &self,
         path: &str,
+        identity_path: &str,
         source_access: super::MediaSourceAccess,
+        frame_range_ticks: Option<(u64, Option<u64>)>,
         pending_queue_entry_id: Option<i64>,
     ) -> Result<(), String> {
         if self
@@ -346,10 +369,11 @@ impl AudioPlayer {
         let reservation = self.workers.reserve(super::workers::Kind::Preload)?;
         let cancel = reservation.cancellation();
         let path = path.to_string();
+        let identity_path = identity_path.to_string();
+        let generation = self.shared_state.load_generation.load(Ordering::Acquire);
         let preload_generation = self
             .shared_state
-            .begin_preload(path.clone(), pending_queue_entry_id)?;
-        let generation = self.shared_state.load_generation.load(Ordering::Acquire);
+            .begin_preload(identity_path.clone(), pending_queue_entry_id)?;
         let config = self.config.clone();
         let cmd_tx = self.cmd_tx.clone();
         let shared_state = Arc::clone(&self.shared_state);
@@ -388,8 +412,9 @@ impl AudioPlayer {
                 Err(error) => {
                     clear_failed_streaming_v2_preload(
                         &shared_state,
+                        generation,
                         preload_generation,
-                        &path,
+                        &identity_path,
                         pending_queue_entry_id,
                     );
                     log::warn!("Gapless preload(v2) open failed: {}", error);
@@ -412,7 +437,7 @@ impl AudioPlayer {
                 return;
             }
             let session = match crate::player::streaming::session::PersistentStreamingSession::
-                start_local_with_capacity(
+                start_local_with_capacity_and_range(
                     opened,
                     capacity_bytes,
                     crate::player::streaming::session::LocalSessionConfig {
@@ -423,14 +448,16 @@ impl AudioPlayer {
                         resample_quality: config.resample_quality,
                         window_owner: crate::player::streaming::memory::DecodedMemoryOwner::PendingPlayback,
                     },
+                    frame_range_ticks,
                 )
             {
                 Ok(session) => session,
                 Err(error) => {
                     clear_failed_streaming_v2_preload(
                         &shared_state,
+                        generation,
                         preload_generation,
-                        &path,
+                        &identity_path,
                         pending_queue_entry_id,
                     );
                     log::warn!("Gapless preload(v2) session failed: {}", error);
@@ -440,8 +467,9 @@ impl AudioPlayer {
             if session.channels != active_channels {
                 clear_failed_streaming_v2_preload(
                     &shared_state,
+                    generation,
                     preload_generation,
-                    &path,
+                    &identity_path,
                     pending_queue_entry_id,
                 );
                 log::warn!(
@@ -471,8 +499,9 @@ impl AudioPlayer {
             }) {
                 clear_failed_streaming_v2_preload(
                     &shared_state,
+                    generation,
                     preload_generation,
-                    &path,
+                    &identity_path,
                     pending_queue_entry_id,
                 );
                 log::warn!("Gapless preload(v2) install failed: {}", error);
@@ -575,6 +604,7 @@ fn pending_path_matches(pending: &str, expected: &str) -> bool {
 
 fn clear_failed_streaming_v2_preload(
     shared: &SharedState,
+    load_generation: u64,
     preload_generation: u64,
     path: &str,
     pending_queue_entry_id: Option<i64>,
@@ -582,15 +612,22 @@ fn clear_failed_streaming_v2_preload(
     let Some(_publication) = shared.lock_preload_publication(preload_generation) else {
         return false;
     };
-    if !shared.clear_pending_preload_if_matches(path, pending_queue_entry_id) {
+    if shared.preload_generation.load(Ordering::Acquire) != preload_generation {
         return false;
     }
-    if shared.preload_generation.load(Ordering::Acquire) != preload_generation {
+    if shared.load_generation.load(Ordering::Acquire) != load_generation {
+        return false;
+    }
+    if !shared.clear_pending_preload_if_matches(path, pending_queue_entry_id) {
         return false;
     }
     *shared.pending_metadata.write() = None;
     *shared.pending_cached_loudness.write() = None;
-    shared.needs_preload.store(true, Ordering::Release);
+    shared.report_preload_failure_locked(
+        load_generation,
+        preload_generation,
+        pending_queue_entry_id,
+    );
     true
 }
 
@@ -626,6 +663,10 @@ pub(crate) fn pending_promotion_readiness(
     // and never touches `pending_ready`. Checking only the first made a fully
     // ready v2 preload look like "still decoding", so every manual next inside
     // the last five seconds burned the whole wait budget and then loaded cold.
+    current_preload_readiness(shared)
+}
+
+pub(crate) fn current_preload_readiness(shared: &SharedState) -> PendingPromotionReadiness {
     if shared.pending_ready.load(Ordering::Acquire) {
         return PendingPromotionReadiness::Ready;
     }
@@ -1048,23 +1089,32 @@ mod tests {
     fn failed_v2_preload_clears_only_its_owned_pending_identity() {
         let shared = Arc::new(SharedState::new());
         shared.preload_generation.store(7, Ordering::Release);
+        shared.load_generation.store(3, Ordering::Release);
         shared.publish_pending_preload("https://nas.test/song.flac".to_string(), Some(42));
         shared.needs_preload.store(false, Ordering::Release);
 
         assert!(clear_failed_streaming_v2_preload(
             &shared,
+            3,
             7,
             "https://nas.test/song.flac",
             Some(42),
         ));
         assert_eq!(shared.pending_queue_entry_id(), None);
         assert_eq!(*shared.pending_file_path.read(), None);
-        assert!(shared.needs_preload.load(Ordering::Acquire));
+        assert!(!shared.needs_preload.load(Ordering::Acquire));
+        assert!(shared.preload_failed_for_load(3));
+        assert_eq!(shared.failed_preload_entry_for_load(3), Some(42));
+        assert_ne!(
+            shared.event_flags.load(Ordering::Acquire) & super::super::state::EVENT_PRELOAD_FAILED,
+            0
+        );
 
         shared.preload_generation.store(8, Ordering::Release);
         shared.publish_pending_preload("https://nas.test/song.flac".to_string(), Some(43));
         assert!(!clear_failed_streaming_v2_preload(
             &shared,
+            3,
             7,
             "https://nas.test/song.flac",
             Some(42),

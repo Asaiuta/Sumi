@@ -1,5 +1,7 @@
 //! Coalesced domain revisions. Register before reading the initial revision so
 //! a racing publication is visible either initially or through `changed`.
+use std::collections::HashMap;
+
 use tokio::sync::watch;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -17,6 +19,8 @@ pub struct Revisions {
     pub accounts: u64,
     pub analysis: u64,
     pub providers: u64,
+    pub downloads: u64,
+    pub metadata: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -33,23 +37,66 @@ pub enum Domain {
     Accounts,
     Analysis,
     Providers,
+    Downloads,
+    Metadata,
 }
 
-pub(crate) struct Changes(watch::Sender<Revisions>);
+#[derive(Clone, Debug)]
+pub struct QueueProjectionDelta {
+    pub from_revision: u64,
+    pub revision: u64,
+    pub entries: Vec<crate::app_database::QueueEntryRecord>,
+}
+
+#[derive(Clone, Debug)]
+struct PendingQueueProjectionDelta {
+    from_revision: u64,
+    revision: u64,
+    entries: HashMap<i64, crate::app_database::QueueEntryRecord>,
+}
+
+pub(crate) struct Changes {
+    revisions: watch::Sender<Revisions>,
+    queue_delta: parking_lot::Mutex<Option<PendingQueueProjectionDelta>>,
+}
 
 impl Default for Changes {
     fn default() -> Self {
-        Self(watch::channel(Revisions::default()).0)
+        Self {
+            revisions: watch::channel(Revisions::default()).0,
+            queue_delta: parking_lot::Mutex::new(None),
+        }
     }
 }
 
 impl Changes {
     /// Off realtime only. Call after the state/persistence change is visible.
     pub fn publish(&self, domains: &[Domain]) {
+        self.publish_inner(domains, None);
+    }
+
+    pub fn publish_queue_delta(
+        &self,
+        from_revision: u64,
+        entries: Vec<crate::app_database::QueueEntryRecord>,
+    ) -> bool {
+        self.publish_inner(&[Domain::Queue], Some((from_revision, entries)))
+            .1
+    }
+
+    fn publish_inner(
+        &self,
+        domains: &[Domain],
+        queue_delta: Option<(u64, Vec<crate::app_database::QueueEntryRecord>)>,
+    ) -> (u64, bool) {
         if domains.is_empty() {
-            return;
+            return (self.snapshot().queue, false);
         }
-        self.0.send_modify(|revisions| {
+        let queue_changed = domains.iter().any(|domain| matches!(domain, Domain::Queue));
+        let mut queue_revision = 0;
+        let mut delta_accepted = false;
+        self.revisions.send_modify(|revisions| {
+            let previous_queue_revision = revisions.queue;
             revisions.sequence += 1;
             let sequence = revisions.sequence;
             for domain in domains {
@@ -66,13 +113,62 @@ impl Changes {
                     Domain::Accounts => &mut revisions.accounts,
                     Domain::Analysis => &mut revisions.analysis,
                     Domain::Providers => &mut revisions.providers,
+                    Domain::Downloads => &mut revisions.downloads,
+                    Domain::Metadata => &mut revisions.metadata,
                 } = sequence;
             }
+            if queue_changed {
+                queue_revision = revisions.queue;
+                let delta = queue_delta
+                    .filter(|(from_revision, _)| *from_revision == previous_queue_revision);
+                delta_accepted = delta.is_some();
+                let mut pending = self.queue_delta.lock();
+                match delta {
+                    Some((from_revision, entries)) => {
+                        if let Some(current) = pending
+                            .as_mut()
+                            .filter(|current| current.revision == from_revision)
+                        {
+                            current.revision = queue_revision;
+                            current
+                                .entries
+                                .extend(entries.into_iter().map(|entry| (entry.entry_id, entry)));
+                        } else {
+                            *pending = Some(PendingQueueProjectionDelta {
+                                from_revision,
+                                revision: queue_revision,
+                                entries: entries
+                                    .into_iter()
+                                    .map(|entry| (entry.entry_id, entry))
+                                    .collect(),
+                            });
+                        }
+                    }
+                    None => *pending = None,
+                }
+            }
         });
+        (queue_revision, delta_accepted)
+    }
+
+    pub fn snapshot(&self) -> Revisions {
+        *self.revisions.borrow()
+    }
+
+    pub fn queue_delta(&self, from_revision: u64, revision: u64) -> Option<QueueProjectionDelta> {
+        self.queue_delta
+            .lock()
+            .as_ref()
+            .filter(|delta| delta.from_revision == from_revision && delta.revision == revision)
+            .map(|delta| QueueProjectionDelta {
+                from_revision: delta.from_revision,
+                revision: delta.revision,
+                entries: delta.entries.values().cloned().collect(),
+            })
     }
 
     pub fn subscribe(&self) -> Subscription {
-        let mut receiver = self.0.subscribe();
+        let mut receiver = self.revisions.subscribe();
         let initial = *receiver.borrow_and_update();
         Subscription { initial, receiver }
     }
@@ -99,6 +195,57 @@ impl Subscription {
 mod tests {
     use super::*;
     use std::sync::{Arc, Barrier};
+
+    fn queue_entry(entry_id: i64, title: &str) -> crate::app_database::QueueEntryRecord {
+        crate::app_database::QueueEntryRecord {
+            track_id: None,
+            online_user_id: None,
+            queue_id: "active".to_string(),
+            entry_id,
+            position_index: entry_id,
+            shuffle_index: None,
+            source_path: format!("{title}.wav"),
+            source_key: None,
+            source_identity: "public".to_string(),
+            media_id: None,
+            status: "queued".to_string(),
+            added_at_epoch_secs: 0,
+            updated_at_epoch_secs: 0,
+            title: Some(title.to_string()),
+            artist: None,
+            album: None,
+            duration_secs: None,
+            has_cover_art: false,
+            external_artwork_url: None,
+        }
+    }
+
+    #[test]
+    fn queue_delta_chains_across_unrelated_revisions_and_merges_rows() {
+        let changes = Changes::default();
+        assert!(changes.publish_queue_delta(0, vec![queue_entry(1, "old")]));
+        let first_queue_revision = changes.snapshot().queue;
+
+        changes.publish(&[Domain::Transport]);
+
+        assert!(changes.publish_queue_delta(
+            first_queue_revision,
+            vec![queue_entry(1, "updated"), queue_entry(2, "new")],
+        ));
+        let revision = changes.snapshot().queue;
+        let delta = changes.queue_delta(0, revision).unwrap();
+
+        assert_eq!(delta.entries.len(), 2);
+        assert_eq!(
+            delta
+                .entries
+                .iter()
+                .find(|entry| entry.entry_id == 1)
+                .and_then(|entry| entry.title.as_deref()),
+            Some("updated")
+        );
+        assert!(delta.entries.iter().any(|entry| entry.entry_id == 2));
+    }
 
     #[tokio::test]
     async fn subscribe_race_and_lag_retain_latest_independent_domains() {

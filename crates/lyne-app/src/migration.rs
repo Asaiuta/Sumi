@@ -122,15 +122,54 @@ pub(crate) fn run_migrations_with_webdav_fallback(
                 .map_err(|e| format!("Failed to migrate library root identity: {e}"))
         })?;
     }
+    if current < 20 {
+        apply_sql_migration(
+            conn,
+            20,
+            include_str!("../migrations/020_daily_recommendations.sql"),
+        )?;
+    }
+    if current < 21 {
+        apply_sql_migration(conn, 21, include_str!("../migrations/021_online_queue.sql"))?;
+    }
+    if current < 22 {
+        apply_sql_migration(
+            conn,
+            22,
+            include_str!("../migrations/022_download_jobs.sql"),
+        )?;
+    }
+    if current < 23 {
+        apply_migration_tx(conn, 23, |tx| {
+            tx.execute_batch(include_str!("../migrations/023_cue_sheets.sql"))
+                .map_err(|e| format!("Failed to create CUE tables: {e}"))?;
+            if !column_exists(tx, "library_roots", "cue_encoding")? {
+                tx.execute_batch(
+                    "ALTER TABLE library_roots ADD COLUMN cue_encoding TEXT NOT NULL DEFAULT 'auto'",
+                )
+                .map_err(|e| format!("Failed to add library_roots.cue_encoding: {e}"))?;
+            }
+            Ok(())
+        })?;
+    }
     Ok(())
 }
 
-/// Returns a migrated test database to the schema-17 source table.
+/// Returns a test database to the schema-17 source table.
 #[cfg(test)]
 pub(crate) fn revert_online_track_sources(conn: &Connection) {
     conn.execute_batch(&format!(
         "DROP TABLE online_track_sources; {NCM_TRACK_SOURCES_SQL}
-         DELETE FROM schema_version WHERE version >= 18;"
+         DELETE FROM schema_version WHERE version >= 18;
+         DROP TABLE ncm_daily_archive;
+         DROP INDEX idx_queue_online_owner;
+         ALTER TABLE playback_queue_entries DROP COLUMN online_user_id;
+         ALTER TABLE playback_queue_entries DROP COLUMN online_title;
+         ALTER TABLE playback_queue_entries DROP COLUMN online_artist;
+         ALTER TABLE playback_queue_entries DROP COLUMN online_album;
+         ALTER TABLE playback_queue_entries DROP COLUMN online_duration;
+         ALTER TABLE playback_queue_entries DROP COLUMN online_artwork;
+         ALTER TABLE playback_queue_state DROP COLUMN heartbeat_user_id;"
     ))
     .unwrap();
 }
@@ -187,8 +226,8 @@ fn apply_shuffle_index_migration(conn: &mut Connection) -> Result<(), String> {
         }
         tx.execute_batch(
             r#"
-            CREATE INDEX IF NOT EXISTS idx_playback_queue_entries_effective_order
-                ON playback_queue_entries(queue_id, status, shuffle_index, position_index, entry_id);
+            CREATE INDEX IF NOT EXISTS idx_playback_queue_entries_queue_shuffle
+                ON playback_queue_entries(queue_id, shuffle_index, entry_id);
             "#,
         )
         .map_err(|e| format!("Failed to create shuffle queue indexes: {}", e))
@@ -499,7 +538,7 @@ mod tests {
         conn.execute("DELETE FROM library_root_memberships WHERE root_id=999", [])
             .unwrap();
         run_migrations(&mut conn).unwrap();
-        assert_eq!(current_version(&conn).unwrap(), 19);
+        assert_eq!(current_version(&conn).unwrap(), 23);
     }
 
     #[test]
@@ -571,7 +610,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 19);
+        assert_eq!(version, 23);
         let indexed: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM pragma_index_list('playback_queue_entries') WHERE name = 'idx_playback_queue_entries_source_key'",
@@ -682,7 +721,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 19);
+        assert_eq!(version, 23);
     }
 
     #[test]
@@ -1200,7 +1239,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 19);
+        assert_eq!(version, 23);
         let foreign_key_errors: i64 = conn
             .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
                 row.get(0)

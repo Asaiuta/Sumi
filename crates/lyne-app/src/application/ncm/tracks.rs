@@ -1,4 +1,8 @@
-use super::{invalid, ncm_id};
+use super::{
+    invalid,
+    native_operations::{checked, require_user},
+    ncm_id,
+};
 
 use ncm_api_rs::Query;
 
@@ -14,14 +18,13 @@ const ARTIST_TRACK_PAGE_SIZE_MAX: i64 = 100;
 
 pub(super) async fn list_ncm_daily_song_tracks(
     data: &RequestContext,
+    user: u64,
 ) -> Result<Vec<NcmTrackSummary>, AppError> {
-    let mut query = Query::new();
-    inject_active_ncm_cookie(data, &mut query);
-
-    match data.client.recommend_songs(&query).await {
-        Ok(response) => Ok(read_daily_song_tracks(&response.body)),
-        Err(err) => ncm_error(err),
-    }
+    let body = account_response(data, user, Query::new(), |query| async move {
+        data.client.recommend_songs(&query).await
+    })
+    .await?;
+    Ok(read_daily_song_tracks(&body))
 }
 
 pub(super) async fn list_ncm_song_detail_tracks(
@@ -51,14 +54,13 @@ pub(super) async fn list_ncm_song_detail_tracks(
 
 pub(super) async fn list_ncm_personal_fm_tracks(
     data: &RequestContext,
+    user: u64,
 ) -> Result<Vec<NcmTrackSummary>, AppError> {
-    let mut query = Query::new();
-    inject_active_ncm_cookie(data, &mut query);
-
-    match data.client.personal_fm(&query).await {
-        Ok(response) => Ok(read_personal_fm_tracks(&response.body)),
-        Err(err) => ncm_error(err),
-    }
+    let body = account_response(data, user, Query::new(), |query| async move {
+        data.client.personal_fm(&query).await
+    })
+    .await?;
+    Ok(read_personal_fm_tracks(&body))
 }
 
 pub(super) async fn list_ncm_heartbeat_tracks(
@@ -77,17 +79,16 @@ pub(super) async fn list_ncm_heartbeat_tracks(
         .unwrap_or(song_id);
     let count = body.count.unwrap_or(1).clamp(1, 50);
 
-    let mut query = Query::new()
+    let query = Query::new()
         .param("id", &song_id.to_string())
         .param("pid", &body.playlist_id.to_string())
         .param("sid", &start_song_id.to_string())
         .param("count", &count.to_string());
-    inject_active_ncm_cookie(data, &mut query);
-
-    match data.client.playmode_intelligence_list(&query).await {
-        Ok(response) => Ok(read_heartbeat_tracks(&response.body)),
-        Err(err) => ncm_error(err),
-    }
+    let response = account_response(data, body.user_id, query, |query| async move {
+        data.client.playmode_intelligence_list(&query).await
+    })
+    .await?;
+    Ok(read_heartbeat_tracks(&response))
 }
 
 pub(super) async fn trash_ncm_personal_fm_track(
@@ -96,13 +97,18 @@ pub(super) async fn trash_ncm_personal_fm_track(
 ) -> Result<(), AppError> {
     let song_id = ncm_id(body.song_id)?;
 
-    let mut query = Query::new().param("id", &song_id.to_string());
-    inject_active_ncm_cookie(data, &mut query);
-
-    match data.client.fm_trash(&query).await {
-        Ok(_) => Ok(()),
-        Err(err) => ncm_error(err),
+    let seconds = body.played_secs.unwrap_or(0.0);
+    if !seconds.is_finite() || seconds < 0.0 {
+        return invalid("FM playback seconds must be finite and non-negative");
     }
+    let query = Query::new()
+        .param("id", &song_id.to_string())
+        .param("time", &seconds.floor().to_string());
+    account_response(data, body.user_id, query, |query| async move {
+        data.client.fm_trash(&query).await
+    })
+    .await?;
+    Ok(())
 }
 
 pub(super) async fn dislike_ncm_daily_song(
@@ -111,13 +117,12 @@ pub(super) async fn dislike_ncm_daily_song(
 ) -> Result<Option<NcmTrackSummary>, AppError> {
     let song_id = ncm_id(body.song_id)?;
 
-    let mut query = Query::new().param("id", &song_id.to_string());
-    inject_active_ncm_cookie(data, &mut query);
-
-    match data.client.recommend_songs_dislike(&query).await {
-        Ok(response) => Ok(read_daily_dislike_replacement(&response.body)),
-        Err(err) => ncm_error(err),
-    }
+    let query = Query::new().param("id", &song_id.to_string());
+    let response = account_response(data, body.user_id, query, |query| async move {
+        data.client.recommend_songs_dislike(&query).await
+    })
+    .await?;
+    Ok(read_daily_dislike_replacement(&response))
 }
 
 pub(super) async fn list_ncm_album_tracks(
@@ -173,3 +178,24 @@ pub(super) async fn list_ncm_artist_tracks(
         Err(err) => ncm_error(err),
     }
 }
+
+// Reuse the provider admission/commit lane and business-code checker. The send
+// closure is the sole SDK boundary, also used by deterministic offline fixtures.
+async fn account_response<F, Fut>(
+    data: &RequestContext,
+    user: u64,
+    mut query: Query,
+    send: F,
+) -> Result<serde_json::Value, AppError>
+where
+    F: FnOnce(Query) -> Fut,
+    Fut: std::future::Future<Output = Result<ncm_api_rs::ApiResponse, ncm_api_rs::NcmError>>,
+{
+    require_user(data, user)?;
+    data.commit(|_| Ok(())).await?;
+    inject_active_ncm_cookie(data, &mut query);
+    checked(send(query).await?)
+}
+
+#[cfg(test)]
+mod tests;

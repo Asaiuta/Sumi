@@ -833,12 +833,12 @@ fn unique_settings_temp_path(path: &Path, parent: &Path) -> PathBuf {
 }
 
 #[cfg(not(windows))]
-fn replace_settings_file(temp_path: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) fn replace_settings_file(temp_path: &Path, destination: &Path) -> std::io::Result<()> {
     fs::rename(temp_path, destination)
 }
 
 #[cfg(windows)]
-fn replace_settings_file(temp_path: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) fn replace_settings_file(temp_path: &Path, destination: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{
         MoveFileExW, ReplaceFileW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,

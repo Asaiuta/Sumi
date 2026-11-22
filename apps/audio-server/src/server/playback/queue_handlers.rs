@@ -47,6 +47,15 @@ async fn entries_response(ticket: Result<Ticket<Vec<QueueEntryRecord>>, AppError
     }
 }
 
+pub(super) async fn queue_mutation_response(
+    mutation: Result<Ticket<()>, AppError>,
+) -> HttpResponse {
+    match complete(mutation).await {
+        Ok(()) => HttpResponse::Ok().json(ApiResponse::success("Queue updated")),
+        Err(error) => application_error_response(error),
+    }
+}
+
 pub(super) async fn queue_next(
     data: web::Data<AppServices>,
     body: web::Json<QueueNextRequest>,
@@ -135,7 +144,7 @@ pub(super) async fn replace_persistent_queue(
     let body = body.into_inner();
     let request =
         sources(body.paths, body.entries).and_then(|sources| data.queue().replace(sources));
-    entries_response(request).await
+    queue_mutation_response(request).await
 }
 
 pub(super) async fn enqueue_persistent_queue(
@@ -143,7 +152,7 @@ pub(super) async fn enqueue_persistent_queue(
     body: web::Json<QueueEnqueueRequest>,
 ) -> HttpResponse {
     let body = body.into_inner();
-    entries_response(data.queue().enqueue(vec![QueueSource {
+    queue_mutation_response(data.queue().enqueue(vec![QueueSource {
         path: body.path,
         source_key: body.source_key,
     }]))
@@ -157,16 +166,16 @@ pub(super) async fn enqueue_persistent_queue_many(
     let body = body.into_inner();
     let request =
         sources(body.paths, body.entries).and_then(|sources| data.queue().enqueue(sources));
-    entries_response(request).await
+    queue_mutation_response(request).await
 }
 
 pub(super) async fn remove_persistent_queue_entry(
     data: web::Data<AppServices>,
     path: web::Path<QueueEntryPath>,
 ) -> HttpResponse {
-    entries_response(data.queue().remove(path.entry_id)).await
+    queue_mutation_response(data.queue().remove(path.entry_id)).await
 }
 
 pub(super) async fn clear_persistent_queue(data: web::Data<AppServices>) -> HttpResponse {
-    entries_response(data.queue().clear()).await
+    queue_mutation_response(data.queue().clear()).await
 }

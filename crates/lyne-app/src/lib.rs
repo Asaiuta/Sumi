@@ -9,6 +9,7 @@ pub mod bench_gate;
 #[doc(hidden)]
 pub mod bench_provenance;
 pub mod config;
+pub mod cue_sheet;
 pub mod diagnostics;
 pub mod eq_preamp;
 pub mod metadata;
