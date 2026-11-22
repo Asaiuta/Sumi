@@ -2,11 +2,17 @@
 [CmdletBinding()]
 param(
     [string]$TargetDir = '',
-    [string]$OutputDir = ''
+    [string]$OutputDir = '',
+    # Each variant rebuilds the whole dependency tree, so building only the one
+    # you need halves the release build time.
+    [ValidateSet('all', 'v3', 'v4')]
+    [string]$Variants = 'all'
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+. (Join-Path $PSScriptRoot 'project-cargo-env.ps1')
+$cacheRoot = Get-ProjectCargoCacheRoot -RepositoryRoot $repoRoot
 $targetTriple = 'x86_64-pc-windows-msvc'
 $originalFlags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
 $originalTarget = $env:CARGO_TARGET_DIR
@@ -16,22 +22,35 @@ if ($env:RUSTFLAGS -or $env:CARGO_ENCODED_RUSTFLAGS) {
     throw 'Unset RUSTFLAGS/CARGO_ENCODED_RUSTFLAGS; use CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS for extra flags.'
 }
 if (-not $TargetDir) {
-    $TargetDir = if ($originalTarget) { $originalTarget } else { Join-Path $repoRoot 'target/server-variants' }
+    $TargetDir = if ($originalTarget) {
+        Resolve-ProjectCargoTargetDir -Path $originalTarget -RepositoryRoot $repoRoot
+    } else {
+        Join-Path $cacheRoot 'target/server-variants'
+    }
+} else {
+    $TargetDir = Assert-ProjectBuildPath -Path $TargetDir -RepositoryRoot $cacheRoot
 }
-$TargetDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TargetDir)
 if (-not $OutputDir) {
-    $OutputDir = Join-Path (Split-Path $repoRoot -Parent) 'audio_engine'
+    $OutputDir = Join-Path $cacheRoot 'output/audio_engine'
 }
-$OutputDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
+$OutputDir = Assert-ProjectBuildPath -Path $OutputDir -RepositoryRoot $cacheRoot
+$cargoEnvironment = Set-ProjectCargoEnvironment -RepositoryRoot $repoRoot
 $stageScript = Join-Path $PSScriptRoot 'stage-windows-runtime.ps1'
 
-$variants = @(
+$allVariants = @(
     @{ Cpu = 'x86-64-v3'; Name = 'audio_server.exe' },
     @{ Cpu = 'x86-64-v4'; Name = 'audio_server_avx512.exe' }
 )
+$selectedVariants = if ($Variants -eq 'v3') {
+    @($allVariants[0])
+} elseif ($Variants -eq 'v4') {
+    @($allVariants[1])
+} else {
+    $allVariants
+}
 Push-Location $repoRoot
 try {
-    foreach ($variant in $variants) {
+    foreach ($variant in $selectedVariants) {
         # Different CPUs never share Cargo outputs, including the host staging tool.
         $variantTarget = Join-Path $TargetDir $variant.Cpu
         $env:CARGO_TARGET_DIR = $variantTarget
@@ -70,6 +89,6 @@ try {
     }
 } finally {
     $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $originalFlags
-    $env:CARGO_TARGET_DIR = $originalTarget
+    Restore-ProjectCargoEnvironment -PreviousEnvironment $cargoEnvironment
     Pop-Location
 }

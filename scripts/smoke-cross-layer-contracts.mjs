@@ -41,10 +41,10 @@ let launchError;
 child.on("error", (error) => { launchError = error; });
 let stderr = "";
 child.stderr.on("data", (chunk) => { stderr = (stderr + chunk.toString()).slice(-8192); });
-const exited = new Promise((resolve) => child.once("exit", resolve));
+const exited = new Promise((resolve) => child.once("close", resolve));
 const events = [];
 let socket;
-const report = { dataDir: path.relative(root, dataDir), checks: [] };
+const report = { dataDir: path.relative(root, dataDir), checks: [], pass: false };
 
 const request = async (route, body) => {
   const response = await fetch(`${base}${route}`, {
@@ -74,8 +74,8 @@ try {
   await until(async () => {
     try { return await request("/domain/playback/state"); } catch { return false; }
   }, "authenticated readiness");
-  assert.equal((await fetch(`${base}/domain/playback/state`)).status, 401);
-  assert.equal((await fetch(`${base}/state`, { headers: { Authorization: `Bearer ${token}` } })).status, 404);
+  assert.equal((await fetch(`${base}/domain/playback/state`, { signal: AbortSignal.timeout(2000) })).status, 401);
+  assert.equal((await fetch(`${base}/state`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(2000) })).status, 404);
   report.checks.push("authenticated readiness 200; unauthenticated 401; removed /state 404");
 
   socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, [`bearer.${token}`]);
@@ -132,17 +132,24 @@ try {
     snapshot.apply_status.streaming_first_buffer.state === "applied", "streaming decoder receipt");
   assert.ok((await request("/diagnostics/runtime")).snapshot.playback.streaming_v2);
   report.checks.push("streaming-v2 load acknowledgement via WS");
-  report.pass = true;
+} catch (error) {
+  report.error = error.message;
+  throw error;
 } finally {
   socket?.close();
+  let forced = false;
   if (child.exitCode === null && !launchError) {
     await request("/shutdown", {}).catch(() => undefined);
-    await Promise.race([exited, delay(6000)]);
+    await Promise.race([exited, delay(6000, undefined, { ref: false })]);
     if (child.exitCode === null) {
+      forced = true;
       child.kill();
       await exited;
     }
   }
+  report.exit = { code: child.exitCode, signal: child.signalCode, forced };
+  report.pass = !report.error && child.exitCode === 0 && !forced;
   await writeFile(path.join(dataDir, "report.json"), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report, null, 2));
+  if (!report.pass) process.exitCode = 1;
 }

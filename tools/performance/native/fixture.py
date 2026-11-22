@@ -56,6 +56,10 @@ class Endpoint:
 
 class OwnedChild:
     def __init__(self, binary, directory, env=None, args=()):
+        if os.environ.get("CODEX_ACCEPTANCE_DESKTOP"):
+            from windows import require_isolated_desktop
+
+            require_isolated_desktop()
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=False)
         self.stdout = open(self.directory / "stdout.log", "wb")

@@ -5,11 +5,9 @@ param([switch]$Check)
 $ErrorActionPreference = 'Stop'
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $nativeRoot = Join-Path $repoRoot 'apps/desktop-gpui'
-$originalTarget = $env:CARGO_TARGET_DIR
-if ($originalTarget) {
-    $env:CARGO_TARGET_DIR = [IO.Path]::GetFullPath($originalTarget)
-}
-$nativeTarget = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repoRoot 'target' }
+. (Join-Path $PSScriptRoot 'project-cargo-env.ps1')
+$cargoEnvironment = Set-ProjectCargoEnvironment -RepositoryRoot $repoRoot
+$nativeTarget = $env:CARGO_TARGET_DIR
 
 Push-Location $repoRoot
 try {
@@ -19,5 +17,5 @@ try {
     & "$PSScriptRoot/stage-windows-runtime.ps1" -Root (Join-Path $nativeTarget 'release/lyne-desktop-gpui.exe') -TargetDir $nativeTarget
 } finally {
     Pop-Location
-    $env:CARGO_TARGET_DIR = $originalTarget
+    Restore-ProjectCargoEnvironment -PreviousEnvironment $cargoEnvironment
 }

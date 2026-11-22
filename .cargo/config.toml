@@ -4,4 +4,6 @@
 target-dir = "target"
 
 [target.x86_64-pc-windows-msvc]
+# rust-lld ships with the rustup toolchain and links far faster than link.exe.
+linker = "rust-lld"
 rustflags = ["-C", "target-feature=+crt-static"]

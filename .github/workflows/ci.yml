@@ -23,6 +23,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Prepare project-local Rust cache paths
+        run: |
+          $buildRoot = $env:GITHUB_WORKSPACE
+          $cargoHome = Join-Path $buildRoot '.tmp/cargo-home'
+          $cargoTemp = Join-Path $buildRoot '.tmp/cargo-temp'
+          $targetDir = Join-Path $buildRoot 'target'
+          New-Item -ItemType Directory -Force -Path $cargoHome, $cargoTemp, $targetDir | Out-Null
+          @(
+            "CARGO_HOME=$cargoHome",
+            "CARGO_TARGET_DIR=$targetDir",
+            "TEMP=$cargoTemp",
+            "TMP=$cargoTemp"
+          ) | Add-Content -LiteralPath $env:GITHUB_ENV
+
       - name: Build wrapper regression tests
         run: pwsh -NoProfile -File scripts/tests/build_all.tests.ps1
 
@@ -37,6 +51,9 @@ jobs:
       # Cargo.lock. Unpushed or unpinned core work is intentionally excluded.
       - name: Format
         run: cargo fmt --all -- --check
+
+      - name: Native localization catalogs and source
+        run: python apps/desktop-gpui/scripts/check-locales.py
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings

@@ -6,6 +6,7 @@ $fixture = Join-Path $repoRoot ('.tmp/build-all-tests-' + [guid]::NewGuid().ToSt
 $scripts = Join-Path $fixture 'repo/scripts'
 New-Item -ItemType Directory -Path $scripts -Force | Out-Null
 Copy-Item -LiteralPath $buildScript -Destination (Join-Path $scripts 'build_all.ps1')
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../project-cargo-env.ps1') -Destination (Join-Path $scripts 'project-cargo-env.ps1')
 @'
 param([string]$Root, [string]$TargetDir, [string]$Profile)
 $state = $global:BuildAllTest
@@ -60,8 +61,12 @@ function Expect-Failure([scriptblock]$Action, [string]$Text) {
 }
 
 $environment = @{}
-foreach ($name in @('RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'CARGO_TARGET_DIR', 'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS')) {
-    $environment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+foreach ($name in @('RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'CARGO_HOME', 'CARGO_TARGET_DIR', 'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS', 'TEMP', 'TMP')) {
+    $environment[$name] = if (Test-Path -LiteralPath "Env:$name") {
+        [Environment]::GetEnvironmentVariable($name, 'Process')
+    } else {
+        $null
+    }
     Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
 }
 $foreign = Join-Path $fixture 'foreign working directory'
@@ -69,9 +74,9 @@ New-Item -ItemType Directory -Path $foreign -Force | Out-Null
 Push-Location $foreign
 try {
     New-State $null
-    & $copiedBuild -TargetDir 'custom target' -OutputDir 'custom exports'
-    $customTarget = Join-Path $foreign 'custom target'
-    $exports = Join-Path $foreign 'custom exports'
+    $customTarget = Join-Path (Split-Path $scripts -Parent) 'target/custom'
+    & $copiedBuild -TargetDir 'target/custom' -OutputDir 'output/custom-exports'
+    $exports = Join-Path (Split-Path $scripts -Parent) 'output/custom-exports'
     Assert-True ($global:BuildAllTest.Calls.Count -eq 2) 'Expected two builds'
     Assert-True ($global:BuildAllTest.Staged.Count -eq 2) 'Both binaries require staging'
     Assert-True ((Get-Content -Raw -LiteralPath (Join-Path $exports 'audio_server.exe')).Trim() -eq 'x86-64-v3') 'Wrong AVX2 export'
@@ -82,32 +87,39 @@ try {
     }
     Assert-True (@($global:BuildAllTest.Locations | Where-Object { $_ -ne (Join-Path $fixture 'repo') }).Count -eq 0) 'Build ran outside repository'
     Assert-True ((Get-Location).Path -eq $foreign) 'Working directory was not restored'
-    Assert-True ($null -eq $env:CARGO_TARGET_DIR -and $null -eq $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS) 'Absent environment was not restored'
+    Assert-True ($null -eq $env:CARGO_HOME -and $null -eq $env:CARGO_TARGET_DIR -and $null -eq $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS -and $null -eq $env:TEMP -and $null -eq $env:TMP) 'Absent environment was not restored'
     Write-Output 'PASS: relative overrides, foreign cwd, isolated CPUs, runtime export, copied artifacts, absent environment'
 
-    $env:CARGO_TARGET_DIR = Join-Path $fixture 'environment target'
+    $env:CARGO_TARGET_DIR = Join-Path $fixture 'repo/target/environment'
+    $env:CARGO_HOME = Join-Path $fixture 'repo/.tmp/original-cargo-home'
+    $env:TEMP = Join-Path $fixture 'repo/.tmp/original-temp'
+    $env:TMP = $env:TEMP
     $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C debuginfo=1'
     New-State '-C debuginfo=1'
-    & $copiedBuild -OutputDir (Join-Path $fixture 'environment exports')
+    & $copiedBuild -OutputDir (Join-Path (Split-Path $scripts -Parent) 'output/environment-exports')
     Assert-True ($global:BuildAllTest.Flags[0] -match 'debuginfo=1.*crt-static.*x86-64-v3') 'Existing target flags were lost'
     Assert-True ($env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS -eq '-C debuginfo=1') 'Existing flags were not restored'
-    Assert-True ($env:CARGO_TARGET_DIR -eq (Join-Path $fixture 'environment target')) 'Existing target was not restored'
+    Assert-True ($env:CARGO_TARGET_DIR -eq (Join-Path $fixture 'repo/target/environment')) 'Existing target was not restored'
+    Assert-True ($env:CARGO_HOME -eq (Join-Path $fixture 'repo/.tmp/original-cargo-home')) 'Existing Cargo home was not restored'
+    Assert-True ($env:TEMP -eq (Join-Path $fixture 'repo/.tmp/original-temp') -and $env:TMP -eq $env:TEMP) 'Existing temp paths were not restored'
     Write-Output 'PASS: existing environment preserved on success'
 
     foreach ($case in @('FailBuild', 'FailStage', 'MissingBinary')) {
         New-State '-C debuginfo=1'
         $global:BuildAllTest[$case] = $true
-        $out = Join-Path $fixture $case
+        $out = Join-Path (Split-Path $scripts -Parent) "output/$case"
         $expected = switch ($case) {
             'FailBuild' { 'exit 7' }
             'FailStage' { 'Fixture stage failure' }
             'MissingBinary' { 'Server binary not found' }
         }
-        Expect-Failure { & $copiedBuild -TargetDir (Join-Path $fixture "$case-target") -OutputDir $out } $expected
+        Expect-Failure { & $copiedBuild -TargetDir "target/$case-target" -OutputDir $out } $expected
         Assert-True (-not (Test-Path -LiteralPath $out)) 'Failed build/staging published exports'
         Assert-True ($global:BuildAllTest.Calls.Count -eq 1) 'Failure did not stop the second build'
         Assert-True ($env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS -eq '-C debuginfo=1') 'Failure leaked target flags'
-        Assert-True ($env:CARGO_TARGET_DIR -eq (Join-Path $fixture 'environment target')) 'Failure leaked target directory'
+        Assert-True ($env:CARGO_TARGET_DIR -eq (Join-Path $fixture 'repo/target/environment')) 'Failure leaked target directory'
+        Assert-True ($env:CARGO_HOME -eq (Join-Path $fixture 'repo/.tmp/original-cargo-home')) 'Failure leaked Cargo home'
+        Assert-True ($env:TEMP -eq (Join-Path $fixture 'repo/.tmp/original-temp') -and $env:TMP -eq $env:TEMP) 'Failure leaked temp paths'
         Assert-True ((Get-Location).Path -eq $foreign) 'Failure leaked current directory'
         Write-Output "PASS: $case stops export and restores environment"
     }

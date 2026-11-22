@@ -3,14 +3,17 @@
 import ctypes as c
 import ctypes.wintypes as w
 import math
+import os
 import platform
 import time
+import uuid
 
 import psutil
 import win32api
 import win32con
 import win32gui
 import win32process
+import win32service
 import win32ui
 from PIL import Image, ImageStat
 
@@ -26,6 +29,14 @@ user.GetDpiForWindow.argtypes = [w.HWND]
 user.GetDpiForWindow.restype = w.UINT
 user.PrintWindow.argtypes = [w.HWND, w.HDC, w.UINT]
 user.PrintWindow.restype = w.BOOL
+user.CreateDesktopW.argtypes = [w.LPCWSTR, w.LPCWSTR, c.c_void_p, w.DWORD, w.DWORD, c.c_void_p]
+user.CreateDesktopW.restype = w.HANDLE
+user.CloseDesktop.argtypes = [w.HANDLE]
+user.CloseDesktop.restype = w.BOOL
+user.OpenInputDesktop.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+user.OpenInputDesktop.restype = w.HANDLE
+user.GetUserObjectInformationW.argtypes = [w.HANDLE, w.INT, c.c_void_p, w.DWORD, c.POINTER(w.DWORD)]
+user.GetUserObjectInformationW.restype = w.BOOL
 
 
 def dpi_aware():
@@ -33,6 +44,63 @@ def dpi_aware():
         raise RuntimeError("64-bit Python required for working-set/PDH structures")
     user.SetProcessDpiAwarenessContext.argtypes = [c.c_void_p]
     user.SetProcessDpiAwarenessContext(c.c_void_p(-4))
+
+
+def keep_behind(hwnd):
+    win32gui.SetWindowPos(
+        hwnd,
+        win32con.HWND_BOTTOM,
+        0,
+        0,
+        0,
+        0,
+        win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE,
+    )
+
+
+def create_isolated_desktop():
+    name = f"CodexAcceptance-{uuid.uuid4().hex}"
+    access = 0x0001 | 0x0002 | 0x0008 | 0x0040 | 0x0080
+    handle = user.CreateDesktopW(name, None, None, 0, access, None)
+    if not handle:
+        raise c.WinError(c.get_last_error())
+    return name, handle
+
+
+def active_input_desktop_name():
+    handle = user.OpenInputDesktop(0, False, 0x0001)
+    if not handle:
+        raise c.WinError(c.get_last_error())
+    try:
+        size = w.DWORD()
+        user.GetUserObjectInformationW(handle, 2, None, 0, c.byref(size))
+        if not size.value:
+            raise c.WinError(c.get_last_error())
+        value = c.create_unicode_buffer(size.value // c.sizeof(c.c_wchar))
+        if not user.GetUserObjectInformationW(handle, 2, value, size.value, c.byref(size)):
+            raise c.WinError(c.get_last_error())
+        return value.value
+    finally:
+        user.CloseDesktop(handle)
+
+
+def foreground_owner():
+    hwnd = win32gui.GetForegroundWindow()
+    if not hwnd:
+        return dict(hwnd=0, pid=0, thread=0)
+    thread, pid = win32process.GetWindowThreadProcessId(hwnd)
+    return dict(hwnd=int(hwnd), pid=pid, thread=thread)
+
+
+def thread_desktop(thread):
+    return win32service.GetUserObjectInformation(win32service.GetThreadDesktop(thread), win32con.UOI_NAME)
+
+
+def require_isolated_desktop(thread=None):
+    expected = os.environ.get("CODEX_ACCEPTANCE_DESKTOP")
+    actual = thread_desktop(thread or win32api.GetCurrentThreadId())
+    if not expected or actual != expected or actual.casefold() == active_input_desktop_name().casefold():
+        raise RuntimeError(f"expected inactive desktop {expected!r}, found {actual!r}")
 
 
 def hardware_metadata():
@@ -195,7 +263,7 @@ def process_sample(pid):
 
 
 class NativeWindow:
-    def __init__(self, process, width=1280, height=800):
+    def __init__(self, process, width=1280, height=800, *, background=False):
         self.process = process
         deadline = time.perf_counter() + 30
         self.hwnd = None
@@ -203,6 +271,8 @@ class NativeWindow:
             matches = []
 
             def visit(hwnd, _):
+                if background and (not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd)):
+                    return
                 if win32process.GetWindowThreadProcessId(hwnd)[1] == process.pid and win32gui.GetWindowText(
                     hwnd
                 ):
@@ -219,14 +289,25 @@ class NativeWindow:
             time.sleep(0.1)
         if not self.hwnd:
             raise TimeoutError("owned native window did not appear")
-        win32gui.ShowWindow(self.hwnd, win32con.SW_RESTORE)
+        if os.environ.get("CODEX_ACCEPTANCE_DESKTOP"):
+            require_isolated_desktop(win32process.GetWindowThreadProcessId(self.hwnd)[0])
+        if background:
+            keep_behind(self.hwnd)
+        else:
+            win32gui.ShowWindow(self.hwnd, win32con.SW_RESTORE)
         scale = user.GetDpiForWindow(self.hwnd) / 96
         target = (round(width * scale), round(height * scale))
         for _ in range(4):
             left, top, right, bottom = win32gui.GetWindowRect(self.hwnd)
             _, _, cw, ch = win32gui.GetClientRect(self.hwnd)
-            win32gui.MoveWindow(
-                self.hwnd, 80, 80, right - left + target[0] - cw, bottom - top + target[1] - ch, True
+            win32gui.SetWindowPos(
+                self.hwnd,
+                0,
+                80,
+                80,
+                right - left + target[0] - cw,
+                bottom - top + target[1] - ch,
+                win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE,
             )
             time.sleep(0.2)
             if win32gui.GetClientRect(self.hwnd)[2:] == target:

@@ -201,6 +201,35 @@ these anomalies, even without enforcement. A completed run is not a performance-
 availability, not numerical thresholds. Inspect all `coverage` and per-metric
 status fields even when no collectors were required.
 
+## Cache settings acceptance on Windows
+
+Use a fresh receipt and output directory for each invocation. The installed reference
+uses a private Windows desktop and a temporary user profile under the output directory.
+Use the `native-probe` build for native captures on the same kind of private desktop.
+It launches with `--probe-no-activate`, checks the readiness receipt, and tolerates the
+missing shell tray on the private desktop. Both collectors use fresh profiles.
+
+```powershell
+$tools = 'tools/performance/native'
+$out = 'tools/performance/output/cache-001'
+$python = (Get-Command python.exe).Source
+& $python "$tools/isolated_desktop.py" --receipt "$out/reference.json" -- $python "$tools/cache_usage.py" reference --binary 'F:/Splayer-Next/SPlayer-Next.exe' --out "$out/reference"
+if ($LASTEXITCODE) { throw 'Reference capture failed' }
+& $python "$tools/isolated_desktop.py" --receipt "$out/native.json" -- $python "$tools/cache_usage.py" native --binary $probeBinary --out "$out/native"
+if ($LASTEXITCODE) { throw 'Native capture failed' }
+& $python apps/desktop-gpui/scripts/compare-images.py "$out/reference/usage.png" "$out/native/usage.png" "$out/comparison"
+```
+
+Set `$probeBinary` to the measurement executable with its runtime DLLs alongside it.
+The reference collector additionally uses Python `playwright` (tested with 1.58.0) over
+the owned Electron loopback debugger. The native collector uses `rapidocr-onnxruntime`
+(tested with 1.2.3). Both use the base native fixture dependencies.
+
+Check both outer receipts for `status=completed` before comparing captures. The runner
+keeps stdout/stderr in `<receipt>.log`, records the collector exit, samples foreground
+ownership, and reaps the Windows job on failure or timeout. It gives helpers two seconds
+to exit after the collector finishes. The PNG comparison reports pixel differences.
+
 ## Development checks
 
 ```powershell

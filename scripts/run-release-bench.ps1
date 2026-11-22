@@ -28,12 +28,17 @@ function Resolve-RepoRoot {
 
 $repoRoot = Resolve-RepoRoot
 Set-Location $repoRoot
+. (Join-Path $PSScriptRoot "project-cargo-env.ps1")
+$cargoEnvironment = Set-ProjectCargoEnvironment -RepositoryRoot $repoRoot
+$benchExitCode = 1
 
-if (-not $TargetDir) {
-    $targetBase = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
-    # Keep benchmark outputs separate from distributed application artifacts.
-    $TargetDir = Join-Path $targetBase 'benchmarks'
-}
+try {
+    if (-not $TargetDir) {
+        $targetBase = $env:CARGO_TARGET_DIR
+        # Keep benchmark outputs separate from distributed application artifacts.
+        $TargetDir = Join-Path $targetBase 'benchmarks'
+    }
+    $TargetDir = Resolve-ProjectCargoTargetDir -Path $TargetDir -RepositoryRoot $repoRoot
 
 $stageScript = Join-Path $PSScriptRoot "stage-windows-runtime.ps1"
 
@@ -61,4 +66,9 @@ if (-not $exe) {
 
 Write-Host (">>> running " + $exe.FullName + " " + ($BenchArgs -join " ")) -ForegroundColor Cyan
 & $exe.FullName @BenchArgs
-exit $LASTEXITCODE
+$benchExitCode = $LASTEXITCODE
+} finally {
+    Restore-ProjectCargoEnvironment -PreviousEnvironment $cargoEnvironment
+}
+
+exit $benchExitCode
