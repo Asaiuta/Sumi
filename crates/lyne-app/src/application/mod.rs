@@ -6,6 +6,7 @@ pub mod assets;
 pub(crate) mod bootstrap;
 pub mod cache_usage;
 pub mod changes;
+pub mod cloud_upload;
 pub mod diagnostics;
 pub mod downloads;
 pub mod effects;
@@ -23,6 +24,7 @@ mod runtime;
 pub mod settings;
 pub(crate) mod settings_file;
 pub(crate) mod state;
+mod transfer_client;
 pub mod webdav;
 
 pub use runtime::{AppOptions, AppRuntime, AppServices, RuntimePhase};

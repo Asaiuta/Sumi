@@ -201,6 +201,7 @@ pub(crate) fn create_state(
             radio: Default::default(),
             daily: Default::default(),
             account_revision: std::sync::atomic::AtomicU64::new(0),
+            uploads: Default::default(),
             jobs: Arc::new(Jobs::new(tokio::runtime::Handle::current(), 32)),
             cache_jobs: Arc::new(Jobs::new(tokio::runtime::Handle::current(), 2)),
             ncm_client: Arc::clone(&ncm_client),

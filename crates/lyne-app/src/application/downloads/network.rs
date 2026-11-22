@@ -1,79 +1,17 @@
 //! Destination policy for application-owned transfers, separate from decoder I/O.
-use reqwest::{
-    dns::{Addrs, Name, Resolve, Resolving},
-    Url,
-};
-use std::{net::IpAddr, sync::Arc, time::Duration};
+use super::super::transfer_client;
+use reqwest::Url;
 
 pub(crate) fn validate_url(url: &Url) -> Result<(), String> {
-    let host = url
-        .host_str()
-        .unwrap_or_default()
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if url.scheme() != "https"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.port_or_known_default() != Some(443)
-        || !host.ends_with(".music.126.net")
-    {
+    let host = transfer_client::host(url);
+    if !transfer_client::https(url) || !host.ends_with(".music.126.net") {
         return Err(format!("下载地址不受支持：{host}"));
     }
     Ok(())
 }
 
-fn public(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(ip) => {
-            let [a, b, _, _] = ip.octets();
-            !ip.is_private()
-                && !ip.is_loopback()
-                && !ip.is_link_local()
-                && !ip.is_broadcast()
-                && !ip.is_documentation()
-                && !ip.is_multicast()
-                && !ip.is_unspecified()
-                && a != 0
-                && a < 224
-                && !(a == 100 && (64..=127).contains(&b))
-                && !(a == 192 && b == 0)
-                && !(a == 198 && (b == 18 || b == 19))
-        }
-        IpAddr::V6(ip) => {
-            if let Some(ip) = ip.to_ipv4() {
-                return public(ip.into());
-            }
-            let segments = ip.segments();
-            !ip.is_loopback()
-                && !ip.is_unspecified()
-                && !ip.is_multicast()
-                && (segments[0] & 0xe000) == 0x2000
-                && !(segments[0] == 0x2001 && matches!(segments[1], 0 | 2 | 0xdb8))
-        }
-    }
-}
-
-struct PublicResolver;
-impl Resolve for PublicResolver {
-    fn resolve(&self, name: Name) -> Resolving {
-        Box::pin(async move {
-            let addresses: Vec<_> = tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
-            if addresses.is_empty() || addresses.iter().any(|address| !public(address.ip())) {
-                return Err(
-                    std::io::Error::other("Download destination is not a public address").into(),
-                );
-            }
-            Ok(Box::new(addresses.into_iter()) as Addrs)
-        })
-    }
-}
-
 pub(crate) fn client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        // The checked resolver must resolve the actual destination, not a proxy.
-        .no_proxy()
-        .connect_timeout(Duration::from_secs(5))
-        .dns_resolver(Arc::new(PublicResolver))
+    transfer_client::builder()
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 5 {
                 return attempt.error("Too many download redirects");
@@ -89,7 +27,7 @@ pub(crate) fn client() -> Result<reqwest::Client, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{public, validate_url};
+    use super::{transfer_client::public, validate_url};
     #[test]
     fn every_hop_requires_https_label_boundary_and_public_connection_address() {
         for url in [

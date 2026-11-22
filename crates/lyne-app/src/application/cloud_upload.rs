@@ -1,0 +1,493 @@
+//! Account-scoped, bounded queue for explicitly selected local audio files.
+mod protocol;
+pub use protocol::SUPPORTED_EXTENSIONS;
+
+use super::{
+    changes::Domain, jobs::Cancellation, jobs::Ticket, state::AppState, AppError, AppServices,
+};
+use parking_lot::Mutex;
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+};
+use tokio::sync::watch;
+
+const LIMIT: usize = 200;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub user: u64,
+    pub revision: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Queued,
+    Checking,
+    Uploading,
+    Finishing,
+    Done,
+    Instant,
+    Failed,
+    Cancelled,
+}
+
+impl Stage {
+    pub fn terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Done | Self::Instant | Self::Failed | Self::Cancelled
+        )
+    }
+}
+
+#[derive(Clone)]
+pub struct Row {
+    pub id: u64,
+    pub name: Arc<str>,
+    pub stage: Stage,
+    pub size: u64,
+    pub error: Option<Arc<str>>,
+    pub retryable: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum Action {
+    Cancel(u64),
+    Retry(u64, Option<u64>),
+    Remove(u64),
+    ClearFinished,
+}
+
+#[derive(Clone)]
+pub struct CloudUpload(pub(super) AppServices);
+
+#[derive(Default)]
+pub(super) struct Queue {
+    state: Mutex<State>,
+    changed: watch::Sender<u64>,
+}
+
+#[derive(Default)]
+struct State {
+    rows: Vec<Entry>,
+    next_id: u64,
+    running: bool,
+    active: Option<Active>,
+}
+
+struct Entry {
+    row: Row,
+    account: Account,
+    path: PathBuf,
+    remaining: Arc<Mutex<Option<u64>>>,
+}
+
+#[derive(Clone)]
+struct Active {
+    id: u64,
+    cancel: Cancellation,
+    sent: Arc<AtomicU64>,
+}
+
+impl Queue {
+    fn publish(&self) {
+        self.changed
+            .send_modify(|revision| *revision = revision.wrapping_add(1));
+    }
+
+    pub(super) fn account_changed(&self) {
+        let mut state = self.state.lock();
+        for entry in &mut state.rows {
+            if entry.row.stage == Stage::Queued {
+                entry.row.stage = Stage::Failed;
+                entry.row.error = Some("NetEase account changed before upload started".into());
+                entry.row.retryable = false;
+            }
+        }
+        self.publish();
+    }
+
+    fn update(&self, id: u64, update: impl FnOnce(&mut Row)) {
+        if let Some(entry) = self
+            .state
+            .lock()
+            .rows
+            .iter_mut()
+            .find(|entry| entry.row.id == id)
+        {
+            update(&mut entry.row);
+            self.publish();
+        }
+    }
+}
+
+impl CloudUpload {
+    pub fn subscribe(&self) -> Result<watch::Receiver<u64>, AppError> {
+        Ok(self.0.state()?.online.uploads.changed.subscribe())
+    }
+
+    pub fn rows(&self, account: Account) -> Result<Vec<Row>, AppError> {
+        let state = self.0.state()?;
+        let queue = state.online.uploads.state.lock();
+        Ok(queue
+            .rows
+            .iter()
+            .filter(|entry| entry.account == account)
+            .map(|entry| entry.row.clone())
+            .collect())
+    }
+
+    pub fn sent(&self, id: u64) -> u64 {
+        self.0
+            .state()
+            .ok()
+            .and_then(|state| {
+                state
+                    .online
+                    .uploads
+                    .state
+                    .lock()
+                    .active
+                    .as_ref()
+                    .filter(|active| active.id == id)
+                    .map(|active| active.sent.load(Ordering::Relaxed))
+            })
+            .unwrap_or_default()
+    }
+
+    /// Calling this method is the file selection confirmation. Paths can only
+    /// be supplied by the desktop picker and are retained in memory.
+    pub fn enqueue(
+        &self,
+        account: Account,
+        paths: Vec<PathBuf>,
+        available: Option<u64>,
+    ) -> Result<Ticket<()>, AppError> {
+        if paths.is_empty() || paths.len() > LIMIT {
+            return Err(AppError::InvalidInput(
+                "Select between 1 and 200 audio files".into(),
+            ));
+        }
+        let state = self.0.state()?;
+        let owned = state.clone();
+        state.control.submit(move || {
+            cookie(&owned, account)?;
+            let queue = &owned.online.uploads;
+            let mut data = queue.state.lock();
+            if paths.len() > LIMIT - data.rows.len() {
+                return Err(AppError::InvalidInput(
+                    "The cloud upload queue holds up to 200 files".into(),
+                ));
+            }
+            start_worker(&owned, &mut data)?;
+            let remaining = Arc::new(Mutex::new(available));
+            for path in paths {
+                if data.rows.iter().any(|entry| {
+                    entry.account == account && !entry.row.stage.terminal() && entry.path == path
+                }) {
+                    continue;
+                }
+                data.next_id += 1;
+                let id = data.next_id;
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into();
+                data.rows.push(Entry {
+                    row: Row {
+                        id,
+                        name,
+                        stage: Stage::Queued,
+                        size: 0,
+                        error: None,
+                        retryable: false,
+                    },
+                    account,
+                    path,
+                    remaining: remaining.clone(),
+                });
+            }
+            queue.publish();
+            Ok(())
+        })
+    }
+
+    pub fn action(&self, account: Account, action: Action) -> Result<Ticket<()>, AppError> {
+        let state = self.0.state()?;
+        let owned = state.clone();
+        state.control.submit(move || {
+            owned.closing.check()?;
+            let queue = &owned.online.uploads;
+            let mut data = queue.state.lock();
+            if matches!(action, Action::ClearFinished) {
+                data.rows
+                    .retain(|entry| entry.account != account || !entry.row.stage.terminal());
+            } else {
+                let id = match action {
+                    Action::Cancel(id) | Action::Retry(id, _) | Action::Remove(id) => id,
+                    Action::ClearFinished => unreachable!(),
+                };
+                let index = data
+                    .rows
+                    .iter()
+                    .position(|entry| entry.row.id == id)
+                    .ok_or_else(|| {
+                        AppError::Conflict("Cloud upload row no longer exists".into())
+                    })?;
+                if data.rows[index].account != account {
+                    return Err(account_changed());
+                }
+                let row = &data.rows[index].row;
+                match action {
+                    Action::Cancel(_) if row.stage == Stage::Queued => {
+                        data.rows[index].row.stage = Stage::Cancelled;
+                    }
+                    Action::Cancel(_)
+                        if matches!(
+                            row.stage,
+                            Stage::Checking | Stage::Uploading | Stage::Finishing
+                        ) =>
+                    {
+                        if let Some(active) = &data.active {
+                            active.cancel.cancel();
+                        }
+                    }
+                    Action::Retry(_, available)
+                        if row.retryable || row.stage == Stage::Cancelled =>
+                    {
+                        cookie(&owned, account)?;
+                        start_worker(&owned, &mut data)?;
+                        let mut entry = data.rows.remove(index);
+                        entry.row.stage = Stage::Queued;
+                        entry.row.error = None;
+                        entry.row.retryable = false;
+                        entry.remaining = Arc::new(Mutex::new(available));
+                        data.rows.push(entry);
+                    }
+                    Action::Remove(_) if row.stage.terminal() => {
+                        data.rows.remove(index);
+                    }
+                    _ => {
+                        return Err(AppError::Conflict(
+                            "Cloud upload action is unavailable".into(),
+                        ))
+                    }
+                }
+            }
+            queue.publish();
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn account_change_fails_waiting_rows_without_cancelling_the_active_transfer() {
+        let queue = Queue::default();
+        let account = Account {
+            user: 17,
+            revision: 4,
+        };
+        let active_cancel = Cancellation::default();
+        let active = Active {
+            id: 2,
+            cancel: active_cancel.clone(),
+            sent: Arc::default(),
+        };
+        {
+            let mut state = queue.state.lock();
+            state.rows = [
+                Entry {
+                    row: Row {
+                        id: 1,
+                        name: "queued.mp3".into(),
+                        stage: Stage::Queued,
+                        size: 0,
+                        error: None,
+                        retryable: false,
+                    },
+                    account,
+                    path: PathBuf::new(),
+                    remaining: Arc::new(Mutex::new(None)),
+                },
+                Entry {
+                    row: Row {
+                        id: 2,
+                        name: "active.mp3".into(),
+                        stage: Stage::Uploading,
+                        size: 100,
+                        error: None,
+                        retryable: false,
+                    },
+                    account,
+                    path: PathBuf::new(),
+                    remaining: Arc::new(Mutex::new(None)),
+                },
+            ]
+            .into();
+            state.active = Some(active);
+        }
+
+        queue.account_changed();
+        let state = queue.state.lock();
+        assert_eq!(state.rows[0].row.stage, Stage::Failed);
+        assert_eq!(state.rows[1].row.stage, Stage::Uploading);
+        assert!(!active_cancel.is_cancelled());
+    }
+}
+
+fn account_changed() -> AppError {
+    AppError::Conflict("NetEase account changed during cloud upload".into())
+}
+
+fn cookie(state: &AppState, account: Account) -> Result<String, AppError> {
+    state.closing.check()?;
+    if state.online.account_revision.load(Ordering::Acquire) != account.revision {
+        return Err(account_changed());
+    }
+    state
+        .app_db
+        .active_ncm_account()
+        .map_err(AppError::Failed)?
+        .filter(|current| {
+            u64::try_from(current.user_id) == Ok(account.user) && !current.cookie.trim().is_empty()
+        })
+        .map(|current| current.cookie)
+        .ok_or_else(account_changed)
+}
+
+fn start_worker(state: &Arc<AppState>, queue: &mut State) -> Result<(), AppError> {
+    if !queue.running {
+        let owned = state.clone();
+        state.online.jobs.spawn_drain(async move {
+            run(owned).await;
+            Ok(())
+        })?;
+        queue.running = true;
+    }
+    Ok(())
+}
+
+fn claim(queue: &Queue) -> Option<(Account, Active, PathBuf, Arc<Mutex<Option<u64>>>)> {
+    let mut data = queue.state.lock();
+    let Some(index) = data
+        .rows
+        .iter()
+        .position(|entry| entry.row.stage == Stage::Queued)
+    else {
+        data.running = false;
+        return None;
+    };
+    let entry = &mut data.rows[index];
+    entry.row.stage = Stage::Checking;
+    let account = entry.account;
+    let active = Active {
+        id: entry.row.id,
+        cancel: Cancellation::default(),
+        sent: Arc::default(),
+    };
+    let path = entry.path.clone();
+    let remaining = entry.remaining.clone();
+    data.active = Some(active.clone());
+    queue.publish();
+    Some((account, active, path, remaining))
+}
+
+async fn run(state: Arc<AppState>) {
+    let queue = &state.online.uploads;
+    let client = super::transfer_client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build();
+    let mut refresh = None;
+    while let Some((account, active, path, remaining)) = claim(queue) {
+        let result = run_file(&state, account, &active, path, &remaining, client.as_ref()).await;
+        let mut data = queue.state.lock();
+        data.active = None;
+        if let Some(entry) = data.rows.iter_mut().find(|entry| entry.row.id == active.id) {
+            match result {
+                Ok(instant) => {
+                    entry.row.stage = if instant { Stage::Instant } else { Stage::Done };
+                    refresh = Some(account);
+                }
+                Err(error) => {
+                    entry.row.stage = if matches!(error, AppError::Cancelled) {
+                        Stage::Cancelled
+                    } else {
+                        Stage::Failed
+                    };
+                    entry.row.retryable = !matches!(error, AppError::Conflict(_));
+                    if entry.row.stage == Stage::Failed {
+                        entry.row.error = Some(error.to_string().into());
+                    }
+                }
+            }
+            queue.publish();
+        }
+    }
+    if refresh.is_some_and(|account| {
+        state.online.account_revision.load(Ordering::Acquire) == account.revision
+    }) {
+        state.changes.publish(&[Domain::Providers]);
+    }
+}
+
+async fn run_file(
+    state: &AppState,
+    account: Account,
+    active: &Active,
+    path: PathBuf,
+    remaining: &Mutex<Option<u64>>,
+    client: Result<&reqwest::Client, &reqwest::Error>,
+) -> Result<bool, AppError> {
+    let client = client.map_err(|error| AppError::Failed(error.to_string()))?;
+    active.cancel.check()?;
+    let secret = cookie(state, account)?;
+    let space = *remaining.lock();
+    let local_cancel = active.cancel.clone();
+    let shutdown = state.closing.clone();
+    let mut prepare = tokio::task::spawn_blocking(move || {
+        protocol::prepare(&path, space, &local_cancel, &shutdown)
+    });
+    let prepared = tokio::select! {
+        result = &mut prepare => result,
+        _ = state.closing.cancelled() => {
+            active.cancel.cancel();
+            prepare.await
+        }
+    }
+    .map_err(|error| AppError::Failed(error.to_string()))??;
+    active.cancel.check()?;
+    state
+        .online
+        .uploads
+        .update(active.id, |row| row.size = prepared.size);
+    let api = protocol::Ncm {
+        client: &state.online.ncm_client,
+        cookie: secret,
+    };
+    let result = tokio::select! {
+        result = protocol::upload(&api, client, prepared, active, |stage| {
+            let mut queue = state.online.uploads.state.lock();
+            active.cancel.check()?;
+            state.closing.check()?;
+            let entry = queue.rows.iter_mut().find(|entry| entry.row.id == active.id)
+                .ok_or(AppError::Cancelled)?;
+            entry.row.stage = stage;
+            state.online.uploads.publish();
+            Ok(())
+        }) => result,
+        _ = state.closing.cancelled() => Err(AppError::Cancelled),
+    }?;
+    if let Some(bytes) = remaining.lock().as_mut() {
+        *bytes = bytes.saturating_sub(result.size);
+    }
+    Ok(result.instant)
+}

@@ -258,6 +258,7 @@ fn snapshot(state: &Arc<AppState>) -> Result<AccountSnapshot, AppError> {
 
 fn identity_changed(state: &Arc<AppState>) -> Result<(), AppError> {
     state.online.account_revision.fetch_add(1, Ordering::AcqRel);
+    state.online.uploads.account_changed();
     super::downloads::account_changed(state)?;
     state.playback.intent.fetch_add(1, Ordering::AcqRel);
     super::ncm::radio::exit(state);

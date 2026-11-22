@@ -143,7 +143,7 @@ crc32fast = "1.4"
 base64 = "0.22"
 encoding_rs = "0.8"
 percent-encoding = "2"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "stream"] }
 quick-xml = { version = "0.36", features = ["serialize"] }
 ncm-api-rs = "0.1"
 image = { version = "0.25.9", default-features = false, features = ["jpeg", "png"] }

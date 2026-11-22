@@ -81,6 +81,10 @@ impl AppServices {
         super::ncm::NcmService::new(self.clone())
     }
 
+    pub fn cloud_upload(&self) -> super::cloud_upload::CloudUpload {
+        super::cloud_upload::CloudUpload(self.clone())
+    }
+
     pub fn online(&self) -> super::online::OnlineService {
         super::online::OnlineService::new(self.clone())
     }

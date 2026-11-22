@@ -20,6 +20,7 @@ use tokio::sync::Semaphore;
 /// NetEase Cloud Music integration state: upstream client, resolved-audio
 /// cache, and app-level online settings.
 pub struct OnlineDomainState {
+    pub(super) uploads: super::cloud_upload::Queue,
     pub(crate) radio: super::ncm::radio::Radio,
     pub(crate) daily: super::ncm::daily::DailyRequests,
     pub(crate) account_revision: AtomicU64,

@@ -104,6 +104,7 @@ pub(crate) fn test_app_state_for_analysis(
             daily: Default::default(),
             radio: Default::default(),
             account_revision: std::sync::atomic::AtomicU64::new(0),
+            uploads: Default::default(),
             jobs: Arc::new(crate::application::jobs::Jobs::new(job_runtime.clone(), 32)),
             cache_jobs: Arc::new(crate::application::jobs::Jobs::new(job_runtime, 2)),
             ncm_client: Arc::new(ncm_api_rs::create_client(None)),
