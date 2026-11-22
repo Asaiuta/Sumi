@@ -1540,3 +1540,36 @@ Completed the 11-12-cloud-upload implementation. Release fixture acceptance pass
 ### Next Steps
 
 - None - task complete
+
+
+## Session 31: Complete CUE sheet support acceptance
+
+**Date**: 2026-11-22
+**Task**: Complete CUE sheet support acceptance
+**Branch**: `master`
+
+### Summary
+
+Release CUE range PCM and cross-restart persistence acceptance passed; task archived.
+
+### Main Changes
+
+- Detailed change bullets were not supplied; see the summary above.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `5dcb6ff` | (see git log) |
+
+### Testing
+
+- Validation was not recorded for this session.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
