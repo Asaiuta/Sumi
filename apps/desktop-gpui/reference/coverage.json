@@ -191,6 +191,10 @@
         "native batch selection, playlist picker and confirmed deletion",
         "isolated fixture deletion cancel, failure and success verified",
         "account-bound cloud reads and deletion",
+        "account-bound serial cloud upload queue with capacity checks, retry, cancellation and progress",
+        "streamed upload body, instant-import branch and business-code checks verified with local fixtures",
+        "purpose-scoped HTTPS upload hosts and redirect refusal",
+        "login-gated upload entry and 440 px dialog aligned with SPlayer-Next source",
         "retained confirmation exit and shared no-match search state",
         "single-song matching via cloud row menu, keyword search or NCM ID detail preview",
         "revision-bound match confirmation, retained rejection and non-retryable unknown outcome",
@@ -200,10 +204,11 @@
       ],
       "matching_evidence": ".trellis/tasks/11-13-cloud-match-entry/research/implementation-20261117.md",
       "remaining": [
-        "file upload pipeline and progress dialog",
         "paired responsive and motion acceptance",
         "full other-task song-menu actions and artwork"
       ],
+      "upload_evidence": ".trellis/tasks/11-12-cloud-upload/research/completion-20261122.md",
+      "upload_runtime_limit": "Logged-out cloud page captured with PrintWindow; authenticated upload dialog and real upstream traffic were not exercised.",
       "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {

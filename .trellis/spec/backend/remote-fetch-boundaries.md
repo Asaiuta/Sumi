@@ -168,3 +168,88 @@ app_db.replace_queue_entries_with_sources("active", &entries)?;
 
 The resolver makes credential-bearing access impossible without configured
 source authority and keeps credentials inseparable from destination policy.
+
+## Scenario: Native NCM Cloud Upload
+
+### 1. Scope / Trigger
+
+Use this contract when the native cloud-upload queue sends file metadata or
+audio bytes to NetEase services. The file-body destination comes from the LBS
+response and is therefore validated independently from the signed API client.
+
+### 2. Signatures
+
+- `CloudUpload::enqueue(account, paths, available)` accepts 1–200 selected files.
+- `transfer_client::validate_upload_lbs(&Url)` and
+  `transfer_client::validate_upload_body(&Url)` enforce purpose-specific hosts.
+- `transfer_client::builder()` supplies the shared DNS resolver and connection
+  timeout for application-owned transfers.
+
+### 3. Contracts
+
+- Signed NCM API calls use the captured account cookie. LBS and NOS requests use
+  the separate transfer client and do not carry that cookie.
+- LBS requires HTTPS on the exact host `wanproxy.127.net`. The NOS base URL
+  requires HTTPS, default port, and a DNS name ending on the `.127.net` label
+  boundary. Validate the base URL before adding the NOS path and query.
+- LBS and NOS clients do not follow redirects. A 3xx response is an error.
+- The shared client honors the system proxy. Its resolver checks the actual
+  destination only for direct connections; when a proxy resolves the target,
+  the hostname allow-list still applies but the local private-address check
+  cannot see the proxy's DNS result.
+- The in-memory queue is serial and limited to 200 rows. Hashing and upload
+  stream the file rather than buffering it whole.
+- Account changes fail queued rows. An active row retains its captured account
+  session. Cancellation stops the client request and later protocol steps but
+  cannot remove bytes already accepted by NOS.
+
+### 4. Validation & Error Matrix
+
+| Condition | Behavior |
+|-----------|----------|
+| Wrong LBS hostname, non-HTTPS scheme, or non-default port | Reject before request |
+| Body host outside `.127.net`, look-alike suffix, IP literal, query, or fragment | Reject before body upload |
+| LBS or body response is a redirect | Fail; do not follow |
+| Fixture HTTP or business code is unsuccessful | Fail the current row; continue later queue rows |
+| Account changes before a queued row starts | Mark that row failed |
+| User cancels during body transfer | Stop sending and skip info/publish steps; remote cleanup is unknown |
+
+### 5. Good / Base / Bad Cases
+
+- Good: `https://wanproxy.127.net/lbs` returns a clean base URL such as
+  `https://nosup-hz1.127.net/`, which is validated before the NOS query is added.
+- Base: a proxy is configured; the HTTPS host policy remains effective while
+  local DNS address checks do not validate the proxy's resolution.
+- Bad: forward an account cookie to NOS, accept `evil127.net`, or follow a
+  redirect carrying the upload token and file body.
+
+### 6. Tests Required
+
+- Host tests cover case and trailing-dot normalization, label-boundary suffixes,
+  look-alikes, IP literals, HTTP, non-default ports, and unsupported URL parts.
+- Loopback fixtures assert the full upload sequence, instant import, business
+  rejection, streamed bytes, and cancellation before later protocol steps.
+- Queue tests assert the 200-row limit, serial claim, account-change behavior,
+  cancellation, retry, and per-row failure isolation.
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```rust
+let upload_url = Url::parse(&lbs_response)?;
+client.post(upload_url).body(file_bytes).send().await?;
+```
+
+#### Correct
+
+```rust
+transfer_client::validate_upload_body(&base)?;
+let upload_url = upload_url(&base, object_key)?;
+send_file(&client, &active, &upload_url, &prepared, token).await?;
+```
+
+The address filter remains centralized in the application transfer client
+because the pinned engine helper is private and its decoder resolver uses a
+different blocking transport. This avoids a second application copy without
+adding a public engine API solely for this client.
