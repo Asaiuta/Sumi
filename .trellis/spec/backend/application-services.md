@@ -1,0 +1,568 @@
+# Embedded application services
+
+## 1. Scope / Trigger
+
+Applies to `crates/lyne-app/src/application`, GPUI startup/projection and the
+optional HTTP adapter. Read this before adding application operations or changing
+worker lifetime, publication, admission or persistence.
+
+## 2. Signatures
+
+- `AppOptions::in_directory(directory)` constructs explicit paths and defaults.
+- `AppRuntime::launch(options) -> Result<(AppRuntime, oneshot::Receiver<Result<AppServices, AppError>>), AppError>` starts an owned background runtime.
+- `AppRuntime::start(options) -> Result<(AppRuntime, AppServices), AppError>` is
+  synchronous and must run outside an async executor and the GPUI thread.
+- `AppRuntime::request_shutdown(&mut self)` closes admission without blocking.
+- `AppRuntime::shutdown(self) -> Result<(), AppError>` joins the actual owner;
+  call off the UI/async executor thread.
+- Service methods return `Result<Ticket<T>, AppError>`; await `Ticket::result()`
+  on async callers, or use `blocking_result()` on a background OS thread.
+- `AppServices::subscribe()` returns a domain revision subscription. Register
+  before initial reads; refresh relevant snapshots after invalidation.
+- `PlaybackService::events()` returns typed `messages::Event` notifications.
+
+## 3. Contracts
+
+`lyne-app` owns playback, queue, library, accounts, provider policy and settings.
+It directly uses pinned Core audio/DSP APIs. `AppServices` holds weak state:
+retained UI handles cannot keep the audio runtime or data-directory lease alive.
+`AppState` is crate-private. Adapters never lock the player or write databases.
+The optional `PlaybackMonitor` gives immutable telemetry without exposing a player.
+`read(true)` returns a shared `SpectrumFrame` whose output sample rate and 256
+normalized bins are published as one `Arc`; consumers must not pair them with
+separately sampled state. The monitor holds only a weak runtime reference. Read
+spectrum only for a visible, playing consumer; requests refresh a one-second worker
+demand lease, cleared on the next audio batch after expiry. Paused playback produces
+no batches, so the demand bit may remain set until resume, but the callback does no
+spectrum work while paused.
+
+Queue mutation receipts are lightweight: replace/enqueue/remove/clear and library
+enqueue return `Ticket<()>`; NCM enqueue returns its resolved track. Native views
+reload from committed domain revisions, never both a command completion and an
+event. HTTP mutation handlers return a success receipt after the mutation ticket
+commits. The GET queue endpoint owns the full queue projection. Do not read and
+serialize the entire queue after a mutation. Mutation errors remain errors and
+must never be replaced by a later successful read. All append paths use the
+single `queue_order_changed` invalidation/intent entry.
+`PlaybackSnapshot.current_queue_entry_id` identifies the current occurrence of a
+source; queue-load finalization sets it in the response after installing the
+shared cursor. Path/media identity cannot distinguish duplicate queue entries.
+
+Ordered transport/settings use bounded admission. Slow database, provider,
+artwork, scan and manual-next completions use separate bounded work. Accepted
+operations reach terminal completion; full queues return `Busy`. Cancellation
+checks and generation guards reject stale publication; they do not pretend an
+already committed mutation was undone. Publish domain revisions after commit.
+
+The application event bridge runs without UI/WS subscribers. It owns end/preload,
+queue/listening effects and position publication. WS only projects events for
+optional clients. Durable `PlaybackSnapshot::seek_revision` recovers small seeks
+after lag; an old event must not reset a newer clock.
+
+### Sparse queue projection after key rebalance
+
+1. **Scope / trigger:** queue insert or move can exhaust the sparse-key gap and
+   rebalance every key in a queue order.
+2. **Signatures:** database mutations return `QueueMutationResult { entry_ids,
+   projection_requires_reload }`; a move returns whether it rebalanced.
+3. **Contracts:** ordinary sparse writes publish only affected rows as a queue
+   delta. Rebalancing either the playback-order key or the original-order key
+   sets `projection_requires_reload`; publish the queue revision without a delta
+   so GPUI falls back to one complete committed projection read.
+4. **Validation / errors:** invalid placement rolls back all key changes. A
+   projection read failure retains the last committed UI snapshot and retries on
+   a later queue revision.
+5. **Cases:** good: a normal insert decodes no unrelated rows; exhausted gaps
+   refresh every row whose key was rewritten. Bad: send only the moved row after
+   a full reindex, leaving retained rows sorted by stale keys.
+6. **Tests:** assert ordinary insert reports no reload; exhausted-gap insert and
+   move report reload; at the service boundary ensure a rebalance clears the
+   chained delta and `entries()` returns the full persisted order. The GPUI
+   reader must use its normal full-read path when no matching delta exists.
+7. **Wrong / correct:** wrong: always publish the changed entry IDs after
+   `allocate_queue_keys_tx` reindexes. Correct: propagate the reindex flag and
+   invalidate the partial projection only for that mutation.
+
+V2 seek admission is asynchronous. Publish `seek_revision` and the seek flag
+only after the callback successfully applies the authoritative clock position.
+Rejected, superseded and already-consumed requests publish no completion. An
+admission-time notification can expose the old clock forever while paused,
+because paused playback has no periodic position event to repair it. Completion
+publication uses existing atomics only; no callback locks, allocation or I/O.
+
+Engine flag bits are coalesced invalidations, not an ordered event history.
+When multiple play/pause/stop/end flags arrive in one bridge tick, publish the
+actual final `PlayerState` once. Fixed flag-order replay can publish stale pause
+after a newer play and leave cached native controls wrong indefinitely. Retain
+queue/seek notifications and suppress an obsolete ended notification when a newer
+track is already playing. The two-subscriber combined-flags regression covers
+each final state without timing sleeps.
+
+Desktop selects `LYNE_DATA_DIR` or the standard local native data directory.
+Explicit `RuntimePaths` isolate instances; shared data directories fail lease
+acquisition, while distinct directories are independent. Never temporarily edit
+process environment to configure an embedded runtime.
+
+Fresh application runtimes use `EngineSettings::application_defaults()`, matching
+the former server's fresh-install saturation/dynamic-loudness defaults. The
+lower-level `EngineSettings::default()` is not the application startup policy.
+The environment adapter shares those fallback booleans; saved disabled choices
+remain disabled on reopen. Compare actual DSP settings before accepting resource
+measurements, or a default regression can look like a performance improvement.
+
+Runtime shutdown closes admission, cancels work, wakes waiters, drains required
+persistence, joins owned workers and releases audio/storage/lease resources.
+GPUI joins its startup and projection workers before the application owner.
+No detached application thread or force-kill counts as successful close.
+
+## Library scan admission and lifetime
+
+1. **Scope / trigger:** changes to library scan admission, cancellation, root
+   removal or shutdown in `analysis/library.rs` and `library_scheduler.rs`.
+2. **Signatures:** `AnalysisService::scan_library(LibraryScanRequest)` returns
+   `Ticket<StartedTask>`. Acceptance may mean `TaskStatus::Queued`; it does not
+   imply a blocking worker has started. `cancel(id, LibraryScan)` uses the same
+   task identity. `LibraryService::delete_root(id)` retires pending work but
+   rejects a root still reserved by a running worker.
+3. **Contracts:** at most 32 pending scans, one pending intent per classified
+   root, plus configured running concurrency. Repeated pending requests return
+   the same task ID. A running root may have one rerun. Dispatch chooses the
+   oldest eligible root, skipping reruns whose root is still running. Existing
+   `scan_jobs` owns bounded async supervisors; oneshot dispatch allocates no
+   waiting OS thread. The supervisor always joins its blocking scan. Only the
+   control lane mutates scheduler ownership; never hold the scheduler mutex
+   while acquiring task-record locks or doing database I/O.
+4. **Validation / errors:** a full pending queue returns `Busy` before root/task
+   creation. If the supervisor lane rejects work (including while canceled
+   supervisors are retiring), return its error, terminalize the created task
+   and release its token; never return an accepted receipt. Running cancellation
+   keeps the root reserved until actual exit.
+   Pending cancellation removes its dispatch sender and never starts a scan.
+   A canceled pending supervisor cannot overwrite a newer root status. Close
+   cancels pending requests, joins running scans, persists terminal tasks and
+   clears temporary seen sets even after worker panic. SQLite roots are unique
+   by `(source_kind, COALESCE(source_key, ''), source_path)`. Normalize local
+   paths and WebDAV collection paths before lookup; never rebind another source.
+   Pending Full requests upgrade Incremental and cannot be downgraded. Full
+   bypasses metadata fast paths without rebuilding media IDs or memberships.
+5. **Good / base / bad:** good: B can use a free slot while A's rerun waits for
+   A's worker; base: one local scan completes; bad: returning Busy solely
+   because all worker slots are occupied, spawning blocked threads for every
+   pending request, or treating a canceled task record as proof of worker exit.
+6. **Tests required:** deterministic held-worker fixtures cover capacity,
+   coalescing, FIFO among eligible roots, cross-root concurrency, queued/running
+   cancellation, deletion preserving files, shutdown join, worker panic,
+   rejected supervisor admission and independent source identities. Run
+   `cargo test -p lyne-app --lib --locked application::analysis::` and native
+   `library::roots::` adapter regressions. These are not UI visual acceptance
+   or measured CPU/RSS evidence.
+7. **Wrong / correct:** wrong: release root ownership immediately in `cancel`.
+   Correct: remove queued dispatch synchronously, but release running ownership
+   and its semaphore permit only after the supervisor joins the actual worker.
+
+### Automatic local scans
+
+`LibraryScanSettings { scan_on_startup, watch_folders }` defaults both fields to
+true and persists independently of engine settings in `library-scan.json`.
+The runtime owns one OS watcher and a sleeping supervisor. Keep one dirty entry
+per root, debounce 600 ms with a 3 s maximum postponement, and promote overflow
+to Full. Ignore Access and app-data writes. WebDAV is never filesystem-polled.
+Automatic scans call `rescan_library(root_id, mode)` on the same control lane:
+late events for deleted IDs must return NotFound, never recreate roots by path.
+Rescan uses the persisted kind/key/path identity, including older DAV path
+spellings; reclassifying that identity must not allocate a new root ID.
+Shutdown drops watches off the async executor and waits for EventHandler Drop;
+notify on Windows only sends Stop from its own Drop and does not join there.
+
+Local parsing captures exact file size and SystemTime, then revalidates inside
+the database writer lock. A changed file aborts the batch and finalization.
+All scan data commits hold the cancellation commit gate; after cancel returns,
+no later scan write may enter. Do not hold that guard while submitting work to
+the control lane. Shutdown clones bounded active tokens before canceling them:
+never hold a token registry lock while waiting for the commit gate, since
+finalization/task cleanup can need that registry. Set the cancellation flag
+before draining an in-flight commit. Failed/offline traversal must not finalize missing members.
+Tests cover real add/content-change/rename/delete/offline/recovery, settings and
+restart, bounded storms and late removed-root events. Runtime tray CPU evidence
+is separate from deterministic tests.
+
+## 4. Validation & Error Matrix
+
+| Condition | Result |
+|---|---|
+| Full bounded queue | `AppError::Busy`; no silent accepted-command loss |
+| Closing/dead runtime | `AppError::Closing`; weak handles cannot resurrect it |
+| Nonfinite/negative seek | `InvalidInput` before mutation |
+| Held provider/next load | Pause remains deliverable on the control lane |
+| Stale track/account intent | Reject stale success and stale error publication |
+| Broadcast lag | Refresh typed snapshot and durable seek/domain revisions |
+| Zero subscribers | Engine, queue, preload and listening effects still execute |
+| Startup failure/early close | Join acquired resources and release the lease |
+| Persistence failure | Preserve prior durable state; surface failure |
+
+### Relative playback controls (2026-11-14)
+
+1. **Scope / trigger:** adapters receiving relative playback or mode input.
+2. **Signatures:** `PlaybackService::{toggle_play, cycle_repeat, toggle_shuffle}`
+   return `Result<Ticket<PlaybackSnapshot>, AppError>`, like absolute controls.
+3. **Contracts:** derive the target inside `state.control.submit`, after earlier
+   accepted operations. Play toggles the actual engine Playing state. Repeat
+   cycles Off → All → One → Off; shuffle toggles Off → On and On/Heartbeat → Off.
+   Reuse absolute mode apply helpers, including `queue_order_changed`, revision
+   publication, database errors and snapshot enrichment. Do not add UI desired
+   state or reinterpret engine admission as completed output.
+4. **Validation / errors:** full/closing queues preserve Busy/Closing; failed
+   shuffle persistence does not publish success. Cold/exclusive output startup
+   and pending engine commands still obey engine semantics, requiring separate
+   hardware validation from a shared-mode resume.
+5. **Cases:** good: an absolute All admitted ahead of two repeat cycles yields
+   One then Off. Base: a playing engine toggles to Paused. Bad: UI handlers each
+   select All from an old Off snapshot.
+6. **Tests:** `relative_controls_resolve_after_prior_queued_mutations` holds the
+   lane while admitting mixed absolute/relative operations; assert each ticket's
+   mode/state, final state and Heartbeat exit. The explicit native integration
+   covers bursts against real output and subsequent pause/seek/resume behavior.
+7. **Wrong / correct:** wrong: snapshot in the adapter, then call `repeat(next)`.
+   Correct: call `cycle_repeat()` and resolve the target on the service lane.
+
+### Explicit real-output acceptance probes (2026-11-16)
+
+1. **Scope / trigger:** headless device probes using `AppRuntime`, diagnostics
+   and playback services; pure unit tests cannot establish device acceptance.
+2. **Signatures:** `shared_resume_probe OUT SILENT_WAV WINDOW_MIB CYCLES HOLD_MS
+   [--paused-seek]`, owned by `tools/performance/native/shared_resume.py` with
+   `--binary`, `--audio`, `--out`, `--source-commit`, `--window-mib`, `--cycles`,
+   `--hold-ms` and optional `--paused-seek`. OUT is fresh; explicit paths isolate
+   settings/DB/cache; shared output and V2 are selected through `AppOptions`.
+3. **Contracts:** a `Ticket::result()` timeout does not stop accepted blocking
+   work. `AppRuntime::start`, `shutdown` and Drop may wait for owner completion.
+   A separate process owner bounds startup, measurement and shutdown, persists
+   measurement results before shutdown, and reaps its own child after a deadline.
+   A forced exit is never successful shutdown. Resume requires both position and
+   heartbeat advancement on a current active shared stream. The public V2
+   `latest/applied_seek_serial` fields describe WindowSeekRequest, not the
+   independent ProducerControl source-seek serial. A single-sender source probe
+   can require generation unchanged, epoch increased, exact target origin,
+   active identity and source request/applied counters each +1, followed by
+   position at target and actual progress.
+4. **Validation / errors:** a play ticket is admission, not output proof; a
+   retained target invalidates out-of-window coverage. Missing progress, load
+   error, late observation, health counter increase, invalid sampling gap,
+   timeout or incomplete normal shutdown fail the scoped case. Preserve raw
+   timestamps and terminal evidence, including failures.
+5. **Good / base / bad:** good: isolated actual output, source adoption evidence,
+   normal owner join and raw diagnostics; base: ordinary shared pause/resume;
+   bad: accepting a pre-shutdown measurement after killing its hung owner.
+   Silent PCM does not certify FLAC/HTTP or audible quality.
+6. **Tests required:** `test_shared_resume.py` starts actual owned child processes
+   to prove startup/measurement/shutdown deadlines reap them and ordinary exit is
+   preserved. Device cases independently check exact cycles, positive progress,
+   zero new underrun/DSP/shortfall counts and unchanged frozen identities. Reports
+   name remaining source/device/duration/listening conditions explicitly.
+7. **Wrong / correct:** wrong: compare a source-seek counter to a window-seek
+   serial, or wrap only a ticket in `tokio::time::timeout`. Correct: use source
+   adoption evidence and supervise the full application's OS process.
+
+## 5. Good / Base / Bad Cases
+
+Good: a held next-track resolution does not delay pause; closing joins both lanes.
+Base: a typed play ticket completes and a snapshot observes actual state.
+Bad: recreating HTTP routes in a JSON dispatcher or exposing mutable `AppState`
+to a view merely to avoid calling an existing service.
+
+## 6. Tests Required
+
+Run `cargo test --workspace --locked`, strict all-target/all-feature Clippy and
+the explicit real-output integration:
+`cargo test -p lyne-desktop-gpui --locked integration:: -- --ignored --test-threads=1`.
+Cover bounded admission, held/stale work, independent zero-subscriber effects,
+snapshot recovery, startup/normal/repeated close, directory conflicts/reopening
+and persistence failures. Use completion barriers for ordering assertions.
+HTTP envelope/auth tests belong to `lyne-audio-server`; domain tests to `lyne-app`.
+
+## Current-track lyric identity and cancellation (2026-11-11)
+
+### 1. Scope / Trigger
+
+Applies to `assets::AssetService::current_lyrics`, its cache/provider pipeline and
+native metadata projection. HTTP URLs and local audio-cache paths can represent
+one NCM song. Display metadata is not a stable provider identity.
+
+### 2. Signatures
+
+- `current_lyrics(CurrentLyricsRequest { song_id: Option<TrackId>, lyric_dirs: Vec<String> }, Cancellation) -> Result<Ticket<CurrentLyrics>, AppError>`
+- `NcmService::track_lyrics` retains its public signature; the crate-private
+  `track_lyrics_with_cancellation(request, cancel)` forwards cancellation into
+  the actual provider future through `perform_cancellable`.
+- Native `fetch_lyrics(&AppServices, Vec<String>, Cancellation)` shares the service result
+  between the main player and desktop lyrics.
+
+### 3. Contracts
+
+Capture playback path/generation/account revision on control. Infer NCM song ID
+from `ncm_track_sources` for that path off-thread, not from a newer UI snapshot.
+A conflicting explicit/stored ID fails closed. Overrides precede sidecar/embedded
+lyrics, which precede cache/provider. Runtime embedded lyrics are valid for HTTP
+tracks without filesystem probing. Known IDs use `online-lyrics/ncm-{id}.json`;
+unknown local tracks retain normalized metadata hash names. Unknown HTTP media
+must not initiate speculative metadata search. Empty lyrics are not cached.
+
+Cache reads admit at most 2 MiB per entry. Writes reuse the existing atomic file
+writer. Optional write/admission failure cannot discard successfully resolved
+lyrics. The entire result, including errors, crosses the final control-lane
+track/account check. Work never occupies GPUI or an audio callback.
+
+Native metadata owns a track generation and a separate lyric revision/cancellation
+token. Track/account replacement invalidates both assets; directory changes and
+manual refresh invalidate only lyrics. Publication checks the track identity and,
+for lyrics, the lyric revision under the same guard. Artwork retains its bytes and
+revision through repository edits. Shutdown cancels obsolete work. While holding the track
+guard, reject replacement after stop; otherwise a late event could mint an
+uncancelled request after shutdown. Dropping a `Ticket` alone is not cancellation.
+
+### 4. Validation & Error Matrix
+
+| Condition | Required result |
+|---|---|
+| First uncached HTTP play with persisted NCM ID | Exact-ID lookup; not terminal empty and not title search |
+| URL renewal or local audio-cache replay | Same ID cache; no wrong same-name song |
+| Local sidecar / HTTP embedded lyrics | Local content precedes provider/cache |
+| Invalid explicit ID / mismatched persisted ID | InvalidInput / Conflict |
+| Provider failure while identity remains current | Preserve typed error; do not cache |
+| Track/account replaced during success or failure | Conflict; no stale publication |
+| Caller cancels held provider request | Cancel the actual request future, terminal Cancelled |
+| Optional cache queue full | Return resolved display lyrics, log cache failure |
+| Late account event after native shutdown | No new generation/request; workers join |
+
+### 5. Good / Base / Bad Cases
+
+Good: song 42 changes signed URLs and then replays a local audio-cache file; all
+three select the same ID lyrics. Base: an ordinary local file retains sidecar or
+metadata-match fallback. Bad: two songs sharing title/artist share exact-ID lyrics,
+or cancellation only drops a oneshot receiver while provider work keeps running.
+
+### 6. Tests Required
+
+`application::assets::lyrics` tests execute the production orchestration with a
+local async provider seam. Assert exact identity, URL/cache-file replay, same-name
+isolation, precedence, empty/error behavior, held request cancellation, stale
+success/error rejection and optional-cache admission saturation. Cache tests cover
+corrupt/empty/oversized input and atomic replacement. Provider tests prove the
+actual held future is dropped, and native read tests cover account invalidation
+and shutdown-generation ordering. No upstream account traffic is a test fixture.
+
+### 7. Wrong versus Correct
+
+Wrong: `if is_http(path) { return empty; }`, or request lyrics independently in
+each player view using display title. Correct: source classification selects a
+single service-owned typed lookup; both views consume the guarded projection.
+
+## Local lyric repository index (2026-11-21)
+
+### 1. Scope / Trigger
+
+Applies to repository configuration, local lyric matching and TTML parsing shared
+by native and HTTP clients. Rich background/ruby/duet rendering is separate.
+
+### 2. Signatures
+
+```rust
+AssetService::current_lyrics(CurrentLyricsRequest, Cancellation) -> Result<Ticket<CurrentLyrics>, AppError>
+AssetService::refresh_local_lyrics() -> Result<(), AppError>
+```
+
+The existing request has `song_id` and `lyric_dirs`; the result has `lyrics` and
+`source`. No second lookup API or request schema is needed for native settings.
+
+### 3. Contracts
+
+`AssetService::refresh_local_lyrics()` invalidates the application-owned index in
+constant time. `CurrentLyricsRequest.lyric_dirs` remains the shared native/HTTP
+input; empty directories disable overrides. Index access runs only on blocking
+jobs, uses cancellable serialized admission, and checks application shutdown.
+
+Limits: 16 roots, 1024 directories, 65,536 directory entries, 8 MiB conservative
+retained path/key allocation budget, 2 MiB per file, and 128 MiB decoded content
+per scan. No lyric bodies are retained. Rejected configurations retain a small
+failure record until Refresh/configuration changes; native InvalidInput failures
+wait for user action rather than retrying on the worker timer.
+
+Exact NCM filename suffix or TTML metadata ID wins. Conflicting IDs reject the
+candidate; known provider tracks never fall through to title matching. Local
+unknown-ID tracks match a whitespace/case-normalized title and the complete
+normalized artist set (separators `/ ; , 、 &`). Missing artist information cannot
+establish a local match. TTML precedes LRC across roots; root order then applies.
+Multiple candidates of equal format/root priority are an ambiguous miss.
+
+At startup, decoder title/artist may be absent while the local catalog already
+contains them. For local unknown-ID repository matching, fill missing or blank
+decoder fields from `AppDatabase::media_metadata_for_path`, the same persisted
+metadata used by playback projection. Keep this lookup on the existing blocking
+job; do not reopen audio or force a second UI refresh to obtain identity.
+
+Each lookup validates recorded nested directory timestamps, and rereads the
+selected bounded file. In-place identity edits are revalidated before publishing;
+Refresh discovers changed metadata keys even if directory timestamps did not
+change. There is no idle filesystem watcher/poll or per-track recursive walk.
+Symbolic links are skipped. Missing/invalid/empty candidates fall through to the
+existing local/cache/provider precedence without displaying raw malformed XML.
+
+Shared quick-xml parsing bounds depth to 64 and text to 2 MiB, rejects doctype
+and malformed documents, and excludes the entire `x-bg` subtree including its
+translation/romanization. This does not implement rich background/ruby/duet
+rendering. Native projection preserves `source` and known format; unknown formats
+use the neutral LYRIC badge rather than falsely claiming LRC.
+
+### 4. Validation & Error Matrix
+
+| Input / event | Required result |
+| --- | --- |
+| Empty roots | Existing local/cache/provider precedence |
+| Conflicting ID, wrong artist or ambiguous equal-priority candidates | Reject that match |
+| Malformed XML or empty candidate | Skip; never display raw XML |
+| Scan/index limit exceeded | InvalidInput; retain compact failure until explicit refresh/config change |
+| Cancellation, shutdown or obsolete request | No stale publication |
+| Saved roots with absent decoder tags | Match catalog title/artist on first request |
+| Directory edit or refresh | Invalidate lyrics; preserve artwork generation/Arc |
+
+### 5. Good / Base / Bad Cases
+
+Good: a paused local track switches to repository TTML immediately and keeps its
+cover. Base: disabled repositories leave the sidecar unchanged. Bad: a known ID
+miss selects an unrelated same-title track, or nested background translation
+replaces the main translation.
+
+### 6. Tests Required
+
+Required regressions: filename/metadata IDs, title+artist/ambiguity, directory
+order and nested changes, selected-file replacement, explicit refresh, oversized
+files/index rejection, catalog matching before decoder tags arrive,
+cancellation before/during scan and while waiting, legacy
+TTML plus nested background isolation, and native stale-result/artwork retention.
+Runtime fixtures use owned silent audio, real folder selection, paused refresh,
+persistence/restart, both themes and clean joined shutdown; never upstream probes.
+
+### 7. Wrong vs Correct
+
+Wrong: recursively scan each track, request lyrics in both views, or route
+repository edits through account/tag invalidation. Correct: one bounded service
+index, one guarded native snapshot and a separate lyric revision. Wrong: wait for
+decoder tags or force refresh after restart. Correct: reuse persisted catalog
+metadata within the first blocking lookup.
+
+## 7. Wrong vs Correct
+
+Wrong: call synchronous `AppRuntime::start` inside an Actix/Tokio test; its
+`blocking_recv` panics inside the executor.
+Correct: call `launch`, await readiness, then join via `spawn_blocking` at close.
+
+Wrong: frontend subscribes to engine events and becomes the only owner of
+natural-end/preload effects. Correct: application bridge executes effects even
+when every frontend/WS subscriber is absent.
+
+
+## Scenario: negotiated output readback (2026-11-15)
+
+### 1. Scope / Trigger
+
+Applies to stream startup/teardown and adapters presenting current output. Desired
+settings and decoder metadata are not an accepted output format.
+
+### 2. Signatures
+
+`PlaybackService::snapshot() -> Result<Ticket<PlaybackSnapshot>, AppError>` includes
+`output: Option<OutputInfo>`. The public type contains `device_name: String`,
+`sample_rate: u32`, `channels: u16`, `sample_format: String`,
+`bits_per_sample: u16`, and `exclusive_mode: bool`.
+
+### 3. Contracts
+
+`Some` describes a confirmed opened stream, not audible hardware delivery.
+CPAL requires successful construction and play request, an observed data callback,
+and no terminal failure. `Stream::play` alone is insufficient: the Windows backend
+enqueues Play; ALSA can prefill before play and CoreAudio can start in its builder.
+The first data callback CASes per-instance Pending to Confirmed. Windows default
+WASAPI errors terminate its worker and set Failed; elsewhere only explicit
+DeviceNotAvailable is terminal. ALSA/CoreAudio BackendSpecific errors can recover
+and retain their previous handling; do not synchronously drop/join an ALSA worker
+merely because a recoverable error callback ran. Control maintenance publishes/reaps regardless of PlayerState,
+including Paused and shared warm-stop. Later callbacks cannot revive Failed, and
+an old parked instance cannot clear its replacement. Only the control owner
+publishes complete metadata using the accepted config and actual f32 sample type.
+
+WASAPI passes its accepted `WaveFormat` through a startup receipt; consuming that
+receipt does not mean the stream ended. A separate active flag determines
+finished-instance reaping. Pause/warm-stop retain a confirmed healthy endpoint;
+real release, failure, exclusive exit and audio-thread shutdown clear it.
+No callback acquires the output lock, allocates metadata or enumerates devices.
+
+Container bits are not DAC effective precision or NoiseShaper settings. PCM rate
+is `sample_rate * channels * bits_per_sample`, not encoded-source bitrate.
+Configuration `device_id`, `exclusive_mode`, `target_samplerate` and `output_bits`
+must not be relabeled as actual negotiated values.
+
+Internal `EVENT_OUTPUT_CHANGED` is a coalesced Transport invalidation, independent
+of Play/Stop event ordering. Desktop `OUTPUT` follows transport revisions, not
+periodic Clock samples. Read-only dialog request owners subscribe before loading
+and exist only while open and visible; no full diagnostic scan or device list is
+needed for ordinary rendering.
+
+### 4. Validation & Error Matrix
+
+| Condition | Required result |
+|---|---|
+| No confirmed opened stream | `output == None`, even with configured device/rate |
+| CPAL `play` fails, or succeeds before any data callback | No publication from the play request alone |
+| CPAL terminal async error while playing, paused or warm-stopped | Reap that instance, clear and invalidate Transport |
+| Recoverable non-Windows CPAL BackendSpecific error | Preserve existing recovery; do not retire the stream |
+| Late callback or failure from an old parked stream | Never revive Failed or clear the replacement |
+| Accepted fallback differs from request | Publish accepted rate/channels and shared mode |
+| Pause / shared warm stop | Keep the opened stream record |
+| Real release / exclusive render error or exit | Clear and invalidate Transport |
+| Startup completion follows Play event | Independent Transport revision refreshes the UI |
+| Same record published twice | No redundant output invalidation |
+
+### 5. Good / Base / Bad Cases
+
+Good: a 96kHz six-channel source falls back to 48kHz stereo and the UI says 48kHz,
+two channels, shared, 32-bit float. Base: no active stream shows unknown markers.
+Bad: show requested exclusive mode after fallback, or label NoiseShaper's value
+as endpoint precision.
+
+### 6. Tests Required
+
+Run production CPAL activation/reconciliation with a `StreamTrait` test double:
+failed start, pending request, first callback, failure before/after confirmation,
+paused and warm-stopped failure, and an obsolete parked instance. Verify complete
+publication, repeat-value silence, warm retention and clear. Real-device integration
+compares readback with independent callback rate/channel/mode diagnostics and
+checks paused retention; it does not pretend to physically unplug a device. Test WASAPI 32-bit container/24-bit-valid
+format and cleanup with both consumed/unconsumed startup receipts. Event tests
+assert only Transport advances after late startup/clear, without fake playback
+payloads. Native captures must match service fields and independent active-stream
+rate/channels; silence cannot establish acoustic quality or hot-plug acceptance.
+
+### 7. Wrong vs Correct
+
+Wrong: `snapshot.exclusive_mode` becomes the dialog's actual output-mode label.
+Correct: `snapshot.output.as_ref().map(|output| output.exclusive_mode)`; retain
+unknown state until successful startup publishes an accepted record.
+
+## Cloud upload capacity observations
+
+Capture `CloudUpload::observation()` before the cloud page read and submit the
+result to `observe_capacity(account, token, available)`. A successful upload
+advances the token and debits the cached free bytes. Apply a matching observation
+while uploads are queued, discard an older token, and clear the estimate on
+`None`. `enqueue(account, paths)` and `Action::Retry(id)` share this estimate.
+Prune unowned estimates when removing queue rows. Test stale readings after
+successful uploads, fresh readings with queued rows, and removal of the last row.
+
+## NCM provider response bounds
+
+Read QQ Music, Kugou, and Shazam JSON through
+`application::ncm::http::decode_json<T>(Response, provider)`. It rejects declared
+bodies above 2 MiB before allocation, streams chunked bodies under the same cap,
+and deserializes directly from the bounded byte buffer. Do not use
+`Response::json` or `Response::bytes` for these external responses. Tests cover
+oversized `Content-Length` and chunked responses without a declared length.

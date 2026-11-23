@@ -11,6 +11,20 @@ use lyne_app::application::cloud_upload::{Account, Action, Row, Stage};
 use std::time::Duration;
 
 impl CloudView {
+    #[cfg(all(windows, feature = "native-probe"))]
+    pub(crate) fn probe_upload_open(&self) -> bool {
+        self.upload_open
+    }
+
+    #[cfg(all(windows, feature = "native-probe"))]
+    pub(crate) fn probe_upload(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if open && !self.upload_open {
+            self.open_upload(window, cx);
+        } else if !open && self.upload_open {
+            self.close_upload(window, cx);
+        }
+    }
+
     pub(super) fn dismiss_upload(&mut self) {
         self.upload_open = false;
         self.upload_restore = None;
@@ -49,10 +63,6 @@ impl CloudView {
             user: self.user?,
             revision: self.account_revision,
         })
-    }
-
-    fn available_space(&self) -> Option<u64> {
-        (self.capacity > 0).then(|| self.capacity.saturating_sub(self.used))
     }
 
     fn refresh_upload_rows(&mut self) {
@@ -120,11 +130,7 @@ impl CloudView {
         let Some(account) = self.account() else {
             return;
         };
-        let ticket =
-            self.client
-                .services
-                .cloud_upload()
-                .enqueue(account, paths, self.available_space());
+        let ticket = self.client.services.cloud_upload().enqueue(account, paths);
         self.upload_error = None;
         self.watch_upload_operation(ticket, cx);
     }
@@ -178,7 +184,7 @@ impl CloudView {
         let select = ActionButton::labeled(
             "cloud-upload-select",
             crate::tr!("cloud.upload.select_file"),
-            "assets.upload",
+            "assets.file_plus_2",
             36.,
         )
         .disabled(self.upload_operation.is_some())
@@ -214,17 +220,20 @@ impl CloudView {
                     .flex()
                     .items_start()
                     .gap(presentation.unit(8.))
-                    .rounded(presentation.unit(6.))
-                    .bg(tint(tokens::WARNING, 0.12))
-                    .px(presentation.unit(10.))
-                    .py(presentation.unit(8.))
-                    .text_color(rgb(tokens::WARNING_INK))
-                    .child(crate::assets::icon(
-                        "assets.upload",
-                        16.,
-                        tokens::WARNING_INK,
-                    ))
-                    .child(label(crate::tr!("cloud.upload.risk_tip"))),
+                    .rounded(presentation.unit(8.))
+                    .bg(tint(colors.accent, 0.08))
+                    .px(presentation.unit(12.))
+                    .py(presentation.unit(12.))
+                    .text_size(presentation.unit(12.))
+                    .line_height(presentation.unit(19.5))
+                    .text_color(rgb(colors.ink))
+                    .child(crate::assets::icon("assets.info", 16., colors.accent))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(label(crate::tr!("cloud.upload.risk_tip"))),
+                    ),
             )
             .child(controls);
         if let Some(error) = &self.upload_error {
@@ -237,11 +246,11 @@ impl CloudView {
         if self.upload_rows.is_empty() {
             body = body.child(
                 div()
-                    .py(presentation.unit(36.))
+                    .py(presentation.unit(48.))
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(presentation.unit(10.))
+                    .gap(presentation.unit(12.))
                     .text_color(tint(colors.muted, 0.55))
                     .child(crate::assets::icon("assets.upload", 36., colors.muted).opacity(0.35))
                     .child(label(crate::tr!("cloud.upload.empty_hint"))),
@@ -410,14 +419,13 @@ impl CloudView {
             );
         } else if row.retryable && row.stage == Stage::Failed {
             let id = row.id;
-            let action = Action::Retry(id, self.available_space());
             item = item.child(
                 ActionButton::new(("cloud-upload-retry", id), "assets.reset", 28., colors.ink)
                     .glyph(14.)
                     .hover_fill(0.12)
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.submit_upload_action(action, cx)),
-                    ),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.submit_upload_action(Action::Retry(id), cx)
+                    })),
             );
         } else if terminal {
             let id = row.id;

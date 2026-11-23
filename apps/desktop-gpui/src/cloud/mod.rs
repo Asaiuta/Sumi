@@ -70,6 +70,11 @@ pub struct CloudView {
     _downloads: Subscription,
 }
 impl EventEmitter<Navigate> for CloudView {}
+probe_content!(CloudView, |view| (
+    view.loading,
+    view.error.is_some(),
+    !view.tracks.is_empty()
+));
 impl CloudView {
     pub fn new(
         client: Arc<Client>,
@@ -286,6 +291,14 @@ impl CloudView {
         let Some((generation, (user, offset))) = self.lane.start() else {
             return;
         };
+        let account = self
+            .user
+            .map(|user| lyne_app::application::cloud_upload::Account {
+                user,
+                revision: self.account_revision,
+            });
+        let cloud_upload = self.client.services.cloud_upload();
+        let observation = cloud_upload.observation().ok();
         let app = self.client.services.clone();
         let work = cx.background_executor().spawn(async move {
             data::load(&app, user, offset)
@@ -300,6 +313,11 @@ impl CloudView {
                     this.loading = false;
                     match result {
                         Ok(page) => {
+                            let available = (page.capacity > 0)
+                                .then(|| page.capacity.saturating_sub(page.used));
+                            if let Some((account, seen)) = account.zip(observation) {
+                                let _ = cloud_upload.observe_capacity(account, seen, available);
+                            }
                             this.offset += page.consumed;
                             this.count = page.count;
                             this.used = page.used;
