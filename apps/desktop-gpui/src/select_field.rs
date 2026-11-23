@@ -13,6 +13,14 @@ use gpui_kit::{
 use std::rc::Rc;
 
 type Changed = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// Gap between the trigger and its options.
+const OFFSET: f32 = 4.;
+const POPUP_PADDING: f32 = 4.;
+const POPUP_MAX_HEIGHT: f32 = 280.;
+const OPTION_HEIGHT: f32 = 34.;
+const INLINE_OPTION_HEIGHT: f32 = 32.;
+
 struct State {
     open: bool,
     hovered: bool,
@@ -20,6 +28,7 @@ struct State {
     trigger: FocusHandle,
     content: FocusHandle,
     scroll: ScrollHandle,
+    trigger_bounds: crate::popup::TriggerBounds,
 }
 impl State {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -96,6 +105,7 @@ impl RenderOnce for SelectField {
                 trigger: cx.focus_handle(),
                 content: cx.focus_handle(),
                 scroll: ScrollHandle::new(),
+                trigger_bounds: Default::default(),
             });
         let colors = crate::theme::colors(cx);
         let inline = self.inline_label.is_some();
@@ -212,7 +222,16 @@ impl RenderOnce for SelectField {
         let change_open = state.clone();
         let confirm = state.clone();
         let changed = self.changed.clone();
-        let mut popup = Popup::new((ElementId::from(self.id), "popup"), trigger).offset(unit(4.));
+        let trigger_bounds = state.read(cx).trigger_bounds.clone();
+        let mut popup = Popup::new((ElementId::from(self.id), "popup"), trigger)
+            .offset(unit(OFFSET))
+            .flip()
+            .on_position({
+                let trigger_bounds = trigger_bounds.clone();
+                move |_, trigger| {
+                    trigger_bounds.set(trigger);
+                }
+            });
         if presence.should_render() {
             let dismiss = state.clone();
             let up = state.clone();
@@ -226,14 +245,14 @@ impl RenderOnce for SelectField {
                 .track_focus(&state.read(cx).content)
                 .key_context("Select")
                 .w(unit(if inline { 120. } else { self.width }))
-                .p(unit(4.))
+                .p(unit(POPUP_PADDING))
                 .rounded(unit(if inline { 8. } else { 12. }))
                 .bg(rgb(colors.bright))
                 .shadow_lg()
                 .occlude()
                 .flex()
                 .flex_col()
-                .max_h(unit(280.))
+                .max_h(unit(POPUP_MAX_HEIGHT))
                 .overflow_y_scroll()
                 .track_scroll(&state.read(cx).scroll)
                 .opacity(presence.progress)
@@ -247,8 +266,10 @@ impl RenderOnce for SelectField {
                     }
                     cx.stop_propagation();
                 })
-                .on_mouse_down_out(move |_, window, cx| {
-                    dismiss.update(cx, |s, cx| s.close(window, cx))
+                .on_mouse_down_out(move |event, window, cx| {
+                    if !trigger_bounds.contains(event.position) {
+                        dismiss.update(cx, |s, cx| s.close(window, cx))
+                    }
                 })
                 .on_action(move |_: &SelectUp, _, cx| {
                     up.update(cx, |s, cx| {
@@ -283,7 +304,11 @@ impl RenderOnce for SelectField {
                         .role(Role::ListBoxOption)
                         .aria_selected(index == selected)
                         .when(index == active, |el| el.aria_active_descendant())
-                        .h(unit(if inline { 32. } else { 34. }))
+                        .h(unit(if inline {
+                            INLINE_OPTION_HEIGHT
+                        } else {
+                            OPTION_HEIGHT
+                        }))
                         .flex_shrink_0()
                         .px(unit(if inline { 10. } else { 12. }))
                         .rounded(unit(6.))

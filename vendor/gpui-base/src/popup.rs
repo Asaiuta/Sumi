@@ -6,7 +6,7 @@ use gpui::{
     StyleRefinement, Styled, Window, canvas, deferred, div, point, px,
 };
 
-use crate::{Positioner, ResolvedPosition, StyledExt as _};
+use crate::{Align, Placement, Positioner, ResolvedPosition, StyledExt as _};
 
 /// Distance kept between a popup and the window edge.
 const WINDOW_MARGIN: Pixels = px(8.);
@@ -32,6 +32,7 @@ pub struct Popup {
     style: StyleRefinement,
     anchor: Anchor,
     offset: Pixels,
+    flip: bool,
     on_position: Option<Box<dyn Fn(ResolvedPosition, Bounds<Pixels>)>>,
     trigger: AnyElement,
     content: Option<AnyElement>,
@@ -46,6 +47,7 @@ impl Popup {
             style: StyleRefinement::default(),
             anchor: Anchor::TopLeft,
             offset: px(0.),
+            flip: false,
             on_position: None,
             trigger: trigger.into_any_element(),
             content: None,
@@ -60,6 +62,12 @@ impl Popup {
     /// Gap from the trigger along the anchor's outward direction, zero by default.
     pub fn offset(mut self, offset: Pixels) -> Self {
         self.offset = offset;
+        self
+    }
+
+    /// Prefer the anchor's outward side and flip when the popup does not fit.
+    pub fn flip(mut self) -> Self {
+        self.flip = true;
         self
     }
 
@@ -132,6 +140,7 @@ impl RenderOnce for Popup {
         let state =
             window.use_keyed_state((self.id, "anchor"), cx, |_, _| PopupAnchorState::default());
         let anchor = self.anchor;
+        let flip = self.flip;
         let trigger_bounds = Rc::new(Cell::new(state.read(cx).bounds));
         let offset = self.offset;
         let position = Rc::new(Cell::new(anchor_position(
@@ -182,8 +191,27 @@ impl RenderOnce for Popup {
             return root;
         }
 
-        let positioner =
-            Positioner::corner(anchor, position.get()).tracked_corner_position(position);
+        let positioner = if flip {
+            let placement = match anchor {
+                Anchor::TopLeft | Anchor::TopCenter | Anchor::TopRight => Placement::Bottom,
+                Anchor::BottomLeft | Anchor::BottomCenter | Anchor::BottomRight => Placement::Top,
+                Anchor::LeftCenter => Placement::Right,
+                Anchor::RightCenter => Placement::Left,
+            };
+            let align = match anchor {
+                Anchor::TopCenter | Anchor::BottomCenter => Align::Center,
+                Anchor::TopRight | Anchor::BottomRight => Align::End,
+                Anchor::LeftCenter | Anchor::RightCenter => Align::Center,
+                Anchor::TopLeft | Anchor::BottomLeft => Align::Start,
+            };
+            Positioner::side(trigger_bounds.get())
+                .placement(placement)
+                .align(align)
+                .offset(offset)
+                .tracked_side_bounds(trigger_bounds.clone())
+        } else {
+            Positioner::corner(anchor, position.get()).tracked_corner_position(position)
+        };
         let positioner = if let Some(callback) = self.on_position {
             positioner.on_position(move |position| callback(position, trigger_bounds.get()))
         } else {

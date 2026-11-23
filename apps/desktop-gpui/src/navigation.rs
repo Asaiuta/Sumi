@@ -23,6 +23,69 @@ pub enum Route {
     Online(crate::online::data::DetailRoute),
 }
 
+#[cfg(all(windows, feature = "native-probe"))]
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProbeRoute {
+    Home,
+    Daily,
+    Library,
+    Artists,
+    Albums,
+    Folders,
+    Statistics,
+    Liked,
+    Favorites,
+    Cloud,
+    Downloads,
+    MediaSources,
+    Recent,
+    FixtureArtist,
+    FixtureArtistAlbums,
+    FixtureAlbum,
+    Search,
+    OnlineArtist,
+    OnlinePlaylist,
+    OnlineAlbum,
+}
+
+#[cfg(all(windows, feature = "native-probe"))]
+impl From<ProbeRoute> for Route {
+    fn from(route: ProbeRoute) -> Self {
+        match route {
+            ProbeRoute::Home => Self::Home,
+            ProbeRoute::Daily => Self::Daily,
+            ProbeRoute::Library => Self::Library,
+            ProbeRoute::Artists => Self::Artists,
+            ProbeRoute::Albums => Self::Albums,
+            ProbeRoute::Folders => Self::Folders,
+            ProbeRoute::Statistics => Self::Statistics,
+            ProbeRoute::Liked => Self::Liked,
+            ProbeRoute::Favorites => Self::Favorites,
+            ProbeRoute::Cloud => Self::Cloud,
+            ProbeRoute::Downloads => Self::Downloads,
+            ProbeRoute::MediaSources => Self::MediaSources,
+            ProbeRoute::Recent => Self::Recent,
+            ProbeRoute::FixtureArtist => Self::Artist("林雨声".into()),
+            ProbeRoute::FixtureArtistAlbums => Self::ArtistAlbums("林雨声".into()),
+            ProbeRoute::FixtureAlbum => Self::Album("夜行手记".into()),
+            ProbeRoute::Search => Self::Search("林雨声".into(), crate::ncm::Kind::Song),
+            ProbeRoute::OnlineArtist => Self::Online(crate::online::data::DetailRoute::new(
+                crate::online::data::CollectionKind::Artist,
+                1,
+            )),
+            ProbeRoute::OnlinePlaylist => Self::Online(crate::online::data::DetailRoute::new(
+                crate::online::data::CollectionKind::Playlist,
+                78,
+            )),
+            ProbeRoute::OnlineAlbum => Self::Online(crate::online::data::DetailRoute::new(
+                crate::online::data::CollectionKind::Album,
+                801,
+            )),
+        }
+    }
+}
+
 impl Route {
     pub fn sidebar_index(&self) -> usize {
         match self {

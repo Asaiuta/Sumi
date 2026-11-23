@@ -22,6 +22,8 @@ pub enum Action {
     SetShuffle(crate::model::ShuffleMode),
     ToggleLike,
     DesktopLyricsSettings,
+    #[cfg(all(windows, feature = "native-probe"))]
+    Probe(crate::native_probe::UiRequest),
 }
 
 pub struct Controller {
@@ -192,6 +194,10 @@ pub(crate) fn dispatch_view(action: Action, cx: &mut App) {
                 }
                 _ => unreachable!("window-free shortcut already dispatched"),
             },
+            #[cfg(all(windows, feature = "native-probe"))]
+            Action::Probe(request) => {
+                crate::native_probe::run_ui(request, &shell, &settings, &player, window, cx)
+            }
             _ => unreachable!("window-free action already dispatched"),
         }
     }) {

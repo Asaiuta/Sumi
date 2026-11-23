@@ -207,8 +207,9 @@
         "paired responsive and motion acceptance",
         "full other-task song-menu actions and artwork"
       ],
-      "upload_evidence": ".trellis/tasks/11-12-cloud-upload/research/completion-20261122.md",
-      "upload_runtime_limit": "Logged-out cloud page captured with PrintWindow; authenticated upload dialog and real upstream traffic were not exercised.",
+      "upload_evidence": ".trellis/tasks/archive/2026-11/11-12-cloud-upload/research/completion-20261122.md",
+      "upload_visual_review": "partial",
+      "upload_runtime_limit": "A 1280x800 isolated fixture dialog was captured with PrintWindow. Modal geometry is close, while warning copy/icon differ and the page behind it shows a provider error. No authenticated cloud catalogue or upstream traffic was exercised.",
       "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
@@ -933,7 +934,9 @@
     "implementation": "complete",
     "validation": "passed",
     "scope": "Local CUE parsing, virtual tracks, sample-frame range playback and ordinary library/player projection",
-    "evidence": ".trellis/tasks/11-12-cue-sheet-support/research/completion-20261122.md",
+    "evidence": ".trellis/tasks/archive/2026-11/11-12-cue-sheet-support/research/completion-20261122.md",
+    "visual": "partial",
+    "visual_evidence": "tmp/library-batch-20261120/reference1/library.png and tmp/library-batch-20261120/native3/library-persist-before.png show the ordinary library projection at 1280x800 and 96 DPI.",
     "implemented_behaviors": [
       "Bounded single/multi-FILE parser with strict UTF-8, GB18030 and Shift-JIS selection",
       "Virtual track database records, source deduplication, range metadata and segment-aware analysis",
@@ -944,7 +947,7 @@
       "Virtual-track likes, playlist membership, queue entry, history and playback range survive database reopen"
     ],
     "limits": [
-      "SPlayer-Next source was reviewed for ordinary track/player projection; no installed reference binary was available for paired runtime screenshots"
+      "Ordinary library screenshots use different track counts, sorting, and page state; they show only shared list styling. No CUE-specific row or playback-range screenshot was captured."
     ]
   },
   "local_lyric_library": {

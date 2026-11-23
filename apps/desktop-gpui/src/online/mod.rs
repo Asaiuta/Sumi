@@ -69,6 +69,11 @@ pub struct OnlineView {
     _providers: Task<()>,
 }
 impl EventEmitter<Navigate> for OnlineView {}
+probe_content!(OnlineView, |view| (
+    view.loading,
+    view.error.is_some(),
+    view.detail.is_some()
+));
 impl OnlineView {
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|_| crate::track_filter::TrackFilter::default());

@@ -54,6 +54,8 @@ static ASSETS: &[(&str, &[u8])] = &[
     asset!("icons/next/chevron-right.svg"),
     asset!("icons/next/cloud.svg"),
     asset!("icons/next/cloud-upload.svg"),
+    asset!("icons/next/file-plus-2.svg"),
+    asset!("icons/next/info.svg"),
     asset!("icons/next/cloud-off.svg"),
     asset!("icons/next/hard-drive.svg"),
     asset!("icons/next/globe.svg"),
@@ -169,6 +171,8 @@ pub fn icon_path(label: &str) -> Option<&'static str> {
         "assets.heart_mode" => "icons/next/heart-mode.svg",
         "assets.favorites" => "icons/next/star.svg",
         "assets.upload" => "icons/next/cloud-upload.svg",
+        "assets.file_plus_2" => "icons/next/file-plus-2.svg",
+        "assets.info" => "icons/next/info.svg",
         "cloud.upload.done" => "icons/next/check.svg",
         "assets.my_cloud" => "icons/next/cloud.svg",
         "assets.downloads" | "assets.download_song" | "assets.download" => {

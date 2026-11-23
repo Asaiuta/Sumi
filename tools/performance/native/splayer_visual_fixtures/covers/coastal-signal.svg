@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600">
+  <rect width="600" height="600" fill="#d68a59"/>
+  <path d="M0 150h600v450H0z" fill="#315f69"/>
+  <path d="M0 264c85-49 162-49 246 0s166 49 354-4M0 342c103-38 163-38 252 0s192 42 348-9M0 432c91-45 177-45 275 0s168 38 325-13M0 515c117-42 182-42 274 0s176 40 326-12" fill="none" stroke="#d6c08d" stroke-width="5"/>
+  <path d="M74 0v228M526 0v180" stroke="#f0ddad" stroke-width="3" opacity=".8"/>
+  <text x="46" y="92" fill="#203c46" font-family="Georgia,serif" font-size="27">TIDE STUDY  /  02</text>
+  <text x="46" y="565" fill="#f4e6c6" font-family="Georgia,serif" font-size="44">Coastal Signal</text>
+</svg>

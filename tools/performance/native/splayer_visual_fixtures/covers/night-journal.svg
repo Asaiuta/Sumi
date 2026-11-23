@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600">
+  <rect width="600" height="600" fill="#183647"/>
+  <path d="M0 420 100 360l78 30 95-150 66 70 95-137 166 164v263H0z" fill="#284d55"/>
+  <path d="M0 474 119 415l88 51 103-94 104 66 86-42 100 44v160H0z" fill="#9a654a"/>
+  <path d="M0 516h600" stroke="#ead8ae" stroke-width="3" opacity=".85"/>
+  <path d="M60 548h480" stroke="#ead8ae" stroke-width="2" opacity=".45"/>
+  <text x="44" y="82" fill="#f3e6c8" font-family="Georgia,serif" font-size="27">FIELD NOTES  /  01</text>
+  <text x="44" y="565" fill="#fff0d2" font-family="Georgia,serif" font-size="48">Night Journal</text>
+</svg>

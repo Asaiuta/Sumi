@@ -119,6 +119,17 @@ fn close_overlay(overlay: WindowHandle<DesktopLyric>, cx: &mut App) {
     });
 }
 
+#[cfg(all(windows, feature = "native-probe"))]
+pub(crate) fn probe_window(cx: &mut App) -> Option<usize> {
+    let overlay = cx.global::<Controller>().overlay?;
+    overlay
+        .update(cx, |_, window, _| {
+            native::handle(window).map(|hwnd| hwnd as usize)
+        })
+        .ok()
+        .flatten()
+}
+
 pub fn toggle(cx: &mut App) {
     preferences::change(cx, |p| p.desktop_lyric.enabled = !p.desktop_lyric.enabled);
     sync(cx);

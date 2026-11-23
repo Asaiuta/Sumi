@@ -98,6 +98,11 @@ fn categories() -> [(&'static str, &'static str); 14] {
     ]
 }
 
+#[cfg(all(windows, feature = "native-probe"))]
+pub(crate) fn category_count() -> usize {
+    categories().len()
+}
+
 pub struct SettingsView {
     ai: Entity<ai::Ai>,
     scale: f32,
@@ -332,6 +337,11 @@ impl SettingsView {
             _preferences: cx.observe_global::<Preferences>(|_, cx| cx.notify()),
         }
     }
+    #[cfg(all(windows, feature = "native-probe"))]
+    pub(crate) fn probe_category(&self) -> Option<usize> {
+        self.open.then_some(self.category)
+    }
+
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ai.update(cx, |model, cx| model.refresh(cx));
         self.sources.update(cx, |model, cx| model.refresh(cx));

@@ -20,7 +20,7 @@ pub struct AccountView {
     popup_open: bool,
     popup_focus: FocusHandle,
     popup_restore: Option<FocusHandle>,
-    trigger_bounds: Bounds<Pixels>,
+    trigger_bounds: crate::popup::TriggerBounds,
     logout_confirm: bool,
     logout_focus: FocusHandle,
     open: bool,
@@ -48,6 +48,22 @@ pub struct AccountView {
 impl EventEmitter<Changed> for AccountView {}
 impl EventEmitter<OpenCollection> for AccountView {}
 impl AccountView {
+    #[cfg(all(windows, feature = "native-probe"))]
+    pub(crate) fn probe_surfaces(&self) -> (bool, bool) {
+        (self.open, self.popup_open)
+    }
+
+    #[cfg(all(windows, feature = "native-probe"))]
+    pub(crate) fn probe_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if open && self.active_user_id().is_none() && !self.open {
+            self.open(window, cx);
+        } else if !open && self.open {
+            self.close(window, cx);
+        } else if self.active_user_id().is_some() && self.popup_open != open {
+            self.toggle_popup(window, cx);
+        }
+    }
+
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -108,7 +124,7 @@ impl AccountView {
             popup_open: false,
             popup_focus: cx.focus_handle(),
             popup_restore: None,
-            trigger_bounds: Bounds::default(),
+            trigger_bounds: Default::default(),
             logout_confirm: false,
             logout_focus: cx.focus_handle(),
             open: false,

@@ -102,7 +102,7 @@ struct State {
     focus: FocusHandle,
     restore: Option<FocusHandle>,
     position: Point<Pixels>,
-    trigger: Bounds<Pixels>,
+    trigger: crate::popup::TriggerBounds,
 }
 impl State {
     fn new(cx: &mut App) -> Self {
@@ -116,7 +116,7 @@ impl State {
             focus: cx.focus_handle(),
             restore: None,
             position: Point::default(),
-            trigger: Bounds::default(),
+            trigger: Default::default(),
         }
     }
     fn show(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
@@ -512,7 +512,7 @@ fn content(
             cx.stop_propagation();
         })
         .on_mouse_down_out(move |event, window, cx| {
-            if !outside.read(cx).trigger.contains(&event.position) {
+            if !outside.read(cx).trigger.contains(event.position) {
                 outside.update(cx, |s, cx| s.close(window, cx));
             }
         })
@@ -606,7 +606,6 @@ impl<T: DropdownMenu> RenderOnce for MenuTrigger<T> {
         let state =
             window.use_keyed_state((self.id.clone(), "menu-state"), cx, |_, cx| State::new(cx));
         let click = state.clone();
-        let bounds = state.clone();
         let builder = self.builder;
         let trigger = self
             .trigger
@@ -632,17 +631,7 @@ impl<T: DropdownMenu> RenderOnce for MenuTrigger<T> {
                     p.content(content)
                 }),
             )
-            .child(
-                canvas(
-                    move |rect, _, cx| {
-                        bounds.update(cx, |s, _| s.trigger = rect);
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0()
-                .size_full(),
-            )
+            .child(state.read(cx).trigger.measure())
     }
 }
 

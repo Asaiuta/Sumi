@@ -263,6 +263,18 @@ def process_sample(pid):
 
 
 class NativeWindow:
+    @classmethod
+    def from_owned_handle(cls, process, hwnd):
+        if (
+            process.poll() is not None
+            or not win32gui.IsWindowVisible(hwnd)
+            or win32process.GetWindowThreadProcessId(hwnd)[1] != process.pid
+        ):
+            raise RuntimeError("requested capture window is not a visible owned window")
+        window = cls.__new__(cls)
+        window.process, window.hwnd = process, hwnd
+        return window
+
     def __init__(self, process, width=1280, height=800, *, background=False):
         self.process = process
         deadline = time.perf_counter() + 30

@@ -24,4 +24,9 @@
 
 普通列表/队列/播放器使用既有曲目投影，CUE 编码选择位于库根设置，虚拟分轨隐藏物理标签编辑入口。实现与 SPlayer-Next 源码行为对照结果记录于 [调研](<./splayer-next-research-20261114.md>)。
 
-本机 SPlayer-Next 目录没有可运行安装包，因而无法生成同输入配对运行截图。没有启动桌面窗口或改变当前前台窗口。此项是视觉证据限制，不影响原 PRD 四项功能验收结论。
+## 视觉补验
+
+- 已发现本机 SPlayer-Next 1.2.0 安装版，身份记录位于 `tmp/library-batch-20261120/reference1/identity.json`，窗口为 1280x800、96 DPI。
+- `tmp/library-batch-20261120/reference1/library.png` 与 `tmp/library-batch-20261120/native3/library-persist-before.png` 显示普通曲库列表的行高、封面、标题/专辑列和播放器栏大体一致。两图曲目数量、排序及页面状态不同，只能作为共用列表投影的样式参考，不能算同输入配对验收。
+- 没有取得含 CUE 虚拟分轨行、分段时长和播放范围状态的同输入截图，CUE 专项视觉验收仍未完成。
+- 此记录先前称本机没有可运行安装包，该说法不正确，现已更正。功能 PRD 验收结论不因此改变。

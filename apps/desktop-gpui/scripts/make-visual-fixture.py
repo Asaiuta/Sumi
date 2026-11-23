@@ -34,23 +34,39 @@ def create(destination):
     cover.save(destination / 'cover.png')
     encoded = io.BytesIO()
     cover.save(encoded, format='JPEG', quality=95)
-    lines = ['夜色缓缓流动', '遠くの灯りをたどって', '风经过窗边', '城市的另一面', '沿着河岸散步', '把时间留在此刻', '月明かりの下で', '静かな夜に歌う']
-    titles = ['月明かりの宴', '夜色缓缓流动', 'Pastoral', '七ツ風', '城市的另一面', '夜空を見上げて', '星屑のメロディ', '窓辺の風', 'Midnight Walk', '帰り道', '灯火', 'Dreaming Again']
+    lines = ['路灯把影子拉长', '如果明天还下雨', '城市的另一面', '沿着河岸散步', '把时间留在此刻', '月明かりの下で', '静かな夜に歌う', '风经过窗边']
+    lyric_times = [0., 3.6, 7.5, 12., 16., 20., 24., 28.]
+    tracks = [
+        ('晚风吹过旧唱片', '林雨声', '夜行手记'),
+        ('凌晨两点的路灯', '林雨声', '夜行手记'),
+        ('回家后再说', '林雨声', '夜行手记'),
+        ('潮汐之间', '蒋长风', '潮汐之间'),
+        ('把海留在窗边', '蒋长风', '潮汐之间'),
+        ('晴天以后', '林雨声', '晴天以后'),
+        ('晒过的白衬衫', '林雨声', '晴天以后'),
+        ('秋日信笺', '许南星', '秋日信笺'),
+        ('街角的旧书店', '许南星', '秋日信笺'),
+    ]
     samples = 40 * 32000
     prefix = b'WAVE' + chunk(b'fmt ', struct.pack('<HHIIHH', 1, 1, 16000, 32000, 2, 16))
-    for index, title in enumerate(titles):
-        tags = b''.join(frame(k, b'\x01' + value.encode('utf-16')) for k, value in [('TIT2', title), ('TPE1', 'Visual Study'), ('TALB', '夜を歩く')])
+    for index, (title, artist, album) in enumerate(tracks):
+        album_directory = destination / album
+        album_directory.mkdir(exist_ok=True)
+        tags = b''.join(frame(k, b'\x01' + value.encode('utf-16')) for k, value in [('TIT2', title), ('TPE1', artist), ('TALB', album)])
         tags += frame('APIC', b'\x00image/jpeg\x00\x03\x00' + encoded.getvalue())
         n = len(tags)
         id3 = b'ID3\x03\0\0' + bytes([(n >> shift) & 127 for shift in (21, 14, 7, 0)]) + tags
         metadata = chunk(b'id3 ', id3)
-        stem = destination / f'{index + 1:02d} - {title}'
+        stem = album_directory / f'{index + 1:02d} - {title}'
         with stem.with_suffix('.wav').open('xb') as stream:
             stream.write(b'RIFF' + struct.pack('<I', len(prefix) + 8 + samples + len(metadata)) + prefix)
             stream.write(b'data' + struct.pack('<I', samples))
             stream.seek(samples, io.SEEK_CUR)
             stream.write(metadata)
-        stem.with_suffix('.lrc').write_text('\n'.join(f'[00:{2 + i * 4:05.2f}]{text}' for i, text in enumerate(lines)), encoding='utf-8')
+        stem.with_suffix('.lrc').write_text(
+            '\n'.join(f'[{int(seconds // 60):02d}:{seconds % 60:05.2f}]{text}' for seconds, text in zip(lyric_times, lines)),
+            encoding='utf-8',
+        )
 
 
 if __name__ == '__main__':

@@ -53,7 +53,7 @@ pub(super) struct ColorField {
     hovered: bool,
     drag: Option<Axis>,
     bounds: [Bounds<Pixels>; 3],
-    trigger_bounds: Bounds<Pixels>,
+    trigger_bounds: crate::popup::TriggerBounds,
     focus: FocusHandle,
     trigger_focus: FocusHandle,
     _input: Subscription,
@@ -199,7 +199,6 @@ impl Render for ColorField {
         let presence = Presence::new("theme-color-popup", self.open)
             .transition(crate::controls::reveal(self.open))
             .sample(window, cx);
-        let measure = cx.entity().downgrade();
         let trigger = Button::new("theme-color-trigger")
             .track_focus(&self.trigger_focus)
             .accessibility_label(crate::tr!("settings.choose_a_color"))
@@ -225,16 +224,7 @@ impl Render for ColorField {
                             .bg(tint(self.color.rgb, self.color.alpha)),
                     ),
             )
-            .child(
-                canvas(
-                    move |bounds, _, cx| {
-                        let _ = measure.update(cx, |this, _| this.trigger_bounds = bounds);
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
+            .child(self.trigger_bounds.measure())
             .on_hover(cx.listener(|this, value, _, cx| {
                 this.hovered = *value;
                 cx.notify();
@@ -398,7 +388,7 @@ impl Render for ColorField {
                     .size_full(),
                 )
                 .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    if this.open && !this.trigger_bounds.contains(&event.position) {
+                    if this.open && !this.trigger_bounds.contains(event.position) {
                         this.close(window, cx);
                     }
                 }))

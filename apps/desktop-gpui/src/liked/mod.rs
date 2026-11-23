@@ -58,7 +58,26 @@ pub struct LikedView {
     _downloads: Subscription,
 }
 impl EventEmitter<Navigate> for LikedView {}
+probe_content!(LikedView, |view| (
+    view.loading,
+    view.error.is_some(),
+    !if view.online {
+        view.remote.is_empty()
+    } else {
+        view.local.is_empty()
+    },
+));
 impl LikedView {
+    #[cfg(all(windows, feature = "native-probe"))]
+    pub(crate) fn probe_online(&self) -> bool {
+        self.online
+    }
+
+    #[cfg(all(windows, feature = "native-probe"))]
+    pub(crate) fn probe_select_online(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select(true, window, cx);
+    }
+
     pub fn new(
         client: Arc<Client>,
         account: Entity<AccountView>,

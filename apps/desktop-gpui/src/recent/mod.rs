@@ -42,6 +42,11 @@ pub struct RecentView {
     _downloads: Subscription,
 }
 
+probe_content!(RecentView, |view| (
+    view.loading,
+    view.error.is_some(),
+    !view.tracks.is_empty()
+));
 impl RecentView {
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| crate::text_input::localized_state("assets.search", window, cx));

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600">
+  <rect width="600" height="600" fill="#e9dec5"/>
+  <path d="M0 0h206v600H0z" fill="#bf7250"/>
+  <path d="M206 0h394v236H206z" fill="#537c70"/>
+  <path d="M206 236h394v364H206z" fill="#203d49"/>
+  <path d="M74 74h80v450H74z" fill="#efc98f" opacity=".9"/>
+  <path d="M257 304h286M257 350h204M257 396h244" stroke="#e9dec5" stroke-width="7" opacity=".8"/>
+  <text x="242" y="100" fill="#f5e8cf" font-family="Georgia,serif" font-size="23">STUDIO SERIES  /  03</text>
+  <text x="242" y="510" fill="#f5e8cf" font-family="Georgia,serif" font-size="42">After the Rain</text>
+</svg>

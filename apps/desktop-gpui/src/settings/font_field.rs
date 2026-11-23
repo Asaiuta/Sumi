@@ -25,13 +25,17 @@ pub(super) struct FontField {
     active: usize,
     hovered: bool,
     clear_hovered: bool,
-    width: f32,
+    trigger_bounds: crate::popup::TriggerBounds,
     background: u32,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 impl FontField {
+    fn width(&self) -> f32 {
+        self.trigger_bounds.get().size.width.into()
+    }
+
     pub fn new(placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let value = cx
             .new(|cx| crate::text_input::localized_state("settings.enter_a_font_name", window, cx));
@@ -57,7 +61,7 @@ impl FontField {
             active: 0,
             hovered: false,
             clear_hovered: false,
-            width: 538.,
+            trigger_bounds: Default::default(),
             background: 0,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -174,7 +178,7 @@ impl FontField {
                 );
                 div()
                     .id(("font-option-row", index))
-                    .w(px(self.width - 8. * self.scale))
+                    .w(px(self.width() - 8. * self.scale))
                     .h(px(34. * self.scale))
                     .mx(px(4. * self.scale))
                     .pl(px(12. * self.scale))
@@ -269,7 +273,6 @@ impl Render for FontField {
             cx,
         );
         let chain = parse_chain(&self.value(cx));
-        let measure = cx.entity().downgrade();
         let selected_count = chain.len();
         let mut labels = div()
             .flex_1()
@@ -405,17 +408,7 @@ impl Render for FontField {
                     .text_color(tint(colors.muted, 0.5))
                     .with_transformation(Transformation::rotate(percentage(rotation))),
             )
-            .child(
-                canvas(
-                    move |bounds, _, cx| {
-                        let _ =
-                            measure.update(cx, |this, _| this.width = f32::from(bounds.size.width));
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            );
+            .child(self.trigger_bounds.measure());
         let presence = Presence::new("font-options", self.open)
             .transition(crate::controls::reveal(self.open))
             .sample(window, cx);
@@ -424,7 +417,7 @@ impl Render for FontField {
             let count = self.filtered.len();
             let content = div()
                 .id("font-options-content")
-                .w(px(self.width))
+                .w(px(self.width()))
                 .rounded(u(12.))
                 .overflow_hidden()
                 .bg(rgb(colors.bright))
@@ -453,7 +446,11 @@ impl Render for FontField {
                     }
                     cx.stop_propagation();
                 }))
-                .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close(window, cx)))
+                .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    if !this.trigger_bounds.contains(event.position) {
+                        this.close(window, cx);
+                    }
+                }))
                 .child(
                     div()
                         .h(u(36.))

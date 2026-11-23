@@ -116,6 +116,11 @@ pub struct DownloadsView {
     visible: bool,
     _visibility: Vec<Subscription>,
 }
+probe_content!(DownloadsView, |view| (
+    view.fetch.is_some(),
+    view.error.is_some(),
+    view.page.as_ref().is_some_and(|page| !page.jobs.is_empty()),
+));
 impl DownloadsView {
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let updates = client.updates.subscribe(crate::updates::DOWNLOADS);

@@ -230,6 +230,116 @@ keeps stdout/stderr in `<receipt>.log`, records the collector exit, samples fore
 ownership, and reaps the Windows job on failure or timeout. It gives helpers two seconds
 to exit after the collector finishes. The PNG comparison reports pixel differences.
 
+## AudioPlayer GPUI visual matrix
+
+`gpui_visual_probe.py list` maps every scene in
+`splayer_visual_scenarios.json` to a GPUI page or an explicit unsupported entry.
+It also lists GPUI-only local details, media sources, queue and full player.
+`capture` launches an isolated GPUI process with a fresh data directory and a
+local fixture matching the reference's nine tracks, three artists and four albums.
+Before capture it checks the actual route, account state, selected settings
+category, dialog state or owned desktop-lyrics HWND. Captures require three
+settled frames. `manifest.json` records those checks, reference readiness labels,
+fixture and source hashes, unsupported reasons, client dimensions, screenshots
+and the owned process exit. Provider traffic uses an unreachable loopback proxy
+with proxy bypass disabled. Network-backed pages can therefore show their offline
+error state, which the manifest keeps separate from a populated reference state.
+
+Build the explicitly instrumented executable through the repository Cargo
+wrapper, then run the probe from the repository root:
+
+```powershell
+pwsh -NoProfile -File scripts/cargo.ps1 build -p lyne-desktop-gpui --release --locked --features native-probe
+python tools/performance/native/gpui_visual_probe.py list
+python tools/performance/native/gpui_visual_probe.py capture `
+  --binary target/release/lyne-desktop-gpui.exe `
+  --out tools/performance/output/gpui-visual-001
+```
+
+Use reference scene IDs such as `home library settings-general` to capture a
+subset, or pass `--width` and `--height` to compare another supported viewport.
+Every output directory must be new and remain inside AudioPlayer. The probe uses
+the owned native-probe command channel and a no-activate window. Unsupported
+reference scenes remain visible in the manifest without fabricated screenshots.
+Captured images document the current GPUI state and do not by themselves establish
+visual parity.
+
+## SPlayer-Next visual matrix
+
+`splayer_visual_probe.py list` prints the built-in scene catalog. It covers the
+main routes, 14 settings categories, account and upload dialogs, and lyric
+surfaces. Additional JSON catalogs can add local scenes with route paths,
+account constraints and locator actions. `capture` writes a fresh directory
+containing screenshots and `manifest.json`, including status, URL, viewport,
+DPI where available, source hashes, blocked requests and page errors.
+
+Renderer mode runs an extracted SPlayer-Next renderer with a supplied preload
+fixture and local sample data. It captures signed-out and signed-in states
+without logging in to a real provider. The fixture seeds a local music library,
+play history, playlists, downloads, cloud storage, streaming media, artwork and
+lyrics, local window settings and sample contributor profiles for the About
+page. The lyric windows use their normal desktop dimensions and display seeded
+two-line playback. The contributor request uses a deterministic local response.
+Other requests outside the renderer origin are blocked.
+
+Before saving each image, the probe checks the app shell, the scene's visible
+content, fixture IPC activity, loaded fonts and decoded images. It then requires
+three identical consecutive frames. A scene that misses a check is recorded as
+failed and has no screenshot.
+
+For the renderer artifacts currently kept in this checkout:
+
+```powershell
+$pythonExe = 'D:\conda3\python.exe'
+$pythonTools = 'tmp\download-manager-20261120\python-tools'
+$rendererDir = 'tmp\daily-completion-20261119\reference-renderer'
+$browserExe = 'tmp\download-manager-20261120\browser-runtime\chrome-headless-shell-win64\chrome-headless-shell.exe'
+$tempDir = '.tmp\splayer-visual-probe-temp'
+New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
+$env:PYTHONPATH = $pythonTools
+$env:TEMP = $tempDir
+$env:TMP = $tempDir
+$outDir = 'tools\performance\output\splayer-visual-002'
+& $pythonExe 'tools\performance\native\splayer_visual_probe.py' capture `
+  --mode renderer `
+  --renderer $rendererDir `
+  --browser $browserExe `
+  --fixture (Join-Path $rendererDir 'fixture.js') `
+  --account both `
+  --timeout 15 `
+  --out $outDir
+if ($LASTEXITCODE) { throw 'SPlayer-Next renderer capture failed' }
+```
+
+The installed mode uses a fresh profile and the isolated desktop. Pass an
+SPlayer-Next executable stored on the project drive:
+
+```powershell
+$binary = 'D:\AI\SPlayer-Next\path\to\SPlayer-Next.exe'
+$outDir = 'tools\performance\output\splayer-visual-installed-001'
+$receipt = 'tools\performance\output\splayer-visual-installed-001-receipt.json'
+& $pythonExe 'tools\performance\native\isolated_desktop.py' `
+  --receipt $receipt -- `
+  $pythonExe 'tools\performance\native\splayer_visual_probe.py' capture `
+    --mode installed --binary $binary --out $outDir
+if ($LASTEXITCODE) { throw 'SPlayer-Next installed capture failed' }
+```
+
+This captures the signed-out runtime without using a user's profile. For a
+visible installed window that has been signed in manually,
+`capture-window --hwnd 0x... --binary <exe> --account signed-in --out
+<fresh-directory>` saves its client area and records that the account state was
+supplied by the operator. `capture-window` requires the Windows dependencies
+listed by `requirements.txt`.
+
+`manifest.json` keeps `captured`, `failed`, `unavailable`, `manual` and
+`not_applicable` outcomes explicit. It records fixture and renderer hashes,
+probe and fixture hashes, scene readiness and image hashes. Check these results
+before using captures.
+Installed captures use a clean local profile and do not have the renderer's
+sample-data fixture. Use renderer mode for repeatable populated screenshots.
+Use `compare-images.py` for pixel comparisons against another capture.
+
 ## Development checks
 
 ```powershell

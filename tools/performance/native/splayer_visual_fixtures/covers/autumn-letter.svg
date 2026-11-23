@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600">
+  <rect width="600" height="600" fill="#b65e45"/>
+  <path d="M68 66h464v468H68z" fill="#e8d4af"/>
+  <path d="M105 137h390M105 191h344M105 245h390M105 299h310" stroke="#49675c" stroke-width="4" opacity=".72"/>
+  <path d="M383 358c31-79 95-105 136-111-11 93-69 148-158 152 4-18 10-31 22-41z" fill="#6b846c"/>
+  <path d="M375 402c39-28 79-57 115-109" fill="none" stroke="#f6edda" stroke-width="5"/>
+  <text x="105" y="102" fill="#28483f" font-family="Georgia,serif" font-size="23">LETTERS  /  04</text>
+  <text x="104" y="493" fill="#28483f" font-family="Georgia,serif" font-size="43">Autumn Notes</text>
+</svg>

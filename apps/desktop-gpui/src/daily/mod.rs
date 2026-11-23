@@ -31,6 +31,13 @@ pub struct DailyView {
     _downloads: Subscription,
 }
 impl EventEmitter<Navigate> for DailyView {}
+probe_content!(DailyView, |view| (
+    view.loading,
+    view.error.is_some(),
+    view.data
+        .as_ref()
+        .is_some_and(|data| !data.tracks.is_empty()),
+));
 impl DailyView {
     pub fn new(
         client: Arc<Client>,

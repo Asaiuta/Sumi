@@ -5,6 +5,20 @@ use crate::theme::tokens;
 rust_i18n::i18n!("locales", fallback = "en-US");
 mod i18n;
 
+/// Declares the `(loading, failed, populated)` state a routed view reports to the
+/// native probe. Expands to nothing outside `native-probe` builds.
+macro_rules! probe_content {
+    ($view:ty, |$this:ident| $state:expr) => {
+        #[cfg(all(windows, feature = "native-probe"))]
+        impl crate::native_probe::Content for $view {
+            fn content(&self) -> (bool, bool, bool) {
+                let $this = self;
+                $state
+            }
+        }
+    };
+}
+
 mod account;
 mod actions;
 mod assets;
@@ -63,6 +77,7 @@ mod platform;
 mod player;
 mod playlist_picker;
 mod playlists;
+mod popup;
 mod preferences;
 mod progress;
 mod queue;

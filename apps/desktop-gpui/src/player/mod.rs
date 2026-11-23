@@ -111,6 +111,11 @@ pub struct PlayerView {
 impl EventEmitter<crate::navigation::Navigate> for PlayerView {}
 
 impl PlayerView {
+    #[cfg(all(windows, feature = "native-probe"))]
+    pub(crate) fn probe_surfaces(&self) -> (bool, bool) {
+        (self.full && self.full_visible, self.queue)
+    }
+
     pub fn dismiss_toolbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.fm.update(cx, |dialog, cx| dialog.dismiss(window, cx));
         self.output_info

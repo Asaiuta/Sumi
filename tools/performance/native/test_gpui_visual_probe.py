@@ -1,0 +1,71 @@
+import json
+import unittest
+
+from embedded import ApplicationError, validate_response
+from gpui_visual_probe import CATALOG, load_catalog, selected_scenarios
+
+
+class GpuiVisualProbeTests(unittest.TestCase):
+    def test_catalog_covers_all_native_routes_and_settings_categories(self):
+        catalog = load_catalog(CATALOG)
+        scenarios = catalog["scenarios"]
+        routes = {item["route"] for item in scenarios if item.get("operation") == "navigate"}
+        categories = {item["category"] for item in scenarios if item.get("operation") == "settings"}
+        self.assertEqual(
+            routes,
+            {
+                "home",
+                "daily",
+                "library",
+                "artists",
+                "albums",
+                "folders",
+                "statistics",
+                "liked",
+                "favorites",
+                "cloud",
+                "downloads",
+                "recent",
+                "search",
+                "online_artist",
+                "online_playlist",
+            },
+        )
+        self.assertEqual(categories, set(range(11)) | {13})
+        self.assertEqual(len(scenarios), 41)
+        self.assertEqual(len(catalog["native_only"]), 7)
+        self.assertTrue(all(item.get("reason") for item in scenarios if item.get("support") == "unsupported"))
+        self.assertTrue({"settings-plugins", "settings-other"} <= {
+            item["id"] for item in scenarios if item.get("support") == "unsupported"
+        })
+        reference_manifest_path = (
+            CATALOG.parent.parent
+            / "output"
+            / "splayer-visual-final2-20261123"
+            / "manifest.json"
+        )
+        reference_manifest = json.loads(reference_manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            reference_manifest["catalog_sha256"],
+            "aa9e1548c76585ae986af39ca66fc247c93ee3b50bb3e07ba602b8a8558f25c7",
+        )
+
+    def test_catalog_selection_preserves_requested_order(self):
+        scenarios = load_catalog(CATALOG)
+        selected = selected_scenarios(scenarios, ["history", "home"])
+        self.assertEqual([item["id"] for item in selected], ["history", "home"])
+
+    def test_catalog_selection_rejects_duplicate_and_unknown_ids(self):
+        scenarios = load_catalog(CATALOG)
+        with self.assertRaisesRegex(ValueError, "must not be repeated"):
+            selected_scenarios(scenarios, ["home", "home"])
+        with self.assertRaisesRegex(ValueError, "unknown scenario"):
+            selected_scenarios(scenarios, ["missing"])
+
+    def test_application_rejection_is_distinct_from_probe_protocol_failure(self):
+        with self.assertRaisesRegex(ApplicationError, "fixture rejected"):
+            validate_response({"id": 3, "error": "fixture rejected"}, 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

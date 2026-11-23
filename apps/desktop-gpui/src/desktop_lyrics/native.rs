@@ -13,7 +13,7 @@ impl Drop for ConfigurationGuard {
 }
 
 #[cfg(target_os = "windows")]
-fn handle(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND> {
+pub(super) fn handle(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as _),

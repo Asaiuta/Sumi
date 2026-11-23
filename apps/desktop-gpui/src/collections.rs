@@ -47,6 +47,11 @@ pub struct CollectionsView {
     _updates: Task<()>,
 }
 impl EventEmitter<Navigate> for CollectionsView {}
+probe_content!(CollectionsView, |view| (
+    view.loading,
+    view.error.is_some(),
+    !view.indices.is_empty()
+));
 impl CollectionsView {
     pub fn new(client: Arc<Client>, cx: &mut Context<Self>) -> Self {
         let updates = client

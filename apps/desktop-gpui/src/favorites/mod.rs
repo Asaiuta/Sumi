@@ -33,6 +33,11 @@ pub struct FavoritesView {
     _covers: Task<()>,
 }
 impl EventEmitter<Navigate> for FavoritesView {}
+probe_content!(FavoritesView, |view| (
+    view.loading,
+    view.error.is_some(),
+    !view.items.is_empty()
+));
 impl FavoritesView {
     pub fn new(client: Arc<Client>, account: Entity<AccountView>, cx: &mut Context<Self>) -> Self {
         let account_sub = cx.subscribe(&account, |this, _, _: &crate::account::Changed, cx| {

@@ -65,6 +65,20 @@ pub struct LibraryView {
     _updates: Task<()>,
 }
 impl EventEmitter<Navigate> for LibraryView {}
+probe_content!(LibraryView, |view| {
+    let playlist = matches!(view.route, Route::Playlist(_));
+    (
+        view.catalog.loading || (playlist && view.playlist_task.is_some()),
+        view.catalog.error.is_some(),
+        if playlist {
+            view.playlist
+                .as_ref()
+                .is_some_and(|playlist| !playlist.ids.is_empty())
+        } else {
+            !view.catalog.library.tracks.is_empty()
+        },
+    )
+});
 impl LibraryView {
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let playlist_filter = cx.new(|_| crate::track_filter::TrackFilter::default());

@@ -9,6 +9,10 @@ import time
 from fixture import OwnedChild
 
 
+class ApplicationError(RuntimeError):
+    """A valid request rejected by the application without a protocol failure."""
+
+
 def read_json(path, limit):
     with open(path, "rb") as stream:
         raw = stream.read(limit + 1)
@@ -32,7 +36,7 @@ def validate_response(value, request_id):
     if not isinstance(value, dict) or value.get("id") != request_id:
         raise ValueError("Stale or invalid probe response identity")
     if set(value) == {"id", "error"}:
-        raise RuntimeError(f"Application operation failed: {value['error']}")
+        raise ApplicationError(f"Application operation failed: {value['error']}")
     if set(value) != {"id", "result"} or not isinstance(value["result"], dict):
         raise ValueError("Invalid probe completion envelope")
     return value["result"]
@@ -53,8 +57,15 @@ class EmbeddedEndpoint:
         "/domain/library/scan": "scan",
         "/domain/library/track_summaries": "catalog",
         "/domain/library/queue_from_media_ids": "queue",
+        "/domain/downloads/settings": "visual_download_settings",
+        "/domain/visual-playlist": "visual_playlist",
         "/domain/current_lyrics": "lyrics",
         "/diagnostics/runtime": "diagnostics",
+        "/ui/visual": "visual",
+        "/ui/visual-account": "visual_account",
+        "/ui/open-player": "open_player",
+        "/ui/close-player": "close_player",
+        "/ui/quit": "quit",
     }
 
     def __init__(self, child, directory, timeout=30):
@@ -108,6 +119,8 @@ class EmbeddedEndpoint:
                 value = validate_response(
                     read_json(self.directory / "response.json", 32 * 1024 * 1024), self.request_id
                 )
+            except ApplicationError:
+                raise
             except BaseException:
                 self.failed = True
                 raise
@@ -125,14 +138,20 @@ class EmbeddedEndpoint:
             self.handles.clear()
 
 
-def start_embedded(binary, directory):
+def start_embedded(binary, directory, *, no_activate=False, offline_network=False):
     directory = Path(directory)
     probe = directory / "probe"
+    environment = {"LYNE_DATA_DIR": str(directory / "data")}
+    if offline_network:
+        blocked_proxy = "http://127.0.0.1:9"
+        for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+            environment[name] = blocked_proxy
+        environment.update(NO_PROXY="", no_proxy="")
     child = OwnedChild(
         binary,
         directory,
-        env={"LYNE_DATA_DIR": str(directory / "data")},
-        args=("--native-probe", str(probe)),
+        env=environment,
+        args=("--native-probe", str(probe)) + (("--probe-no-activate",) if no_activate else ()),
     )
     try:
         return child, EmbeddedEndpoint(child, probe)

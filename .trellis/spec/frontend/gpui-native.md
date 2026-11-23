@@ -878,6 +878,14 @@ provider replies while hidden, delay like/unlike beyond ripple/hover, and disabl
 position events to prove that lyric deadlines work independently. Count render
 calls and allocation traffic separately; neither proves Present/RSS acceptance.
 
+## Anchored popup geometry
+
+Use `Popup::flip()` when a selector should prefer the opposite side if it runs
+out of space. The positioner uses measured content and current trigger bounds.
+For that popup, use `on_position` to capture the trigger bounds for dismissal.
+An outside mouse-down on the trigger leaves the open state to the trigger click.
+Verify toggle and flip with real-window input where a scenario covers them.
+
 ## Typed reads and reusable filtering
 
 - Obtain library/queue snapshots directly from typed application services.

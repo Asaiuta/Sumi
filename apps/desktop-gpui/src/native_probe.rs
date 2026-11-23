@@ -4,10 +4,16 @@ mod arguments;
 pub use arguments::{arguments, no_activate_requested};
 
 use anyhow::{Context, Result, bail, ensure};
+use gpui_kit::{App, WeakEntity, Window};
 use lyne_app::application::{AppServices, analysis::LibraryScanRequest};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{io::Read, path::PathBuf, sync::Arc};
+use std::{
+    io::Read,
+    path::PathBuf,
+    sync::{Arc, Mutex, mpsc::Sender},
+    time::Duration,
+};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
     System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects},
@@ -110,6 +116,14 @@ enum Command {
         media_ids: Vec<String>,
         start_media_id: String,
     },
+    Visual {
+        action: VisualAction,
+    },
+    VisualAccount {
+        signed_in: bool,
+    },
+    VisualDownloadSettings,
+    VisualPlaylist,
     QueueFixture {
         count: usize,
         current_path: String,
@@ -130,15 +144,208 @@ enum Command {
     Quit,
 }
 
+/// A main-window operation whose completion is acknowledged to the collector.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum VisualAction {
+    Inspect {
+        route: Option<crate::navigation::ProbeRoute>,
+    },
+    Navigate {
+        route: crate::navigation::ProbeRoute,
+    },
+    NavigatePlaylist,
+    Account {
+        open: bool,
+    },
+    CloudUpload {
+        open: bool,
+    },
+    LikedOnline,
+    Settings {
+        category: usize,
+    },
+    Queue {
+        open: bool,
+    },
+    FullPlayer {
+        open: bool,
+    },
+    DesktopLyrics {
+        open: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct UiRequest {
+    id: u64,
+    action: VisualAction,
+}
+
+type UiReply = Sender<Result<Value, String>>;
+/// The worker has one request in flight; the id rejects a late answer to a timed-out one.
+static UI_REPLY: Mutex<Option<(u64, UiReply)>> = Mutex::new(None);
+static PLAYLIST: Mutex<Option<String>> = Mutex::new(None);
+const PLAYLIST_NAME: &str = "本地探针歌单";
+
+/// A routed view's data state, reported by `Inspect` so captures wait for settled content.
+/// Views implement it through `probe_content!`.
+pub(crate) trait Content {
+    /// `(loading, failed, populated)`
+    fn content(&self) -> (bool, bool, bool);
+}
+
+pub(crate) fn content_state(view: &impl Content) -> &'static str {
+    match view.content() {
+        (true, ..) => "loading",
+        (_, true, _) => "error",
+        (.., true) => "populated",
+        _ => "empty",
+    }
+}
+
+/// Runs a UI request inside the main window update and answers the waiting worker.
+pub(crate) fn run_ui(
+    request: UiRequest,
+    shell: &WeakEntity<crate::shell::Shell>,
+    settings: &WeakEntity<crate::settings::SettingsView>,
+    player: &WeakEntity<crate::player::PlayerView>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let result = visual(request.action, shell, settings, player, window, cx);
+    let reply = UI_REPLY
+        .lock()
+        .expect("probe reply poisoned")
+        .take_if(|(id, _)| *id == request.id);
+    if let Some((_, reply)) = reply {
+        let _ = reply.send(result.map_err(|error| format!("{error:#}")));
+    }
+}
+
+fn visual(
+    action: VisualAction,
+    shell: &WeakEntity<crate::shell::Shell>,
+    settings: &WeakEntity<crate::settings::SettingsView>,
+    player: &WeakEntity<crate::player::PlayerView>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<Value> {
+    let shell = shell.upgrade().context("Shell is closed")?;
+    let settings = settings.upgrade().context("Settings are closed")?;
+    let player = player.upgrade().context("Player is closed")?;
+    let (account, cloud, liked) = shell.read(cx).probe_views();
+    match action {
+        VisualAction::Inspect { route } => {
+            let mut state = shell.read(cx).probe_state(route, cx);
+            let (full, queue) = player.read(cx).probe_surfaces();
+            state["settings_category"] = settings.read(cx).probe_category().into();
+            state["full_player"] = full.into();
+            state["queue"] = queue.into();
+            state["desktop_lyrics_hwnd"] = crate::desktop_lyrics::probe_window(cx).into();
+            return Ok(state);
+        }
+        VisualAction::Navigate { route } => {
+            shell.update(cx, |shell, cx| shell.navigate(route.into(), window, cx))
+        }
+        VisualAction::NavigatePlaylist => {
+            let playlist = PLAYLIST
+                .lock()
+                .expect("probe playlist poisoned")
+                .clone()
+                .context("Visual playlist fixture was not prepared")?;
+            let route = crate::navigation::Route::Playlist(playlist);
+            shell.update(cx, |shell, cx| shell.navigate(route, window, cx))
+        }
+        VisualAction::Account { open } => {
+            account.update(cx, |view, cx| view.probe_open(open, window, cx))
+        }
+        VisualAction::CloudUpload { open } => {
+            cloud.update(cx, |view, cx| view.probe_upload(open, window, cx))
+        }
+        VisualAction::LikedOnline => {
+            liked.update(cx, |view, cx| view.probe_select_online(window, cx))
+        }
+        VisualAction::Settings { category } => {
+            ensure!(
+                category < crate::settings::category_count(),
+                "Unknown settings category"
+            );
+            settings.update(cx, |view, cx| view.open_category(category, window, cx))
+        }
+        VisualAction::Queue { open } => player.update(cx, |view, cx| {
+            if view.probe_surfaces().1 != open {
+                view.toggle_queue(window, cx);
+            }
+        }),
+        VisualAction::FullPlayer { open } => player.update(cx, |view, cx| {
+            if view.probe_surfaces().0 != open {
+                view.show_player(open, window, cx);
+            }
+        }),
+        VisualAction::DesktopLyrics { open } => {
+            let enabled = cx
+                .global::<crate::preferences::Preferences>()
+                .desktop_lyric
+                .enabled;
+            if enabled != open {
+                crate::desktop_lyrics::toggle(cx);
+            }
+        }
+    }
+    Ok(json!({}))
+}
+
 pub struct Metadata {
     pub lyrics: Arc<std::sync::Mutex<crate::client::Lyrics>>,
     pub artwork: Arc<std::sync::Mutex<crate::client::Artwork>>,
 }
 
-fn execute(app: &AppServices, metadata: &Metadata, command: Command) -> Result<Value> {
+fn execute(
+    app: &AppServices,
+    metadata: &Metadata,
+    actions: &async_channel::Sender<crate::actions::Action>,
+    id: u64,
+    command: Command,
+) -> Result<Value> {
     Ok(match command {
         Command::State => json!({"state": app.playback().snapshot()?.blocking_result()?}),
         Command::Settings => json!({"settings": app.settings().snapshot()?.blocking_result()?}),
+        Command::VisualDownloadSettings => {
+            json!({"settings": app.downloads().settings()?.blocking_result()?})
+        }
+        Command::VisualPlaylist => {
+            let library = app.library();
+            let existing = library
+                .playlists()?
+                .blocking_result()?
+                .into_iter()
+                .find(|playlist| playlist.name == PLAYLIST_NAME);
+            let playlist_id = match existing {
+                Some(playlist) => playlist.playlist_id,
+                None => {
+                    let playlist_id = library
+                        .create_playlist(PLAYLIST_NAME.into(), Some("GPUI visual fixture".into()))?
+                        .blocking_result()?
+                        .playlist_id;
+                    let catalog = library.catalog()?.blocking_result()?;
+                    let media_ids = catalog
+                        .tracks
+                        .iter()
+                        .take(6)
+                        .map(|track| track.media_id.clone())
+                        .collect::<Vec<_>>();
+                    if !media_ids.is_empty() {
+                        library
+                            .add_playlist_items(playlist_id.clone(), media_ids)?
+                            .blocking_result()?;
+                    }
+                    playlist_id
+                }
+            };
+            *PLAYLIST.lock().expect("probe playlist poisoned") = Some(playlist_id.clone());
+            json!({"playlist_id": playlist_id})
+        }
         Command::DownloadSettings { change } => {
             json!({"settings": app.downloads().change_settings(change)?.blocking_result()?})
         }
@@ -232,6 +439,64 @@ fn execute(app: &AppServices, metadata: &Metadata, command: Command) -> Result<V
             start_media_id,
         } => {
             json!({"state": app.queue().replace_from_media(media_ids, Some(start_media_id))?.blocking_result()?.state})
+        }
+        Command::Visual { action } => {
+            let (reply, receiver) = std::sync::mpsc::channel();
+            *UI_REPLY.lock().expect("probe reply poisoned") = Some((id, reply));
+            let result = actions
+                .try_send(crate::actions::Action::Probe(UiRequest { id, action }))
+                .context("Enqueue UI probe action")
+                .and_then(|()| {
+                    receiver
+                        .recv_timeout(Duration::from_secs(3))
+                        .context("Wait for the UI probe action")
+                });
+            UI_REPLY.lock().expect("probe reply poisoned").take();
+            result?.map_err(anyhow::Error::msg)?
+        }
+        Command::VisualAccount { signed_in } => {
+            let proxy = "http://127.0.0.1:9";
+            ensure!(
+                [
+                    "HTTP_PROXY",
+                    "http_proxy",
+                    "HTTPS_PROXY",
+                    "https_proxy",
+                    "ALL_PROXY",
+                    "all_proxy"
+                ]
+                .iter()
+                .all(|name| std::env::var(name).as_deref() == Ok(proxy)),
+                "Visual accounts require the offline probe proxy"
+            );
+            ensure!(
+                ["NO_PROXY", "no_proxy"]
+                    .iter()
+                    .all(|name| std::env::var(name).as_deref() == Ok("")),
+                "Visual accounts require an empty proxy bypass list"
+            );
+            let accounts = app.accounts();
+            let account = if signed_in {
+                let snapshot = accounts.snapshot()?.blocking_result()?;
+                if snapshot.accounts.is_empty() {
+                    accounts
+                        .save(lyne_app::app_database::NcmAccountUpsert {
+                            user_id: 7,
+                            nickname: Some("Local fixture".into()),
+                            avatar_url: None,
+                            cookie: "MUSIC_U=visual-fixture".into(),
+                            vip_type: None,
+                            level: None,
+                            signin_at_ms: None,
+                        })?
+                        .blocking_result()?
+                } else {
+                    snapshot
+                }
+            } else {
+                accounts.clear()?.blocking_result()?
+            };
+            json!({"active_user_id": account.active_user_id})
         }
         Command::QueueFixture {
             count,
@@ -359,7 +624,8 @@ pub fn start(
                     Command::Quit => Some(crate::actions::Action::Quit),
                     _ => None,
                 };
-                let response_value = match execute(&app, &metadata, request.command) {
+                let result = execute(&app, &metadata, &actions, request.id, request.command);
+                let response_value = match result {
                     Ok(value) => json!({"id": request.id, "result": value}),
                     Err(error) => json!({"id": request.id, "error": error.to_string()}),
                 };

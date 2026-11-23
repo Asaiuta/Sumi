@@ -79,6 +79,11 @@ pub struct SearchView {
 }
 impl EventEmitter<Navigate> for SearchView {}
 
+probe_content!(SearchView, |view| (
+    view.loading,
+    view.error.is_some(),
+    !view.items.is_empty()
+));
 impl SearchView {
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let history = cx.global::<history::HistoryStore>().values.clone();

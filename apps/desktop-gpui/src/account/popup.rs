@@ -45,7 +45,6 @@ impl AccountView {
         let presence = Presence::new("account-popup-presence", self.popup_open)
             .transition(reveal(self.popup_open))
             .sample(window, cx);
-        let view = cx.entity().downgrade();
         let popup = Popup::new("account-popup", trigger)
             .anchor(Anchor::TopRight)
             .offset(px(6.))
@@ -55,16 +54,7 @@ impl AccountView {
         div()
             .relative()
             .child(popup)
-            .child(
-                canvas(
-                    move |bounds, _, cx| {
-                        let _ = view.update(cx, |this, _| this.trigger_bounds = bounds);
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
+            .child(self.trigger_bounds.measure())
             .into_any_element()
     }
     fn popup_content(
@@ -108,7 +98,7 @@ impl AccountView {
                 }
             }))
             .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                if !this.trigger_bounds.contains(&event.position) {
+                if !this.trigger_bounds.contains(event.position) {
                     this.close_popup(window, cx);
                 }
             }))
@@ -143,21 +133,24 @@ impl AccountView {
                             Kind::Playlist,
                             crate::tr!("account.playlists"),
                             self.counts.playlists,
+                            "icons/next/list-music.svg",
                         ),
                         (
                             Kind::Album,
                             crate::tr!("account.albums"),
                             self.counts.albums,
+                            "icons/next/disc.svg",
                         ),
                         (
                             Kind::Artist,
                             crate::tr!("account.artists"),
                             self.counts.artists,
+                            "icons/next/user-round.svg",
                         ),
                     ]
                     .into_iter()
                     .enumerate()
-                    .map(|(i, (kind, name, count))| {
+                    .map(|(i, (kind, name, count, icon_path))| {
                         let hover =
                             window.use_keyed_state(("account-stat", i), cx, |_, _| (false, false));
                         let (hovered, pressed) = *hover.read(cx);
@@ -234,19 +227,7 @@ impl AccountView {
                                     cx.notify();
                                 })
                             })
-                            .child(
-                                svg()
-                                    .path(
-                                        crate::assets::icon_path(if kind == Kind::Playlist {
-                                            "account.play_queue"
-                                        } else {
-                                            name
-                                        })
-                                        .expect("account stat icon"),
-                                    )
-                                    .size(px(16.))
-                                    .text_color(icon_color),
-                            )
+                            .child(svg().path(icon_path).size(px(16.)).text_color(icon_color))
                             .child(
                                 div()
                                     .line_height(px(14.))

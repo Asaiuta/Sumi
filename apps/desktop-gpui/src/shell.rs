@@ -43,6 +43,58 @@ pub struct Shell {
 }
 
 impl Shell {
+    #[cfg(all(windows, feature = "native-probe"))]
+    pub(crate) fn probe_state(
+        &self,
+        route: Option<crate::navigation::ProbeRoute>,
+        cx: &App,
+    ) -> serde_json::Value {
+        let account = self.account.read(cx);
+        let (login, menu) = account.probe_surfaces();
+        use crate::native_probe::content_state;
+        let content = match &self.displayed_route {
+            Route::Daily => Some(content_state(self.daily.read(cx))),
+            Route::Favorites => Some(content_state(self.favorites.read(cx))),
+            Route::Downloads => Some(content_state(self.downloads.read(cx))),
+            Route::Recent => Some(content_state(self.recent.read(cx))),
+            Route::Artists | Route::Albums => Some(content_state(self.collections.read(cx))),
+            Route::Library
+            | Route::Folders
+            | Route::Artist(_)
+            | Route::ArtistAlbums(_)
+            | Route::Album(_)
+            | Route::Playlist(_) => Some(content_state(self.library.read(cx))),
+            Route::Search(..) => Some(content_state(self.search.read(cx))),
+            Route::Online(_) => Some(content_state(self.online.read(cx))),
+            Route::Liked => Some(content_state(self.liked.read(cx))),
+            Route::Cloud => Some(content_state(self.cloud.read(cx))),
+            _ => None,
+        };
+        serde_json::json!({
+            "route": format!("{:?}", self.displayed_route),
+            "route_matches": route.is_none_or(|route| self.displayed_route == Route::from(route))
+                && !self.leaving_route,
+            "account_id": account.active_user_id(),
+            "login_dialog": login,
+            "account_menu": menu,
+            "cloud_upload_dialog": self.cloud.read(cx).probe_upload_open(),
+            "liked_online": self.liked.read(cx).probe_online(),
+            "content": content,
+            "settings_open": self.settings.read(cx).probe_category().is_some(),
+        })
+    }
+
+    #[cfg(all(windows, feature = "native-probe"))]
+    pub(crate) fn probe_views(
+        &self,
+    ) -> (
+        Entity<crate::account::AccountView>,
+        Entity<crate::cloud::CloudView>,
+        Entity<crate::liked::LikedView>,
+    ) {
+        (self.account.clone(), self.cloud.clone(), self.liked.clone())
+    }
+
     pub fn open_search(&self, window: &mut Window, cx: &mut App) {
         self.search.update(cx, |search, cx| search.open(window, cx));
     }
