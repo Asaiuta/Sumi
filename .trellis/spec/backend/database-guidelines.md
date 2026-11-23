@@ -1,5 +1,19 @@
 # Database Guidelines
 
+## CUE sheet edits
+
+`parse_file` derives `cue_id` from the canonical CUE path with case preserved.
+`store_cue_sheet(&CueSheet)` compares stored and incoming virtual `media_id`s
+within the sheet. Moving a track number to a different `FILE` changes its media
+ID. Clean up the old media and its references before upserting the replacement,
+inside the same transaction, so `(cue_id, track_number)` stays unique. Resolve
+cleanup targets by stored media ID. Migration 023 gives `source_path` a unique
+index.
+
+Keep regressions for metadata-only edits, deleted tracks and tracks moved to a
+different `FILE`. Assert that unchanged tracks retain identity, removed tracks
+leave no playlist reference, and a moved track resolves to the new physical file.
+
 ## Scan root identity migration (019)
 
 Library roots use the unique expression index

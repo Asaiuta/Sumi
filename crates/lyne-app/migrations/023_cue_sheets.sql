@@ -1,6 +1,6 @@
 CREATE TABLE IF NOT EXISTS cue_sheets (
     cue_id TEXT PRIMARY KEY,
-    source_path TEXT NOT NULL,
+    source_path TEXT NOT NULL UNIQUE,
     title TEXT,
     performer TEXT,
     encoding TEXT NOT NULL,

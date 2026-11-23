@@ -171,20 +171,16 @@ pub fn parse_file(
     let mut bytes = Vec::new();
     read_bounded(input, &mut bytes)?;
     let (text, encoding) = decode_text(&bytes, encoding)?;
-    let cue_id = cue_sheet_id(&source_path, &bytes);
+    let cue_id = cue_sheet_id(&source_path);
     parse_text(&source_path, &canonical_roots, &text, encoding, cue_id)
 }
 
-fn cue_sheet_id(source_path: &Path, bytes: &[u8]) -> String {
+fn cue_sheet_id(source_path: &Path) -> String {
     use sha2::{Digest, Sha256};
 
-    let mut hasher = Sha256::new();
-    hasher.update(
-        crate::app_database::normalize_media_path_for_id(&source_path.to_string_lossy()).as_bytes(),
-    );
-    hasher.update([0]);
-    hasher.update(bytes);
-    hex::encode(hasher.finalize())
+    let source_path = source_path.to_string_lossy();
+    let identity = crate::app_database::normalize_media_path_for_id(&source_path);
+    hex::encode(Sha256::digest(identity))
 }
 
 fn read_bounded(input: File, bytes: &mut Vec<u8>) -> Result<(), String> {
@@ -496,8 +492,9 @@ fn line_error(line_index: usize, message: &str) -> String {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::PathBuf;
 
-    use super::{decode_text, decode_with, parse_text, CueTextEncoding};
+    use super::{decode_text, decode_with, parse_file, parse_text, CueTextEncoding};
     use encoding_rs::{GB18030, SHIFT_JIS, UTF_8};
 
     #[test]
@@ -559,6 +556,49 @@ mod tests {
             (48_000, 96_000)
         );
         assert!(super::frame_range_for_audio(150, Some(75), 44_100, None, None).is_err());
+    }
+
+    #[test]
+    fn cue_sheet_identity_is_stable_when_document_contents_change() {
+        let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = workspace.join(".trellis/tmp").join(format!(
+            "cue-stable-id-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).expect("create fixture root");
+        let cue_path = root.join("album.cue");
+        fs::write(root.join("disc.flac"), []).expect("create referenced audio");
+        let first = "FILE \"disc.flac\" WAVE\nTRACK 01 AUDIO\nTITLE \"First\"\nINDEX 01 00:00:00\n";
+        fs::write(&cue_path, first).expect("write first CUE version");
+        let authorized_root = root.canonicalize().expect("resolve fixture root");
+        let original = parse_file(
+            &cue_path,
+            std::slice::from_ref(&authorized_root),
+            CueTextEncoding::Auto,
+        )
+        .expect("parse first CUE version");
+
+        let edited = first.replace("First", "Revised");
+        fs::write(&cue_path, edited).expect("write edited CUE version");
+        let revised = parse_file(
+            &cue_path,
+            std::slice::from_ref(&authorized_root),
+            CueTextEncoding::Auto,
+        )
+        .expect("parse edited CUE version");
+
+        assert_eq!(original.cue_id, revised.cue_id);
+        assert_ne!(
+            super::cue_sheet_id(std::path::Path::new("Album.cue")),
+            super::cue_sheet_id(std::path::Path::new("album.cue"))
+        );
+        assert_eq!(original.tracks[0].title.as_deref(), Some("First"));
+        assert_eq!(revised.tracks[0].title.as_deref(), Some("Revised"));
+        fs::remove_dir_all(root).expect("remove fixture root");
     }
 
     #[test]

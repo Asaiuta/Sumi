@@ -296,26 +296,29 @@ pub(super) fn resolve_cleanup_targets_for_media_ids_tx(
     conn: &Connection,
     media_ids: &[String],
 ) -> Result<Vec<LibraryCleanupTarget>, String> {
-    let requested_actual = media_ids
-        .iter()
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .collect::<HashSet<_>>();
-    let requested_normalized = requested_actual
-        .iter()
-        .map(|value| media_id_for_path(value))
-        .collect::<HashSet<_>>();
-    let all = load_all_cleanup_targets_with_kind(conn)?;
-    Ok(all
-        .into_iter()
-        .map(|(target, _)| target)
-        .filter(|target| {
-            requested_actual.contains(&target.media_id)
-                || requested_normalized.contains(&media_id_for_path(&target.media_id))
-                || requested_normalized.contains(&media_id_for_path(&target.source_path))
-        })
-        .collect())
+    let mut stmt = conn
+        .prepare("SELECT media_id, source_path FROM media_items WHERE media_id = ?1")
+        .map_err(|e| format!("Failed to prepare media cleanup target lookup: {e}"))?;
+    let mut targets = Vec::with_capacity(media_ids.len());
+    let mut seen = HashSet::with_capacity(media_ids.len());
+    for media_id in media_ids.iter().map(|value| value.trim()) {
+        if media_id.is_empty() || !seen.insert(media_id) {
+            continue;
+        }
+        let target = stmt
+            .query_row([media_id], |row| {
+                Ok(LibraryCleanupTarget {
+                    media_id: row.get(0)?,
+                    source_path: row.get(1)?,
+                })
+            })
+            .optional()
+            .map_err(|e| format!("Failed to resolve media cleanup target: {e}"))?;
+        if let Some(target) = target {
+            targets.push(target);
+        }
+    }
+    Ok(targets)
 }
 
 pub(super) fn cleanup_media_targets_tx(

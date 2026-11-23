@@ -1,5 +1,8 @@
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
+use super::library_memberships::{
+    cleanup_media_targets_tx, resolve_cleanup_targets_for_media_ids_tx,
+};
 use super::{media_id_for_path, now_epoch_secs_i64, AppDatabase};
 use crate::cue_sheet::{virtual_source_path, CueSheet};
 
@@ -19,6 +22,46 @@ impl AppDatabase {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| format!("Failed to start CUE sheet transaction: {error}"))?;
         let now = now_epoch_secs_i64();
+        let cue_id = &sheet.cue_id;
+        let mut tracks = Vec::with_capacity(sheet.tracks.len());
+        for track in &sheet.tracks {
+            let file = sheet.files.get(track.file_index).ok_or_else(|| {
+                format!(
+                    "CUE track {:02} references a missing FILE entry",
+                    track.number
+                )
+            })?;
+            let physical_path = file.path.to_string_lossy().into_owned();
+            let source_path = virtual_source_path(&physical_path, cue_id, track.number);
+            let media_id = media_id_for_path(&source_path);
+            tracks.push((track, physical_path, source_path, media_id));
+        }
+        // An edit can move a track number to another FILE, which changes its media id.
+        // Retire rows the sheet no longer produces before `(cue_id, track_number)` is reused.
+        let stale_media_ids = {
+            let mut stmt = tx
+                .prepare("SELECT media_id FROM cue_tracks WHERE cue_id = ?1")
+                .map_err(|error| format!("Failed to prepare stale CUE track lookup: {error}"))?;
+            let rows = stmt
+                .query_map(params![cue_id], |row| row.get::<_, String>(0))
+                .map_err(|error| format!("Failed to query CUE tracks: {error}"))?;
+            let mut stale = rows
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| format!("Failed to decode CUE track: {error}"))?;
+            stale.retain(|stored| tracks.iter().all(|(.., media_id)| media_id != stored));
+            stale
+        };
+        if !stale_media_ids.is_empty() {
+            let stale_targets = resolve_cleanup_targets_for_media_ids_tx(&tx, &stale_media_ids)?;
+            cleanup_media_targets_tx(&tx, &stale_targets)?;
+            for media_id in &stale_media_ids {
+                tx.execute(
+                    "DELETE FROM cue_tracks WHERE media_id = ?1",
+                    params![media_id],
+                )
+                .map_err(|error| format!("Failed to remove stale CUE track: {error}"))?;
+            }
+        }
         tx.execute(
             r#"
             INSERT INTO cue_sheets (cue_id, source_path, title, performer, encoding, created_at, updated_at)
@@ -31,7 +74,7 @@ impl AppDatabase {
                 updated_at = excluded.updated_at
             "#,
             params![
-                sheet.cue_id,
+                cue_id,
                 sheet.source_path.to_string_lossy().as_ref(),
                 sheet.title,
                 sheet.performer,
@@ -61,14 +104,7 @@ impl AppDatabase {
             seen.push(physical_id);
         }
 
-        for track in &sheet.tracks {
-            let file = sheet.files.get(track.file_index).ok_or_else(|| {
-                format!(
-                    "CUE track {:02} references a missing FILE entry",
-                    track.number
-                )
-            })?;
-            let physical_path = file.path.to_string_lossy().into_owned();
+        for (track, physical_path, source_path, media_id) in tracks {
             let physical_id = media_id_for_path(&physical_path);
             let physical = tx
                 .query_row(
@@ -132,8 +168,6 @@ impl AppDatabase {
                 .transpose()
                 .map_err(|_| "CUE track end exceeds the database range".to_string())?;
 
-            let source_path = virtual_source_path(&physical_path, &sheet.cue_id, track.number);
-            let media_id = media_id_for_path(&source_path);
             let track_title = track
                 .title
                 .as_deref()
@@ -209,7 +243,7 @@ impl AppDatabase {
                 "#,
                 params![
                     media_id,
-                    sheet.cue_id,
+                    cue_id,
                     track.number as i64,
                     source_path,
                     physical_id,
@@ -403,8 +437,8 @@ mod tests {
             ],
         };
 
-        let seen = db.store_cue_sheet(&sheet).unwrap();
-        assert_eq!(seen.len(), 3);
+        let stored = db.store_cue_sheet(&sheet).unwrap();
+        assert_eq!(stored.len(), 3);
         let first_path = virtual_source_path(physical_path, "fixture-cue", 1);
         let first = db.cue_playback_source(&first_path).unwrap().unwrap();
         assert_eq!(first.start_tick, 75);
@@ -498,6 +532,164 @@ mod tests {
                 .frame_range,
             (48_000, 96_000)
         );
+    }
+
+    #[test]
+    fn edited_cue_preserves_track_identity_and_removes_deleted_tracks() {
+        let db = AppDatabase::in_memory().unwrap();
+        let physical_path = "D:/music/disc.flac";
+        let physical_media_id = db.record_media_stub(physical_path).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE media_items SET duration_secs = 8.0, sample_rate = 48000, channels = 2 WHERE media_id = ?1",
+                params![physical_media_id],
+            )
+            .unwrap();
+        }
+        let source_path = PathBuf::from("D:/music/disc.cue");
+        let first_path = virtual_source_path(physical_path, "fixture-cue", 1);
+        let second_path = virtual_source_path(physical_path, "fixture-cue", 2);
+        let first_id = media_id_for_path(&first_path);
+        let second_id = media_id_for_path(&second_path);
+        let original = CueSheet {
+            cue_id: "fixture-cue".into(),
+            source_path: source_path.clone(),
+            encoding: CueTextEncoding::Utf8,
+            title: Some("Album".into()),
+            performer: None,
+            files: vec![CueFile {
+                path: PathBuf::from(physical_path),
+                file_type: "WAVE".into(),
+            }],
+            tracks: vec![
+                CueTrack {
+                    number: 1,
+                    file_index: 0,
+                    title: Some("One".into()),
+                    performer: None,
+                    index00: None,
+                    start_frame: 0,
+                    end_frame: Some(300),
+                },
+                CueTrack {
+                    number: 2,
+                    file_index: 0,
+                    title: Some("Two".into()),
+                    performer: None,
+                    index00: None,
+                    start_frame: 300,
+                    end_frame: None,
+                },
+            ],
+        };
+        db.store_cue_sheet(&original).unwrap();
+        let playlist = db.create_local_playlist("CUE", None).unwrap();
+        db.add_media_to_local_playlist(
+            &playlist.playlist_id,
+            &[first_id.clone(), second_id.clone()],
+        )
+        .unwrap();
+
+        let updated = CueSheet {
+            cue_id: original.cue_id.clone(),
+            source_path,
+            encoding: CueTextEncoding::Utf8,
+            title: Some("Album revised".into()),
+            performer: None,
+            files: original.files.clone(),
+            tracks: vec![CueTrack {
+                number: 1,
+                file_index: 0,
+                title: Some("One revised".into()),
+                performer: None,
+                index00: None,
+                start_frame: 75,
+                end_frame: Some(375),
+            }],
+        };
+        let stored = db.store_cue_sheet(&updated).unwrap();
+
+        assert!(stored.contains(&first_id));
+        assert!(!stored.contains(&second_id));
+        assert_eq!(
+            db.cue_playback_source(&first_path)
+                .unwrap()
+                .unwrap()
+                .start_tick,
+            75
+        );
+        assert!(db.cue_playback_source(&second_path).unwrap().is_none());
+        let playlist = db
+            .get_local_playlist(&playlist.playlist_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(playlist.items.len(), 1);
+        assert_eq!(playlist.items[0].media_id, first_id);
+    }
+
+    #[test]
+    fn edited_cue_moves_a_track_to_another_file() {
+        let db = AppDatabase::in_memory().unwrap();
+        let files = ["D:/music/disc1.flac", "D:/music/disc2.flac"];
+        for path in files {
+            let media_id = db.record_media_stub(path).unwrap();
+            db.conn
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE media_items SET duration_secs = 8.0, sample_rate = 48000, channels = 2 WHERE media_id = ?1",
+                    params![media_id],
+                )
+                .unwrap();
+        }
+        let track = |number, file_index| CueTrack {
+            number,
+            file_index,
+            title: None,
+            performer: None,
+            index00: None,
+            start_frame: 0,
+            end_frame: None,
+        };
+        let mut sheet = CueSheet {
+            cue_id: "fixture-cue".into(),
+            source_path: PathBuf::from("D:/music/disc.cue"),
+            encoding: CueTextEncoding::Utf8,
+            title: None,
+            performer: None,
+            files: files
+                .map(|path| CueFile {
+                    path: PathBuf::from(path),
+                    file_type: "WAVE".into(),
+                })
+                .into(),
+            tracks: vec![track(1, 0), track(2, 0)],
+        };
+        db.store_cue_sheet(&sheet).unwrap();
+        let old_path = virtual_source_path(files[0], "fixture-cue", 2);
+        let old_id = media_id_for_path(&old_path);
+        let playlist = db.create_local_playlist("CUE", None).unwrap();
+        db.add_media_to_local_playlist(&playlist.playlist_id, std::slice::from_ref(&old_id))
+            .unwrap();
+
+        sheet.tracks[1].file_index = 1;
+        let stored = db.store_cue_sheet(&sheet).unwrap();
+
+        let new_path = virtual_source_path(files[1], "fixture-cue", 2);
+        assert!(stored.contains(&media_id_for_path(&new_path)));
+        assert!(!stored.contains(&old_id));
+        assert!(db.cue_playback_source(&new_path).unwrap().is_some());
+        assert!(db.cue_playback_source(&old_path).unwrap().is_none());
+        let conn = db.conn.lock().unwrap();
+        let old_rows = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM media_items WHERE media_id = ?1) + (SELECT COUNT(*) FROM local_playlist_items WHERE media_id = ?1)",
+                params![old_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap();
+        assert_eq!(old_rows, 0);
     }
 
     #[test]
