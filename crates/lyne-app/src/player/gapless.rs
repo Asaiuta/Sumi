@@ -574,8 +574,8 @@ fn decode_to_buffer_with_cancel(request: DecodeRequest<'_>) -> Result<DecodedPre
 mod tests {
     use std::fs;
     use std::path::Path;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
     use super::{decode_to_buffer_with_cancel, DecodeRequest, GaplessManager};
     use crate::config::{EngineSettings, NormalizationMode};
