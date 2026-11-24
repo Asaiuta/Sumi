@@ -52,7 +52,7 @@ elapsed milliseconds; exclude arguments, access key and internal errors.
 MCP errors/results must not reveal file paths, URLs, credentials or engine errors.
 
 AI settings use existing row/input/modal controls. Injection requires a user
-confirmation, preserves unknown fields/comments, rejects existing `lyne` entries,
+confirmation, preserves unknown fields/comments, rejects existing `sumi` entries,
 backs up existing files, rejects symlinks/reparse paths and files over 1 MiB.
 The final byte comparison is optimistic conflict detection, not an editor lock.
 Only temporary client homes may be used in automated acceptance.

@@ -8,7 +8,7 @@ pub(super) fn pick_audio_files() -> Result<Option<Vec<PathBuf>>, String> {
         OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
     };
 
-    let pattern = lyne_app::application::cloud_upload::SUPPORTED_EXTENSIONS
+    let pattern = sumi_app::application::cloud_upload::SUPPORTED_EXTENSIONS
         .iter()
         .map(|extension| format!("*.{extension}"))
         .collect::<Vec<_>>()
@@ -17,17 +17,19 @@ pub(super) fn pick_audio_files() -> Result<Option<Vec<PathBuf>>, String> {
         .encode_utf16()
         .collect();
     let mut buffer = vec![0u16; 32_768];
-    let mut dialog = OPENFILENAMEW::default();
-    dialog.lStructSize = size_of::<OPENFILENAMEW>() as u32;
-    dialog.lpstrFilter = filter.as_ptr();
-    dialog.lpstrFile = buffer.as_mut_ptr();
-    dialog.nMaxFile = buffer.len() as u32;
-    dialog.Flags = OFN_EXPLORER
-        | OFN_ALLOWMULTISELECT
-        | OFN_FILEMUSTEXIST
-        | OFN_PATHMUSTEXIST
-        | OFN_HIDEREADONLY
-        | OFN_NOCHANGEDIR;
+    let mut dialog = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        lpstrFilter: filter.as_ptr(),
+        lpstrFile: buffer.as_mut_ptr(),
+        nMaxFile: buffer.len() as u32,
+        Flags: OFN_EXPLORER
+            | OFN_ALLOWMULTISELECT
+            | OFN_FILEMUSTEXIST
+            | OFN_PATHMUSTEXIST
+            | OFN_HIDEREADONLY
+            | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
 
     if unsafe { GetOpenFileNameW(&mut dialog) } == 0 {
         let error = unsafe { CommDlgExtendedError() };

@@ -4470,115 +4470,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lyne-app"
-version = "2.0.0"
-dependencies = [
- "arc-swap",
- "assert_no_alloc",
- "audio-automix",
- "audio-engine-core",
- "audio-runtime-paths",
- "base64 0.22.1",
- "cpal",
- "crc32fast",
- "crossbeam",
- "dotenv",
- "ebur128",
- "encoding_rs",
- "env_logger",
- "futures-util",
- "hex",
- "image",
- "jwalk",
- "lofty",
- "log",
- "loom",
- "md-5",
- "ncm-api-rs",
- "notify",
- "parking_lot",
- "percent-encoding",
- "quick-xml 0.36.2",
- "rand 0.8.8",
- "reqwest",
- "rusqlite",
- "rustfft",
- "serde",
- "serde_json",
- "sha1",
- "sha2 0.10.9",
- "symphonia",
- "thiserror 2.0.21",
- "time",
- "timestretch-core",
- "tokio",
- "wasapi",
- "windows 0.62.2",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "lyne-audio-server"
-version = "0.1.0"
-dependencies = [
- "actix-cors",
- "actix-rt",
- "actix-web",
- "actix-ws",
- "audio-runtime-paths",
- "log",
- "lyne-app",
- "ncm-api-rs",
- "parking_lot",
- "percent-encoding",
- "rand 0.8.8",
- "serde",
- "serde_json",
- "serde_urlencoded",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "lyne-desktop-gpui"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-channel",
- "audio-runtime-paths",
- "base64 0.22.1",
- "bytes",
- "chrono",
- "futures-lite",
- "futures-util",
- "gpui-component",
- "gpui-kit",
- "http-body-util",
- "hyper",
- "hyper-util",
- "icu_collator",
- "icu_locale",
- "image",
- "log",
- "lyne-app",
- "material-colors",
- "qrcode",
- "rand 0.8.8",
- "raw-window-handle",
- "reqwest",
- "rmcp",
- "rust-i18n",
- "serde",
- "serde_json",
- "subtle",
- "tokio",
- "tokio-util",
- "toml_edit 0.22.27",
- "windows 0.62.2",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "lyon"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7610,6 +7501,115 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
+[[package]]
+name = "sumi-app"
+version = "2.0.0"
+dependencies = [
+ "arc-swap",
+ "assert_no_alloc",
+ "audio-automix",
+ "audio-engine-core",
+ "audio-runtime-paths",
+ "base64 0.22.1",
+ "cpal",
+ "crc32fast",
+ "crossbeam",
+ "dotenv",
+ "ebur128",
+ "encoding_rs",
+ "env_logger",
+ "futures-util",
+ "hex",
+ "image",
+ "jwalk",
+ "lofty",
+ "log",
+ "loom",
+ "md-5",
+ "ncm-api-rs",
+ "notify",
+ "parking_lot",
+ "percent-encoding",
+ "quick-xml 0.36.2",
+ "rand 0.8.8",
+ "reqwest",
+ "rusqlite",
+ "rustfft",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2 0.10.9",
+ "symphonia",
+ "thiserror 2.0.21",
+ "time",
+ "timestretch-core",
+ "tokio",
+ "wasapi",
+ "windows 0.62.2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sumi-audio-server"
+version = "0.1.0"
+dependencies = [
+ "actix-cors",
+ "actix-rt",
+ "actix-web",
+ "actix-ws",
+ "audio-runtime-paths",
+ "log",
+ "ncm-api-rs",
+ "parking_lot",
+ "percent-encoding",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sumi-app",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "sumi-desktop-gpui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "audio-runtime-paths",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "futures-lite",
+ "futures-util",
+ "gpui-component",
+ "gpui-kit",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "icu_collator",
+ "icu_locale",
+ "image",
+ "log",
+ "material-colors",
+ "qrcode",
+ "rand 0.8.8",
+ "raw-window-handle",
+ "reqwest",
+ "rmcp",
+ "rust-i18n",
+ "serde",
+ "serde_json",
+ "subtle",
+ "sumi-app",
+ "tokio",
+ "tokio-util",
+ "toml_edit 0.22.27",
+ "windows 0.62.2",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "svg_fmt"

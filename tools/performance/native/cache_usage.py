@@ -46,7 +46,12 @@ def native(binary, out, env):
     background = os.environ.get("CODEX_ACCEPTANCE_BACKGROUND") == "1"
     probe = out / "probe"
     args = ("--native-probe", str(probe), "--probe-no-activate")
-    child = OwnedChild(binary, out / "child", dict(env, LYNE_DATA_DIR=str(profile)), args=args)
+    child = OwnedChild(
+        binary,
+        out / "child",
+        dict(env, SUMI_DATA_DIR=str(profile.resolve())),
+        args=args,
+    )
     window = None
     try:
         EmbeddedEndpoint(child, probe).close()

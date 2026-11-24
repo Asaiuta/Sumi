@@ -7,8 +7,8 @@ use crate::server::request_types::{
     application_error_response, complete, ApiResponse, QueueNextRequest,
 };
 use actix_web::{web, HttpResponse};
-use lyne_app::app_database::QueueEntryRecord;
-use lyne_app::application::{jobs::Ticket, queue::QueueSource, AppError, AppServices};
+use sumi_app::app_database::QueueEntryRecord;
+use sumi_app::application::{jobs::Ticket, queue::QueueSource, AppError, AppServices};
 
 fn sources(
     paths: Vec<String>,

@@ -1,7 +1,7 @@
 //! Native slider behavior with local previews and one service command on release.
 use crate::theme::tokens;
 mod numeric;
-mod primitive;
+pub(crate) mod primitive;
 mod range_overlay;
 
 pub use numeric::{NumericSlider, NumericSliderEvent};
@@ -379,6 +379,7 @@ impl Render for ValueSlider {
                             p.ab_loop.enabled,
                         )
                     }),
+                    horizontal_thumb_x: None,
                 },
                 cx.listener(|this, hovered, _, cx| {
                     this.thumb_hovered = *hovered;

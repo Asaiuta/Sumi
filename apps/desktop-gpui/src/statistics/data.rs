@@ -1,7 +1,7 @@
 use anyhow::Result;
 use chrono::{Datelike, NaiveDate};
-use lyne_app::application::AppServices;
 use serde::Deserialize;
+use sumi_app::application::AppServices;
 
 #[derive(Default, Deserialize)]
 pub struct Activity {
@@ -35,13 +35,13 @@ pub struct Song {
     pub artist: Option<String>,
     pub media_id: String,
     pub source_path: String,
-    pub track_id: Option<lyne_app::TrackId>,
+    pub track_id: Option<sumi_app::TrackId>,
     pub play_count: u64,
 }
 pub async fn load(app: &AppServices) -> Result<(Activity, Vec<Song>)> {
     let activity = app.library().listening_activity()?.result().await?;
     let songs = app.library().top_tracks(10)?.result().await?;
-    let groups = |items: Vec<lyne_app::app_database::ListeningGroup>| {
+    let groups = |items: Vec<sumi_app::app_database::ListeningGroup>| {
         items
             .into_iter()
             .map(|g| Group {

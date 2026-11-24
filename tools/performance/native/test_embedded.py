@@ -2,8 +2,9 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from embedded import read_json, validate_ready, validate_response
+from embedded import read_json, start_embedded, validate_ready, validate_response
 from fixture import generate_audio_workload
 
 
@@ -12,13 +13,27 @@ class EmbeddedTests(unittest.TestCase):
         ready = dict(
             protocol=1,
             pid=42,
-            request_event="Local\\LyneProbeRequest-42-123",
-            response_event="Local\\LyneProbeResponse-42-123",
+            request_event="Local\\SumiProbeRequest-42-123",
+            response_event="Local\\SumiProbeResponse-42-123",
         )
         self.assertEqual(validate_ready(ready, 42), ready)
-        for changed in (dict(pid=43), dict(protocol=2), dict(request_event="Global\\Other")):
+        for changed in (
+            dict(pid=43),
+            dict(protocol=2),
+            dict(request_event="Global\\Other"),
+        ):
             with self.assertRaises(ValueError):
                 validate_ready({**ready, **changed}, 42)
+
+    @patch("embedded.EmbeddedEndpoint")
+    @patch("embedded.OwnedChild")
+    def test_probe_supplies_current_data_directory_to_child(self, child, endpoint):
+        directory = Path("fixture-app")
+        start_embedded("sumi-desktop-gpui.exe", directory, no_activate=True)
+        self.assertEqual(
+            child.call_args.kwargs["env"], {"SUMI_DATA_DIR": str((directory / "data").resolve())}
+        )
+        endpoint.assert_called_once_with(child.return_value, directory / "probe")
 
     def test_stale_invalid_and_failed_completion_are_not_success(self):
         self.assertEqual(validate_response(dict(id=2, result={"state": {}}), 2), {"state": {}})

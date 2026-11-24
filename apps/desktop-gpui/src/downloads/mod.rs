@@ -2,15 +2,15 @@
 mod view;
 use crate::client::Client;
 use gpui_kit::*;
-use lyne_app::application::downloads::{DownloadSettings, DownloadTrack, Filter};
 use std::sync::Arc;
+use sumi_app::application::downloads::{DownloadSettings, DownloadTrack, Filter};
 pub use view::DownloadsView;
 
 pub struct State {
     client: Arc<Client>,
     pub settings: DownloadSettings,
     pub active: usize,
-    pub completed: std::collections::HashSet<lyne_app::TrackId>,
+    pub completed: std::collections::HashSet<sumi_app::TrackId>,
     refresh: Option<Task<()>>,
     again: bool,
     enqueue: Option<Task<()>>,
@@ -54,7 +54,7 @@ pub fn enabled(cx: &App) -> bool {
     cx.try_global::<Owner>()
         .is_some_and(|s| s.0.read(cx).settings.enabled)
 }
-pub fn downloaded(id: lyne_app::TrackId, cx: &App) -> bool {
+pub fn downloaded(id: sumi_app::TrackId, cx: &App) -> bool {
     cx.try_global::<Owner>()
         .is_some_and(|s| s.0.read(cx).settings.enabled && s.0.read(cx).completed.contains(&id))
 }
@@ -74,7 +74,7 @@ impl State {
                 .result()
                 .await?;
             let completed = app.downloads().downloaded_ids()?.result().await?;
-            Ok::<_, lyne_app::application::AppError>((settings, page.active, completed))
+            Ok::<_, sumi_app::application::AppError>((settings, page.active, completed))
         });
         self.refresh = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -103,8 +103,8 @@ impl State {
         }
         let app = self.client.services.clone();
         let work = cx.background_executor().spawn(async move {
-            let mut total = lyne_app::application::downloads::Enqueued::default();
-            for chunk in tracks.chunks(lyne_app::application::downloads::MAX_BATCH) {
+            let mut total = sumi_app::application::downloads::Enqueued::default();
+            for chunk in tracks.chunks(sumi_app::application::downloads::MAX_BATCH) {
                 match async {
                     app.downloads()
                         .enqueue(chunk.to_vec(), quality.clone())?
@@ -118,7 +118,7 @@ impl State {
                         total.existing += result.existing;
                     }
                     Err(error) => {
-                        return Err(lyne_app::application::AppError::Failed(crate::tf!(
+                        return Err(sumi_app::application::AppError::Failed(crate::tf!(
                             "downloads.added_tracks_later_batches_failed",
                             a0 = total.added,
                             error = error
@@ -149,7 +149,7 @@ impl State {
         }));
     }
 }
-pub fn track(entry: &lyne_app::application::ncm::browse::Entry) -> Option<DownloadTrack> {
+pub fn track(entry: &sumi_app::application::ncm::browse::Entry) -> Option<DownloadTrack> {
     let id = entry.id.track()?;
     (id.provider() == "ncm").then(|| DownloadTrack {
         track_id: id,
@@ -169,7 +169,7 @@ pub fn enqueue(tracks: Vec<DownloadTrack>, quality: Option<String>, cx: &mut App
 }
 pub fn menu(
     menu: crate::menu::Menu,
-    entry: &lyne_app::application::ncm::browse::Entry,
+    entry: &sumi_app::application::ncm::browse::Entry,
     cx: &App,
 ) -> crate::menu::Menu {
     if !enabled(cx) {
@@ -209,7 +209,7 @@ pub fn quality_menu(track: DownloadTrack) -> crate::menu::Menu {
         ("lossless", crate::tr!("downloads.lossless")),
         ("hires", "Hi-Res"),
     ] {
-        if !lyne_app::application::downloads::quality_allowed(
+        if !sumi_app::application::downloads::quality_allowed(
             level,
             track.download_max_level.as_deref(),
         ) {

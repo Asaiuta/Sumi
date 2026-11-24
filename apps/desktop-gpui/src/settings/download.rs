@@ -1,7 +1,7 @@
 use super::remote::{Configuration, Remote};
 use super::*;
 use crate::{controls::ActionButton, select_field::SelectField};
-use lyne_app::application::{
+use sumi_app::application::{
     AppServices,
     downloads::{DownloadSettings, FileName, FolderScheme, LyricFormat, Overwrite, SettingsChange},
 };
@@ -115,7 +115,7 @@ impl SettingsView {
         let reset = self.download.clone();
         let open_directory = values.resolved_dir.clone().or_else(|| values.dir.clone());
         let directory = open_directory.as_ref().map_or_else(
-            || crate::tr!("settings.system_music_folder_splayer").to_string(),
+            || crate::tr!("settings.system_music_folder_sumi").to_string(),
             |p| p.display().to_string(),
         );
         sections.push(

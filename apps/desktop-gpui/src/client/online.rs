@@ -4,7 +4,7 @@ use super::*;
 #[derive(Clone)]
 pub struct Intent {
     pub generation: u64,
-    pub song: lyne_app::TrackId,
+    pub song: sumi_app::TrackId,
     pub failed_source: Option<String>,
 }
 
@@ -34,7 +34,7 @@ impl OnlineResolver {
             let _ = close_wake.try_send(());
         });
         workers
-            .spawn("lyne-online-resolve", move || {
+            .spawn("sumi-online-resolve", move || {
                 while receiver.recv().is_ok() {
                     if stop.load(Ordering::Acquire) {
                         break;

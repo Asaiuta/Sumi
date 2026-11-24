@@ -1,6 +1,6 @@
 use crate::server::request_types::{application_error_response, complete};
 use actix_web::{web, HttpResponse};
-use lyne_app::application::AppServices;
+use sumi_app::application::AppServices;
 use serde::Deserialize;
 
 #[derive(Deserialize)]

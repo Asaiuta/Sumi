@@ -46,7 +46,7 @@ $profileDir = Join-Path $TargetDir $Profile
 $depsDir = Join-Path $profileDir "deps"
 
 if (-not $SkipBuild) {
-    & cargo build -p lyne-app --locked --target-dir $TargetDir --profile $Profile --bench $Bench
+    & cargo build -p sumi-app --locked --target-dir $TargetDir --profile $Profile --bench $Bench
     if ($LASTEXITCODE -ne 0) {
         throw "Benchmark build failed for '$Bench' (exit $LASTEXITCODE)"
     }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::controls::{standard, tint};
+use crate::controls::{ActionButton, standard, tint};
 use crate::theme::tokens;
 use gpui_kit::base::motion;
 
@@ -227,43 +227,41 @@ impl SearchView {
             }),
         );
         div()
-            .flex_1()
+            .size_full()
             .min_h_0()
             .flex()
             .flex_col()
             .child(self.heading(window, cx))
             .when(self.items.is_empty(), |el| {
-                el.child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_col()
-                        .gap(px(12.))
-                        .text_color(tint(crate::theme::colors(cx).muted, 0.6))
-                        .child(self.error.clone().unwrap_or_else(|| {
-                            if self.loading {
-                                crate::tr!("account.loading").into()
-                            } else {
-                                crate::tr!("search.no_matching_results").into()
-                            }
-                        }))
-                        .when(self.error.is_some(), |el| {
-                            el.child(
-                                gpui_kit::base::Button::new("retry-search")
-                                    .px(px(12.))
-                                    .py(px(6.))
-                                    .rounded_full()
-                                    .bg(tint(crate::theme::colors(cx).ink, 0.08))
-                                    .cursor_pointer()
-                                    .child(crate::tr!("cloud.retry"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.configure(this.keyword.clone(), this.kind, cx)
-                                    })),
+                if let Some(error) = self.error.clone() {
+                    el.child(crate::surface::state(
+                        Some("assets.info"),
+                        div().child(crate::typography::label(error)).child(
+                            ActionButton::labeled(
+                                "retry-search",
+                                crate::tr!("cloud.retry"),
+                                "assets.refresh",
+                                32.,
                             )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.configure(this.keyword.clone(), this.kind, cx)
+                            })),
+                        ),
+                        true,
+                        cx,
+                    ))
+                } else {
+                    el.child(crate::surface::state(
+                        (!self.loading).then_some("assets.no_matching_songs"),
+                        div().child(if self.loading {
+                            crate::tr!("account.loading")
+                        } else {
+                            crate::tr!("search.no_matching_results")
                         }),
-                )
+                        false,
+                        cx,
+                    ))
+                }
             })
             .when(!self.items.is_empty(), |el| {
                 el.when(song, |el| {

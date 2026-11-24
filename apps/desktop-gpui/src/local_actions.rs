@@ -1,5 +1,5 @@
 //! Local destructive actions keep removal and disk deletion explicitly separate.
-use lyne_app::application::AppServices;
+use sumi_app::application::AppServices;
 
 #[derive(Clone)]
 pub enum Operation {
@@ -68,14 +68,14 @@ pub async fn execute(
 #[cfg(test)]
 mod tests {
     use super::{Operation, execute};
-    use lyne_app::{
+    use sumi_app::{
         app_database::AppDatabase,
         application::{AppOptions, AppRuntime},
     };
     #[test]
     fn removal_keeps_files_and_partial_delete_only_removes_successful_selection() {
         let directory =
-            std::env::temp_dir().join(format!("lyne-list-actions-{}", rand::random::<u64>()));
+            std::env::temp_dir().join(format!("sumi-list-actions-{}", rand::random::<u64>()));
         std::fs::create_dir_all(&directory).unwrap();
         let options = AppOptions::in_directory(&directory);
         let music = directory.join("music");

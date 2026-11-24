@@ -24,15 +24,15 @@ const {
 
 const defaultOutDir = path.join(appRoot, "output", "electron-real-file-playback-baseline");
 const outputFileName = "real-file-playback-baseline.json";
-const workerEnvName = "LYNE_ELECTRON_REAL_FILE_WORKER";
-const runIdEnvName = "LYNE_ELECTRON_REAL_FILE_RUN_ID";
+const workerEnvName = "SUMI_ELECTRON_REAL_FILE_WORKER";
+const runIdEnvName = "SUMI_ELECTRON_REAL_FILE_RUN_ID";
 
 const parseArgs = (argv) => {
   const options = {
     outputDir: defaultOutDir,
     userDataDir: "",
-    track: process.env.LYNE_PROBE_TRACK || "",
-    nextTrack: process.env.LYNE_PROBE_NEXT_TRACK || "",
+    track: process.env.SUMI_PROBE_TRACK || "",
+    nextTrack: process.env.SUMI_PROBE_NEXT_TRACK || "",
     trials: 3,
     controlToggles: 60,
     stabilitySeconds: 30,
@@ -172,7 +172,7 @@ const printHelp = () => {
   console.log(`Usage: node scripts/electron-real-file-playback-baseline.cjs --track <audio-file> [options]
 
 Measures a plain Electron HTMLMediaElement/WebAudio baseline against real local
-audio files. It uses operations comparable to Lyne's playback latency and
+audio files. It uses operations comparable to Sumi's playback latency and
 stability probes: load-to-progress, pause/play resume, seek convergence, optional
 next-track switch, parameter updates while playing, stability samples, and coarse
 CPU/RSS process metrics.

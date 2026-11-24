@@ -1,7 +1,7 @@
 //! Arguments are parsed before instance admission so invalid measurement flags
 //! cannot wake another process. No-activate is available only with a probe owner.
 //! It controls new-window startup, not existing-instance wakeup. Collectors must
-//! supply a fresh, isolated LYNE_DATA_DIR; never reuse a running profile.
+//! supply a fresh, isolated SUMI_DATA_DIR; never reuse a running profile.
 use anyhow::{Context, Result, bail, ensure};
 use std::{ffi::OsString, path::PathBuf};
 

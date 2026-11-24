@@ -6,7 +6,6 @@ use crate::{
     updates::{self, Updates},
 };
 use anyhow::{Context, Result};
-use lyne_app::application::AppServices;
 use std::{
     collections::HashSet,
     sync::{
@@ -15,6 +14,7 @@ use std::{
         mpsc::{self, SyncSender},
     },
 };
+use sumi_app::application::AppServices;
 
 #[derive(Default)]
 pub struct Snapshot {
@@ -58,7 +58,7 @@ impl Likes {
             let _ = close_sender.try_send(Job::Stop);
         });
         workers
-            .spawn("lyne-local-likes", move || {
+            .spawn("sumi-local-likes", move || {
                 while let Ok(job) = receiver.recv() {
                     if matches!(job, Job::Stop) || stop.load(Ordering::Acquire) {
                         break;

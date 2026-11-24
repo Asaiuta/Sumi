@@ -111,7 +111,7 @@ also remain independently outstanding; AB loop and sleep timer have not begun.
 ## Retained evidence and final-code checks
 
 Local task evidence is retained under
-`.trellis/tasks/11-12-playback-toolbox/research/`:
+`.trellis/research/11-12-playback-toolbox/research/`:
 
 - `p2-perf-02/` and `p2-perf-03/`: manifests, six raw text logs each, frozen EXEs
   and the unchanged collector script.

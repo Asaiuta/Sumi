@@ -1,6 +1,6 @@
 use crate::server::request_types::{application_error_response, complete};
 use actix_web::{web, HttpResponse};
-use lyne_app::application::{assets::CoverArt, AppServices};
+use sumi_app::application::{assets::CoverArt, AppServices};
 
 pub(super) async fn get_media_cover_art_by_id(
     data: &web::Data<AppServices>,

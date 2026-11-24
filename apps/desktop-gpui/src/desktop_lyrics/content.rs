@@ -147,7 +147,7 @@ fn items(
 ) -> Vec<Item> {
     let Some(index) = index else {
         let title = if playback.title.is_empty() {
-            "SPlayer Next Desktop Lyric"
+            "Sumi Desktop Lyric"
         } else {
             &playback.title
         };

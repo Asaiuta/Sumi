@@ -1,15 +1,15 @@
-//! EQ presentation values and bounded service operations; persistence stays in lyne-app.
+//! EQ presentation values and bounded service operations; persistence stays in sumi-app.
 use crate::settings::remote::Configuration;
 use anyhow::Result;
-use lyne_app::{
+use std::{
+    convert::Infallible,
+    sync::atomic::{AtomicU64, Ordering},
+};
+use sumi_app::{
     application::{AppServices, settings::PreviewPatch},
     audio_settings::AudioSettingsSnapshot,
     config::{EQ_BAND_KEYS, EQ_PRESETS},
     settings::PersistentSettingsUpdate,
-};
-use std::{
-    convert::Infallible,
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 #[derive(Clone)]

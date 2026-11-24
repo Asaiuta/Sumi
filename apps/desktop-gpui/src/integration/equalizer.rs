@@ -1,5 +1,5 @@
 //! EQ control-plane to live callback coverage using the parent's silent fixture.
-use lyne_app::{
+use sumi_app::{
     application::{AppServices, settings::PreviewPatch},
     audio_settings::AudioSettingsApplyState,
     config::EQ_BAND_KEYS,

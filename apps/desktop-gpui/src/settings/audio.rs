@@ -1,7 +1,7 @@
 use super::remote::{Configuration, Remote};
 use anyhow::Result;
-use lyne_app::{application::AppServices, settings::PersistentSettingsUpdate};
 use std::collections::BTreeMap;
+use sumi_app::{application::AppServices, settings::PersistentSettingsUpdate};
 #[derive(Clone)]
 pub(super) struct Values {
     pub loudness_enabled: bool,
@@ -17,7 +17,7 @@ pub(super) struct Device {
 }
 #[derive(Clone)]
 struct ApplyStatus {
-    state: lyne_app::audio_settings::AudioSettingsApplyState,
+    state: sumi_app::audio_settings::AudioSettingsApplyState,
     message: Option<String>,
 }
 #[derive(Clone)]
@@ -32,15 +32,15 @@ impl Snapshot {
             self.apply_status
                 .get(field)
                 .and_then(|status| match status.state {
-                    lyne_app::audio_settings::AudioSettingsApplyState::Failed => {
+                    sumi_app::audio_settings::AudioSettingsApplyState::Failed => {
                         Some(status.message.as_deref().unwrap_or(crate::tr!(
                             "settings.not_active_yet_check_the_audio_output"
                         )))
                     }
-                    lyne_app::audio_settings::AudioSettingsApplyState::NextTrack => {
+                    sumi_app::audio_settings::AudioSettingsApplyState::NextTrack => {
                         Some(crate::tr!("settings.will_apply_when_the_next_track_starts"))
                     }
-                    lyne_app::audio_settings::AudioSettingsApplyState::RestartOutput => Some(
+                    sumi_app::audio_settings::AudioSettingsApplyState::RestartOutput => Some(
                         crate::tr!("settings.will_apply_when_the_audio_output_reopens"),
                     ),
                     _ => None,
@@ -50,7 +50,7 @@ impl Snapshot {
             |status| format!("{description}\n{status}"),
         )
     }
-    fn from_domain(value: lyne_app::audio_settings::AudioSettingsSnapshot) -> Self {
+    fn from_domain(value: sumi_app::audio_settings::AudioSettingsSnapshot) -> Self {
         Self {
             revision: value.revision,
             desired: Values {

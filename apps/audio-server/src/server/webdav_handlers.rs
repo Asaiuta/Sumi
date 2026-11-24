@@ -1,7 +1,7 @@
 use super::{WebDavBrowseRequest, WebDavDefaultRequest, WebDavSourceUpsertRequest};
 use crate::server::request_types::{application_error_response, complete, success_response};
 use actix_web::{web, HttpResponse};
-use lyne_app::application::{webdav::SaveSource, AppServices};
+use sumi_app::application::{webdav::SaveSource, AppServices};
 
 #[derive(serde::Deserialize)]
 struct WebDavSourcePath {

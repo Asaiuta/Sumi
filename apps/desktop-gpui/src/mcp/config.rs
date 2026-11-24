@@ -55,11 +55,11 @@ pub fn agents(home: &Path) -> Vec<Agent> {
                 std::str::from_utf8(&bytes)
                     .ok()
                     .and_then(|s| s.parse::<toml_edit::DocumentMut>().ok())
-                    .is_some_and(|doc| doc.get("mcp_servers").and_then(|s| s.get("lyne")).is_some())
+                    .is_some_and(|doc| doc.get("mcp_servers").and_then(|s| s.get("sumi")).is_some())
             } else {
                 serde_json::from_slice::<Value>(&bytes)
                     .ok()
-                    .is_some_and(|v| v["mcpServers"].get("lyne").is_some())
+                    .is_some_and(|v| v["mcpServers"].get("sumi").is_some())
             }
         });
         agent
@@ -104,16 +104,16 @@ impl Plan {
         );
         let before = read(&agent.path)?;
         let value: Value = serde_json::from_str(config)?;
-        let entry = &value["mcpServers"]["lyne"];
+        let entry = &value["mcpServers"]["sumi"];
         let after = if agent.toml {
             let mut document: toml_edit::DocumentMut =
                 std::str::from_utf8(before.as_deref().unwrap_or_default())?.parse()?;
             ensure!(
                 document
                     .get("mcp_servers")
-                    .and_then(|s| s.get("lyne"))
+                    .and_then(|s| s.get("sumi"))
                     .is_none(),
-                crate::tr!("mcp.a_lyne_entry_already_exists_review_it_manually_to_avoid_overwr")
+                crate::tr!("mcp.a_sumi_entry_already_exists_review_it_manually_to_avoid_overwr")
             );
             let mut table = toml_edit::Table::new();
             table["url"] = toml_edit::value(entry["url"].as_str().context("Missing URL")?);
@@ -130,7 +130,7 @@ impl Plan {
             let servers = document["mcp_servers"]
                 .as_table_mut()
                 .context("mcp_servers must be a TOML table")?;
-            servers.insert("lyne", toml_edit::Item::Table(table));
+            servers.insert("sumi", toml_edit::Item::Table(table));
             document.to_string().into_bytes()
         } else {
             let mut document: Value = match &before {
@@ -146,8 +146,8 @@ impl Plan {
                 .as_object_mut()
                 .context("mcpServers must be an object")?;
             ensure!(
-                !servers.contains_key("lyne"),
-                crate::tr!("mcp.a_lyne_entry_already_exists_review_it_manually_to_avoid_overwr")
+                !servers.contains_key("sumi"),
+                crate::tr!("mcp.a_sumi_entry_already_exists_review_it_manually_to_avoid_overwr")
             );
             let mut entry = entry.clone();
             if agent.name == "Antigravity" {
@@ -161,7 +161,7 @@ impl Plan {
                     .context("Invalid entry")?
                     .remove("type");
             }
-            servers.insert("lyne".into(), entry);
+            servers.insert("sumi".into(), entry);
             serde_json::to_vec_pretty(&document)?
         };
         ensure!(
@@ -186,7 +186,7 @@ impl Plan {
             .context("Missing client directory")?;
         fs::create_dir_all(parent)?;
         let suffix = rand::random::<u64>();
-        let temporary = self.agent.path.with_extension(format!("lyne-{suffix}.tmp"));
+        let temporary = self.agent.path.with_extension(format!("sumi-{suffix}.tmp"));
         let result = (|| -> Result<()> {
             let mut file = fs::OpenOptions::new()
                 .write(true)
@@ -196,7 +196,7 @@ impl Plan {
             file.sync_all()?;
             drop(file);
             if let Some(before) = &self.before {
-                let backup = self.agent.path.with_extension(format!("lyne-{suffix}.bak"));
+                let backup = self.agent.path.with_extension(format!("sumi-{suffix}.bak"));
                 let mut file = fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
@@ -224,7 +224,7 @@ mod tests {
     #[test]
     fn merge_preserves_unknown_fields_and_rejects_changes_and_conflicts() {
         let directory =
-            std::env::temp_dir().join(format!("lyne-mcp-config-{}", rand::random::<u64>()));
+            std::env::temp_dir().join(format!("sumi-mcp-config-{}", rand::random::<u64>()));
         fs::create_dir_all(directory.join(".cursor")).unwrap();
         let agent = agents(&directory)
             .into_iter()
@@ -235,7 +235,7 @@ mod tests {
             br#"{"other":42,"mcpServers":{"existing":{"url":"retained"}}}"#,
         )
         .unwrap();
-        let config = r#"{"mcpServers":{"lyne":{"type":"http","url":"http://127.0.0.1:14559/mcp","headers":{"X-MCP-Key":"fixture"}}}}"#;
+        let config = r#"{"mcpServers":{"sumi":{"type":"http","url":"http://127.0.0.1:14559/mcp","headers":{"X-MCP-Key":"fixture"}}}}"#;
         let plan = Plan::prepare(agent.clone(), config).unwrap();
         let merged: Value = serde_json::from_slice(&plan.after).unwrap();
         assert_eq!(merged["other"], 42);
@@ -297,11 +297,11 @@ mod tests {
                 .unwrap();
             let document: Value = serde_json::from_slice(&fs::read(&agent.path).unwrap()).unwrap();
             assert_eq!(
-                document["mcpServers"]["lyne"][expected_url],
+                document["mcpServers"]["sumi"][expected_url],
                 "http://127.0.0.1:14559/mcp"
             );
             assert_eq!(
-                document["mcpServers"]["lyne"]["headers"]["X-MCP-Key"],
+                document["mcpServers"]["sumi"]["headers"]["X-MCP-Key"],
                 "fixture"
             );
         }

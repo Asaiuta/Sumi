@@ -1,6 +1,6 @@
 //! Bounded display-rate projection of the shared, demand-driven FFT frames.
 use super::*;
-use lyne_app::{application::playback::monitor::PlaybackMonitor, player::SpectrumFrame};
+use sumi_app::{application::playback::monitor::PlaybackMonitor, player::SpectrumFrame};
 
 const BINS: usize = 256;
 const HEIGHT: f32 = 80.;

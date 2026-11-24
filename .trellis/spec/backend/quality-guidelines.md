@@ -153,7 +153,7 @@ cargo run --quiet `
 `scripts/stage-windows-runtime.ps1` is a thin post-link caller and requires `-Root`.
 The CLI defaults to `<target-dir>/<profile>/audio_server.exe` when `--root` is
 omitted; it must never assume a named SoXR runtime. There is no root `build.rs`.
-`scripts/build-desktop.ps1` verifies `lyne-desktop-gpui.exe` only. Optional
+`scripts/build-desktop.ps1` verifies `sumi-desktop-gpui.exe` only. Optional
 server builds stage `audio_server.exe` explicitly. Each linked PE has its own
 closure check; desktop packaging does not include the server.
 
@@ -168,7 +168,7 @@ closure check; desktop packaging does not include the server.
 | Copy behavior | Compare file contents, not only name or length, before deciding a destination is current |
 | Development destinations | Stage beside the executable and into the profile `deps` directory |
 | Bundle destination | Stage all runtime DLLs in `target/<profile>/sidecar-runtime` |
-| Native release resources | The embedded desktop requires `lyne-desktop-gpui.exe`; if non-system imports are introduced, add verified DLLs beside it in the bundle (do not require an empty DLL wildcard) |
+| Native release resources | The embedded desktop requires `sumi-desktop-gpui.exe`; if non-system imports are introduced, add verified DLLs beside it in the bundle (do not require an empty DLL wildcard) |
 
 The process `PATH` is a discovery input during staging, not a supported runtime
 dependency. A directly launched staged executable must load its non-system DLLs
@@ -539,7 +539,7 @@ pub struct SharedState {
   heartbeat/silence counters.
 - Real-file stress should cover repeated load/resume/seek with
   `AUDIO_STREAMING_FIRST_BUFFER=true` and memory-mode streaming.
-- `cargo check -p lyne-audio-server --bin audio_server`, `cargo test --lib`, and a release real-file
+- `cargo check -p sumi-audio-server --bin audio_server`, `cargo test --lib`, and a release real-file
   benchmark must pass after changing this path.
 
 #### 7. Wrong vs Correct
@@ -575,7 +575,7 @@ playback is inactive or the audio thread exits.
 ### 1. Scope / Trigger
 
 Apply this contract when changing decoded/resampled PCM disk-cache serialization
-in `crates/lyne-app/src/player/cache.rs`. A cache hit must not replace decoder/resampler work
+in `crates/sumi-app/src/player/cache.rs`. A cache hit must not replace decoder/resampler work
 with millions of 8-byte filesystem calls.
 
 ### 2. Signatures
@@ -807,7 +807,7 @@ storage and must advance from the returned `ProcessProgress`.
 
 ### 2. Signatures
 
-All resampling goes through `crates/lyne-app/src/player/resample_stream.rs`:
+All resampling goes through `crates/sumi-app/src/player/resample_stream.rs`:
 
 ```rust
 pub(crate) fn max_output_samples_for_input(
@@ -998,7 +998,7 @@ preserve that empty value and Cargo rejects it).
 - Machine-readable verdicts: stdout line `bench_gate verdict=<v> bench=.. mode=.. reason=..`;
   `audio_callback_output_path_perf --report <path>` embeds a `gate` object
   `{mode, verdict, reason, exit_code}` in the JSON report.
-- Lyne latency benchmark folds enabled stability/control sub-gates into
+- Sumi latency benchmark folds enabled stability/control sub-gates into
   `summary.pass` with `failure_reasons`; `pipeline-v2-playback-matrix.cjs`
   classifies sub-gate failures as failed rows.
 - `source_seek_perf` (PERF-002) adds a deterministic **relative guard** inside
@@ -1015,7 +1015,7 @@ an approved-env gate spec.
 
 ## Performance artifact provenance contract (PERF-005)
 
-Every machine-readable performance artifact (Rust bench JSON, Electron/Lyne
+Every machine-readable performance artifact (Rust bench JSON, Electron/Sumi
 report JSON, native launch metadata) carries a versioned provenance block:
 
 - **Location**: Rust `src/bench_provenance.rs` · Node
@@ -1054,8 +1054,8 @@ For release DSP qualification, install a benchmark/test-only allocator observer
 and verify its positive control (one allocation and one free) in that build.
 Compare both allocation and deallocation counters across startup, processing,
 parameter changes and restart. Production allocation policy stays unchanged.
-See `crates/lyne-app/benches/stretch_candidate/allocations.rs` and
-`cargo test -p lyne-app --test stretch_candidate --release --locked`.
+See `crates/sumi-app/benches/stretch_candidate/allocations.rs` and
+`cargo test -p sumi-app --test stretch_candidate --release --locked`.
 
 Candidate DSP dependencies belong in dev-dependencies until their format,
 memory, timing and quality gates pass. Record actual achieved speed/pitch and

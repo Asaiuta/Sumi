@@ -43,9 +43,9 @@ pub struct CloudView {
     lane: LatestRequest<(u64, usize)>,
     task: Option<Task<()>>,
     prepare: Option<Task<()>>,
-    selection: crate::selection::Selection<lyne_app::TrackId>,
+    selection: crate::selection::Selection<sumi_app::TrackId>,
     picker: Entity<crate::playlist_picker::PlaylistPicker>,
-    confirm: Vec<(lyne_app::TrackId, String)>,
+    confirm: Vec<(sumi_app::TrackId, String)>,
     confirm_focus: FocusHandle,
     restore_focus: Option<FocusHandle>,
     mutation: Option<Task<()>>,
@@ -54,7 +54,7 @@ pub struct CloudView {
     match_task: Option<Task<()>>,
     match_restore: Option<FocusHandle>,
     upload_open: bool,
-    upload_rows: Vec<lyne_app::application::cloud_upload::Row>,
+    upload_rows: Vec<sumi_app::application::cloud_upload::Row>,
     upload_sent: HashMap<u64, u64>,
     upload_focus: FocusHandle,
     upload_restore: Option<FocusHandle>,
@@ -293,7 +293,7 @@ impl CloudView {
         };
         let account = self
             .user
-            .map(|user| lyne_app::application::cloud_upload::Account {
+            .map(|user| sumi_app::application::cloud_upload::Account {
                 user,
                 revision: self.account_revision,
             });
@@ -334,6 +334,9 @@ impl CloudView {
                                 });
                             }
                             Arc::make_mut(&mut this.index).append(page.index.remap(|i| indices[i]));
+                            if !this.more {
+                                this.identities = HashSet::new();
+                            }
                             this.filter(cx);
                             // Complete the catalogue so filtering and play-all never act
                             // on a silently truncated cloud collection.

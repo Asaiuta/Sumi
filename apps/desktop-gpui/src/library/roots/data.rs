@@ -1,6 +1,6 @@
 //! Thin root adapter: application services remain the mutation/scan owner.
 use anyhow::{Result, bail};
-use lyne_app::{
+use sumi_app::{
     app_database::LibraryRootRecord,
     application::{
         AppServices,
@@ -17,7 +17,7 @@ pub(super) struct Snapshot {
     pub roots: Vec<LibraryRootRecord>,
     pub tasks: Vec<TaskRecord>,
     pub failures: Vec<String>,
-    pub settings: lyne_app::application::library::LibraryScanSettings,
+    pub settings: sumi_app::application::library::LibraryScanSettings,
 }
 impl Snapshot {
     pub fn cancellable(&self, root_id: i64) -> bool {
@@ -62,7 +62,7 @@ pub(super) enum Action {
     Add(Vec<String>),
     Rescan(i64, LibraryScanMode),
     CueEncoding(i64, CueTextEncoding),
-    Settings(lyne_app::application::library::LibraryScanSettings),
+    Settings(sumi_app::application::library::LibraryScanSettings),
     Remove(i64),
     Cancel(i64),
 }

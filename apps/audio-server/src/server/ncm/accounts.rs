@@ -1,8 +1,8 @@
 use super::{ActiveNcmAccountRequest, NcmAccountPath, UpsertNcmAccountRequest};
 use crate::server::request_types::application_error_response;
 use actix_web::{web, HttpResponse};
-use lyne_app::app_database::NcmAccountUpsert;
-use lyne_app::application::{accounts::AccountSnapshot, jobs::Ticket, AppError, AppServices};
+use sumi_app::app_database::NcmAccountUpsert;
+use sumi_app::application::{accounts::AccountSnapshot, jobs::Ticket, AppError, AppServices};
 
 async fn respond(ticket: Result<Ticket<AccountSnapshot>, AppError>) -> HttpResponse {
     let result = async { ticket?.result().await }.await;

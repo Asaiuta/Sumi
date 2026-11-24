@@ -51,7 +51,7 @@ impl LibraryView {
         };
         row.on_drag(drag, |drag, _, _, cx| {
             cx.stop_propagation();
-            cx.new(|_| crate::list_drag::Preview(drag.label.clone()))
+            cx.new(|_| crate::list_drag::Preview(drag.label.clone(), FontWeight::NORMAL))
         })
     }
     pub(super) fn drag_move(&mut self, event: &DragMoveEvent<Drag>, cx: &mut Context<Self>) {

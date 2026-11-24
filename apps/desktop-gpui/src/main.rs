@@ -412,7 +412,7 @@ fn run() -> anyhow::Result<()> {
                 },
                 cx,
                 move |window, cx| {
-                    window.set_window_title("SPlayer");
+                    window.set_window_title("Sumi");
                     if let Err(error) = platform::install(window, primary_instance, cx) {
                         log::error!("Cannot initialize native integration: {error:#}");
                         actions::dispatch(actions::Action::Quit, cx);
@@ -436,20 +436,20 @@ fn run() -> anyhow::Result<()> {
 }
 fn main() {
     if let Err(error) = run() {
-        log::error!("SPlayer: {error:#}");
+        log::error!("Sumi: {error:#}");
         #[cfg(all(windows, feature = "native-probe"))]
         if native_probe::no_activate_requested() {
             // A startup failure must not display an activating native dialog.
-            eprintln!("SPlayer: {error:#}");
+            eprintln!("Sumi: {error:#}");
             std::process::exit(1);
         }
         #[cfg(windows)]
         {
-            let message: Vec<u16> = format!("SPlayer could not start:\n{error:#}")
+            let message: Vec<u16> = format!("Sumi could not start:\n{error:#}")
                 .encode_utf16()
                 .chain(Some(0))
                 .collect();
-            let title: Vec<u16> = "SPlayer".encode_utf16().chain(Some(0)).collect();
+            let title: Vec<u16> = "Sumi".encode_utf16().chain(Some(0)).collect();
             unsafe {
                 windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
                     std::ptr::null_mut(),

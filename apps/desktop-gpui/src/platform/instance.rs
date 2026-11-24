@@ -65,7 +65,7 @@ impl Instance {
 
     fn acquire_with_timeout(directory: &Path, ready_timeout_ms: u32) -> Result<Option<Self>> {
         let key = directory_key(directory)?;
-        let name = format!("Local\\Lyne-{key}");
+        let name = format!("Local\\Sumi-{key}");
         let mutex_name = wide(&name);
         // GetLastError must be sampled immediately: CreateMutex succeeds both
         // for a new object and for a handle to the existing instance's object.
@@ -82,7 +82,7 @@ impl Instance {
                 .context("create instance readiness event")?,
         );
         let shared = SharedMapping::new(&format!("{name}-state"))?;
-        let message_name = wide(&format!("Lyne-{key}-show-v1"));
+        let message_name = wide(&format!("Sumi-{key}-show-v1"));
         let wake_message = unsafe { RegisterWindowMessageW(PCWSTR(message_name.as_ptr())) };
         ensure!(
             wake_message != 0,
@@ -342,7 +342,7 @@ mod tests {
                 .unwrap()
                 .as_nanos();
             let path = std::env::temp_dir()
-                .join(format!("lyne-instance-test-{}-{stamp}", std::process::id()));
+                .join(format!("sumi-instance-test-{}-{stamp}", std::process::id()));
             fs::create_dir(&path).unwrap();
             Self(path)
         }

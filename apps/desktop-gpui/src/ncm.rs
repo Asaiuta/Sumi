@@ -1,6 +1,6 @@
 //! Normalize provider payloads once, before they reach native view code.
 pub use browse::Id;
-use lyne_app::{TrackId, application::ncm::browse};
+use sumi_app::{TrackId, application::ncm::browse};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {

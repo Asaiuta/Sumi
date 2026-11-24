@@ -7,8 +7,8 @@ use crate::{
 };
 use gpui_kit::base::Dialog;
 use gpui_kit::prelude::FluentBuilder;
-use lyne_app::application::cloud_upload::{Account, Action, Row, Stage};
 use std::time::Duration;
+use sumi_app::application::cloud_upload::{Account, Action, Row, Stage};
 
 impl CloudView {
     #[cfg(all(windows, feature = "native-probe"))]
@@ -148,7 +148,7 @@ impl CloudView {
 
     fn watch_upload_operation(
         &mut self,
-        ticket: Result<lyne_app::application::jobs::Ticket<()>, lyne_app::application::AppError>,
+        ticket: Result<sumi_app::application::jobs::Ticket<()>, sumi_app::application::AppError>,
         cx: &mut Context<Self>,
     ) {
         match ticket {

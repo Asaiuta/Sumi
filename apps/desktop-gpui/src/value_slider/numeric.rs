@@ -240,6 +240,7 @@ impl Render for NumericSlider {
                     label: self.label.clone(),
                     vertical_bleed: self.style.rail * 0.4,
                     overlay: None,
+                    horizontal_thumb_x: None,
                 },
                 |_, _, _| {},
             ))

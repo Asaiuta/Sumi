@@ -14,7 +14,7 @@ try {
     $nativeMode = if ($Check) { 'check' } else { 'build' }
     & "$nativeRoot/scripts/build.cmd" $nativeMode
     if ($LASTEXITCODE -ne 0) { throw "Native desktop build failed: $LASTEXITCODE" }
-    & "$PSScriptRoot/stage-windows-runtime.ps1" -Root (Join-Path $nativeTarget 'release/lyne-desktop-gpui.exe') -TargetDir $nativeTarget
+    & "$PSScriptRoot/stage-windows-runtime.ps1" -Root (Join-Path $nativeTarget 'release/sumi-desktop-gpui.exe') -TargetDir $nativeTarget
 } finally {
     Pop-Location
     Restore-ProjectCargoEnvironment -PreviousEnvironment $cargoEnvironment

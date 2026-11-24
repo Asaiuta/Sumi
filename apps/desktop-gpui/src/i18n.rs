@@ -143,7 +143,7 @@ impl std::error::Error for Message {}
 /// Translate the typed service category at the presentation boundary. Diagnostic
 /// details and external messages are bounded literals, never catalog identities.
 pub fn error(error: &(impl std::fmt::Display + std::any::Any)) -> Message {
-    use lyne_app::application::AppError;
+    use sumi_app::application::AppError;
     let any = error as &dyn std::any::Any;
     if let Some(message) = any.downcast_ref::<Message>() {
         return message.clone();
@@ -394,7 +394,7 @@ mod tests {
         assert_eq!(message.render(Locale::English), "Tracks: 12");
         let user = Message::Literal("播放 · settings.interface_language".into());
         assert_eq!(user.render(Locale::Chinese), user.render(Locale::English));
-        let failure = error(&lyne_app::application::AppError::Busy)
+        let failure = error(&sumi_app::application::AppError::Busy)
             .context("cloud.matching_failed", "detail");
         assert!(failure.render(Locale::English).contains("busy"));
         assert!(failure.render(Locale::Chinese).contains("稍后"));
@@ -419,7 +419,7 @@ mod tests {
 
     #[test]
     fn typed_service_errors_keep_their_category_through_anyhow() {
-        use lyne_app::application::AppError;
+        use sumi_app::application::AppError;
         let failure = anyhow::Error::from(AppError::Busy).context("Refreshing library");
         let message = error(&failure);
         assert_eq!(message, Message::Key("error.busy"));

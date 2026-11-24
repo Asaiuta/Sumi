@@ -4,9 +4,9 @@ pub mod view;
 use crate::client::Client;
 use anyhow::Result;
 use gpui_kit::*;
-use lyne_app::application::AppServices;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use sumi_app::application::AppServices;
 pub use view::MediaSourcesView;
 #[cfg(test)]
 mod tests;
@@ -130,7 +130,7 @@ async fn update(app: &AppServices, change: Option<Change>) -> Result<Vec<Source>
     match change {
         Some(Change::Save(draft)) => {
             app.webdav()
-                .save(lyne_app::application::webdav::SaveSource {
+                .save(sumi_app::application::webdav::SaveSource {
                     source_key: draft.source_key,
                     display_name: Some(draft.display_name),
                     base_url: draft.base_url,

@@ -3,9 +3,9 @@
 use crate::client::{Client, Command};
 use anyhow::Result;
 use gpui_kit::{Context, Task};
-use lyne_app::application::AppServices;
 use std::future::Future;
 use std::sync::Arc;
+use sumi_app::application::AppServices;
 
 pub(crate) trait Configuration: Clone + Send + 'static {
     type Change: Send + 'static;

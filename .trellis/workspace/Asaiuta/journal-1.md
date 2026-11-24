@@ -566,7 +566,7 @@ Session summary was not supplied.
 ### Problem
 
 - Three archived performance tasks (08-07-performance-artifact-provenance, 08-07-realtime-benchmark-gate-contract, 08-07-source-seek-benchmark-hardening) archived with all PRD acceptance boxes unchecked despite completed validation evidence.
-- `task.py validate` failed on `08-07-performance-artifact-provenance/implement.jsonl:4`: it referenced `.trellis/tasks/08-07-realtime-benchmark-gate-contract/design.md`, which moved to archive when the sibling task was archived.
+- `task.py validate` failed on `08-07-performance-artifact-provenance/implement.jsonl:4`: it referenced `.trellis/research/archive/2026-08/08-07-realtime-benchmark-gate-contract/design.md`, which moved to archive when the sibling task was archived.
 - Full-repo scan found 17 dangling JSONL references across 6 archived tasks (self- and sibling-references), all caused by `task.py archive` moving directories without rewriting manifests; 19 more legacy archived tasks had no per-criterion acceptance evidence at all.
 
 ### Fix
@@ -947,7 +947,7 @@ Completed authenticated readiness, generated route inventory, atomic online sett
 
 ### Testing
 
-- Passed formatting, Rust library tests/build/check, desktop tests/typecheck/build, inventory export, and smoke coverage. Evidence: `.tmp/contract-smoke-cL0xyF/report.json`; full record: `.trellis/tasks/archive/2026-09/09-06-cross-layer-contract-fixes/validation.md`. Real output smoke covered shared mode, without NCM upstream traffic.
+- Passed formatting, Rust library tests/build/check, desktop tests/typecheck/build, inventory export, and smoke coverage. Evidence: `.tmp/contract-smoke-cL0xyF/report.json`; full record: `.trellis/research/archive/2026-09/09-06-cross-layer-contract-fixes/legacy/validation.md`. Real output smoke covered shared mode, without NCM upstream traffic.
 
 ### Status
 
@@ -960,7 +960,7 @@ Completed authenticated readiness, generated route inventory, atomic online sett
 ## Session 17: Four-way comparison learning (Lyne / SPlayer / SPlayer-Next / Folia)
 
 **Date**: 2026-09-10
-**Task**: `.trellis/tasks/09-10-four-way-comparison-learning`(created this session, in_progress)
+**Task**: `.trellis/research/archive/2026-09/09-10-four-way-comparison-learning`(created this session, in_progress)
 **Branch**: `master`
 
 ### Summary
@@ -1008,7 +1008,7 @@ G2 复核通过(修正 58K→59K 口径),学习目标清单登记,09-10 任务�
 
 ### Summary
 
-Closed task 09-10 (four-way comparison learning) at gate G2. User approved proceeding ("继续"); performed the Phase 3 review pass, registered the learning-goal list, and archived to `.trellis/tasks/archive/2026-09/09-10-four-way-comparison-learning/`. No production code changes.
+Closed task 09-10 (four-way comparison learning) at gate G2. User approved proceeding ("继续"); performed the Phase 3 review pass, registered the learning-goal list, and archived to `.trellis/research/archive/2026-09/09-10-four-way-comparison-learning/`. No production code changes.
 
 ### Review pass (G2 复核)
 
@@ -1039,7 +1039,7 @@ Closed task 09-10 (four-way comparison learning) at gate G2. User approved proce
 
 ### Status
 
-[OK] **Completed** — task archived to `.trellis/tasks/archive/2026-09/09-10-four-way-comparison-learning/`
+[OK] **Completed** — task archived to `.trellis/research/archive/2026-09/09-10-four-way-comparison-learning/`
 
 
 ### Git Commits
@@ -1111,7 +1111,7 @@ P1/P2代码已独立提交并通过自动化门禁；性能采集因内存门限
 - Per-chain EQ handoff and 1024-source-frame preamp avoid callback allocation and preserve external room IR. Preview updates coalesce and final commit/cancel remain explicit.
 - The toolbox has output information and EQ with 11 shared sliders, presets and reset; subscriptions stop when closed/hidden.
 - Final IIR seed fix: 27 debug EQ/allocation-guard tests; desktop 127 tests; strict Clippy, release build and silent real-output integration all pass. Earlier full backend run: 601 passed, 1 ignored, before the final seed patch.
-- Directed-message normal/compact/full UI evidence and settings readbacks are in `.trellis/tasks/11-12-playback-toolbox/research/p2-validation.md`. These are not physical-input or paired-reference acceptance.
+- Directed-message normal/compact/full UI evidence and settings readbacks are in `.trellis/research/11-12-playback-toolbox/research/p2-validation.md`. These are not physical-input or paired-reference acceptance.
 - Baseline `ebc1adf` and candidate headless DSP-chain benches both build and pass runtime closure checks. `p2-perf-01` stops before measurement because 1,695,277,056 bytes available memory is below 2 GiB; zero timing samples and no accepted performance claim.
 - Baseline checkout and frozen executable/source manifests remain in task research. Rustc 1.99.1, Cargo 1.99.1, x86_64-pc-windows-msvc, optimized bench profile.
 - Toolbox remains `in_progress`: physical drag/focus, paired reference visuals, performance and audible/shared-exclusive-fallback acceptance remain open; AB loop and timer are not implemented. Independent engine device/listening acceptance is not closed by these tests.
@@ -1323,7 +1323,7 @@ Implemented opt-in GPUI spectrum using the existing FFT and weak monitor; fixed 
 - Frozen final candidate20101907f4c… on/off exit0; pause/off/full-exit/minimize/production tray Hide have zero read/paint increments.20PNG hashes and12-frame GIF/11 pixel-changing transitions audited.
 - Follow-up: spectrum backup defaults/bounds/roundtrip release tests2/2 and strict release all-target Clippy pass. Reduced-motion real playback15.195→20.23s has zero read/paint over5s and normal Quit0; older failed/skipped attempts retained.
 - CPU pair invalid below2GiB RAM; quiet retries restore memory but cursor rules still reject the pair. ETW denied, benchmark local unsupported, model image input unavailable across multiple continuation rounds. Reference worker launched no process/produced no evidence. Automatic goal blocked on acceptance; no accepted performance/paired visual claim.
-- Evidence: `.trellis/tasks/11-12-native-spectrum-visual/research/implementation-validation-20261117.md` and `final-verification-20261117.json`.
+- Evidence: `.trellis/research/11-12-native-spectrum-visual/research/implementation-validation-20261117.md` and `final-verification-20261117.json`.
 
 ### Status
 
@@ -1361,7 +1361,7 @@ Completed R1-R6, scoped checks and real release acceptance; archived library-sca
 
 ### Status
 
-Completed and archived: `.trellis/tasks/archive/2026-11/11-13-library-scan-roots-residue/`.
+Completed and archived: `.trellis/research/archive/2026-11/11-13-library-scan-roots-residue/`.
 Report: `research/acceptance-20261119.md`. Unrelated dirty work remains intact.
 
 ### Next Steps
@@ -1415,7 +1415,7 @@ Completed the approved original MCP PRD: official stateless loopback transport, 
 
 ### Summary
 
-Implemented zh-CN/en-US runtime localization with 1284 catalog keys, stable identities, retained translated failures, CI guards and preserved input drafts. Strict Clippy and release builds passed; 199 unit tests and 2 required real-device integration tests passed. Final Light/Dark captures each passed 59 stages, persisted restarts and four clean exits; idle render counters all zero. Task marked completed; shared working-tree changes remain uncommitted and unarchived. Evidence: .trellis/tasks/11-12-ui-localization/research/completion-20261121.md.
+Implemented zh-CN/en-US runtime localization with 1284 catalog keys, stable identities, retained translated failures, CI guards and preserved input drafts. Strict Clippy and release builds passed; 199 unit tests and 2 required real-device integration tests passed. Final Light/Dark captures each passed 59 stages, persisted restarts and four clean exits; idle render counters all zero. Task marked completed; shared working-tree changes remain uncommitted and unarchived. Evidence: .trellis/research/11-12-ui-localization/research/completion-20261121.md.
 
 ### Main Changes
 

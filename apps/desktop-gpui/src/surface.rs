@@ -1,57 +1,66 @@
-//! Shared SCard surfaces and hover shadows.
+//! Shared page states, cards, and hover shadows.
 use crate::controls::{standard, tint};
 use crate::theme::tokens;
-use gpui_kit::{base::motion, *};
+use gpui_kit::{base::motion, prelude::FluentBuilder, *};
 
-/// Song-list filtering has the same empty presentation on every destination.
-pub fn no_matching_songs(cx: &App) -> Div {
+/// Shared page-state frame. Route views own state selection and content.
+pub fn state(icon: Option<&str>, content: Div, failed: bool, cx: &App) -> Div {
     let muted = crate::theme::colors(cx).muted;
+    let color = if failed { tokens::ERROR } else { muted };
     div()
         .flex_1()
         .min_h_0()
         .flex()
+        .flex_col()
         .items_center()
         .justify_center()
+        .gap(px(12.))
+        .text_size(px(14.))
+        .line_height(px(20.))
+        .text_color(tint(color, if failed { 1. } else { 0.5 }))
+        .when_some(icon, |el, icon| {
+            el.child(crate::assets::icon(icon, 48., color).opacity(if failed {
+                0.55
+            } else {
+                0.15
+            }))
+        })
         .child(
-            div()
+            content
+                .w_full()
+                .max_w(px(560.))
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(8.))
-                .text_size(px(14.))
-                .line_height(px(20.))
-                .text_color(tint(muted, 0.4))
-                .child(crate::assets::icon("assets.no_matching_songs", 32., muted).opacity(0.4))
-                .child(crate::typography::label(crate::tr!(
-                    "assets.no_matching_songs"
-                ))),
+                .text_center(),
         )
 }
 
+/// Song-list filtering has the same empty presentation on every destination.
+pub fn no_matching_songs(cx: &App) -> Div {
+    state(
+        Some("assets.no_matching_songs"),
+        div().child(crate::typography::label(crate::tr!(
+            "assets.no_matching_songs"
+        ))),
+        false,
+        cx,
+    )
+}
+
 pub fn no_songs(loading: bool, cx: &App) -> Div {
-    let muted = crate::theme::colors(cx).muted;
-    div()
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(16.))
-                .text_size(px(14.))
-                .line_height(px(20.))
-                .text_color(tint(muted, 0.2))
-                .child(crate::assets::icon("assets.tracks", 48., muted).opacity(0.08))
-                .child(if loading {
-                    crate::tr!("account.loading")
-                } else {
-                    crate::tr!("online.no_songs")
-                }),
-        )
+    state(
+        Some("assets.tracks"),
+        div().child(if loading {
+            crate::tr!("account.loading")
+        } else {
+            crate::tr!("online.no_songs")
+        }),
+        false,
+        cx,
+    )
 }
 
 pub fn card(cx: &App) -> Div {

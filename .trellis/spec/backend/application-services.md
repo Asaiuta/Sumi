@@ -2,7 +2,7 @@
 
 ## 1. Scope / Trigger
 
-Applies to `crates/lyne-app/src/application`, GPUI startup/projection and the
+Applies to `crates/sumi-app/src/application`, GPUI startup/projection and the
 optional HTTP adapter. Read this before adding application operations or changing
 worker lifetime, publication, admission or persistence.
 
@@ -23,7 +23,7 @@ worker lifetime, publication, admission or persistence.
 
 ## 3. Contracts
 
-`lyne-app` owns playback, queue, library, accounts, provider policy and settings.
+`sumi-app` owns playback, queue, library, accounts, provider policy and settings.
 It directly uses pinned Core audio/DSP APIs. `AppServices` holds weak state:
 retained UI handles cannot keep the audio runtime or data-directory lease alive.
 `AppState` is crate-private. Adapters never lock the player or write databases.
@@ -98,7 +98,7 @@ queue/seek notifications and suppress an obsolete ended notification when a newe
 track is already playing. The two-subscriber combined-flags regression covers
 each final state without timing sleeps.
 
-Desktop selects `LYNE_DATA_DIR` or the standard local native data directory.
+Desktop selects `SUMI_DATA_DIR` or the standard local native data directory.
 Explicit `RuntimePaths` isolate instances; shared data directories fail lease
 acquisition, while distinct directories are independent. Never temporarily edit
 process environment to configure an embedded runtime.
@@ -153,7 +153,7 @@ No detached application thread or force-kill counts as successful close.
    coalescing, FIFO among eligible roots, cross-root concurrency, queued/running
    cancellation, deletion preserving files, shutdown join, worker panic,
    rejected supervisor admission and independent source identities. Run
-   `cargo test -p lyne-app --lib --locked application::analysis::` and native
+   `cargo test -p sumi-app --lib --locked application::analysis::` and native
    `library::roots::` adapter regressions. These are not UI visual acceptance
    or measured CPU/RSS evidence.
 7. **Wrong / correct:** wrong: release root ownership immediately in `cancel`.
@@ -274,11 +274,11 @@ to a view merely to avoid calling an existing service.
 
 Run `cargo test --workspace --locked`, strict all-target/all-feature Clippy and
 the explicit real-output integration:
-`cargo test -p lyne-desktop-gpui --locked integration:: -- --ignored --test-threads=1`.
+`cargo test -p sumi-desktop-gpui --locked integration:: -- --ignored --test-threads=1`.
 Cover bounded admission, held/stale work, independent zero-subscriber effects,
 snapshot recovery, startup/normal/repeated close, directory conflicts/reopening
 and persistence failures. Use completion barriers for ordering assertions.
-HTTP envelope/auth tests belong to `lyne-audio-server`; domain tests to `lyne-app`.
+HTTP envelope/auth tests belong to `sumi-audio-server`; domain tests to `sumi-app`.
 
 ## Current-track lyric identity and cancellation (2026-11-11)
 

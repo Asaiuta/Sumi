@@ -9,8 +9,8 @@ use crate::{
     selection::{Selection, TrackRef},
 };
 use gpui_kit::*;
-use lyne_app::application::ncm::daily::{DailyRecommendations, DailyRequest};
 use std::sync::Arc;
+use sumi_app::application::ncm::daily::{DailyRecommendations, DailyRequest};
 
 pub struct DailyView {
     client: Arc<Client>,
@@ -23,7 +23,7 @@ pub struct DailyView {
     lane: LatestRequest<DailyRequest>,
     request: Option<Task<()>>,
     action: Option<Task<()>>,
-    selection: Selection<lyne_app::TrackId>,
+    selection: Selection<sumi_app::TrackId>,
     scroll: PagedList,
     picker: Entity<crate::playlist_picker::PlaylistPicker>,
     _account: Subscription,
@@ -178,7 +178,7 @@ impl DailyView {
     }
     fn play(
         &mut self,
-        action: lyne_app::application::ncm::queue::QueueAction,
+        action: sumi_app::application::ncm::queue::QueueAction,
         selected: bool,
         cx: &mut Context<Self>,
     ) {
@@ -196,8 +196,8 @@ impl DailyView {
     }
     fn submit(
         &mut self,
-        tracks: Vec<lyne_app::application::ncm::browse::Entry>,
-        action: lyne_app::application::ncm::queue::QueueAction,
+        tracks: Vec<sumi_app::application::ncm::browse::Entry>,
+        action: sumi_app::application::ncm::queue::QueueAction,
         cx: &mut Context<Self>,
     ) {
         if self.action.is_some() {
@@ -242,7 +242,7 @@ impl DailyView {
         cx: &mut Context<Self>,
     ) {
         use crate::batch_toolbar::Action;
-        use lyne_app::application::ncm::queue::QueueAction;
+        use sumi_app::application::ncm::queue::QueueAction;
         match action {
             Action::SelectAll | Action::Invert => {
                 let keys = self

@@ -1,11 +1,11 @@
 use super::request_types::{application_error_response, complete};
 use actix_web::{http::StatusCode, web, HttpResponse};
-use lyne_app::application::AppServices;
+use sumi_app::application::AppServices;
 use serde::Deserialize;
 
 use super::{bad_request_response, internal_server_error_response};
-use lyne_app::audio_settings::{AudioSettingsCommitError, AudioSettingsSnapshot};
-use lyne_app::settings::PersistentSettingsUpdate;
+use sumi_app::audio_settings::{AudioSettingsCommitError, AudioSettingsSnapshot};
+use sumi_app::settings::PersistentSettingsUpdate;
 
 crate::server::http_contracts::define_http_routes! {
     GET "/audio_settings" => get_audio_settings,
@@ -63,7 +63,7 @@ async fn preview_audio_settings(
     data: web::Data<AppServices>,
     body: web::Json<PreviewAudioSettingsRequest>,
 ) -> HttpResponse {
-    use lyne_app::application::settings::PreviewPatch;
+    use sumi_app::application::settings::PreviewPatch;
     let patch = match (&body.settings.volume, &body.settings.eq_bands) {
         (Some(volume), None) => PreviewPatch::Volume(*volume),
         (None, Some(bands)) => PreviewPatch::EqBands(bands.clone()),
@@ -118,7 +118,7 @@ fn settings_snapshot_response(message: &str, snapshot: AudioSettingsSnapshot) ->
 
 pub(crate) async fn commit_settings_update(
     data: &AppServices,
-    update: lyne_app::config::EngineSettingsUpdate,
+    update: sumi_app::config::EngineSettingsUpdate,
 ) -> Result<AudioSettingsSnapshot, HttpResponse> {
     match complete(data.settings().commit(update, None, None)).await {
         Ok(Ok(snapshot)) => Ok(snapshot),

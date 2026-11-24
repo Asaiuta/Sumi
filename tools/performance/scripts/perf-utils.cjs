@@ -304,7 +304,7 @@ const startAudioServer = async (options) => {
   await ensureFile(serverPath, "audio_server");
   const runtimeDir =
     options.runtimeDir ||
-    path.join(repoRoot, ".tmp-lyne-evidence", `runtime-playback-${options.port}-${Date.now()}`);
+    path.join(repoRoot, ".tmp-sumi-evidence", `runtime-playback-${options.port}-${Date.now()}`);
   const dataDir = path.join(runtimeDir, "data");
   const cacheDir = path.join(runtimeDir, "cache");
   const logsDir = path.join(runtimeDir, "logs");

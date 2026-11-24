@@ -14,9 +14,9 @@ use gpui_kit::{
     base::{Dialog, Placement},
     *,
 };
-use lyne_app::application::analysis::library::LibraryScanMode;
-use lyne_app::application::analysis::tasks::TaskStatus;
-use lyne_app::cue_sheet::CueTextEncoding;
+use sumi_app::application::analysis::library::LibraryScanMode;
+use sumi_app::application::analysis::tasks::TaskStatus;
+use sumi_app::cue_sheet::CueTextEncoding;
 
 const ROW_HEIGHT: f32 = 76.;
 const MAX_LIST_HEIGHT: f32 = 360.;

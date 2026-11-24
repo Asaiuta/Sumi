@@ -71,7 +71,12 @@ SOURCE_FILES = (
     Path("apps/desktop-gpui/src/search/mod.rs"),
     Path("apps/desktop-gpui/src/shell.rs"),
     Path("apps/desktop-gpui/src/settings/mod.rs"),
+    Path("apps/desktop-gpui/src/settings/slider.rs"),
     Path("apps/desktop-gpui/src/library.rs"),
+    Path("apps/desktop-gpui/src/value_slider.rs"),
+    Path("apps/desktop-gpui/src/value_slider/numeric.rs"),
+    Path("apps/desktop-gpui/src/value_slider/primitive.rs"),
+    Path("apps/desktop-gpui/src/value_slider/range_overlay.rs"),
     Path("apps/desktop-gpui/scripts/make-visual-fixture.py"),
     Path("tools/performance/native/embedded.py"),
     Path("tools/performance/native/fixture.py"),
@@ -403,7 +408,7 @@ def capture(args):
     out = fresh_output(args.out)
     images = out / "screenshots"
     images.mkdir()
-    binary_copy = out / "lyne-desktop-gpui.exe"
+    binary_copy = out / "sumi-desktop-gpui.exe"
     binary = freeze_binary(args.binary, binary_copy)
     source_hashes = {str(path): sha256(ROOT / path) for path in SOURCE_FILES}
     reference_data = json.loads((ROOT / catalog["reference_catalog"]).read_text(encoding="utf-8"))

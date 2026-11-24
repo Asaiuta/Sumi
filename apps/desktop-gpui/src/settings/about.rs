@@ -13,7 +13,7 @@ impl SettingsView {
             .gap(self.unit(16.))
             .child(
                 svg()
-                    .path("icons/next/brand.svg")
+                    .path("icons/sumi.svg")
                     .size(self.unit(32.))
                     .text_color(rgb(colors.accent)),
             )
@@ -21,7 +21,7 @@ impl SettingsView {
                 div()
                     .text_size(self.unit(18.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("SPlayer · GPUI"),
+                    .child("Sumi · GPUI"),
             )
             .child(
                 div()

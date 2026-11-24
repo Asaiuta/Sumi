@@ -7,7 +7,7 @@ use crate::server::request_types::{
     SetSaturationRequest,
 };
 use actix_web::{web, HttpResponse};
-use lyne_app::application::AppServices;
+use sumi_app::application::AppServices;
 
 crate::server::http_contracts::define_http_routes! {
     POST "/domain/dsp/eq" => set_eq,
@@ -48,10 +48,10 @@ async fn set_eq_type(
             body.eq_type
         ));
     }
-    let update = lyne_app::config::EngineSettingsUpdate {
+    let update = sumi_app::config::EngineSettingsUpdate {
         eq_type: Some(eq_type_upper.clone()),
         fir_taps: (eq_type_upper == "FIR").then_some(body.fir_taps.unwrap_or(1023)),
-        ..lyne_app::config::EngineSettingsUpdate::default()
+        ..sumi_app::config::EngineSettingsUpdate::default()
     };
     match crate::server::settings_handlers::commit_settings_update(&data, update).await {
         Ok(_) => HttpResponse::Ok().json(ApiResponse::success(format!(
@@ -67,9 +67,9 @@ async fn configure_optimizations(
     body: web::Json<ConfigureOptimizationsRequest>,
 ) -> HttpResponse {
     if let Some(dither_enabled) = body.dither_enabled {
-        let update = lyne_app::config::EngineSettingsUpdate {
+        let update = sumi_app::config::EngineSettingsUpdate {
             dither_enabled: Some(dither_enabled),
-            ..lyne_app::config::EngineSettingsUpdate::default()
+            ..sumi_app::config::EngineSettingsUpdate::default()
         };
         if let Err(error) =
             crate::server::settings_handlers::commit_settings_update(&data, update).await
@@ -84,10 +84,10 @@ async fn set_crossfeed(
     data: web::Data<AppServices>,
     body: web::Json<SetCrossfeedRequest>,
 ) -> HttpResponse {
-    let update = lyne_app::config::EngineSettingsUpdate {
+    let update = sumi_app::config::EngineSettingsUpdate {
         crossfeed_enabled: body.enabled,
         crossfeed_mix: body.mix,
-        ..lyne_app::config::EngineSettingsUpdate::default()
+        ..sumi_app::config::EngineSettingsUpdate::default()
     };
     if !update.is_empty() {
         if let Err(error) =
@@ -136,10 +136,10 @@ async fn set_dynamic_loudness(
             return bad_request_response("Strength must be between 0.0 and 1.0");
         }
     }
-    let update = lyne_app::config::EngineSettingsUpdate {
+    let update = sumi_app::config::EngineSettingsUpdate {
         dynamic_loudness_enabled: body.enabled,
         dynamic_loudness_strength: body.strength,
-        ..lyne_app::config::EngineSettingsUpdate::default()
+        ..sumi_app::config::EngineSettingsUpdate::default()
     };
     if !update.is_empty() {
         if let Err(error) =
@@ -164,11 +164,11 @@ async fn set_noise_shaper_curve(
     body: web::Json<SetNoiseShaperCurveRequest>,
 ) -> HttpResponse {
     let curve = match body.curve.to_ascii_lowercase().as_str() {
-        "lipshitz5" => lyne_app::processor::NoiseShaperCurve::Lipshitz5,
-        "fweighted9" => lyne_app::processor::NoiseShaperCurve::FWeighted9,
-        "modifiede9" => lyne_app::processor::NoiseShaperCurve::ModifiedE9,
-        "improvede9" => lyne_app::processor::NoiseShaperCurve::ImprovedE9,
-        "tpdfonly" => lyne_app::processor::NoiseShaperCurve::TpdfOnly,
+        "lipshitz5" => sumi_app::processor::NoiseShaperCurve::Lipshitz5,
+        "fweighted9" => sumi_app::processor::NoiseShaperCurve::FWeighted9,
+        "modifiede9" => sumi_app::processor::NoiseShaperCurve::ModifiedE9,
+        "improvede9" => sumi_app::processor::NoiseShaperCurve::ImprovedE9,
+        "tpdfonly" => sumi_app::processor::NoiseShaperCurve::TpdfOnly,
         _ => {
             return bad_request_response(format!(
                 "Unknown noise shaper curve '{}'. Supported: Lipshitz5, FWeighted9, ModifiedE9, ImprovedE9, TpdfOnly",
@@ -177,9 +177,9 @@ async fn set_noise_shaper_curve(
         }
     };
 
-    let update = lyne_app::config::EngineSettingsUpdate {
+    let update = sumi_app::config::EngineSettingsUpdate {
         noise_shaper_curve: Some(format!("{:?}", curve)),
-        ..lyne_app::config::EngineSettingsUpdate::default()
+        ..sumi_app::config::EngineSettingsUpdate::default()
     };
     if let Err(error) =
         crate::server::settings_handlers::commit_settings_update(&data, update).await
@@ -210,9 +210,9 @@ async fn configure_output_bits(
         return bad_request_response("Invalid bit depth. Supported: 16, 24, 32");
     }
 
-    let update = lyne_app::config::EngineSettingsUpdate {
+    let update = sumi_app::config::EngineSettingsUpdate {
         output_bits: Some(body.bits),
-        ..lyne_app::config::EngineSettingsUpdate::default()
+        ..sumi_app::config::EngineSettingsUpdate::default()
     };
     if let Err(error) =
         crate::server::settings_handlers::commit_settings_update(&data, update).await

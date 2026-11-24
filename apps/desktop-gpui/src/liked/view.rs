@@ -270,7 +270,6 @@ impl LikedView {
         {
             return crate::surface::no_matching_songs(cx);
         }
-        let colors = crate::theme::colors(cx);
         let error_text = self
             .error
             .as_ref()
@@ -287,32 +286,9 @@ impl LikedView {
         } else {
             crate::tr!("liked.no_liked_local_songs_yet_click_the_heart_next_to_a_song_to_add")
         };
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .text_color(tint(colors.muted, 0.5))
-                    .child(
-                        svg()
-                            .path("icons/next/heart.svg")
-                            .size(px(48.))
-                            .text_color(tint(colors.muted, 0.15))
-                            .mb(px(12.)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .line_height(px(20.))
-                            .child(label(message.to_owned())),
-                    ),
-            )
+        let failed = error_text.is_some();
+        let content = div().child(label(message.to_owned()));
+        crate::surface::state(Some("assets.liked_songs"), content, failed, cx)
     }
 }
 impl Render for LikedView {

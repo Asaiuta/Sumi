@@ -1,12 +1,12 @@
 [package]
-name = "lyne-desktop-gpui"
+name = "sumi-desktop-gpui"
 version = "0.1.0"
 edition = "2024"
 publish = false
 rust-version = "1.99"
 
 [dependencies]
-lyne-app = { path = "../../crates/lyne-app" }
+sumi-app = { path = "../../crates/sumi-app" }
 futures-lite = "2"
 futures-util = "0.3"
 tokio = { version = "1", features = ["sync", "macros", "rt", "net", "time"] }

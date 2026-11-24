@@ -6,7 +6,7 @@ use crate::server::request_types::{
     ConfigureNormalizationRequest, ConfigureOutputRequest, ConfigureUpsamplingRequest,
     DevicesResponse, LoadIrRequest,
 };
-use lyne_app::application::AppServices;
+use sumi_app::application::AppServices;
 
 pub(super) async fn list_devices(data: web::Data<AppServices>, _req: HttpRequest) -> HttpResponse {
     let devices = match complete(data.effects().devices()).await {
@@ -32,10 +32,10 @@ pub(super) async fn configure_output(
     data: web::Data<AppServices>,
     body: web::Json<ConfigureOutputRequest>,
 ) -> HttpResponse {
-    let update = lyne_app::config::EngineSettingsUpdate {
+    let update = sumi_app::config::EngineSettingsUpdate {
         device_id: Some(body.device_id),
         exclusive_mode: body.exclusive,
-        ..lyne_app::config::EngineSettingsUpdate::default()
+        ..sumi_app::config::EngineSettingsUpdate::default()
     };
     if let Err(error) =
         crate::server::settings_handlers::commit_settings_update(&data, update).await
@@ -80,9 +80,9 @@ pub(super) async fn configure_upsampling(
         }
     }
 
-    let update = lyne_app::config::EngineSettingsUpdate {
+    let update = sumi_app::config::EngineSettingsUpdate {
         target_samplerate: Some(body.target_samplerate),
-        ..lyne_app::config::EngineSettingsUpdate::default()
+        ..sumi_app::config::EngineSettingsUpdate::default()
     };
     if let Err(error) =
         crate::server::settings_handlers::commit_settings_update(&data, update).await
@@ -102,11 +102,11 @@ pub(super) async fn configure_resampling(
     data: web::Data<AppServices>,
     body: web::Json<ConfigureResamplingRequest>,
 ) -> HttpResponse {
-    let update = lyne_app::config::EngineSettingsUpdate {
+    let update = sumi_app::config::EngineSettingsUpdate {
         resample_quality: body.quality.clone(),
         use_cache: body.use_cache,
         preemptive_resample: body.preemptive_resample,
-        ..lyne_app::config::EngineSettingsUpdate::default()
+        ..sumi_app::config::EngineSettingsUpdate::default()
     };
     if let Err(error) =
         crate::server::settings_handlers::commit_settings_update(&data, update).await
@@ -128,12 +128,12 @@ pub(super) async fn configure_normalization(
     data: web::Data<AppServices>,
     body: web::Json<ConfigureNormalizationRequest>,
 ) -> HttpResponse {
-    let update = lyne_app::config::EngineSettingsUpdate {
+    let update = sumi_app::config::EngineSettingsUpdate {
         loudness_enabled: body.enabled,
         target_lufs: body.target_lufs,
         loudness_mode: body.mode.clone(),
         preamp_db: body.preamp_db,
-        ..lyne_app::config::EngineSettingsUpdate::default()
+        ..sumi_app::config::EngineSettingsUpdate::default()
     };
     if !update.is_empty() {
         if let Err(error) =

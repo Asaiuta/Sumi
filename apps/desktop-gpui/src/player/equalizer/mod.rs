@@ -9,8 +9,8 @@ use crate::{
 };
 use data::{Curve, Edit, Gesture, Settings};
 use gpui_kit::*;
-use lyne_app::{audio_settings::AudioSettingsSnapshot, settings::PersistentSettingsUpdate};
 use std::sync::Arc;
+use sumi_app::{audio_settings::AudioSettingsSnapshot, settings::PersistentSettingsUpdate};
 
 pub(super) struct EqualizerDialog {
     client: Arc<Client>,

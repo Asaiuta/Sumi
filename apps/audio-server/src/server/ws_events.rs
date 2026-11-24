@@ -1,8 +1,8 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use lyne_app::application::playback::PlaybackSnapshot;
-use lyne_app::audio_settings::AudioSettingsSnapshot;
+use sumi_app::application::playback::PlaybackSnapshot;
+use sumi_app::audio_settings::AudioSettingsSnapshot;
 
 // Single source of truth for WebSocket event names and payloads.
 // Native consumers live in `apps/desktop-gpui/src/client.rs` and `model.rs`.
@@ -266,8 +266,8 @@ pub(crate) fn spectrum_data(data: &[f32]) -> Value {
 }
 
 /// The only conversion from application events to the optional WebSocket wire.
-pub(crate) fn from_application(event: &lyne_app::application::messages::Event) -> Option<Value> {
-    use lyne_app::application::messages::Event;
+pub(crate) fn from_application(event: &sumi_app::application::messages::Event) -> Option<Value> {
+    use sumi_app::application::messages::Event;
     Some(match event {
         Event::Position {
             position: value,
@@ -364,8 +364,8 @@ mod tests {
 
     #[test]
     fn typed_event_builders_emit_stable_names() {
-        let settings = lyne_app::settings::PersistentSettings::from(
-            lyne_app::config::EngineSettings::default(),
+        let settings = sumi_app::settings::PersistentSettings::from(
+            sumi_app::config::EngineSettings::default(),
         );
         let snapshot = AudioSettingsSnapshot {
             revision: 2,

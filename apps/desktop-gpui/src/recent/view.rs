@@ -129,7 +129,7 @@ impl RecentView {
         let client = self.client.clone();
         let (source_path, is_cue_track) = track
             .source_path
-            .split_once(lyne_app::cue_sheet::VIRTUAL_SOURCE_MARKER)
+            .split_once(sumi_app::cue_sheet::VIRTUAL_SOURCE_MARKER)
             .map_or((track.source_path.as_str(), false), |(path, _)| {
                 (path, true)
             });
@@ -156,9 +156,9 @@ impl RecentView {
             playlist: None,
             online: track
                 .track_id
-                .map(|id| lyne_app::application::ncm::browse::Entry {
+                .map(|id| sumi_app::application::ncm::browse::Entry {
                     id: crate::ncm::Id::Track(id),
-                    kind: lyne_app::application::ncm::browse::Kind::Song,
+                    kind: sumi_app::application::ncm::browse::Kind::Song,
                     name: track.title().into(),
                     artist: track.artist.clone().unwrap_or_default(),
                     album: track.album.clone().unwrap_or_default(),
@@ -250,6 +250,35 @@ impl RecentView {
 impl Render for RecentView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::render_probe::record(crate::render_probe::RECENT);
+        let no_tracks = self.tracks.is_empty();
+        let empty_surface = if no_tracks {
+            let failed = self.error.is_some();
+            let content = if let Some(error) = self.error.clone() {
+                div().child(crate::typography::label(error)).child(
+                    crate::controls::ActionButton::labeled(
+                        "recent-retry",
+                        crate::tr!("cloud.retry"),
+                        "assets.refresh",
+                        32.,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                )
+            } else {
+                div().child(if self.loading {
+                    crate::tr!("account.loading")
+                } else {
+                    crate::tr!("recent.no_playback_history_yet_play_something_to_get_started")
+                })
+            };
+            Some(crate::surface::state(
+                Some("assets.play_history"),
+                content,
+                failed,
+                cx,
+            ))
+        } else {
+            None
+        };
         self.scroll
             .sync(self.visible.len(), 1, px(crate::track_row::row_height(cx)));
         div()
@@ -259,7 +288,7 @@ impl Render for RecentView {
             .flex_col()
             .child(self.heading(window, cx))
             .child(self.row_actions.clone())
-            .when_some(self.error.clone(), |el, error| {
+            .when_some(self.error.clone().filter(|_| !no_tracks), |el, error| {
                 el.child(
                     div()
                         .px(px(20.))
@@ -334,29 +363,7 @@ impl Render for RecentView {
             .when(!self.tracks.is_empty() && self.visible.is_empty(), |el| {
                 el.child(crate::surface::no_matching_songs(cx))
             })
-            .when(self.tracks.is_empty(), |el| {
-                el.child(
-                    div().flex_1().flex().items_center().justify_center().child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .text_color(tint(crate::theme::colors(cx).muted, 0.5))
-                            .child(
-                                icon("assets.play_history", 48., crate::theme::colors(cx).muted)
-                                    .opacity(0.15)
-                                    .mb(px(12.)),
-                            )
-                            .child(if self.loading {
-                                crate::tr!("account.loading")
-                            } else {
-                                crate::tr!(
-                                    "recent.no_playback_history_yet_play_something_to_get_started"
-                                )
-                            }),
-                    ),
-                )
-            })
+            .when_some(empty_surface, |el, state| el.child(state))
             .map(|el| {
                 let view = cx.entity().downgrade();
                 el.child(crate::confirmation::Confirmation::new(

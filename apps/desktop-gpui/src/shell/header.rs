@@ -39,7 +39,7 @@ impl Render for WindowHeader {
                             .gap(px(8. * expanded))
                             .child(
                                 svg()
-                                    .path("icons/next/brand.svg")
+                                    .path("icons/sumi.svg")
                                     .size(px(30.))
                                     .text_color(rgb(crate::theme::colors(cx).accent)),
                             )
@@ -54,7 +54,7 @@ impl Render for WindowHeader {
                                     .text_size(px(22.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(crate::theme::colors(cx).accent))
-                                    .child("SPlayer"),
+                                    .child("Sumi"),
                             ),
                     )
                     .child(shell.header_controls(window.viewport_size().width.into(), window, cx))

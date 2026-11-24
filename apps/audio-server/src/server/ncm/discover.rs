@@ -1,6 +1,6 @@
 use crate::server::request_types::{application_error_response, complete};
 use actix_web::{web, HttpResponse};
-use lyne_app::application::{ncm::types::*, AppServices};
+use sumi_app::application::{ncm::types::*, AppServices};
 
 pub(super) async fn get_ncm_home_feed(
     data: web::Data<AppServices>,

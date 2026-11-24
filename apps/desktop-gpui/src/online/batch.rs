@@ -3,7 +3,7 @@ use crate::{
     batch_toolbar::{Action, BatchToolbar},
     selection::TrackRef,
 };
-use lyne_app::application::ncm::native_operations::PlaylistEdit;
+use sumi_app::application::ncm::native_operations::PlaylistEdit;
 
 impl OnlineView {
     pub(super) fn owned_playlist(&self) -> Option<(u64, (u64, u64))> {
@@ -200,7 +200,7 @@ impl OnlineView {
     }
     fn request_removal(
         &mut self,
-        ids: Vec<lyne_app::TrackId>,
+        ids: Vec<sumi_app::TrackId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

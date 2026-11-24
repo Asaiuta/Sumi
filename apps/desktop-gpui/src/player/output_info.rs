@@ -8,8 +8,8 @@ use crate::{
 };
 use anyhow::Result;
 use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
-use lyne_app::application::{AppServices, playback::PlaybackSnapshot};
 use std::{convert::Infallible, sync::Arc};
+use sumi_app::application::{AppServices, playback::PlaybackSnapshot};
 
 #[derive(Clone)]
 struct OutputData(PlaybackSnapshot);

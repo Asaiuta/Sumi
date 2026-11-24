@@ -1,5 +1,5 @@
 [package]
-name = "lyne-audio-server"
+name = "sumi-audio-server"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.99"
@@ -10,7 +10,7 @@ name = "audio_server"
 path = "src/main.rs"
 
 [dependencies]
-lyne-app = { path = "../../crates/lyne-app", features = ["http-adapter"] }
+sumi-app = { path = "../../crates/sumi-app", features = ["http-adapter"] }
 audio-runtime-paths = { path = "../../crates/audio-runtime-paths" }
 actix-cors = "0.7"
 actix-web = "4"

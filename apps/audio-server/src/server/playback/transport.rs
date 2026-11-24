@@ -6,12 +6,12 @@ use crate::server::request_types::{
     application_error_response, bad_request_response, complete, success_response, ApiResponse,
     LoadRequest, SeekRequest, VolumeRequest,
 };
-use lyne_app::application::{
+use sumi_app::application::{
     jobs::Ticket,
     playback::{LoadTrack, PlaybackSnapshot},
     AppError, AppServices,
 };
-use lyne_app::player::{RepeatMode, ShuffleMode};
+use sumi_app::player::{RepeatMode, ShuffleMode};
 
 async fn playback_response(
     ticket: Result<Ticket<PlaybackSnapshot>, AppError>,
@@ -124,7 +124,7 @@ pub(super) async fn set_volume(
 ) -> HttpResponse {
     let result = crate::server::settings_handlers::commit_settings_update(
         &data,
-        lyne_app::config::EngineSettingsUpdate {
+        sumi_app::config::EngineSettingsUpdate {
             volume: Some(body.volume),
             ..Default::default()
         },

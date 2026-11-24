@@ -2,14 +2,14 @@
 //! are not part of the desktop preference document.
 use super::Preferences;
 use anyhow::{Context, Result, ensure};
-use lyne_app::{
-    application::online::OnlineSettings, config::EngineSettings, runtime::RuntimePaths,
-};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{io::Read, path::Path};
+use sumi_app::{
+    application::online::OnlineSettings, config::EngineSettings, runtime::RuntimePaths,
+};
 const LIMIT: u64 = 512 * 1024;
-const FORMAT: &str = "splayer-gpui-preferences";
+const FORMAT: &str = "sumi-gpui-preferences";
 const PORTABLE: &[&str] = &[
     "resample_quality",
     "phase_response",
@@ -152,7 +152,7 @@ impl Backup {
             crate::json_store::write(
                 &paths
                     .app_data_dir
-                    .join(lyne_app::runtime::FILE_ONLINE_SETTINGS),
+                    .join(sumi_app::runtime::FILE_ONLINE_SETTINGS),
                 &self.domains["online"],
             )?;
             crate::json_store::write(
@@ -193,10 +193,9 @@ mod tests {
     use super::*;
     #[test]
     fn spectrum_preferences_default_safely_and_survive_normalized_backup_round_trip() {
-        let legacy =
-            decode(br#"{"format":"splayer-gpui-preferences","version":1,"preferences":{}}"#)
-                .unwrap()
-                .preferences;
+        let legacy = decode(br#"{"format":"sumi-gpui-preferences","version":1,"preferences":{}}"#)
+            .unwrap()
+            .preferences;
         assert!(!legacy.spectrum_enabled);
         assert_eq!(legacy.spectrum_bar_width, 4);
         assert!(!legacy.spectrum_reverse);
@@ -204,7 +203,7 @@ mod tests {
 
         for (width, expected) in [(0, 1), (4, 4), (255, 12)] {
             let document = serde_json::json!({
-                "format": "splayer-gpui-preferences",
+                "format": "sumi-gpui-preferences",
                 "version": 1,
                 "preferences": {
                     "spectrum_enabled": true,
@@ -219,7 +218,7 @@ mod tests {
             assert_eq!(restored.spectrum_bar_width, expected);
             let round_trip = decode(
                 &serde_json::to_vec(&Backup {
-                    format: "splayer-gpui-preferences".into(),
+                    format: "sumi-gpui-preferences".into(),
                     version: 1,
                     preferences: restored,
                     domains: Map::new(),
@@ -239,11 +238,10 @@ mod tests {
     fn reject_unrelated_oversized_and_future_documents() {
         assert!(decode(br#"{}"#).is_err());
         assert!(
-            decode(br#"{"format":"splayer-gpui-preferences","version":2,"preferences":{}}"#)
-                .is_err()
+            decode(br#"{"format":"sumi-gpui-preferences","version":2,"preferences":{}}"#).is_err()
         );
         assert!(decode(&vec![b' '; LIMIT as usize + 1]).is_err());
-        let input = br#"{"format":"splayer-gpui-preferences","version":1,"preferences":{"cover_ratio":20,"remember_window_state":false}}"#;
+        let input = br#"{"format":"sumi-gpui-preferences","version":1,"preferences":{"cover_ratio":20,"remember_window_state":false}}"#;
         let restored = decode(input).unwrap().preferences;
         assert_eq!(restored.cover_ratio, 0.6);
         assert!(!restored.remember_window_state);
@@ -254,7 +252,7 @@ mod tests {
         preferences.taskbar_progress = false;
         let round_trip = decode(
             &serde_json::to_vec(&Backup {
-                format: "splayer-gpui-preferences".into(),
+                format: "sumi-gpui-preferences".into(),
                 version: 1,
                 preferences,
                 domains: Map::new(),

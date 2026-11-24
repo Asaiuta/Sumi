@@ -1,7 +1,7 @@
 //! Homepage DTOs; unavailable statistics remain unavailable instead of becoming zero.
 use anyhow::Result;
-use lyne_app::application::AppServices;
 use serde::Deserialize;
+use sumi_app::application::AppServices;
 
 #[derive(Default, Deserialize)]
 pub struct Summary {
@@ -14,7 +14,7 @@ pub struct Summary {
 #[derive(Deserialize)]
 pub struct Track {
     pub media_id: String,
-    pub track_id: Option<lyne_app::TrackId>,
+    pub track_id: Option<sumi_app::TrackId>,
     pub source_path: String,
     pub title: Option<String>,
     pub artist: Option<String>,
@@ -76,13 +76,13 @@ pub async fn feed(app: &AppServices) -> Result<Feed> {
     let account = app.accounts().snapshot()?.result().await?;
     let value = app
         .ncm()
-        .home_feed(lyne_app::application::ncm::types::HomeFeedRequest {
+        .home_feed(sumi_app::application::ncm::types::HomeFeedRequest {
             user_id: account.active_user_id,
             account_revision: account.revision,
         })?
         .result()
         .await?;
-    let cards = |items: Vec<lyne_app::application::ncm::types::NcmHomeFeedCard>| {
+    let cards = |items: Vec<sumi_app::application::ncm::types::NcmHomeFeedCard>| {
         items
             .into_iter()
             .map(|c| Card {

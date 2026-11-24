@@ -65,7 +65,7 @@ jobs:
         run: ./scripts/build-desktop.ps1
 
       - name: Build optional HTTP adapter
-        run: cargo build --release --locked -p lyne-audio-server
+        run: cargo build --release --locked -p sumi-audio-server
 
       # The explicit embedded audio test needs a real output device and runs locally.
 

@@ -341,9 +341,9 @@ def start_app(binary, directory, endpoint):
         binary,
         directory,
         env=dict(
-            LYNE_AUDIO_ORIGIN=endpoint.origin,
-            LYNE_AUDIO_TOKEN=endpoint.token,
-            LYNE_DATA_DIR=str(Path(directory) / "data"),
+            SUMI_AUDIO_ORIGIN=endpoint.origin,
+            SUMI_AUDIO_TOKEN=endpoint.token,
+            SUMI_DATA_DIR=str((Path(directory) / "data").resolve()),
         ),
     )
 

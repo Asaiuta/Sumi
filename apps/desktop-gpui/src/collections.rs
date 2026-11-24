@@ -308,6 +308,27 @@ impl Render for CollectionsView {
             .clamp(1., u16::MAX as f32) as u16;
         let edge = (width - (columns - 1) as f32 * 20.) / columns as f32;
         let rows = self.indices.len().div_ceil(usize::from(columns));
+        let empty_surface = if rows == 0 {
+            let failure = self.error.clone();
+            let glyph = if self.artists() {
+                "assets.artists"
+            } else {
+                "account.albums"
+            };
+            let failed = failure.is_some();
+            let content = if let Some(error) = failure {
+                div().child(error)
+            } else {
+                div().child(crate::typography::label(if self.loading {
+                    crate::tr!("collections.reading_your_music_library")
+                } else {
+                    crate::tr!("collections.add_a_music_folder_to_start_your_local_library")
+                }))
+            };
+            Some(crate::surface::state(Some(glyph), content, failed, cx))
+        } else {
+            None
+        };
         self.scroll.sync(rows, usize::from(columns), px(edge + 96.));
         div()
             .relative()
@@ -334,24 +355,10 @@ impl Render for CollectionsView {
                 .size_full(),
             )
             .when(!embedded, |el| el.child(self.heading(cx)))
-            .when_some(self.error.clone(), |el, error| {
+            .when_some(self.error.clone().filter(|_| rows > 0), |el, error| {
                 el.child(div().p_3().text_color(rgb(tokens::ERROR)).child(error))
             })
-            .when(rows == 0, |el| {
-                el.child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(tint(crate::theme::colors(cx).muted, 0.5))
-                        .child(if self.loading {
-                            crate::tr!("collections.reading_your_music_library")
-                        } else {
-                            crate::tr!("collections.add_a_music_folder_to_start_your_local_library")
-                        }),
-                )
-            })
+            .when_some(empty_surface, |el, state| el.child(state))
             .when(rows > 0, |el| {
                 el.child(
                     div()

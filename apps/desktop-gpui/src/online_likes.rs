@@ -2,7 +2,6 @@
 //! Reads and mutations are ordered; changing account invalidates pending publication.
 use crate::updates::{self, Updates};
 use anyhow::{Context, Result, ensure};
-use lyne_app::{TrackId, application::AppServices};
 use std::{
     collections::{HashSet, VecDeque},
     sync::{
@@ -11,6 +10,7 @@ use std::{
         mpsc::{self, SyncSender},
     },
 };
+use sumi_app::{TrackId, application::AppServices};
 
 #[derive(Clone, Default)]
 pub struct Snapshot {
@@ -57,7 +57,7 @@ impl OnlineLikes {
             let _ = close_wake.try_send(());
         });
         workers
-            .spawn("lyne-online-likes", move || {
+            .spawn("sumi-online-likes", move || {
                 while receiver.recv().is_ok() {
                     while !stop.load(Ordering::Acquire) {
                         let (job, generation, previous) = {

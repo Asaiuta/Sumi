@@ -194,7 +194,7 @@ mod tests {
                 CreateWindowExW(
                     Default::default(),
                     w!("STATIC"),
-                    w!("Lyne hotkey contract"),
+                    w!("Sumi hotkey contract"),
                     Default::default(),
                     0,
                     0,

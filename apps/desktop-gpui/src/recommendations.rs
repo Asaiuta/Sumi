@@ -1,8 +1,8 @@
 //! One bounded UI action owner shared by home, sidebar, transport and FM dialog.
 use crate::{account::AccountView, client::Client};
 use gpui_kit::*;
-use lyne_app::application::ncm::radio::FmOptions;
 use std::sync::Arc;
+use sumi_app::application::ncm::radio::FmOptions;
 
 pub enum Action {
     Heartbeat { toggle: bool },

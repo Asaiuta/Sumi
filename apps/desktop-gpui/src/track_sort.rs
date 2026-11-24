@@ -344,7 +344,7 @@ mod tests {
     use crate::{json_store::JsonStore, preferences::Preferences};
     #[test]
     fn page_scopes_survive_store_restart_and_online_rejects_local_fields() {
-        let dir = std::env::temp_dir().join(format!("lyne-sort-prefs-{}", rand::random::<u64>()));
+        let dir = std::env::temp_dir().join(format!("sumi-sort-prefs-{}", rand::random::<u64>()));
         let path = dir.join("preferences.json");
         let store = JsonStore::<Preferences>::open(path.clone(), "test sort").unwrap();
         let mut prefs = store.initial.clone();

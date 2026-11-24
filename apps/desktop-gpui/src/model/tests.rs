@@ -1,16 +1,16 @@
 use super::*;
-use lyne_app::application::{AppOptions, AppRuntime, messages::Event, playback::PlaybackSnapshot};
 use std::{
     sync::{Arc, OnceLock},
     time::Duration,
 };
+use sumi_app::application::{AppOptions, AppRuntime, messages::Event, playback::PlaybackSnapshot};
 
 fn snapshot() -> PlaybackSnapshot {
     static INITIAL: OnceLock<PlaybackSnapshot> = OnceLock::new();
     INITIAL
         .get_or_init(|| {
             let directory =
-                std::env::temp_dir().join(format!("lyne-projection-{}", rand::random::<u64>()));
+                std::env::temp_dir().join(format!("sumi-projection-{}", rand::random::<u64>()));
             let (owner, services) =
                 AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
             let snapshot = services
@@ -69,7 +69,7 @@ fn duplicate_queue_entries_use_cursor_identity_and_reject_the_old_snapshot() {
 
 #[test]
 fn ab_receipts_publish_without_clock_changes_and_reject_stale_reads() {
-    use lyne_app::application::playback::{AbLoopMode, AbLoopSnapshot};
+    use sumi_app::application::playback::{AbLoopMode, AbLoopSnapshot};
     let now = Instant::now();
     let mut state = snapshot();
     state.duration = 100.;
@@ -177,13 +177,13 @@ fn track_change_restores_transport_and_clears_missing_metadata() {
         artist: Some("Artist".into()),
         album: Some("Album".into()),
         has_cover_art: true,
-        track_id: Some(lyne_app::TrackId::Ncm(42)),
+        track_id: Some(sumi_app::TrackId::Ncm(42)),
         ..snapshot()
     };
     assert!(p.apply_application_event(&Event::TrackChanged(Arc::new(old)), now));
     assert_eq!(p.at(now + Duration::from_secs(1)), 13.);
     assert_eq!(p.title, "新曲");
-    assert_eq!(p.track_id, Some(lyne_app::TrackId::Ncm(42)));
+    assert_eq!(p.track_id, Some(sumi_app::TrackId::Ncm(42)));
     let next = PlaybackSnapshot {
         duration: 12.,
         file_path: Some("new.wav".into()),

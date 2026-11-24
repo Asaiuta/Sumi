@@ -14,7 +14,7 @@ pub struct Target {
     pub item: Option<TrackRef>,
     pub path: Option<String>,
     pub playlist: Option<String>,
-    pub online: Option<lyne_app::application::ncm::browse::Entry>,
+    pub online: Option<sumi_app::application::ncm::browse::Entry>,
     pub can_edit_metadata: bool,
     pub can_delete_file: bool,
 }
@@ -22,7 +22,7 @@ impl Target {
     pub fn local(track: &crate::model::Track) -> Self {
         let (path, is_cue_track) = track
             .source_path
-            .split_once(lyne_app::cue_sheet::VIRTUAL_SOURCE_MARKER)
+            .split_once(sumi_app::cue_sheet::VIRTUAL_SOURCE_MARKER)
             .map_or((track.source_path.as_str(), false), |(path, _)| {
                 (path, true)
             });
@@ -130,7 +130,7 @@ impl ListActions {
                 }
             }
             Action::Share => {
-                if let Some(TrackRef::Online(lyne_app::TrackId::Ncm(id))) = target.item {
+                if let Some(TrackRef::Online(sumi_app::TrackId::Ncm(id))) = target.item {
                     cx.write_to_clipboard(ClipboardItem::new_string(format!(
                         "https://music.163.com/song?id={id}"
                     )));
@@ -159,7 +159,7 @@ impl ListActions {
     }
     fn enqueue(
         &mut self,
-        entry: lyne_app::application::ncm::browse::Entry,
+        entry: sumi_app::application::ncm::browse::Entry,
         cx: &mut Context<Self>,
     ) {
         if self.work.is_some() {
@@ -196,11 +196,11 @@ impl ListActions {
         let work = cx.background_executor().spawn(async move {
             app.queue()
                 .insert(
-                    vec![lyne_app::application::queue::QueueSource {
+                    vec![sumi_app::application::queue::QueueSource {
                         path,
                         source_key: None,
                     }],
-                    lyne_app::app_database::QueuePlacement::Next,
+                    sumi_app::app_database::QueuePlacement::Next,
                 )?
                 .result()
                 .await

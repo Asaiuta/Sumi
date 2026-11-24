@@ -3,7 +3,6 @@ use crate::{
     model::{Library, LyricLine, Playback, QueueEntry, validate_lyrics},
 };
 use anyhow::{Context, Result, ensure};
-use lyne_app::application::{AppError, AppServices, jobs::Cancellation};
 use std::{
     sync::{
         Arc, Mutex,
@@ -12,6 +11,7 @@ use std::{
     },
     time::Instant,
 };
+use sumi_app::application::{AppError, AppServices, jobs::Cancellation};
 mod commands;
 mod next;
 mod online;
@@ -27,7 +27,7 @@ pub enum Command {
     },
     TogglePlay,
     SetPlaying(bool),
-    PlayOnline(lyne_app::TrackId),
+    PlayOnline(sumi_app::TrackId),
     ResolvedOnline {
         intent: online::Intent,
         result: std::result::Result<String, crate::i18n::Message>,
@@ -42,8 +42,8 @@ pub enum Command {
     Volume(f64),
     CycleRepeat,
     ToggleShuffle,
-    Repeat(lyne_app::player::RepeatMode),
-    Shuffle(lyne_app::player::ShuffleMode),
+    Repeat(sumi_app::player::RepeatMode),
+    Shuffle(sumi_app::player::ShuffleMode),
     Next,
     Previous,
     Refresh,
@@ -57,7 +57,7 @@ pub enum Command {
     RemoveQueue(u64),
     MoveQueue {
         entry_id: u64,
-        placement: lyne_app::app_database::QueueMovePlacement,
+        placement: sumi_app::app_database::QueueMovePlacement,
     },
     ClearQueue,
     EnqueueMedia(Vec<String>),
@@ -239,7 +239,7 @@ impl Client {
             cancelled: stop.clone(),
         };
         workers
-            .spawn("lyne-service", move || commands.run(rx))
+            .spawn("sumi-service", move || commands.run(rx))
             .context("Start audio command worker")?;
         let state = playback.clone();
         let event_reads = reads.clone();
@@ -247,7 +247,7 @@ impl Client {
         let event_likes = likes.clone();
         let event_online_likes = online_likes.clone();
         let cancelled = event_cancel.clone();
-        workers.spawn("lyne-events", move || futures_lite::future::block_on(async move {
+        workers.spawn("sumi-events", move || futures_lite::future::block_on(async move {
             let mut revisions = subscription.initial;
             loop {
                 tokio::select! {

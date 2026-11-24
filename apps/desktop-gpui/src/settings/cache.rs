@@ -1,7 +1,7 @@
 use super::*;
 use crate::model::format_bytes;
 use crate::theme::tokens;
-use lyne_app::application::{
+use sumi_app::application::{
     AppServices,
     cache_usage::{CacheUsage, ClearCache},
 };

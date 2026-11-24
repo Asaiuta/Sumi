@@ -158,7 +158,6 @@ impl CloudView {
         if self.user.is_some() && !self.loading && self.error.is_none() && !self.query.is_empty() {
             return crate::surface::no_matching_songs(cx);
         }
-        let colors = crate::theme::colors(cx);
         let message = self.error.clone().unwrap_or_else(|| {
             if self.user.is_none() {
                 crate::tr!("cloud.sign_in_to_view_your_cloud_library")
@@ -169,42 +168,19 @@ impl CloudView {
             }
             .into()
         });
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .text_color(tint(colors.muted, 0.5))
-                    .child(
-                        icon("assets.my_cloud", 48., colors.muted)
-                            .opacity(0.15)
-                            .mb(px(12.)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .line_height(px(20.))
-                            .child(label(message)),
-                    )
-                    .when(self.error.is_some(), |el| {
-                        el.child(
-                            ActionButton::labeled(
-                                "cloud-retry",
-                                crate::tr!("cloud.retry"),
-                                "assets.refresh",
-                                32.,
-                            )
-                            .mt(px(12.))
-                            .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
-                        )
-                    }),
+        let failed = self.error.is_some();
+        let content = div().child(label(message)).when(failed, |el| {
+            el.child(
+                ActionButton::labeled(
+                    "cloud-retry",
+                    crate::tr!("cloud.retry"),
+                    "assets.refresh",
+                    32.,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
             )
+        });
+        crate::surface::state(Some("assets.my_cloud"), content, failed, cx)
     }
 }
 

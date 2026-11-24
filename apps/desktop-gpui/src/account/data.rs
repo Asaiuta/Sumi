@@ -1,6 +1,7 @@
 //! Credentials are consumed by the application; UI retains only an opaque challenge.
 use anyhow::Result;
-use lyne_app::application::{
+use serde::Deserialize;
+use sumi_app::application::{
     AppServices,
     accounts::{
         AccountSnapshot,
@@ -8,7 +9,6 @@ use lyne_app::application::{
     },
     jobs::Cancellation,
 };
-use serde::Deserialize;
 #[derive(Clone, Deserialize)]
 pub struct Account {
     pub user_id: u64,

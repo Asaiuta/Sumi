@@ -1,6 +1,6 @@
 use crate::ncm::{Entry, Kind};
 use anyhow::Result;
-use lyne_app::{
+use sumi_app::{
     TrackId,
     application::{AppServices, ncm::collection},
 };
@@ -48,7 +48,7 @@ impl DetailRoute {
 }
 
 pub struct Detail {
-    pub discs: std::collections::HashMap<lyne_app::TrackId, u32>,
+    pub discs: std::collections::HashMap<sumi_app::TrackId, u32>,
     pub creator_id: Option<u64>,
     pub favorite: bool,
     pub account: Option<(u64, u64)>,

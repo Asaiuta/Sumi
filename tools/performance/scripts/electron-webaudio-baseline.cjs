@@ -261,7 +261,7 @@ const rendererHarnessSource = (options) => `
         "OfflineAudioContext measures WebAudio graph render cost, not actual device output latency.",
         "The fixture represents a minimal ordinary Electron/WebAudio player, not a tuned production Electron app.",
         "Audio quality is inferred from available controls and graph behavior; this is not a perceptual listening test.",
-        "Compare these results with Lyne native Rust benches, not as a direct nanosecond-to-nanosecond callback substitute."
+        "Compare these results with Sumi native Rust benches, not as a direct nanosecond-to-nanosecond callback substitute."
       ]
     };
   };

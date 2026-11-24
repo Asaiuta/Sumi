@@ -1,6 +1,6 @@
 //! Manual preload waiting must not occupy the transport command worker.
 use super::*;
-use lyne_app::application::{jobs::Ticket, queue::QueueStart};
+use sumi_app::application::{jobs::Ticket, queue::QueueStart};
 struct Pending {
     ticket: Ticket<QueueStart>,
     stamp: crate::model::StateStamp,
@@ -27,7 +27,7 @@ impl Next {
             closing.store(true, Ordering::Release);
             let _ = close.try_send(None);
         });
-        workers.spawn("lyne-next-track", move || {
+        workers.spawn("sumi-next-track", move || {
             while let Ok(Some(pending)) = receiver.recv() {
                 let result = pending.ticket.blocking_result();
                 occupied.store(false, Ordering::Release);
@@ -101,13 +101,13 @@ impl Next {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lyne_app::application::{AppOptions, AppRuntime, jobs::Jobs};
     use std::time::Duration;
+    use sumi_app::application::{AppOptions, AppRuntime, jobs::Jobs};
 
     #[test]
     fn held_next_is_bounded_and_does_not_block_transport_or_shutdown() {
         let directory =
-            std::env::temp_dir().join(format!("lyne-next-lane-{}", rand::random::<u64>()));
+            std::env::temp_dir().join(format!("sumi-next-lane-{}", rand::random::<u64>()));
         let (mut owner, services) =
             AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
         let client = Client::connect(services.clone()).unwrap();

@@ -1,5 +1,5 @@
 use super::*;
-use lyne_app::application::ncm::{browse::Entry, daily::DailyRequest, queue::QueueAction};
+use sumi_app::application::ncm::{browse::Entry, daily::DailyRequest, queue::QueueAction};
 
 pub(super) struct OnlineHero {
     pub user: u64,
@@ -78,7 +78,7 @@ impl HomeView {
             }
         });
         self.hero_task = Some(cx.spawn(async move |this, cx| {
-            let result: Result<Option<OnlineHero>, lyne_app::application::AppError> = work.await;
+            let result: Result<Option<OnlineHero>, sumi_app::application::AppError> = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.hero_task = None;
                 this.sync_account();
@@ -142,7 +142,7 @@ impl HomeView {
                 .await
         });
         self.hero_action = Some(cx.spawn(async move |this, cx| {
-            let result: Result<(), lyne_app::application::AppError> = work.await;
+            let result: Result<(), sumi_app::application::AppError> = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.hero_action = None;
                 if let Err(error) = result {

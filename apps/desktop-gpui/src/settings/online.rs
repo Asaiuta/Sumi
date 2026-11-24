@@ -1,6 +1,6 @@
 use super::remote::{Configuration, Remote};
 use anyhow::Result;
-use lyne_app::application::{AppServices, online::OnlineSettings as DomainSettings};
+use sumi_app::application::{AppServices, online::OnlineSettings as DomainSettings};
 pub(super) type Values = DomainSettings;
 pub(super) type OnlineSettings = Remote<Values>;
 pub(crate) enum Change {

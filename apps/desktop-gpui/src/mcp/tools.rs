@@ -1,5 +1,4 @@
 //! MCP is only a typed-service adapter. It never receives paths or arbitrary URLs.
-use lyne_app::application::{AppError, AppServices, playback::PlaybackSnapshot};
 use rmcp::{ErrorData, RoleServer, ServerHandler, model::*, service::RequestContext};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -7,6 +6,7 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
     time::Instant,
 };
+use sumi_app::application::{AppError, AppServices, playback::PlaybackSnapshot};
 
 #[derive(Clone)]
 pub(super) struct Tools {
@@ -149,7 +149,7 @@ impl Tools {
 impl ServerHandler for Tools {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("lyne", env!("CARGO_PKG_VERSION")))
+            .with_server_info(Implementation::new("sumi", env!("CARGO_PKG_VERSION")))
     }
     async fn list_tools(
         &self,

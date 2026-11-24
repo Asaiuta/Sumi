@@ -10,7 +10,7 @@ use gpui_kit::{
         Dialog,
         actions::Cancel,
         motion::{Easing, Presence},
-        slider::{Slider, SliderEvent, SliderIndicator, SliderState, SliderThumb, SliderTrack},
+        slider::{SliderEvent, SliderState},
     },
     component::input::{InputEvent, InputState},
     prelude::FluentBuilder,
@@ -129,6 +129,8 @@ pub struct SettingsView {
     spectrum_width: Entity<SliderState>,
     cache_dragging: bool,
     category: usize,
+    search_rows: Vec<search::SearchRow>,
+    search_locale: Option<usize>,
     lyric_ranges: lyrics::Ranges,
     external_fields: external_lyrics::Fields,
     audio: Entity<audio::AudioSettings>,
@@ -323,6 +325,8 @@ impl SettingsView {
             spectrum_width,
             cache_dragging: false,
             category: 1,
+            search_rows: Vec::new(),
+            search_locale: None,
             lyric_ranges: lyrics::Ranges::new(cx),
             external_fields: external_lyrics::Fields::new(window, cx),
             audio,
@@ -492,6 +496,46 @@ impl SettingsView {
             rows: rows.into_iter().collect(),
         }
     }
+
+    fn category_sections(
+        &mut self,
+        category: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Section> {
+        match category {
+            0 => self.general(window, cx),
+            1 => self.appearance(window, cx),
+            2 => self.playback(window, cx),
+            3 => self.lyrics(window, cx),
+            4 => self.external_lyrics(window, cx),
+            5 => self.hotkeys(cx),
+            #[cfg(windows)]
+            6 => self.services(window, cx),
+            7 => self.ai(window, cx),
+            8 => self.media_source_settings(window, cx),
+            9 => self.download_settings(window, cx),
+            cache::CATEGORY => self.cache(window, cx),
+            13 => self.about(cx),
+            _ => Vec::new(),
+        }
+    }
+
+    fn all_category_sections(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<(usize, Vec<Section>)> {
+        #[cfg(windows)]
+        let categories = [0, 1, 2, 3, 4, 5, 6, 8, 7, 9, cache::CATEGORY, 13];
+        #[cfg(not(windows))]
+        let categories = [0, 1, 2, 3, 4, 5, 8, 7, 9, cache::CATEGORY, 13];
+
+        categories
+            .into_iter()
+            .map(|category| (category, self.category_sections(category, window, cx)))
+            .collect()
+    }
 }
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -521,27 +565,26 @@ impl Render for SettingsView {
         let nav = self.navigation(window, cx);
         let width = f32::from(window.viewport_size().width).min(1064.) - 40.;
         let height = f32::from(window.viewport_size().height) * 0.75;
-        let categories = [
-            (0, self.general(window, cx)),
-            (1, self.appearance(window, cx)),
-            (2, self.playback(window, cx)),
-            (3, self.lyrics(window, cx)),
-            (4, self.external_lyrics(window, cx)),
-            (5, self.hotkeys(cx)),
-            #[cfg(windows)]
-            (6, self.services(window, cx)),
-            (8, self.media_source_settings(window, cx)),
-            (7, self.ai(window, cx)),
-            (9, self.download_settings(window, cx)),
-            (cache::CATEGORY, self.cache(window, cx)),
-            (13, self.about(cx)),
-        ];
-        let search = self.search(&categories, height, window, cx);
-        let content = categories
-            .into_iter()
-            .find(|(id, _)| *id == self.category)
-            .map(|(_, sections)| self.content(sections, window, cx))
-            .unwrap_or_default();
+        let locale = cx.global::<Preferences>().locale.index();
+        let search_active = self.search_active(window, cx);
+        let refreshed_search_rows = search_active && self.search_locale != Some(locale);
+        let sections = if refreshed_search_rows {
+            let categories = self.all_category_sections(window, cx);
+            self.search_rows = search::SearchRow::from_categories(&categories);
+            self.search_locale = Some(locale);
+            categories
+                .into_iter()
+                .find(|(id, _)| *id == self.category)
+                .map(|(_, sections)| sections)
+                .unwrap_or_default()
+        } else {
+            self.category_sections(self.category, window, cx)
+        };
+        if self.search_locale == Some(locale) && !refreshed_search_rows {
+            search::SearchRow::replace_category(&mut self.search_rows, self.category, &sections);
+        }
+        let search = self.search(&self.search_rows, height, window, cx);
+        let content = self.content(sections, window, cx);
         let duration = if cx.reduce_motion() {
             0.15
         } else {
@@ -630,7 +673,7 @@ impl Render for SettingsView {
                     .flex()
                     .items_center()
                     .gap(p.unit(8.))
-                    .child("SPlayer")
+                    .child("Sumi")
                     .child(
                         div()
                             .px(p.unit(4.))

@@ -7,8 +7,8 @@ use crate::{
     typography::label,
 };
 use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
-use lyne_app::application::playback::{AbLoopAction, AbLoopMode, PlaybackSnapshot};
 use std::sync::Arc;
+use sumi_app::application::playback::{AbLoopAction, AbLoopMode, PlaybackSnapshot};
 
 #[derive(Default)]
 struct Lane {

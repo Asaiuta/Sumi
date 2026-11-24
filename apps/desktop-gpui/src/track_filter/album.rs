@@ -9,6 +9,7 @@ pub struct Layout {
     pub numbers: Vec<usize>,
 }
 impl Layout {
+    #[cfg(test)]
     pub(super) fn build(
         index: &super::SearchIndex,
         sort: Sort,

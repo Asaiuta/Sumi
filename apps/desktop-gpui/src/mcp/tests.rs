@@ -1,11 +1,11 @@
 use super::*;
-use lyne_app::application::{AppOptions, AppRuntime};
 use serde_json::{Value, json};
 use std::{
     fs,
     net::TcpStream,
     time::{Duration, Instant},
 };
+use sumi_app::application::{AppOptions, AppRuntime};
 
 fn port() -> u16 {
     TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -25,7 +25,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let directory =
-            std::env::temp_dir().join(format!("lyne-mcp-test-{}", rand::random::<u64>()));
+            std::env::temp_dir().join(format!("sumi-mcp-test-{}", rand::random::<u64>()));
         let (runtime, services) = AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
         let mcp = Mcp::new(services);
         mcp.open(directory.clone()).unwrap();
@@ -37,7 +37,7 @@ impl Fixture {
         assert!(state.error.is_none(), "{:?}", state.error);
         assert_eq!(state.listening_port, Some(port));
         let config: Value = serde_json::from_str(&mcp.client_config().unwrap()).unwrap();
-        let key = config["mcpServers"]["lyne"]["headers"]["X-MCP-Key"]
+        let key = config["mcpServers"]["sumi"]["headers"]["X-MCP-Key"]
             .as_str()
             .unwrap()
             .to_owned();
@@ -255,7 +255,7 @@ fn fixture_search_play_pause_seek_and_release() {
         .mcp
         .services
         .analysis()
-        .scan_library(lyne_app::application::analysis::LibraryScanRequest {
+        .scan_library(sumi_app::application::analysis::LibraryScanRequest {
             path: music.display().to_string(),
             display_name: None,
             source_key: None,

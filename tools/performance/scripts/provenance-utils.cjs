@@ -5,7 +5,7 @@
  * Performance artifact provenance (PERF-005 remediation).
  *
  * Node mirror of `src/bench_provenance.rs`: one versioned provenance block
- * shared by Electron reports, Lyne benchmarks and native probe artifacts.
+ * shared by Electron reports, Sumi benchmarks and native probe artifacts.
  *
  * The block records source identity (git HEAD, a privacy-safe dirty-tree
  * fingerprint, branch), build identity (profile/toolchain/binary SHA-256),

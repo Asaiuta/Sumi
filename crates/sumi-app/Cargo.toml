@@ -1,0 +1,165 @@
+[package]
+name = "sumi-app"
+version = "2.0.0"
+edition = "2021"
+publish = false
+rust-version = "1.99"
+description = "Hi-Fi Audio Engine - Full Rust Native"
+
+[[bench]]
+name = "audio_convolver_perf"
+harness = false
+
+[[bench]]
+name = "audio_limiter_perf"
+harness = false
+
+[[bench]]
+name = "audio_derived_constants_perf"
+harness = false
+
+[[bench]]
+name = "audio_lockfree_params_perf"
+harness = false
+
+[[bench]]
+name = "audio_overall_perf"
+harness = false
+
+[[bench]]
+name = "audio_callback_chain_perf"
+harness = false
+
+[[bench]]
+name = "audio_callback_output_path_perf"
+harness = false
+
+[[bench]]
+name = "audio_resampler_streaming_perf"
+harness = false
+
+[[bench]]
+name = "audio_spectrum_handoff_perf"
+harness = false
+
+[[bench]]
+name = "audio_decode_preload_perf"
+harness = false
+
+[[bench]]
+name = "audio_biquad_perf"
+harness = false
+
+[[bench]]
+name = "audio_truepeak_perf"
+harness = false
+
+[[bench]]
+name = "audio_quality_measurements"
+harness = false
+
+[[bench]]
+name = "playback_load_budget_perf"
+harness = false
+
+[[bench]]
+name = "backend_ws_event_fanout_perf"
+harness = false
+
+[[bench]]
+name = "backend_library_scan_perf"
+harness = false
+
+[[bench]]
+name = "pcm_window_perf"
+harness = false
+
+[[bench]]
+name = "window_seek_perf"
+harness = false
+
+[[bench]]
+name = "source_seek_perf"
+harness = false
+
+[[bench]]
+name = "queue_sparse_projection_probe"
+harness = false
+
+[[bench]]
+name = "time_stretch_candidate_perf"
+harness = false
+
+[[bench]]
+name = "time_stretch_delivery_perf"
+harness = false
+
+[[bench]]
+name = "time_stretch_device_perf"
+harness = false
+
+[dependencies]
+futures-util = "0.3"
+audio-engine-core = { git = "https://github.com/Asaiuta/audio-engine-core", rev = "a4dc54c121289bc12270f95b592bcb9a279e12e3" }
+audio-automix = { git = "https://github.com/Asaiuta/audio-engine-core", rev = "a4dc54c121289bc12270f95b592bcb9a279e12e3" }
+audio-runtime-paths = { path = "../audio-runtime-paths" }
+# --- Core Audio ---
+lofty = "0.22"
+symphonia = { version = "0.6", features = ["all"] }
+cpal = "0.15"
+
+# --- Parallelism ---
+crossbeam = "0.8"
+jwalk = "0.8"
+parking_lot = "0.12"
+notify = "8.2.0"
+
+# --- Async application runtime ---
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "fs", "io-util", "net", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# --- DSP ---
+rand = "0.8"
+arc-swap = "1.7"           # Lock-free Arc pointer swapping for audio buffers
+
+# --- Debug: Allocation tracking in audio callback ---
+assert_no_alloc = "1.1"
+
+# --- Database ---
+rusqlite = { version = "0.32", features = ["bundled"] }  # Loudness metadata persistence
+
+# --- Utilities ---
+log = "0.4"
+env_logger = "0.11"
+thiserror = "2"
+dotenv = "0.15"
+sha2 = "0.10"
+sha1 = "0.10"
+md5 = { package = "md-5", version = "0.10" }
+time = { version = "0.3", features = ["parsing"] }
+hex = "0.4"
+crc32fast = "1.4"
+base64 = "0.22"
+encoding_rs = "0.8"
+percent-encoding = "2"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "stream"] }
+quick-xml = { version = "0.36", features = ["serialize"] }
+ncm-api-rs = "0.1"
+image = { version = "0.25.9", default-features = false, features = ["jpeg", "png"] }
+
+[dev-dependencies]
+rustfft = "6.2"
+ebur128 = "0.1"
+loom = "0.7"
+timestretch-core = { version = "=0.16.0", default-features = false }
+
+[features]
+default = []
+http-adapter = []
+loom-tests = []
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.22"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Threading", "Win32_System_Variant"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading"] }

@@ -18,7 +18,7 @@ struct Intent {
 
 fn merge_queue_entries(
     current: &[Arc<QueueEntry>],
-    changed: Vec<lyne_app::app_database::QueueEntryRecord>,
+    changed: Vec<sumi_app::app_database::QueueEntryRecord>,
 ) -> Arc<Vec<Arc<QueueEntry>>> {
     let mut incoming = changed
         .into_iter()
@@ -73,7 +73,7 @@ fn merge_queue_entries(
 struct TrackIdentity {
     path: Option<String>,
     media: Option<String>,
-    online: Option<lyne_app::TrackId>,
+    online: Option<sumi_app::TrackId>,
     cover: bool,
 }
 impl TrackIdentity {
@@ -168,10 +168,10 @@ impl ReadService {
         let closing = service.clone();
         workers.on_shutdown(move || closing.shutdown());
         let worker = service.clone();
-        workers.spawn("lyne-state-reads", move || worker.run(rx))?;
+        workers.spawn("sumi-state-reads", move || worker.run(rx))?;
         let worker = service.clone();
         workers
-            .spawn("lyne-track-reads", move || worker.metadata(meta_rx))
+            .spawn("sumi-track-reads", move || worker.metadata(meta_rx))
             .inspect_err(|_| service.shutdown())?;
         Ok(service)
     }
@@ -305,7 +305,7 @@ impl ReadService {
         &self,
         from_revision: u64,
         revision: u64,
-        entries: Vec<lyne_app::app_database::QueueEntryRecord>,
+        entries: Vec<sumi_app::app_database::QueueEntryRecord>,
     ) -> bool {
         let Ok(mut catalog) = self.0.catalog.lock() else {
             return false;

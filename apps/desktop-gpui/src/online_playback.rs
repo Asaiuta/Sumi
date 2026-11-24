@@ -1,7 +1,7 @@
 use crate::client::Client;
 use anyhow::{Result, ensure};
-pub use lyne_app::application::ncm::queue::QueueAction;
-use lyne_app::{
+pub use sumi_app::application::ncm::queue::QueueAction;
+use sumi_app::{
     TrackId,
     application::{AppServices, ncm::types::ResolveNcmTrackRequest},
 };
@@ -9,7 +9,7 @@ use lyne_app::{
 /// Reuse the application queue transaction; only the starting song resolves now.
 pub async fn queue(
     client: &Client,
-    tracks: Vec<lyne_app::application::ncm::browse::Entry>,
+    tracks: Vec<sumi_app::application::ncm::browse::Entry>,
     generation: u64,
     identity: Option<(Option<u64>, u64)>,
     action: QueueAction,

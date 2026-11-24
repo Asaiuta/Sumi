@@ -6,7 +6,7 @@ const appRoot = path.resolve(__dirname, "..");
 const DEFAULT_OUTPUT_DIR = path.join(
   appRoot,
   "output",
-  "lyne-evidence",
+  "sumi-evidence",
   "pipeline-v2-fixtures"
 );
 const DEFAULT_DURATION_SECONDS = 16;

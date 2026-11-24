@@ -1,7 +1,7 @@
 use crate::ncm::Entry;
 use anyhow::Result;
-use lyne_app::application::AppServices;
-pub async fn delete(app: &AppServices, user: u64, ids: &[lyne_app::TrackId]) -> Result<()> {
+use sumi_app::application::AppServices;
+pub async fn delete(app: &AppServices, user: u64, ids: &[sumi_app::TrackId]) -> Result<()> {
     Ok(app
         .ncm()
         .delete_cloud_tracks(user, ids.to_vec())?

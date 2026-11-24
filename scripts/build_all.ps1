@@ -58,7 +58,7 @@ try {
             $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS =
                 "$originalFlags -C target-feature=+crt-static -C target-cpu=$($variant.Cpu)".Trim()
             Write-Host ">>> Building optional server ($($variant.Cpu))..." -ForegroundColor Cyan
-            & cargo build -p lyne-audio-server --locked --release --bin audio_server `
+            & cargo build -p sumi-audio-server --locked --release --bin audio_server `
                 --target $targetTriple --target-dir $variantTarget
             if ($LASTEXITCODE -ne 0) {
                 throw "Server build failed for $($variant.Cpu) (exit $LASTEXITCODE)"

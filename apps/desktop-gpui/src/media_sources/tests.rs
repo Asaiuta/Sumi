@@ -1,8 +1,8 @@
 use super::{Change, Draft, update};
-use lyne_app::application::{AppOptions, AppRuntime};
+use sumi_app::application::{AppOptions, AppRuntime};
 #[test]
 fn saved_source_projection_retains_identity_and_selected_default() {
-    let root = std::env::temp_dir().join(format!("lyne-native-source-{}", rand::random::<u64>()));
+    let root = std::env::temp_dir().join(format!("sumi-native-source-{}", rand::random::<u64>()));
     let (owner, app) = AppRuntime::start(AppOptions::in_directory(&root)).unwrap();
     let sources = futures_lite::future::block_on(update(
         &app,

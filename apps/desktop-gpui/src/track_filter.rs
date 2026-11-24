@@ -45,6 +45,7 @@ impl SearchIndex {
         }
         self
     }
+    #[cfg(test)]
     pub fn sorted_order(&self, sort: Sort) -> Vec<usize> {
         self.sorted_order_inner(sort, None).unwrap_or_default()
     }
@@ -100,6 +101,7 @@ impl SearchIndex {
         }
         Some(keyed.into_iter().map(|(i, _, _)| i).collect())
     }
+    #[cfg(test)]
     pub fn matching_order(&self, query: &str, order: &[usize]) -> Vec<usize> {
         self.matching_order_inner(query, order, None)
             .unwrap_or_default()
@@ -187,6 +189,7 @@ impl SearchIndex {
             ..self.clone()
         }
     }
+    #[cfg(test)]
     pub fn matching(&self, query: &str) -> Vec<usize> {
         self.matching_inner(query, None).unwrap_or_default()
     }

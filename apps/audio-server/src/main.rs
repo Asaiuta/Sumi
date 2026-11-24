@@ -7,13 +7,13 @@
 //! We do NOT replace the global allocator here as it would crash env_logger
 //! initialization during startup.
 
-use lyne_app::{
+use sumi_app::{
     application::AppOptions,
     config::{EngineSettings, RuntimeServerConfig},
     runtime,
 };
 
-use lyne_audio_server::server;
+use sumi_audio_server::server;
 
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {

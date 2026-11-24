@@ -1,3 +1,0 @@
-{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Bench validation expectations & CPAL/output-stream recovery contract adjacent to callback benches"}
-{"file": ".trellis/tasks/archive/2026-10/08-07-full-codebase-audit/research/06-performance.md", "reason": "PERF-001/004 evidence with exact line numbers and benchmark inventory"}
-{"file": ".trellis/tasks/archive/2026-10/08-07-full-codebase-audit/research/07-final-matrix.md", "reason": "Wave ordering: gate contract before any performance-regression conclusion"}

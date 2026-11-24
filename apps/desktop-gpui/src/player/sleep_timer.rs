@@ -11,13 +11,13 @@ use crate::{
 };
 use anyhow::Result;
 use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
-use lyne_app::application::{
-    AppServices,
-    playback::{PlaybackSnapshot, SleepTimerSnapshot},
-};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
+};
+use sumi_app::application::{
+    AppServices,
+    playback::{PlaybackSnapshot, SleepTimerSnapshot},
 };
 
 const PRESETS: [u16; 7] = [10, 20, 30, 45, 60, 90, 120];

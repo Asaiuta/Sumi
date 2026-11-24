@@ -7,7 +7,7 @@ use crate::{
     value_slider::SliderStyle,
 };
 use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
-use lyne_app::{config::EQ_PRESETS, settings::PersistentSettingsUpdate};
+use sumi_app::{config::EQ_PRESETS, settings::PersistentSettingsUpdate};
 
 pub(super) fn labels() -> [&'static str; 11] {
     [
@@ -56,7 +56,7 @@ impl EqualizerDialog {
             .iter()
             .filter(|(field, _)| field.starts_with("eq_") || *field == "fir_taps")
             .filter_map(|(_, status)| {
-                use lyne_app::audio_settings::AudioSettingsApplyState;
+                use sumi_app::audio_settings::AudioSettingsApplyState;
                 status.message.clone().or_else(|| match status.state {
                     AudioSettingsApplyState::Pending => {
                         Some(crate::tr!("player.working_waiting_for_the_audio_pipeline").into())

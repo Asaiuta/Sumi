@@ -1,6 +1,6 @@
 //! Transient tray menu. Geometry is measured from installed Next 1.2.0 at 96 DPI:
 //! p2-reference-01/04c (184x400 surface), 05/06 (144x80 child), manifest hashes.
-//! Lyne omits two lyric rows and adds a third choice to each mode submenu.
+//! Sumi omits two lyric rows and adds a third choice to each mode submenu.
 use super::{
     native,
     tray::{self, Icon, MenuAction, MenuEntry, TrayState},
@@ -448,7 +448,7 @@ impl TrayPopup {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        window.set_window_title("SPlayer-Next Tray Menu");
+        window.set_window_title("Sumi Tray Menu");
         cx.on_release(|this, cx| {
             for (_, image) in this.icons.drain() {
                 cx.drop_image(image, None);

@@ -1,7 +1,13 @@
 use super::data::{Action, Snapshot, perform};
 use anyhow::{Context, Result};
 use futures_lite::future::{block_on, yield_now};
-use lyne_app::{
+use std::{
+    fs,
+    future::Future,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use sumi_app::{
     app_database::{AppDatabase, LibraryRootRecord},
     application::{
         AppError, AppOptions, AppRuntime, AppServices,
@@ -10,16 +16,10 @@ use lyne_app::{
         },
     },
 };
-use std::{
-    fs,
-    future::Future,
-    path::{Path, PathBuf},
-    time::Duration,
-};
 
 fn directory(label: &str) -> PathBuf {
     let directory = std::env::temp_dir().join(format!(
-        "lyne-native-roots-{label}-{}",
+        "sumi-native-roots-{label}-{}",
         rand::random::<u64>()
     ));
     assert!(

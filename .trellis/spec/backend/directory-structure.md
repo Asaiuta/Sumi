@@ -20,12 +20,12 @@ apps/
     main.rs              # Server entrypoint
     server/              # Route declarations, wire DTOs, auth, WS serialization
 crates/
-  lyne-app/
+  sumi-app/
     src/application/     # Typed application services, jobs, events, lifecycle
     src/player/          # AudioPlayer, callback, decoder/output worker ownership
     src/app_database/    # SQLite application state
     src/audio_settings/  # Single-writer settings coordinator
-    migrations/          # Schema owned by lyne-app
+    migrations/          # Schema owned by sumi-app
     benches/             # Audio/application benchmarks
   audio-runtime-paths/   # Shared path and environment constants
   windows-runtime-stage/ # Windows PE dependency closure verification
@@ -33,7 +33,7 @@ scripts/                 # Workspace build and staging entrypoints
 tools/performance/       # Optional measurement tooling
 ```
 
-GPUI and the optional server both depend on `lyne-app`. The app crate has no
+GPUI and the optional server both depend on `sumi-app`. The app crate has no
 Actix dependency and builds as a Rust library; it has no Python/cdylib facade.
 The server enables the app's narrow `http-adapter` feature for raw provider
 passthrough. Production desktop has no service child, endpoint or socket.
@@ -52,7 +52,7 @@ with a local path override or edit cached Core sources.
 
 ## Module Organization
 
-### Top-level modules in `crates/lyne-app/src/`
+### Top-level modules in `crates/sumi-app/src/`
 
 - **Single-responsibility files**: Each `.rs` file at the top level handles one domain concern (config, settings, database, etc.)
 - **Submodule directories**: Complex app/server domains (`server/`, `player/`) use directory modules with `mod.rs`
@@ -61,7 +61,7 @@ with a local path override or edit cached Core sources.
 ### Core dependency boundary
 
 - **Core crate**: App-agnostic decoder, DSP, resampler, loudness, pipeline, and audio-thread helpers belong in the `audio-engine-core` repository, behind its pinned revision. Changing them is a separate task in that repository followed by a deliberate revision bump here.
-- **Application crate**: Keep playback, database, provider policy, settings and runtime ownership in `crates/lyne-app`. HTTP/WS envelopes belong in `apps/audio-server`; native views belong in `apps/desktop-gpui`.
+- **Application crate**: Keep playback, database, provider policy, settings and runtime ownership in `crates/sumi-app`. HTTP/WS envelopes belong in `apps/audio-server`; native views belong in `apps/desktop-gpui`.
 - **Adapters**: Application code adapts to the core's current API. Do not add a local shim that re-creates a removed core API; migrate the call sites instead.
 - **Re-exports**: The app library, config, diagnostics and runtime modules re-export core types to preserve the app-facing API. Do not add new compatibility layers unless a current compile boundary requires them.
 - **Canonical owners (core 2.1)**: Analysis types live in `analysis`, loudness persistence in `loudness_db`, block views in `audio_block`, scalar DSP helpers in `dsp`, and decode diagnostics in `decode_budget`. AutoMix lives in the separate `audio-automix` package at the same revision.
@@ -77,9 +77,9 @@ with a local path override or edit cached Core sources.
 
 ### Adding a new module
 
-1. Create a module under its owning package; domain services belong in `lyne-app/src/application`
-2. Add `pub mod new_module;` to `crates/lyne-app/src/lib.rs`
-3. Add re-exports to `crates/lyne-app/src/lib.rs` if the type is part of the public API
+1. Create a module under its owning package; domain services belong in `sumi-app/src/application`
+2. Add `pub mod new_module;` to `crates/sumi-app/src/lib.rs`
+3. Add re-exports to `crates/sumi-app/src/lib.rs` if the type is part of the public API
 4. If it is a reusable DSP processor, it belongs in the `audio-engine-core` repository, not here. Add it there, release a revision, then bump the pin.
 
 ---
@@ -107,4 +107,4 @@ Each handler group in `apps/audio-server/src/server/` follows:
 
 - **Well-organized processor**: the core repository's `src/processor/saturation.rs` (core logic) + `lockfree_params.rs` (atomic params) + `adapters.rs` (trait impl)
 - **Well-organized server group**: `apps/audio-server/src/server/playback.rs` (routes + handlers + request/response types)
-- **Clean module re-exports**: the core repository's `src/processor/mod.rs` (core processor types) and `crates/lyne-app/src/lib.rs` (root app-facing API)
+- **Clean module re-exports**: the core repository's `src/processor/mod.rs` (core processor types) and `crates/sumi-app/src/lib.rs` (root app-facing API)

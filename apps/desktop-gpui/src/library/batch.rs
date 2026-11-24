@@ -274,7 +274,7 @@ impl LibraryView {
         }
         let app = self.client.services.clone();
         let work = cx.background_executor().spawn(async move {
-            use lyne_app::application::analysis::{library::LibraryScanMode, tasks::TaskKind};
+            use sumi_app::application::analysis::{library::LibraryScanMode, tasks::TaskKind};
             let mut changes = app.subscribe()?;
             let roots = app.library().roots()?.result().await?;
             let mut ids = Vec::new();
@@ -311,7 +311,7 @@ impl LibraryView {
                     changes.changed().await?;
                 }
             }
-            Ok::<_, lyne_app::application::AppError>(failures)
+            Ok::<_, sumi_app::application::AppError>(failures)
         });
         self.refresh = Some(cx.spawn(async move |this, cx| {
             let result = work.await;

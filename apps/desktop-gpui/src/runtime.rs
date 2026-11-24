@@ -1,17 +1,17 @@
 //! The native executable owns one application and joins it after its event loop.
 use crate::client::Client;
 use anyhow::{Context, Result};
-use lyne_app::application::{AppOptions, AppRuntime, jobs::Cancellation};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
     thread::JoinHandle,
 };
+use sumi_app::application::{AppOptions, AppRuntime, jobs::Cancellation};
 pub fn data_directory() -> Result<PathBuf> {
-    std::env::var_os("LYNE_DATA_DIR")
+    std::env::var_os("SUMI_DATA_DIR")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("SPlayer/GPUI")))
-        .context("Set LYNE_DATA_DIR for the native application data directory")
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Sumi/GPUI")))
+        .context("Set SUMI_DATA_DIR for the native application data directory")
 }
 pub type Readiness = tokio::sync::oneshot::Receiver<Result<Arc<Client>, String>>;
 pub struct Runtime {
@@ -36,7 +36,7 @@ impl Runtime {
         };
         let (owner, app_ready) = AppRuntime::launch_prepared(options, |paths| {
             crate::preferences::maintenance::prepare(paths).map_err(|error| {
-                lyne_app::application::AppError::Failed(crate::tf!(
+                sumi_app::application::AppError::Failed(crate::tf!(
                     "runtime.startup_data_maintenance_failed",
                     error = format!("{:#}", error)
                 ))
@@ -48,7 +48,7 @@ impl Runtime {
         let closing = Cancellation::default();
         let cancel = closing.clone();
         let startup = std::thread::Builder::new()
-            .name("lyne-desktop-startup".into())
+            .name("sumi-desktop-startup".into())
             .spawn(move || {
                 let result: Result<Arc<Client>> = (|| {
                     let services = app_ready
@@ -124,7 +124,7 @@ impl Runtime {
         startup?;
         projection?;
         match application {
-            Ok(()) | Err(lyne_app::application::AppError::Cancelled) => Ok(()),
+            Ok(()) | Err(sumi_app::application::AppError::Cancelled) => Ok(()),
             Err(error) => Err(error.into()),
         }
     }
@@ -149,13 +149,13 @@ mod tests {
             backup::Backup,
             maintenance::{self, Action},
         };
-        use lyne_app::{
+        use std::fs;
+        use sumi_app::{
             app_database::NcmAccountUpsert, application::playback::LoadTrack,
             config::EngineSettings,
         };
-        use std::fs;
         let root = std::env::temp_dir().join(format!(
-            "lyne-maintenance-restart-{}",
+            "sumi-maintenance-restart-{}",
             rand::random::<u64>()
         ));
         fs::create_dir(&root).unwrap();
@@ -327,7 +327,7 @@ mod tests {
 
     #[test]
     fn startup_close_joins_then_releases_directory_for_restart() {
-        let root = std::env::temp_dir().join(format!("lyne-early-close-{}", rand::random::<u64>()));
+        let root = std::env::temp_dir().join(format!("sumi-early-close-{}", rand::random::<u64>()));
         for _ in 0..4 {
             let started = Instant::now();
             let (mut runtime, readiness) =
@@ -352,7 +352,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(15));
         assert!(matches!(
             client.services.playback().snapshot(),
-            Err(lyne_app::application::AppError::Closing)
+            Err(sumi_app::application::AppError::Closing)
         ));
         drop(client);
         std::fs::remove_dir_all(root).unwrap();

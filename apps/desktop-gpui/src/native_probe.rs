@@ -5,7 +5,6 @@ pub use arguments::{arguments, no_activate_requested};
 
 use anyhow::{Context, Result, bail, ensure};
 use gpui_kit::{App, WeakEntity, Window};
-use lyne_app::application::{AppServices, analysis::LibraryScanRequest};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -14,10 +13,72 @@ use std::{
     sync::{Arc, Mutex, mpsc::Sender},
     time::Duration,
 };
+use sumi_app::application::{AppServices, analysis::LibraryScanRequest};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
     System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects},
 };
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProbeRoute {
+    Home,
+    Daily,
+    Library,
+    Artists,
+    Albums,
+    Folders,
+    Statistics,
+    Liked,
+    Favorites,
+    Cloud,
+    Downloads,
+    MediaSources,
+    Recent,
+    FixtureArtist,
+    FixtureArtistAlbums,
+    FixtureAlbum,
+    Search,
+    OnlineArtist,
+    OnlinePlaylist,
+    OnlineAlbum,
+}
+
+impl From<ProbeRoute> for crate::navigation::Route {
+    fn from(route: ProbeRoute) -> Self {
+        match route {
+            ProbeRoute::Home => Self::Home,
+            ProbeRoute::Daily => Self::Daily,
+            ProbeRoute::Library => Self::Library,
+            ProbeRoute::Artists => Self::Artists,
+            ProbeRoute::Albums => Self::Albums,
+            ProbeRoute::Folders => Self::Folders,
+            ProbeRoute::Statistics => Self::Statistics,
+            ProbeRoute::Liked => Self::Liked,
+            ProbeRoute::Favorites => Self::Favorites,
+            ProbeRoute::Cloud => Self::Cloud,
+            ProbeRoute::Downloads => Self::Downloads,
+            ProbeRoute::MediaSources => Self::MediaSources,
+            ProbeRoute::Recent => Self::Recent,
+            ProbeRoute::FixtureArtist => Self::Artist("林雨声".into()),
+            ProbeRoute::FixtureArtistAlbums => Self::ArtistAlbums("林雨声".into()),
+            ProbeRoute::FixtureAlbum => Self::Album("夜行手记".into()),
+            ProbeRoute::Search => Self::Search("林雨声".into(), crate::ncm::Kind::Song),
+            ProbeRoute::OnlineArtist => Self::Online(crate::online::data::DetailRoute::new(
+                crate::online::data::CollectionKind::Artist,
+                1,
+            )),
+            ProbeRoute::OnlinePlaylist => Self::Online(crate::online::data::DetailRoute::new(
+                crate::online::data::CollectionKind::Playlist,
+                78,
+            )),
+            ProbeRoute::OnlineAlbum => Self::Online(crate::online::data::DetailRoute::new(
+                crate::online::data::CollectionKind::Album,
+                801,
+            )),
+        }
+    }
+}
 
 struct Signal(HANDLE);
 // SAFETY: Kernel event handles permit concurrent waits/signals. The Arc owners close
@@ -71,20 +132,20 @@ enum Command {
     State,
     Settings,
     DownloadSettings {
-        change: lyne_app::application::downloads::SettingsChange,
+        change: sumi_app::application::downloads::SettingsChange,
     },
     DownloadEnqueue {
-        tracks: Vec<lyne_app::application::downloads::DownloadTrack>,
+        tracks: Vec<sumi_app::application::downloads::DownloadTrack>,
         quality: Option<String>,
     },
     DownloadPage {
-        filter: lyne_app::application::downloads::Filter,
+        filter: sumi_app::application::downloads::Filter,
         offset: usize,
         limit: usize,
     },
     DownloadAction {
         id: i64,
-        action: lyne_app::application::downloads::Action,
+        action: sumi_app::application::downloads::Action,
     },
     DownloadClear,
     DownloadProgress,
@@ -100,7 +161,7 @@ enum Command {
     },
     Rescan {
         root_id: i64,
-        mode: lyne_app::application::analysis::library::LibraryScanMode,
+        mode: sumi_app::application::analysis::library::LibraryScanMode,
     },
     CancelScan {
         task_id: u64,
@@ -148,32 +209,16 @@ enum Command {
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum VisualAction {
-    Inspect {
-        route: Option<crate::navigation::ProbeRoute>,
-    },
-    Navigate {
-        route: crate::navigation::ProbeRoute,
-    },
+    Inspect { route: Option<ProbeRoute> },
+    Navigate { route: ProbeRoute },
     NavigatePlaylist,
-    Account {
-        open: bool,
-    },
-    CloudUpload {
-        open: bool,
-    },
+    Account { open: bool },
+    CloudUpload { open: bool },
     LikedOnline,
-    Settings {
-        category: usize,
-    },
-    Queue {
-        open: bool,
-    },
-    FullPlayer {
-        open: bool,
-    },
-    DesktopLyrics {
-        open: bool,
-    },
+    Settings { category: usize },
+    Queue { open: bool },
+    FullPlayer { open: bool },
+    DesktopLyrics { open: bool },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -380,13 +425,13 @@ fn execute(
         Command::Catalog => json!({"tracks": app.library().catalog()?.blocking_result()?.tracks}),
         Command::LibraryRoots => json!({
             "roots": app.library().roots()?.blocking_result()?,
-            "tasks": app.analysis().tasks(Some(lyne_app::application::analysis::tasks::TaskKind::LibraryScan), 500)?.blocking_result()?,
+            "tasks": app.analysis().tasks(Some(sumi_app::application::analysis::tasks::TaskKind::LibraryScan), 500)?.blocking_result()?,
             "settings": app.library().scan_settings()?.blocking_result()?,
         }),
         Command::WebdavSource { base_url } => {
             let source = app
                 .webdav()
-                .save(lyne_app::application::webdav::SaveSource {
+                .save(sumi_app::application::webdav::SaveSource {
                     source_key: "fixture".into(),
                     display_name: Some("WebDAV fixture".into()),
                     base_url,
@@ -401,7 +446,7 @@ fn execute(
             scan_on_startup,
             watch_folders,
         } => json!({
-            "settings": app.library().save_scan_settings(lyne_app::application::library::LibraryScanSettings { scan_on_startup, watch_folders })?.blocking_result()?,
+            "settings": app.library().save_scan_settings(sumi_app::application::library::LibraryScanSettings { scan_on_startup, watch_folders })?.blocking_result()?,
         }),
         Command::Rescan { root_id, mode } => {
             json!({"task": app.analysis().rescan_library(root_id, mode)?.blocking_result()?})
@@ -411,10 +456,10 @@ fn execute(
                 .analysis()
                 .cancel(
                     task_id,
-                    lyne_app::application::analysis::tasks::TaskKind::LibraryScan,
+                    sumi_app::application::analysis::tasks::TaskKind::LibraryScan,
                 )?
                 .blocking_result()?;
-            json!({"canceled": canceled == lyne_app::application::analysis::tasks::CancelResult::Canceled})
+            json!({"canceled": canceled == sumi_app::application::analysis::tasks::CancelResult::Canceled})
         }
         Command::RemoveRoot { root_id } => {
             app.library().delete_root(root_id)?.blocking_result()?;
@@ -480,7 +525,7 @@ fn execute(
                 let snapshot = accounts.snapshot()?.blocking_result()?;
                 if snapshot.accounts.is_empty() {
                     accounts
-                        .save(lyne_app::app_database::NcmAccountUpsert {
+                        .save(sumi_app::app_database::NcmAccountUpsert {
                             user_id: 7,
                             nickname: Some("Local fixture".into()),
                             avatar_url: None,
@@ -507,7 +552,7 @@ fn execute(
                 "Queue fixture count must be between 2 and 10,000"
             );
             let sources = (0..count)
-                .map(|index| lyne_app::application::queue::QueueSource {
+                .map(|index| sumi_app::application::queue::QueueSource {
                     path: if index == 0 {
                         current_path.clone()
                     } else {
@@ -584,15 +629,15 @@ pub fn start(
 ) -> Result<()> {
     std::fs::create_dir(&directory).context("Create fresh measurement directory")?;
     let nonce = rand::random::<u64>();
-    let request_name = format!("Local\\LyneProbeRequest-{}-{nonce}", std::process::id());
-    let response_name = format!("Local\\LyneProbeResponse-{}-{nonce}", std::process::id());
+    let request_name = format!("Local\\SumiProbeRequest-{}-{nonce}", std::process::id());
+    let response_name = format!("Local\\SumiProbeResponse-{}-{nonce}", std::process::id());
     let request = Signal::create(Some(&request_name))?;
     let response = Signal::create(Some(&response_name))?;
     let cancel = Signal::create(None)?;
     let closing = cancel.clone();
     workers.on_shutdown(move || closing.notify());
     let ready_path = directory.join("ready.json");
-    workers.spawn("lyne-measurement", move || {
+    workers.spawn("sumi-measurement", move || {
         let run = || -> Result<()> {
             let signals = [cancel.0, request.0];
             loop {

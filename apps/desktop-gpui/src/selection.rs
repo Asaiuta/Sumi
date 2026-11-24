@@ -1,6 +1,6 @@
 //! Selection follows stable identities across filtering and catalog refreshes.
-use lyne_app::TrackId;
 use std::{collections::HashSet, hash::Hash};
+use sumi_app::TrackId;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TrackRef {

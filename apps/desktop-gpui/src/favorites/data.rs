@@ -1,7 +1,7 @@
 use crate::ncm::{Entry, Kind};
 use anyhow::Result;
-use lyne_app::application::AppServices;
-// Order must mirror `lyne_app::application::ncm::favorites_page::KINDS`: the
+use sumi_app::application::AppServices;
+// Order must mirror `sumi_app::application::ncm::favorites_page::KINDS`: the
 // backend pages these kinds in that order, and the tab strip walks them in step.
 pub const KINDS: [Kind; 3] = [Kind::Playlist, Kind::Album, Kind::Artist];
 pub struct Page {

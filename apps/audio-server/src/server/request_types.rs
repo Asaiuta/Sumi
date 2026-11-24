@@ -7,10 +7,10 @@
 //! matching the visibility they had implicitly when they shared a single file.
 
 use actix_web::{http::StatusCode, HttpResponse};
-use lyne_app::application::playback::PlaybackSnapshot;
+use sumi_app::application::playback::PlaybackSnapshot;
 use serde::{Deserialize, Serialize};
 
-use lyne_app::player::AudioDeviceInfo;
+use sumi_app::player::AudioDeviceInfo;
 
 #[derive(Deserialize)]
 pub struct LoadRequest {
@@ -114,7 +114,7 @@ pub struct SetCrossfeedRequest {
     pub(crate) mix: Option<f64>,
 }
 
-pub use lyne_app::application::effects::SaturationUpdate as SetSaturationRequest;
+pub use sumi_app::application::effects::SaturationUpdate as SetSaturationRequest;
 
 #[derive(Deserialize)]
 pub struct SetDynamicLoudnessRequest {
@@ -207,13 +207,13 @@ pub(crate) fn internal_server_error_response(message: impl Into<String>) -> Http
 }
 
 pub(crate) async fn complete<T>(
-    ticket: Result<lyne_app::application::jobs::Ticket<T>, lyne_app::application::AppError>,
-) -> Result<T, lyne_app::application::AppError> {
+    ticket: Result<sumi_app::application::jobs::Ticket<T>, sumi_app::application::AppError>,
+) -> Result<T, sumi_app::application::AppError> {
     ticket?.result().await
 }
 
-pub(crate) fn application_error_response(error: lyne_app::application::AppError) -> HttpResponse {
-    use lyne_app::application::AppError;
+pub(crate) fn application_error_response(error: sumi_app::application::AppError) -> HttpResponse {
+    use sumi_app::application::AppError;
     let status = match &error {
         AppError::InvalidInput(_) => StatusCode::BAD_REQUEST,
         AppError::Busy | AppError::Closing => StatusCode::SERVICE_UNAVAILABLE,

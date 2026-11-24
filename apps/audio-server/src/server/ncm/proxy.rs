@@ -2,7 +2,7 @@ use super::types::NeteasePath;
 use crate::server::request_types::{application_error_response, complete};
 use actix_web::http::header;
 use actix_web::{web, HttpRequest, HttpResponse};
-use lyne_app::application::AppServices;
+use sumi_app::application::AppServices;
 
 mod registry;
 mod request;

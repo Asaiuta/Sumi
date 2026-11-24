@@ -442,33 +442,32 @@ impl OnlineView {
             )
     }
     fn status(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(12.))
-            .text_color(tint(crate::theme::colors(cx).muted, 0.6))
-            .child(if self.loading {
-                crate::tr!("account.loading").to_owned()
-            } else if let Some(error) = &self.error {
-                error.to_string()
-            } else {
-                crate::tr!("online.no_songs").into()
-            })
-            .when(self.error.is_some(), |el| {
+        let failed = self.error.is_some();
+        let message = self
+            .error
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| {
+                if self.loading {
+                    crate::tr!("account.loading").to_owned()
+                } else {
+                    crate::tr!("online.no_songs").to_owned()
+                }
+            });
+        let content = div()
+            .child(crate::typography::label(message))
+            .when(failed, |el| {
                 el.child(
-                    Button::new("retry-collection")
-                        .px(px(14.))
-                        .py(px(8.))
-                        .rounded_full()
-                        .bg(tint(crate::theme::colors(cx).accent, 0.16))
-                        .cursor_pointer()
-                        .child(crate::tr!("cloud.retry"))
-                        .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                    ActionButton::labeled(
+                        "retry-collection",
+                        crate::tr!("cloud.retry"),
+                        "assets.refresh",
+                        32.,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                 )
-            })
+            });
+        crate::surface::state(Some("assets.online"), content, failed, cx)
     }
     fn description(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if !self.description_open {

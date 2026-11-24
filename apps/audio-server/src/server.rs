@@ -7,9 +7,9 @@ use actix_cors::Cors;
 use actix_web::http::header;
 use actix_web::{dev::ServerHandle, middleware, web, App, HttpResponse, HttpServer};
 pub use audio_runtime_paths::ENV_AUDIO_API_TOKEN;
-use lyne_app::application::AppServices;
 use parking_lot::Mutex;
 use std::sync::Arc;
+use sumi_app::application::AppServices;
 
 /// Local control-plane state shared by auth, WebSocket upgrade, and shutdown.
 /// Domain handlers use AppServices and do not carry server lifecycle
@@ -58,7 +58,7 @@ async fn shutdown_server(control: web::Data<Arc<ServerControlState>>) -> HttpRes
 
 pub async fn run_server(
     port: u16,
-    options: lyne_app::application::AppOptions,
+    options: sumi_app::application::AppOptions,
 ) -> std::io::Result<()> {
     let api_token = std::env::var(ENV_AUDIO_API_TOKEN).unwrap_or_default();
     if api_token.trim().is_empty() {
@@ -74,7 +74,7 @@ pub async fn run_server(
     let api_token = Arc::new(api_token);
     let allowed_origins = options.limits.allowed_origins.clone();
     let (application, services) =
-        tokio::task::spawn_blocking(move || lyne_app::application::AppRuntime::start(options))
+        tokio::task::spawn_blocking(move || sumi_app::application::AppRuntime::start(options))
             .await
             .map_err(|error| std::io::Error::other(format!("Application startup join: {error}")))?
             .map_err(|error| std::io::Error::other(error.to_string()))?;

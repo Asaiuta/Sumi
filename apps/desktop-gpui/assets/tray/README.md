@@ -1,16 +1,17 @@
 # Windows tray assets
 
-Source: installed **SPlayer-Next 1.2.0**, directory
+The light and dark menu icon pairs are copied byte-for-byte from installed
+SPlayer-Next 1.2.0 at
 `F:/Splayer-Next/resources/app.asar.unpacked/public/icons/tray/`.
-Assets are copied byte-for-byte from that installation, not the local 1.2.1 source checkout.
-The application's AGPL-3.0 notice is retained in `../licenses/SPlayer-Next-AGPL-3.0.txt`.
+The upstream AGPL-3.0 notice is retained in
+`../licenses/SPlayer-Next-AGPL-3.0.txt`.
 
-`tray.ico` is the original Windows notification icon (SHA-256
-`e046167c253d2389fcadf8ad08e39812210aff41c60dcc1f5e3bed0a0b77f351`).
-The `*-light.png` / `*-dark.png` files are the original menu icon pairs; the
-native adapter decodes them to premultiplied-alpha menu bitmaps. They are asset
-artwork, not screenshots of the reference interface.
+`sumi-light.ico` and `sumi-dark.ico` are the
+runtime notification icons, generated from `../icons/sumi.svg`.
+The transparent icons use black artwork in light mode and white artwork in
+dark mode, matching the tray menu icon pairs.
+`tray.ico` retains the original SPlayer icon as provenance and is
+no longer embedded by the application.
 
-The embedded set includes only icons used by the native tray menu. Runtime
-menu layout and interaction evidence are tracked by the desktop system
-integration task; copying these assets does not establish visual parity.
+The native adapter decodes the menu icons to premultiplied-alpha bitmaps.
+These assets do not establish visual parity for the runtime menu layout.

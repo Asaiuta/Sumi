@@ -3,7 +3,7 @@ resolver = "3"
 members = [
     "apps/desktop-gpui",
     "apps/audio-server",
-    "crates/lyne-app",
+    "crates/sumi-app",
     "crates/audio-runtime-paths",
     "crates/windows-runtime-stage",
 ]
@@ -24,6 +24,15 @@ debug = false
 # build and keeps the dev binary responsive while our own crates stay at O0.
 opt-level = 2
 
+[profile.dev.package.sumi-app]
+# Audio DSP runs on a realtime thread; O0 makes the dev build glitch.
+opt-level = 1
+
+[profile.dev.build-override]
+# proc-macros execute on every derive expansion, so O0 there is the most
+# frequently run unoptimized code in the build.
+opt-level = 2
+
 [profile.release]
 opt-level = 3
 lto = "thin"
@@ -37,7 +46,7 @@ debug = 1
 incremental = true
 codegen-units = 256
 
-[profile.audio-dev.package.lyne-app]
+[profile.audio-dev.package.sumi-app]
 opt-level = 1
 
 [profile.release-fast]

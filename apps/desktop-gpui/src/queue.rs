@@ -21,27 +21,8 @@ struct QueueDrag {
     label: String,
 }
 
-struct QueueDragPreview {
-    label: String,
-}
-
-impl Render for QueueDragPreview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .max_w(px(240.))
-            .px(px(16.))
-            .py(px(8.))
-            .flex()
-            .items_center()
-            .rounded_full()
-            .bg(rgb(crate::theme::colors(cx).bright))
-            .shadow_lg()
-            .text_color(rgb(crate::theme::colors(cx).ink))
-            .text_size(px(14.))
-            .font_weight(FontWeight::MEDIUM)
-            .truncate()
-            .child(self.label.clone())
-    }
+fn drag_auto_scroll_offset(offset: Pixels, delta: Pixels, extent: Pixels) -> Pixels {
+    crate::list_drag::scroll_offset(offset, delta, extent)
 }
 
 pub struct Closed;
@@ -190,7 +171,7 @@ impl QueueView {
             let max_offset = this.scroll.max_offset();
             this.scroll.set_offset(point(
                 offset.x,
-                (offset.y - delta).max(max_offset.y).min(px(0.)),
+                drag_auto_scroll_offset(offset.y, delta, max_offset.y),
             ));
             if let (Some(position), Some(bounds)) =
                 (this.auto_scroll.last_drag_position, this.drag_bounds)
@@ -230,8 +211,8 @@ impl QueueView {
         let placement = self
             .entries
             .get(gap)
-            .map(|entry| lyne_app::app_database::QueueMovePlacement::Before(entry.entry_id as i64))
-            .unwrap_or(lyne_app::app_database::QueueMovePlacement::End);
+            .map(|entry| sumi_app::app_database::QueueMovePlacement::Before(entry.entry_id as i64))
+            .unwrap_or(sumi_app::app_database::QueueMovePlacement::End);
         self.client.send(Command::MoveQueue {
             entry_id: dragged.entry_id,
             placement,
@@ -324,8 +305,8 @@ impl QueueView {
                         .cursor_pointer()
                         .on_drag(drag, |payload, _, _, cx| {
                             cx.stop_propagation();
-                            cx.new(|_| QueueDragPreview {
-                                label: payload.label.clone(),
+                            cx.new(|_| {
+                                crate::list_drag::Preview(payload.label.clone(), FontWeight::MEDIUM)
                             })
                         })
                         .child(
@@ -443,7 +424,7 @@ impl QueueView {
                             .on_click(move |_, _, cx| {
                                 item_client.send(Command::MoveQueue {
                                     entry_id: id,
-                                    placement: lyne_app::app_database::QueueMovePlacement::Next,
+                                    placement: sumi_app::app_database::QueueMovePlacement::Next,
                                 });
                                 cx.stop_propagation();
                             }),
@@ -776,5 +757,22 @@ impl Render for QueueView {
                 ))
             })
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::drag_auto_scroll_offset;
+    use gpui_kit::px;
+
+    #[test]
+    fn drag_auto_scroll_moves_both_ways_and_respects_the_extent() {
+        assert_eq!(drag_auto_scroll_offset(px(0.), px(16.), px(400.)), px(-16.));
+        assert_eq!(
+            drag_auto_scroll_offset(px(-390.), px(64.), px(400.)),
+            px(-400.)
+        );
+        assert_eq!(drag_auto_scroll_offset(px(-4.), px(-64.), px(400.)), px(0.));
+        assert_eq!(drag_auto_scroll_offset(px(0.), px(64.), px(0.)), px(0.));
     }
 }

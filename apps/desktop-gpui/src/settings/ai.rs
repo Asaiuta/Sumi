@@ -566,7 +566,7 @@ impl Render for Ai {
             .as_ref()
             .map(|plan| {
                 crate::tf!(
-                    "settings.add_a_lyne_mcp_entry_to_using_the_address_and_connection_key_s",
+                    "settings.add_a_sumi_mcp_entry_to_using_the_address_and_connection_key_s",
                     a0 = plan.agent.name,
                     a1 = plan.agent.path.display()
                 )

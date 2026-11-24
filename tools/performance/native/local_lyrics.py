@@ -90,7 +90,12 @@ def run(binary, out, mode):
     for launch in range(2):
         stage = out / f'run-{launch}'
         probe = stage / 'probe'
-        child = OwnedChild(binary, stage, dict(os.environ, LYNE_DATA_DIR=str(profile)), args=('--native-probe',str(probe),'--probe-no-activate'))
+        child = OwnedChild(
+            binary,
+            stage,
+            dict(os.environ, SUMI_DATA_DIR=str(profile.resolve())),
+            args=('--native-probe', str(probe), '--probe-no-activate'),
+        )
         endpoint = window = None
         try:
             endpoint = EmbeddedEndpoint(child, probe)

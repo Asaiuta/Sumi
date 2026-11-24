@@ -110,7 +110,7 @@ fn windows_session_clears_metadata_on_drop_and_republishes_when_recreated() {
         CreateWindowExW(
             Default::default(),
             w!("STATIC"),
-            w!("Lyne SMTC contract"),
+            w!("Sumi SMTC contract"),
             WS_OVERLAPPEDWINDOW,
             0,
             0,

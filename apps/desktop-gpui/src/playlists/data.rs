@@ -1,10 +1,10 @@
 //! Playlist identities and ordering shared by the sidebar, picker and detail view.
 use anyhow::Result;
-use lyne_app::application::AppServices;
 use serde::Deserialize;
 #[cfg(test)]
 use serde_json::json;
 use std::collections::HashSet;
+use sumi_app::application::AppServices;
 
 #[derive(Clone, Deserialize)]
 pub struct Playlist {
@@ -27,8 +27,8 @@ pub struct Groups {
     pub owned: Vec<Playlist>,
     pub saved: Vec<Playlist>,
 }
-impl From<lyne_app::app_database::LocalPlaylistRecord> for Playlist {
-    fn from(p: lyne_app::app_database::LocalPlaylistRecord) -> Self {
+impl From<sumi_app::app_database::LocalPlaylistRecord> for Playlist {
+    fn from(p: sumi_app::app_database::LocalPlaylistRecord) -> Self {
         Self {
             playlist_id: p.playlist_id,
             name: p.name,

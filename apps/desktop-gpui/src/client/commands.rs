@@ -34,7 +34,7 @@ impl CommandWorker {
                 _ => crate::model::ReplyScope::Snapshot,
             };
             let result = (|| -> Result<()> {
-                use lyne_app::application::{playback::LoadTrack, queue::QueueSource};
+                use sumi_app::application::{playback::LoadTrack, queue::QueueSource};
                 let value = match command {
                     Command::PreparedOnline {
                         generation,
@@ -123,7 +123,7 @@ impl CommandWorker {
                         );
                         app.settings()
                             .commit(
-                                lyne_app::settings::PersistentSettingsUpdate {
+                                sumi_app::settings::PersistentSettingsUpdate {
                                     volume: Some(volume as f32),
                                     ..Default::default()
                                 },

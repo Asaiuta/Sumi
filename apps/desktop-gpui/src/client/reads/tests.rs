@@ -1,8 +1,8 @@
 use super::*;
-use lyne_app::application::{AppOptions, AppRuntime};
+use sumi_app::application::{AppOptions, AppRuntime};
 
-fn queue_record(entry_id: i64, order_index: i64) -> lyne_app::app_database::QueueEntryRecord {
-    lyne_app::app_database::QueueEntryRecord {
+fn queue_record(entry_id: i64, order_index: i64) -> sumi_app::app_database::QueueEntryRecord {
+    sumi_app::app_database::QueueEntryRecord {
         track_id: None,
         online_user_id: None,
         queue_id: "active".into(),
@@ -106,7 +106,7 @@ fn metadata_request_replacement_cancels_only_the_obsolete_generation() {
 #[test]
 fn account_change_invalidates_same_track_and_shutdown_prevents_new_metadata_work() {
     let directory =
-        std::env::temp_dir().join(format!("lyne-lyric-projection-{}", rand::random::<u64>()));
+        std::env::temp_dir().join(format!("sumi-lyric-projection-{}", rand::random::<u64>()));
     let (owner, services) = AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
     let client = Client::connect(services).unwrap();
     let reads = &client.reads;
@@ -154,7 +154,7 @@ fn account_change_invalidates_same_track_and_shutdown_prevents_new_metadata_work
 #[test]
 fn repository_refresh_rejects_stale_lyrics_without_replacing_artwork() {
     let directory =
-        std::env::temp_dir().join(format!("lyne-lyric-refresh-{}", rand::random::<u64>()));
+        std::env::temp_dir().join(format!("sumi-lyric-refresh-{}", rand::random::<u64>()));
     let (owner, services) = AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
     let client = Client::connect(services).unwrap();
     let reads = &client.reads;

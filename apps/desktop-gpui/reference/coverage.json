@@ -6,7 +6,7 @@
       "implementation": "complete",
       "visual": "partial",
       "behavior": "complete",
-      "evidence": ".trellis/tasks/11-12-daily-fm-heartbeat/research/completion-20261120.md",
+      "evidence": ".trellis/research/11-12-daily-fm-heartbeat/research/completion-20261120.md",
       "implemented_behaviors": [
         "real local-library hero and recommendation actions",
         "persistent listening-session statistics",
@@ -60,7 +60,7 @@
         "shared row menus, bulk queue/playlist actions and scoped sorting with local-only fields hidden",
         "local/provider multi-disc default grouping, filtered disc-local numbering and explicit-sort flattening"
       ],
-      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
+      "organization_evidence": ".trellis/research/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "playlist-detail",
@@ -78,14 +78,14 @@
         "ordinary owned online playlist member removal, rename and delete with guarded account/ownership checks and immediate sidebar refresh",
         "local transactional stale-order-checked playlist drag and restart persistence"
       ],
-      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
+      "organization_evidence": ".trellis/research/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "daily-songs",
       "implementation": "complete",
       "visual": "complete",
       "behavior": "complete",
-      "evidence": ".trellis/tasks/11-12-daily-fm-heartbeat/research/completion-20261120.md",
+      "evidence": ".trellis/research/11-12-daily-fm-heartbeat/research/completion-20261120.md",
       "remaining": [],
       "acceptance_scope": "Installed SPlayer-Next 1.2.0 paired 1200x1040/96-DPI task controls; local fixtures only; broader responsive/motion/performance acceptance stays with its owning tasks.",
       "implemented_behaviors": [
@@ -108,7 +108,7 @@
       "implemented_behaviors": [
         "shared row menus, bulk queue/playlist actions and scoped sorting with local-only fields hidden"
       ],
-      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
+      "organization_evidence": ".trellis/research/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "video-detail",
@@ -121,7 +121,7 @@
       "implementation": "complete",
       "visual": "complete",
       "behavior": "complete",
-      "evidence": ".trellis/tasks/11-12-daily-fm-heartbeat/research/completion-20261120.md",
+      "evidence": ".trellis/research/11-12-daily-fm-heartbeat/research/completion-20261120.md",
       "remaining": [],
       "acceptance_scope": "Installed SPlayer-Next 1.2.0 paired 1200x1040/96-DPI task controls; local fixtures only; broader responsive/motion/performance acceptance stays with its owning tasks.",
       "implemented_behaviors": [
@@ -159,7 +159,7 @@
         "paired theme and responsive comparisons",
         "full other-task menu actions and broader motion acceptance"
       ],
-      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
+      "organization_evidence": ".trellis/research/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "liked",
@@ -177,7 +177,7 @@
         "paired theme and responsive comparisons",
         "full other-task menu actions and broader motion acceptance"
       ],
-      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
+      "organization_evidence": ".trellis/research/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "cloud",
@@ -202,15 +202,15 @@
         "batch insertion after current skips existing tracks, including one selected track",
         "scoped online sorting and shared row actions; native deletion rejection retains confirmation and selection"
       ],
-      "matching_evidence": ".trellis/tasks/11-13-cloud-match-entry/research/implementation-20261117.md",
+      "matching_evidence": ".trellis/research/archive/2026-11/11-13-cloud-match-entry/research/implementation-20261117.md",
       "remaining": [
         "paired responsive and motion acceptance",
         "full other-task song-menu actions and artwork"
       ],
-      "upload_evidence": ".trellis/tasks/archive/2026-11/11-12-cloud-upload/research/completion-20261122.md",
+      "upload_evidence": ".trellis/research/archive/2026-11/11-12-cloud-upload/research/completion-20261122.md",
       "upload_visual_review": "partial",
       "upload_runtime_limit": "A 1280x800 isolated fixture dialog was captured with PrintWindow. Modal geometry is close, while warning copy/icon differ and the page behind it shows a provider error. No authenticated cloud catalogue or upstream traffic was exercised.",
-      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
+      "organization_evidence": ".trellis/research/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "song-wiki",
@@ -223,7 +223,7 @@
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
-      "evidence": ".trellis/tasks/11-12-download-manager/research/execution-20261120.md, tmp/download-manager-20261120/native-release-acceptance-20261122/native-functional.json, tmp/download-manager-20261120/native-release-acceptance-20261122/release-download-settings.bmp",
+      "evidence": ".trellis/research/archive/2026-11/11-12-download-manager/research/execution-20261120.md, tmp/download-manager-20261120/native-release-acceptance-20261122/native-functional.json, tmp/download-manager-20261120/native-release-acceptance-20261122/release-download-settings.bmp",
       "remaining": [
         "Five base tiers only; advanced account entitlement mapping has no observed evidence.",
         "Live SPlayer-Next 1.2.1 paired runtime comparison is unavailable; screenshot comparison used the local 1.2.0 renderer.",
@@ -266,7 +266,7 @@
         "incremental scan refresh with terminal task evidence",
         "task-control paired screenshots and narrow-window toolbar capture"
       ],
-      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
+      "organization_evidence": ".trellis/research/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "recent",
@@ -289,7 +289,7 @@
         "row favorites and account lifecycle",
         "paired motion acceptance"
       ],
-      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
+      "organization_evidence": ".trellis/research/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "created-playlists",
@@ -309,7 +309,7 @@
         "ordinary owned online member removal, rename and delete; failures preserve input/selection and success refreshes sidebar",
         "scoped ordering and shared batch controls"
       ],
-      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
+      "organization_evidence": ".trellis/research/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "collected-playlists",
@@ -335,7 +335,7 @@
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
-      "evidence": ".trellis/tasks/11-12-player-entry-actions/research/installed-reference-paired-acceptance-20261120.md",
+      "evidence": ".trellis/research/11-12-player-entry-actions/research/installed-reference-paired-acceptance-20261120.md",
       "implemented_behaviors": [
         "header recognition entry opens the GPUI song-recognition dialog with system/microphone selection",
         "Rust capture, Shazam signature matching, NCM mapping and result/error/cancel UI are implemented",
@@ -351,7 +351,7 @@
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
-      "evidence": ".trellis/tasks/11-12-player-entry-actions/research",
+      "evidence": ".trellis/research/11-12-player-entry-actions/research",
       "implemented_behaviors": [
         "shared current-track menu supports playlist, comments, same-title search, copy/share, file clipboard/path actions and confirmed file deletion; more-actions submenu supports pointer and keyboard navigation",
         "native full-player comments panel rendered populated Netease hot/latest comments and exposed Netease/QQ Music/Kugou source choices",
@@ -367,7 +367,7 @@
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
-      "evidence": ".trellis/tasks/11-12-playback-toolbox/research",
+      "evidence": ".trellis/research/11-12-playback-toolbox/research",
       "implemented_behaviors": [
         "shared upward right-aligned more-controls menu and read-only output dialog",
         "CPAL output readback requires instance callback confirmation after play request; exclusive WASAPI uses its startup receipt",
@@ -429,7 +429,7 @@
         "comments pagination, retry, like interaction, focus and scrolling need native runtime evidence; the initial comments geometry and 1280x800/96-DPI paired view are captured",
         "recognition matched Aimer - Brave Shine to ncm:32358691 with installed SPlayer-Next paired 1280x800/96-DPI capture; no-account NCM playback remains unverified"
       ],
-      "evidence": ".trellis/tasks/11-12-native-spectrum-visual/research"
+      "evidence": ".trellis/research/11-12-native-spectrum-visual/research"
     },
     {
       "surface": "lyrics",
@@ -550,7 +550,7 @@
       "visual": "partial",
       "behavior": "complete",
       "scope": "owner-approved original MCP PRD local control loop",
-      "evidence": ".trellis/tasks/archive/2026-11/11-12-mcp-control-service/research/completion-20261120.md",
+      "evidence": ".trellis/research/archive/2026-11/11-12-mcp-control-service/research/completion-20261120.md",
       "implemented_behaviors": [
         "official SDK exercised all ten tools against optimized native application and silent local PCM",
         "authentication, bounded request/result/work ownership and write audit",
@@ -621,7 +621,7 @@
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
-      "evidence": ".trellis/tasks/11-12-desktop-system-integration/research/p6-validation-20261118.md",
+      "evidence": ".trellis/research/11-12-desktop-system-integration/research/p6-validation-20261118.md",
       "implemented_behaviors": [
         "shared typed dispatcher for all 15 application shortcut actions",
         "player and desktop lyric transport buttons use the same dispatcher",
@@ -657,7 +657,7 @@
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
-      "evidence": ".trellis/tasks/11-12-desktop-system-integration/research/p2-validation.md",
+      "evidence": ".trellis/research/11-12-desktop-system-integration/research/p2-validation.md",
       "implemented_behaviors": [
         "installed 1.2.0 menu order and submenu states captured; icons imported with source hashes",
         "HMENU baseline verified overlay toggle, directed icon reconstruction and normal Quit cleanup",
@@ -680,7 +680,7 @@
       "implementation": "complete",
       "behavior": "verified",
       "visual": "aligned-with-extensions",
-      "evidence": ".trellis/tasks/archive/2026-11/11-13-library-scan-roots-residue/research",
+      "evidence": ".trellis/research/archive/2026-11/11-13-library-scan-roots-residue/research",
       "implemented_behaviors": [
         "bounded/coalesced scans with visible running + queued state and menu cancellation verified against real task IDs",
         "multi-directory picker and per-directory admission; full scan preserves media IDs",
@@ -698,7 +698,7 @@
       "implementation": "complete",
       "visual": "complete",
       "behavior": "complete",
-      "evidence": ".trellis/tasks/11-12-daily-fm-heartbeat/research/completion-20261120.md",
+      "evidence": ".trellis/research/11-12-daily-fm-heartbeat/research/completion-20261120.md",
       "remaining": [],
       "implemented_behaviors": [
         "account-owned persistent queue marker separate from ShuffleMode",
@@ -741,7 +741,7 @@
       "remaining": [
         "full-home motion and responsive acceptance beyond this task"
       ],
-      "evidence": ".trellis/tasks/11-12-daily-fm-heartbeat/research/completion-20261120.md",
+      "evidence": ".trellis/research/11-12-daily-fm-heartbeat/research/completion-20261120.md",
       "implemented_behaviors": [
         "real local recommendations and ordered playback",
         "measured listening summary and recent activity",
@@ -762,7 +762,7 @@
       "implemented_behaviors": [
         "task-scoped shared sorting, row actions and collection selection evidence"
       ],
-      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
+      "organization_evidence": ".trellis/research/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "/artists/local",
@@ -775,7 +775,7 @@
         "task-scoped shared sorting, row actions and collection selection evidence",
         "grid name order uses background pinyin/numeric keys and differs from default order in native fixtures"
       ],
-      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
+      "organization_evidence": ".trellis/research/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "/albums/local",
@@ -788,7 +788,7 @@
         "task-scoped shared sorting, row actions and collection selection evidence",
         "grid name order uses background pinyin/numeric keys and differs from default order in native fixtures"
       ],
-      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
+      "organization_evidence": ".trellis/research/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "/artist/local/:name",
@@ -800,7 +800,7 @@
       "implemented_behaviors": [
         "task-scoped shared sorting, row actions and collection selection evidence"
       ],
-      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
+      "organization_evidence": ".trellis/research/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "/collection/local/album/:name",
@@ -813,7 +813,7 @@
         "task-scoped shared sorting, row actions and collection selection evidence",
         "disc headings preserve full-disc counts and local numbering after filtering; explicit sorting flattens"
       ],
-      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
+      "organization_evidence": ".trellis/research/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "/folders",
@@ -838,7 +838,7 @@
         "broader folder-tree visual acceptance"
       ],
       "evidence": "tmp/gpui-rewrite/continuation-qa",
-      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
+      "organization_evidence": ".trellis/research/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     },
     {
       "route": "/stats",
@@ -879,7 +879,7 @@
         "actual long-list footer and locate-current",
         "scoped sorting and local/provider row actions; non-library paths omit catalog mutations"
       ],
-      "organization_evidence": ".trellis/tasks/11-12-library-playlist-batch-sort/research/completion-20261120.md"
+      "organization_evidence": ".trellis/research/11-12-library-playlist-batch-sort/research/completion-20261120.md"
     }
   ],
   "native_resource_contracts": {
@@ -920,7 +920,7 @@
     "date": "2026-11-10",
     "status": "ready_for_owner_review",
     "scope": "main shell, local routes and details, player/lyrics/queue, implemented settings, shared controls",
-    "report": ".trellis/tasks/11-08-gpui-native-rewrite/research/overall-visual-review.md",
+    "report": ".trellis/research/11-08-gpui-native-rewrite/research/overall-visual-review.md",
     "comparison": "tmp/gpui-rewrite/continuation-qa/overall-review-comparison.png",
     "behavior": "tmp/gpui-rewrite/continuation-qa/overall-review-behavior.json",
     "binary": "tmp/gpui-rewrite/continuation-qa/bin/overall-review.exe",
@@ -934,7 +934,7 @@
     "implementation": "complete",
     "validation": "passed",
     "scope": "Local CUE parsing, virtual tracks, sample-frame range playback and ordinary library/player projection",
-    "evidence": ".trellis/tasks/archive/2026-11/11-12-cue-sheet-support/research/completion-20261122.md",
+    "evidence": ".trellis/research/archive/2026-11/11-12-cue-sheet-support/research/completion-20261122.md",
     "visual": "partial",
     "visual_evidence": "tmp/library-batch-20261120/reference1/library.png and tmp/library-batch-20261120/native3/library-persist-before.png show the ordinary library projection at 1280x800 and 96 DPI.",
     "implemented_behaviors": [
@@ -955,7 +955,7 @@
     "implementation": "complete",
     "validation": "passed",
     "scope": "Advanced lyrics P0: local repository settings, bounded matching and main-line TTML isolation",
-    "evidence": ".trellis/tasks/11-21-local-lyric-library/research/completion.md",
+    "evidence": ".trellis/research/11-21-local-lyric-library/research/completion.md",
     "implemented_behaviors": [
       "Persistent enable switch and multiple directories with native add/remove/refresh",
       "480 px repository dialog using shared controls, colors and localization",
@@ -990,7 +990,7 @@
     "default": "zh-CN",
     "catalog_keys": 1284,
     "source_files_checked": 226,
-    "evidence": ".trellis/tasks/11-12-ui-localization/research/completion-20261121.md",
+    "evidence": ".trellis/research/11-12-ui-localization/research/completion-20261121.md",
     "implemented_behaviors": [
       "Live language switch with stable settings and icon identities",
       "Existing input drafts and placeholder updates",

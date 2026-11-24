@@ -160,7 +160,7 @@ pub struct DesktopLyric {
 }
 impl DesktopLyric {
     fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        window.set_window_title("SPlayer Next Desktop Lyric");
+        window.set_window_title("Sumi Desktop Lyric");
         let style = cx.global::<Preferences>().desktop_lyric.clone();
         let initial = size(window.viewport_size().width, px(style.height()));
         let origin = style

@@ -150,7 +150,7 @@ impl MediaSourcesView {
         let app = self.model.read(cx).client.services.clone();
         let work = cx.background_executor().spawn(async move {
             app.analysis()
-                .scan_library(lyne_app::application::analysis::LibraryScanRequest {
+                .scan_library(sumi_app::application::analysis::LibraryScanRequest {
                     path,
                     source_key: Some(source_key),
                     display_name: None,
@@ -195,49 +195,30 @@ impl MediaSourcesView {
                 crate::tr!("media_sources.this_folder_is_empty").into()
             }
         });
-        let mut center = div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .text_size(px(14.))
-            .line_height(px(20.))
-            .child(
-                svg()
-                    .path("icons/next/server.svg")
-                    .size(px(48.))
-                    .text_color(tint(colors.muted, 0.2)),
-            )
-            .child(
-                div()
-                    .mt(px(16.))
-                    .text_color(tint(colors.muted, 0.6))
-                    .child(label(message)),
-            );
+        let failed = error.is_some();
+        let mut content = div().child(label(message));
         if !configured && error.is_none() {
-            center = center
+            content = content
                 .child(
                     div()
-                        .mt(px(4.))
                         .text_size(px(12.))
-                        .text_color(tint(colors.muted, 0.4))
+                        .opacity(0.7)
                         .child(label(crate::tr!(
                             "media_sources.click_the_button_at_the_top_right_to_add_one"
                         ))),
                 )
                 .child(
-                    div().mt(px(16.)).child(
-                        ActionButton::labeled(
-                            "source-go-settings",
-                            crate::tr!("media_sources.go_to_settings"),
-                            "",
-                            36.,
-                        )
-                        .tonal(colors.accent)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSettings))),
-                    ),
+                    ActionButton::labeled(
+                        "source-go-settings",
+                        crate::tr!("media_sources.go_to_settings"),
+                        "",
+                        36.,
+                    )
+                    .tonal(colors.accent)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSettings))),
                 );
-        } else if error.is_some() {
-            center = center.child(div().mt(px(16.)).child(
+        } else if failed {
+            content = content.child(
                 ActionButton::labeled("source-retry", crate::tr!("cloud.retry"), "", 36.).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.model.update(cx, |m, cx| m.refresh(cx));
@@ -246,15 +227,9 @@ impl MediaSourcesView {
                         }
                     }),
                 ),
-            ));
+            );
         }
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(center)
+        crate::surface::state(Some("assets.server"), content, failed, cx)
     }
 }
 impl Render for MediaSourcesView {

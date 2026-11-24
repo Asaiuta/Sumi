@@ -103,7 +103,7 @@ fn radio(label: crate::i18n::Message, icon: Icon, action: MenuAction, checked: b
 /// splitting UTF-8 or leaving a dangling UTF-16 surrogate.
 pub(super) fn display_title(title: &str) -> String {
     if title.is_empty() {
-        return "SPlayer-Next".into();
+        return "Sumi".into();
     }
     let mut chars = title.chars();
     let mut result: String = chars.by_ref().take(20).collect();
@@ -310,7 +310,7 @@ mod tests {
         assert_eq!(
             labels,
             [
-                "SPlayer-Next",
+                "Sumi",
                 "添加到我喜欢",
                 "---",
                 "上一曲",
@@ -415,7 +415,7 @@ mod tests {
 
     #[test]
     fn titles_are_bounded_without_splitting_unicode() {
-        assert_eq!(display_title(""), "SPlayer-Next");
+        assert_eq!(display_title(""), "Sumi");
         assert_eq!(
             display_title("12345678901234567890"),
             "12345678901234567890"

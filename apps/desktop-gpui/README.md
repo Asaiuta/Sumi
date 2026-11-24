@@ -26,7 +26,7 @@ mock pages. Their navigation and related controls remain inactive.
 ## Build and run on Windows
 
 Requires the root workspace's pinned Rust 1.99.1 toolchain, Visual Studio C++
-tools and PowerShell 7.4+. The desktop links `lyne-app` directly; it neither
+tools and PowerShell 7.4+. The desktop links `sumi-app` directly; it neither
 builds nor launches `audio_server.exe`.
 
 ```powershell
@@ -35,13 +35,13 @@ pwsh -NoProfile -File apps/desktop-gpui/scripts/run.ps1
 ```
 
 The build script discovers Visual Studio with `vswhere`; a developer prompt or
-`LYNE_VCVARS64` can supply it explicitly. `CARGO_TARGET_DIR` is honored. All
+`SUMI_VCVARS64` can supply it explicitly. `CARGO_TARGET_DIR` is honored. All
 packages share the root Cargo.lock and target directory. The launcher accepts
-`-DataDir` and `-Binary`; data defaults to `%LOCALAPPDATA%/SPlayer/GPUI`.
+`-DataDir` and `-Binary`; data defaults to `%LOCALAPPDATA%/Sumi/GPUI`.
 Startup initializes application services off the GPUI thread. Closing signals
 cancellation, then joins owned workers after the window event loop exits.
 There is no runtime dependency on Node, Python, a WebView, or a local listener.
-Legacy `LYNE_AUDIO_ORIGIN`, `LYNE_AUDIO_TOKEN` and `LYNE_AUDIO_SERVER_PATH`
+Legacy `SUMI_AUDIO_ORIGIN`, `SUMI_AUDIO_TOKEN` and `SUMI_AUDIO_SERVER_PATH`
 variables do not select an alternate desktop transport.
 
 ## Validation

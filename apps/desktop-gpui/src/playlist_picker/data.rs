@@ -1,14 +1,14 @@
 pub use crate::playlists::data::Playlist;
 use crate::selection::TrackRef;
 use anyhow::{Context, Result, ensure};
-use lyne_app::application::AppServices;
+use sumi_app::application::AppServices;
 
 #[derive(Clone)]
 pub enum Target {
     Local(Vec<String>),
     Online {
         user: u64,
-        ids: Vec<lyne_app::TrackId>,
+        ids: Vec<sumi_app::TrackId>,
     },
 }
 impl Target {

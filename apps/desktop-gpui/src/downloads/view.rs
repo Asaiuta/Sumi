@@ -7,8 +7,8 @@ use crate::{
 };
 use gpui_kit::base::Button;
 use gpui_kit::prelude::FluentBuilder;
-use lyne_app::application::downloads::{Action, DownloadJob, DownloadPage, Status};
 use std::time::Duration;
+use sumi_app::application::downloads::{Action, DownloadJob, DownloadPage, Status};
 
 struct ProgressCell {
     client: Arc<Client>,
@@ -292,7 +292,7 @@ impl DownloadsView {
                         .await?;
                     let count = page.jobs.len();
                     paths.extend(page.jobs.into_iter().filter_map(|job| job.file_path).map(
-                        |path| lyne_app::application::queue::QueueSource {
+                        |path| sumi_app::application::queue::QueueSource {
                             path: path.to_string_lossy().into_owned(),
                             source_key: None,
                         },
@@ -558,6 +558,40 @@ impl Render for DownloadsView {
         let count = self.page.as_ref().map_or(0, |p| p.total);
         let completed = self.page.as_ref().is_some_and(|p| p.completed > 0);
         let len = self.page.as_ref().map_or(0, |p| p.jobs.len());
+        let empty_surface = if !enabled || len == 0 {
+            let failed = enabled && self.error.is_some();
+            let content = if !enabled {
+                div().child(crate::tr!(
+                    "downloads.downloads_are_disabled_enable_them_in_settings"
+                ))
+            } else if let Some(error) = self.error.clone() {
+                div().child(label(error)).child(
+                    ActionButton::labeled(
+                        "download-retry-page",
+                        crate::tr!("cloud.retry"),
+                        "assets.refresh",
+                        32.,
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| s.refresh(cx))),
+                )
+            } else {
+                div().child(if self.fetch.is_some() {
+                    crate::tr!("cloud.loading")
+                } else if self.filter == 2 {
+                    crate::tr!("downloads.no_completed_downloads_yet")
+                } else {
+                    crate::tr!("downloads.no_download_tasks")
+                })
+            };
+            Some(crate::surface::state(
+                Some("assets.downloads"),
+                content,
+                failed,
+                cx,
+            ))
+        } else {
+            None
+        };
         let view = cx.entity().downgrade();
         let tabs = div()
             .px(px(20.))
@@ -699,11 +733,6 @@ impl Render for DownloadsView {
                             .child(crate::tf!("daily.songs", count = count)),
                     ),
             )
-            .when(!enabled, |el| {
-                el.child(crate::tr!(
-                    "downloads.downloads_are_disabled_enable_them_in_settings"
-                ))
-            })
             .when(enabled, |el| el.child(tabs))
             .when(enabled && len > 0, |el| {
                 el.child(
@@ -737,34 +766,21 @@ impl Render for DownloadsView {
                         ),
                 )
             })
-            .when_some(self.error.clone(), |el, error| {
-                el.child(
-                    ActionButton::labeled(
-                        "download-retry-page",
-                        &error.to_string(),
-                        "assets.refresh",
-                        32.,
+            .when_some(
+                self.error.clone().filter(|_| enabled && len > 0),
+                |el, error| {
+                    el.child(
+                        ActionButton::labeled(
+                            "download-retry-page",
+                            &error.to_string(),
+                            "assets.refresh",
+                            32.,
+                        )
+                        .on_click(cx.listener(|s, _, _, cx| s.refresh(cx))),
                     )
-                    .on_click(cx.listener(|s, _, _, cx| s.refresh(cx))),
-                )
-            })
-            .when(enabled && len == 0 && self.error.is_none(), |el| {
-                el.child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(rgb(colors.muted))
-                        .child(if self.fetch.is_some() {
-                            crate::tr!("cloud.loading")
-                        } else if self.filter == 2 {
-                            crate::tr!("downloads.no_completed_downloads_yet")
-                        } else {
-                            crate::tr!("downloads.no_download_tasks")
-                        }),
-                )
-            })
+                },
+            )
+            .when_some(empty_surface, |el, state| el.child(state))
             .when(enabled && len > 0, |el| {
                 el.child(
                     uniform_list(

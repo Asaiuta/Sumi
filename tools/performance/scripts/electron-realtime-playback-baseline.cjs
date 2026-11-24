@@ -20,8 +20,8 @@ const {
 
 const defaultOutDir = path.join(appRoot, "output", "electron-realtime-playback-baseline");
 const outputFileName = "realtime-playback-baseline.json";
-const workerEnvName = "LYNE_ELECTRON_REALTIME_WORKER";
-const runIdEnvName = "LYNE_ELECTRON_REALTIME_RUN_ID";
+const workerEnvName = "SUMI_ELECTRON_REALTIME_WORKER";
+const runIdEnvName = "SUMI_ELECTRON_REALTIME_RUN_ID";
 
 const parseArgs = (argv) => {
   const options = {

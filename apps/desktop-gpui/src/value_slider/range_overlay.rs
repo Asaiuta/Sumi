@@ -3,7 +3,7 @@ use super::SliderStyle;
 use gpui_kit::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct RangeOverlay {
+pub(crate) struct RangeOverlay {
     start: Option<f32>,
     end: Option<f32>,
     active: bool,

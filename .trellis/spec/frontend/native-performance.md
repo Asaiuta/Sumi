@@ -36,7 +36,9 @@ acceptance. Exit 1 is a workload/runner error; 2 is unavailable required metrics
 - Embedded collection requires the explicit non-default `native-probe` build.
   The owned worker waits on named kernel events; JSON files carry bounded requests
   and completed responses with validated IDs. There is no socket or fake player.
-  Normal builds reject probe arguments. `LYNE_DATA_DIR` isolates data.
+  Normal builds reject probe arguments. GPUI uses the `SumiProbe` event prefix and
+  reads `SUMI_DATA_DIR`; set that variable to a fresh directory inside the project
+  for every native-probe process. Do not attach to an existing user profile.
 - Visual requests pass through the feature-gated UI action, with a reply after
   the main-window update. Use `Inspect` to wait for settled rendering or route
   content. Validate settings category indices before opening a category and
@@ -56,7 +58,7 @@ acceptance. Exit 1 is a workload/runner error; 2 is unavailable required metrics
   The option sets initial window `focus=false`, skips application activation and
   suppresses an activating startup-error MessageBox. Its ready receipt records
   `no_activate=true`. It only controls a new instance: collectors must create a
-  fresh `LYNE_DATA_DIR` because existing-instance admission can still wake a primary.
+  fresh `SUMI_DATA_DIR` because existing-instance admission can still wake a primary.
 - A background collector must not call global input/cursor/foreground activation
   APIs or reuse the restoring `NativeWindow.__init__`. Reuse capture alone, resize
   with NOACTIVATE/NOZORDER, and bind owned-HWND messages to current PID, geometry,
@@ -72,7 +74,7 @@ acceptance. Exit 1 is a workload/runner error; 2 is unavailable required metrics
   never invokes those APIs.
 
 - Only the explicit frozen-sidecar path uses HTTP/WS fixture credentials and
-  `LYNE_AUDIO_ORIGIN/TOKEN`. Never send fixture traffic to upstream accounts.
+  `SUMI_AUDIO_ORIGIN/TOKEN`. Never send fixture traffic to upstream accounts.
 - Owned service follows `audio-runtime-paths` env names and uses generated PCM16
   silence plus plain LRC and word-timed YRC, matching both architectures. Record UI/service CPU and memory separately. Terminate only
   owned children, attempt WM_CLOSE for UI first, and retain exit records.

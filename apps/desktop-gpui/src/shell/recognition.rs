@@ -7,10 +7,10 @@ use crate::{
     typography::label,
 };
 use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
-use lyne_app::application::ncm::recognition::{
+use std::{sync::Arc, time::Duration};
+use sumi_app::application::ncm::recognition::{
     CaptureControl, CaptureSource, RecognitionPhase, RecognitionResult,
 };
-use std::{sync::Arc, time::Duration};
 
 const CAPTURE_SUPPORTED: bool = cfg!(windows);
 

@@ -1,7 +1,7 @@
 //! Cloud mutations share the catalogue's owner; the dialog retains only one page.
 use super::*;
 mod view;
-use lyne_app::{
+use sumi_app::{
     TrackId,
     application::{AppError, ncm::types::CloudMatchRequest},
 };
@@ -241,7 +241,7 @@ impl CloudView {
 }
 
 async fn candidates(
-    app: &lyne_app::application::AppServices,
+    app: &sumi_app::application::AppServices,
     user: Option<u64>,
     query: &str,
 ) -> Result<Vec<Entry>, AppError> {
@@ -275,7 +275,7 @@ async fn candidates(
             .ncm()
             .search_catalog(
                 query.into(),
-                lyne_app::application::ncm::browse::Kind::Song,
+                sumi_app::application::ncm::browse::Kind::Song,
                 0,
             )?
             .result()

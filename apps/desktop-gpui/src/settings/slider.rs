@@ -1,5 +1,6 @@
 //! Settings sliders share the reference's rail, marks, thumb and hover tooltip.
 use super::*;
+use crate::value_slider::{SliderStyle, primitive};
 use gpui_kit::base::{Placement, Positioner};
 
 struct Interaction {
@@ -91,7 +92,7 @@ impl RenderOnce for SettingSlider {
         let bounds = interaction.read(cx).bounds;
         let value = (self.format)(slider.value().end());
         let width = f32::from(bounds.size.width);
-        let thumb_x = (width * ratio).clamp(5. * scale, (width - 5. * scale).max(5. * scale));
+        let thumb_x = primitive::horizontal_thumb_center_x(width, ratio, 5. * scale);
         let colors = crate::theme::colors(cx);
         let hover =
             !self.disabled && (interaction.read(cx).hovered || interaction.read(cx).dragging);
@@ -124,56 +125,33 @@ impl RenderOnce for SettingSlider {
                 .absolute()
                 .size_full(),
             )
-            .child(
-                Slider::new(&self.state)
-                    .disabled(disabled)
-                    .w_full()
-                    .h(unit(14.))
-                    .accessibility_label(self.label)
-                    .child(
-                        SliderTrack::new(&self.state)
-                            .disabled(disabled)
-                            .size_full()
-                            .flex()
-                            .items_center()
-                            .child(
-                                SliderIndicator::new(&self.state)
-                                    .w_full()
-                                    .h(unit(4.))
-                                    .relative()
-                                    .rounded_full()
-                                    .bg(tint(colors.ink, 0.12))
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .left_0()
-                                            .top_0()
-                                            .h_full()
-                                            .w(relative(ratio))
-                                            .rounded_full()
-                                            .bg(rgb(colors.accent)),
-                                    )
-                                    .child(
-                                        SliderThumb::new(&self.state)
-                                            .disabled(disabled)
-                                            .on_hover(move |hovered, _, cx| {
-                                                thumb_hover.update(cx, |this, cx| {
-                                                    this.hovered = *hovered;
-                                                    cx.notify();
-                                                });
-                                            })
-                                            .absolute()
-                                            .left(px(thumb_x))
-                                            .ml(unit(-7.))
-                                            .top(unit(-5.))
-                                            .size(unit(14.))
-                                            .rounded_full()
-                                            .bg(rgb(colors.accent))
-                                            .shadow_sm(),
-                                    ),
-                            ),
-                    ),
-            )
+            .child(primitive::render(
+                &self.state,
+                primitive::Appearance {
+                    style: SliderStyle {
+                        ink: colors.accent,
+                        track: tint(colors.ink, 0.12),
+                        height: 14. * scale,
+                        rail: 4. * scale,
+                        thumb: 14. * scale,
+                        vertical: false,
+                    },
+                    ratio,
+                    thumb: 14. * scale,
+                    fill: primitive::Fill::Start,
+                    disabled,
+                    label: self.label.into(),
+                    vertical_bleed: 0.,
+                    overlay: None,
+                    horizontal_thumb_x: Some(thumb_x),
+                },
+                move |hovered, _, cx| {
+                    thumb_hover.update(cx, |this, cx| {
+                        this.hovered = *hovered;
+                        cx.notify();
+                    });
+                },
+            ))
             .child(
                 div()
                     .relative()

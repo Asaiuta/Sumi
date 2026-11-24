@@ -43,8 +43,8 @@ is not a verified source match. See the active task's PRD and coverage matrix.
   requests, domain errors, bounded admission and joined lifecycle.
 - The desktop owns one `AppRuntime`; the GPUI thread awaits readiness while
   background workers perform initialization and synchronous service waits.
-- `LYNE_DATA_DIR` selects isolated data. Legacy `LYNE_AUDIO_ORIGIN`,
-  `LYNE_AUDIO_TOKEN` and `LYNE_AUDIO_SERVER_PATH` do not select a service.
+- `SUMI_DATA_DIR` selects isolated data. Legacy `SUMI_AUDIO_ORIGIN`,
+  `SUMI_AUDIO_TOKEN` and `SUMI_AUDIO_SERVER_PATH` do not select a service.
 - Client commands call `AppServices` directly; use typed queue/playback methods.
   Outbound provider/artwork HTTP remains bounded and off the UI thread.
 - Scan task terminal statuses are `success/error/canceled`; a library root's
@@ -313,6 +313,32 @@ is false. The queued activation callback then addresses a destroyed window.
 
 Correct: arm from native success, validate current native foreground at activation
 callbacks, and close through the current typed popup owner on real loss.
+
+## Page-level empty and failure surfaces
+
+- `surface::state(icon, content, failed, cx)` owns the full-content centered
+  frame, 48px icon, 14px/20px text baseline, 12px icon gap, 8px body gap and
+  560px maximum body width. Empty copy uses the current muted theme color.
+  Failures use `theme::tokens::ERROR`.
+- Route views own state selection, icon key, copy, hints and actions. Preserve
+  page-specific actions inside `content`; the shared frame must not own account,
+  loading, filtering, service or retry policy.
+- Use the failure surface for a first-load error when no content rows exist.
+  When rows remain visible, keep the local or paged error feedback with those
+  rows. Present a given failure once in the main page content.
+- Keep loading, signed-out, disabled, genuinely empty and no-match states distinguishable.
+  Song filtering continues to use `surface::no_matching_songs`.
+- Validate the route and settled state through the isolated native probe. Use
+  local fixtures and block provider traffic when capturing failure states.
+
+```rust
+crate::surface::state(
+    Some("assets.my_cloud"),
+    div().child(error).child(retry_action),
+    true,
+    cx,
+)
+```
 
 ## Shared virtual lists and online playback preparation
 
@@ -595,7 +621,9 @@ callbacks, and close through the current typed popup owner on real loss.
   glyph once with sampled alpha; overlapping dim/bright layers alter color.
 - Settings sliders share hit testing, mark clicks, disabled semantics and
   preview/release persistence. Presets own coherent parameter updates; no
-  separate per-slider persistence loops.
+  separate per-slider persistence loops. Their track, fill and thumb use
+  `value_slider::primitive`; retain the settings-specific endpoint inset and
+  marks, tooltip, disabled opacity and callbacks in the settings wrapper.
 - Queue uses explicit virtual spacer rows. Compact and full variants share row
   interaction ownership; compact selection/confirmed clear closes its popup.
 - Queue order is projected by stable `entry_id`; the view consumes the committed

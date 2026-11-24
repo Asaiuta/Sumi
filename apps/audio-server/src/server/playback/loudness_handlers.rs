@@ -3,7 +3,7 @@ use crate::server::request_types::{
     application_error_response, complete, LoadRequest, ScanBackgroundRequest,
 };
 use actix_web::{web, HttpResponse};
-use lyne_app::application::{
+use sumi_app::application::{
     analysis::tasks::{CancelResult, TaskKind},
     jobs::Cancellation,
     queue::QueueSource,
@@ -66,9 +66,9 @@ pub(super) async fn cancel_scan_loudness_task(
     }
 }
 
-pub(super) fn analysis_error_response(error: lyne_app::application::AppError) -> HttpResponse {
+pub(super) fn analysis_error_response(error: sumi_app::application::AppError) -> HttpResponse {
     match error {
-        lyne_app::application::AppError::Busy => {
+        sumi_app::application::AppError::Busy => {
             crate::server::request_types::too_many_requests_response(
                 "Too many analysis jobs in progress, please retry later",
             )
@@ -82,11 +82,11 @@ mod tests {
     #[test]
     fn analysis_errors_preserve_timeout_and_overload_status() {
         assert_eq!(
-            analysis_error_response(lyne_app::application::AppError::Busy).status(),
+            analysis_error_response(sumi_app::application::AppError::Busy).status(),
             429
         );
         assert_eq!(
-            analysis_error_response(lyne_app::application::AppError::Timeout(
+            analysis_error_response(sumi_app::application::AppError::Timeout(
                 "operation timed out".into()
             ))
             .status(),

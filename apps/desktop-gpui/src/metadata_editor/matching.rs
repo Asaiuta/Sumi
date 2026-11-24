@@ -1,14 +1,14 @@
 use super::*;
 use crate::theme::tokens;
 use futures_util::{StreamExt, stream};
-use lyne_app::application::ncm::{
+use sumi_app::application::ncm::{
     browse::{Entry, Kind},
     types::ResolveNcmTrackLyricsRequest,
 };
 
 #[derive(Clone)]
 pub(super) struct Candidate {
-    id: lyne_app::TrackId,
+    id: sumi_app::TrackId,
     name: String,
     artist: String,
     album: String,
@@ -203,7 +203,7 @@ impl MetadataEditor {
                         if query.is_empty() {
                             return (
                                 index,
-                                Err(lyne_app::application::AppError::InvalidInput(
+                                Err(sumi_app::application::AppError::InvalidInput(
                                     crate::tr!("metadata_editor.enter_a_title_or_artist_first")
                                         .into(),
                                 )),
@@ -221,7 +221,7 @@ impl MetadataEditor {
                         let mut page = tokio::select! {
                             biased;
                             _ = cancel.cancelled() => {
-                                return (index, Err(lyne_app::application::AppError::Cancelled));
+                                return (index, Err(sumi_app::application::AppError::Cancelled));
                             }
                             result = ticket.result() => match result {
                                 Ok(page) => page,
@@ -245,7 +245,7 @@ impl MetadataEditor {
             while let Some((index, result)) = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => {
-                    return Err(lyne_app::application::AppError::Cancelled);
+                    return Err(sumi_app::application::AppError::Cancelled);
                 }
                 result = searches.next() => result,
             } {
@@ -262,7 +262,7 @@ impl MetadataEditor {
                             .sum::<usize>(),
                     );
                     if retained > 4 * 1024 * 1024 {
-                        return Err(lyne_app::application::AppError::InvalidInput(
+                        return Err(sumi_app::application::AppError::InvalidInput(
                             crate::tr!(
                                 "metadata_editor.candidates_exceed_4_mib_select_fewer_tracks"
                             )
@@ -274,7 +274,7 @@ impl MetadataEditor {
             }
             results.sort_unstable_by_key(|(index, _)| *index);
             if app.accounts().snapshot()?.result().await?.revision != account {
-                return Err(lyne_app::application::AppError::Conflict(
+                return Err(sumi_app::application::AppError::Conflict(
                     crate::tr!("metadata_editor.the_account_changed_match_again").into(),
                 ));
             }
@@ -385,7 +385,7 @@ impl MetadataEditor {
 }
 
 async fn candidate_patch(
-    app: &lyne_app::application::AppServices,
+    app: &sumi_app::application::AppServices,
     candidate: Candidate,
     expected_account: Option<u64>,
     cancel: Cancellation,
@@ -428,17 +428,17 @@ async fn candidate_patch(
 // The provider boundary supplies assets; account/cancellation checks and draft
 // construction are identical for real requests and deterministic offline tests.
 async fn candidate_patch_with<F, Fut>(
-    app: &lyne_app::application::AppServices,
+    app: &sumi_app::application::AppServices,
     candidate: Candidate,
     expected_account: Option<u64>,
     cancel: Cancellation,
     fetch: F,
 ) -> anyhow::Result<(Patch, Option<Arc<RenderImage>>)>
 where
-    F: FnOnce(lyne_app::TrackId, Option<String>) -> Fut,
+    F: FnOnce(sumi_app::TrackId, Option<String>) -> Fut,
     Fut: std::future::Future<
             Output = anyhow::Result<(
-                lyne_app::application::ncm::types::ResolvedNcmTrackLyrics,
+                sumi_app::application::ncm::types::ResolvedNcmTrackLyrics,
                 Option<Vec<u8>>,
             )>,
         >,
@@ -453,7 +453,7 @@ where
     cancel.check()?;
     let artwork = artwork
         .map(|bytes| {
-            lyne_app::metadata::editor::validate_cover(&bytes).map_err(anyhow::Error::msg)?;
+            sumi_app::metadata::editor::validate_cover(&bytes).map_err(anyhow::Error::msg)?;
             let image =
                 crate::image_decode::render_image(crate::image_decode::decode(&bytes, 300)?);
             Ok::<_, anyhow::Error>((Arc::<[u8]>::from(bytes), image))
@@ -538,7 +538,7 @@ fn rank(
 #[cfg(test)]
 mod tests {
     use super::{far, normalize, rank};
-    use lyne_app::{TrackId, application::ncm::browse::Entry};
+    use sumi_app::{TrackId, application::ncm::browse::Entry};
 
     #[test]
     fn matching_penalizes_wrong_versions_without_automatically_selecting_them() {
@@ -560,10 +560,10 @@ mod tests {
     fn candidate_assets_are_atomic_and_reject_late_cancel_or_account_change() {
         use super::{Candidate, candidate_patch_with};
         use futures_lite::future::block_on;
-        use lyne_app::application::ncm::types::ResolvedNcmTrackLyrics;
-        use lyne_app::application::{AppOptions, AppRuntime, jobs::Cancellation};
+        use sumi_app::application::ncm::types::ResolvedNcmTrackLyrics;
+        use sumi_app::application::{AppOptions, AppRuntime, jobs::Cancellation};
         let directory =
-            std::env::temp_dir().join(format!("lyne-tag-assets-{:016x}", rand::random::<u64>()));
+            std::env::temp_dir().join(format!("sumi-tag-assets-{:016x}", rand::random::<u64>()));
         let (owner, app) = AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
         let mut entry = Entry::unresolved(TrackId::Ncm(1));
         entry.name = "Matched title".into();
@@ -607,7 +607,7 @@ mod tests {
             Cancellation::default(),
             |_, _| async {
                 let mut lyrics = assets();
-                lyrics.lyrics = lyne_app::application::lyrics::read_lyric_lines_from_payload(
+                lyrics.lyrics = sumi_app::application::lyrics::read_lyric_lines_from_payload(
                     &serde_json::json!({"lrc":{"lyric":"[00:01.23]Test line"}}),
                 );
                 Ok((lyrics, Some(bytes.clone())))
@@ -673,9 +673,9 @@ mod tests {
     #[test]
     fn stale_account_and_cancelled_candidate_stop_before_provider_io() {
         use super::{Candidate, candidate_patch};
-        use lyne_app::application::{AppOptions, AppRuntime, jobs::Cancellation};
+        use sumi_app::application::{AppOptions, AppRuntime, jobs::Cancellation};
         let directory =
-            std::env::temp_dir().join(format!("lyne-tag-match-{:016x}", rand::random::<u64>()));
+            std::env::temp_dir().join(format!("sumi-tag-match-{:016x}", rand::random::<u64>()));
         let (owner, app) = AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
         let candidate = Candidate::from_entry(Entry::unresolved(TrackId::Ncm(1))).unwrap();
         let stale = futures_lite::future::block_on(candidate_patch(

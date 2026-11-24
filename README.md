@@ -1,5 +1,5 @@
 <div align="center">
-  <h1>Lyne</h1>
+  <h1>Sumi</h1>
   <p>Rust 音频引擎驱动的高保真桌面音乐播放器</p>
 
 > 项目正在积极开发中，功能、接口和数据结构仍可能调整。
@@ -7,7 +7,7 @@
 
 ## 介绍
 
-Lyne 是一个桌面音乐播放器，桌面界面采用 Rust + GPUI Kit，直接调用同一进程中的应用服务。应用服务复用 audio-engine-core 的解码、DSP 和分析 API，并管理播放、媒体库、队列和账户。HTTP/WebSocket 服务是独立的可选工具。
+Sumi 是一个桌面音乐播放器，桌面界面采用 Rust + GPUI Kit，直接调用同一进程中的应用服务。应用服务复用 audio-engine-core 的解码、DSP 和分析 API，并管理播放、媒体库、队列和账户。HTTP/WebSocket 服务是独立的可选工具。
 
 Tauri/SolidJS 旧应用已于 2026-11-09 移除。当前只维护 GPUI 桌面端，不提供旧版兼容或自动数据迁移；原生界面的未完成功能继续独立开发，删除旧版不代表功能或视觉等价验收已经通过。
 
@@ -41,11 +41,11 @@ Tauri/SolidJS 旧应用已于 2026-11-09 移除。当前只维护 GPUI 桌面端
 ## 项目结构
 
 ```text
-Lyne/
+Sumi/
 ├── Cargo.toml / Cargo.lock / rust-toolchain.toml  # 统一工作区与 Rust 1.99.1
 ├── apps/desktop-gpui/        # GPUI 窗口、展示状态和应用生命周期
 ├── apps/audio-server/       # 可选 HTTP/WebSocket 适配器
-├── crates/lyne-app/          # 应用服务，直接使用 Core/AutoMix
+├── crates/sumi-app/          # 应用服务，直接使用 Core/AutoMix
 │   ├── src/application/     # 类型化操作、订阅、任务与退出回收
 │   ├── src/player/          # 音频线程、输出和实时回调
 │   ├── src/app_database/    # SQLite 数据访问
@@ -80,7 +80,7 @@ pwsh -NoProfile -File scripts/cargo.ps1 test --workspace --locked
 pwsh -NoProfile -File apps/desktop-gpui/scripts/run.ps1
 ```
 
-默认产物为 target/release/lyne-desktop-gpui.exe。脚本支持仓库内的 CARGO_TARGET_DIR；启动脚本支持 -Binary、-DataDir 显式路径。可选服务使用 `pwsh -NoProfile -File scripts/cargo.ps1 build --release --locked -p lyne-audio-server` 单独构建，产物名为 audio_server.exe。当前提供原生可执行文件和启动脚本，安装器尚未完成。
+默认产物为 target/release/sumi-desktop-gpui.exe。脚本支持仓库内的 CARGO_TARGET_DIR；启动脚本支持 -Binary、-DataDir 显式路径。可选服务使用 `pwsh -NoProfile -File scripts/cargo.ps1 build --release --locked -p sumi-audio-server` 单独构建，产物名为 audio_server.exe。当前提供原生可执行文件和启动脚本，安装器尚未完成。
 
 默认数据目录为 %LOCALAPPDATA%/SPlayer/GPUI。更详细的运行与功能边界见 [原生桌面说明](apps/desktop-gpui/README.md)。
 
@@ -132,7 +132,7 @@ npm --prefix tools/performance test
 - 音频参数更新尽量使用 atomic/lock-free 模式
 - 音频回调路径避免阻塞操作和不必要分配
 - 本地扫描使用批量写入、文件封面引用和受控内存批次
-- 关键路径通过 `crates/lyne-app/benches/` 下的基准测试持续约束
+- 关键路径通过 `crates/sumi-app/benches/` 下的基准测试持续约束
 
 ### 当前原生基线（2026-11-12）
 
@@ -140,13 +140,13 @@ npm --prefix tools/performance test
 
 ### 真实曲库基准
 
-在一组 594 个文件、约 23.14 GB 的真实本地曲库 warm-cache 基准中，Lyne 默认 2-worker 扫描用时约 1.18 秒，索引 593 个条目，峰值 RSS 约 33 MB。作为对照，SPlayer native scanner baseline 本轮用时约 2.18 秒，索引 590 个条目，峰值 RSS 约 93 MB。
+在一组 594 个文件、约 23.14 GB 的真实本地曲库 warm-cache 基准中，Sumi 默认 2-worker 扫描用时约 1.18 秒，索引 593 个条目，峰值 RSS 约 33 MB。作为对照，SPlayer native scanner baseline 本轮用时约 2.18 秒，索引 590 个条目，峰值 RSS 约 93 MB。
 
 这些数字只代表该语料与该环境，不等同于所有磁盘、冷缓存、WebDAV 或异常标签文件的通用结论。完整命令、数据和限制见 [Real Library Benchmark](docs/performance/real-library-benchmark.md)。
 
 ### 真实播放响应基准
 
-在同一首本地 96 kHz FLAC 的 warm-cache 播放基准中，Lyne streaming-first-buffer 的 light-DSP 配置首播 p50 约 1.2 ms、窗口内后退 seek 合计 p50 约 15.7 ms、queue next-track 到播放推进约 14.3 ms；同口径 WebAudio light-DSP 对照分别约 30.4 ms、32.4 ms、388.1 ms。WebAudio 在 resume 和普通 seek convergence 上仍更快。
+在同一首本地 96 kHz FLAC 的 warm-cache 播放基准中，Sumi streaming-first-buffer 的 light-DSP 配置首播 p50 约 1.2 ms、窗口内后退 seek 合计 p50 约 15.7 ms、queue next-track 到播放推进约 14.3 ms；同口径 WebAudio light-DSP 对照分别约 30.4 ms、32.4 ms、388.1 ms。WebAudio 在 resume 和普通 seek convergence 上仍更快。
 
 这些结果用于约束播放响应和资源占用，不等同于完整音质体验证明。额外的 44.1 kHz FLAC、MP3、120 MB 级 FLAC 矩阵、30 分钟 native 稳定性样本、callback/DSP/resampler 实时预算证据，以及 THD+N、频响、限幅、重采样 stopband、dither/noise-shaping 频谱、公开 EBU 响度/true-peak 参考语料和全输出链 intersample true-peak 的离线客观质量测量，见 [Playback Latency Benchmark](docs/performance/playback-latency-benchmark.md)。
 
@@ -194,7 +194,7 @@ npm --prefix tools/performance test
 
 ```powershell
 $env:RUSTFLAGS = "-C target-cpu=native"
-pwsh -NoProfile -File scripts/cargo.ps1 build --release -p lyne-desktop-gpui
+pwsh -NoProfile -File scripts/cargo.ps1 build --release -p sumi-desktop-gpui
 ```
 
 ### 可选 HTTP 服务的 AVX2 / AVX-512 构建
@@ -217,7 +217,7 @@ pwsh -NoProfile -File scripts/tests/build_all.tests.ps1
 
 ## 免责声明
 
-Lyne 的网易云音乐相关能力依赖第三方接口或协议行为，仅供个人学习、研究和互操作性探索。使用者需要自行确认所在地区、平台协议和使用场景的合法性，不得将本项目用于违法、侵权、绕过平台限制或损害第三方权益的用途。
+Sumi 的网易云音乐相关能力依赖第三方接口或协议行为，仅供个人学习、研究和互操作性探索。使用者需要自行确认所在地区、平台协议和使用场景的合法性，不得将本项目用于违法、侵权、绕过平台限制或损害第三方权益的用途。
 
 本项目按现状提供，不对可用性、稳定性、数据准确性或第三方服务可访问性作出保证。因使用本项目产生的账号、数据、版权、服务条款或其他风险，由使用者自行承担。
 

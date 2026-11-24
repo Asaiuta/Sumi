@@ -1,5 +1,9 @@
 # Asset provenance
 
+## Temporary Sumi mark
+
+icons/sumi.svg is based on the user-provided square SVG. Its background card and border are removed, and the foreground bars use currentColor so the native views can apply the active accent color.
+
 ## Current visual baseline: SPlayer-Next 1.2.0
 
 `icons/next/` comes from the installed renderer at

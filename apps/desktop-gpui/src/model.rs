@@ -51,13 +51,13 @@ pub struct Playback {
     pub album: String,
     pub file_path: Option<String>,
     pub media_id: Option<String>,
-    pub track_id: Option<lyne_app::TrackId>,
+    pub track_id: Option<sumi_app::TrackId>,
     pub current_queue_entry_id: Option<i64>,
     pub volume: f64,
     pub repeat: RepeatMode,
     pub shuffle: ShuffleMode,
     pub heartbeat: bool,
-    pub fm: Option<lyne_app::application::ncm::radio::FmOptions>,
+    pub fm: Option<sumi_app::application::ncm::radio::FmOptions>,
     pub has_cover_art: bool,
     pub connected: bool,
     pub revision: u64,
@@ -66,7 +66,7 @@ pub struct Playback {
     pub ancillary_revision: u64,
     /// Explicit seek identity, independent of periodic clock corrections.
     pub seek_revision: u64,
-    pub ab_loop: lyne_app::application::playback::AbLoopSnapshot,
+    pub ab_loop: sumi_app::application::playback::AbLoopSnapshot,
     /// The pending seek target. Shared by every clone: each surface keeps its
     /// own projection of the same playback state, and they must agree on the
     /// target or one of them rewinds the others.
@@ -120,7 +120,7 @@ pub struct StateStamp {
     transport: u64,
     clock: u64,
     ancillary: u64,
-    identity: (Option<String>, Option<String>, Option<lyne_app::TrackId>),
+    identity: (Option<String>, Option<String>, Option<sumi_app::TrackId>),
     queue_entry_id: Option<i64>,
 }
 
@@ -137,7 +137,7 @@ impl Playback {
 
     pub fn apply_snapshot_reply(
         &mut self,
-        snapshot: &lyne_app::application::playback::PlaybackSnapshot,
+        snapshot: &sumi_app::application::playback::PlaybackSnapshot,
         before: &StateStamp,
         scope: ReplyScope,
         now: Instant,
@@ -149,7 +149,7 @@ impl Playback {
 
     pub fn apply_snapshot(
         &mut self,
-        state: &lyne_app::application::playback::PlaybackSnapshot,
+        state: &sumi_app::application::playback::PlaybackSnapshot,
         now: Instant,
     ) {
         self.duration = state.duration.max(0.);
@@ -325,10 +325,10 @@ impl Playback {
 
     pub fn apply_application_event(
         &mut self,
-        event: &lyne_app::application::messages::Event,
+        event: &sumi_app::application::messages::Event,
         now: Instant,
     ) -> bool {
-        use lyne_app::application::messages::Event;
+        use sumi_app::application::messages::Event;
         if matches!(event, Event::Seek { revision, .. } if *revision < self.seek_revision) {
             return false;
         }

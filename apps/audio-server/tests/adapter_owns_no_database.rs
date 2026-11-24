@@ -1,4 +1,4 @@
-//! The headless adapter reaches storage only through `lyne_app` service
+//! The headless adapter reaches storage only through `sumi_app` service
 //! tickets, which run SQL on the application's own threads. A database handle
 //! held here would put blocking SQLite work back on Actix workers.
 

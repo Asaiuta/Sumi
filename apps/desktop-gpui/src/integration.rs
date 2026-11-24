@@ -40,11 +40,11 @@ pub(crate) fn write_wave(audio: &std::path::Path, seconds: u32) {
 #[test]
 #[ignore = "requires a real output device; isolated embedded audio runtime"]
 fn cache_clear_preserves_playback_preload_seek_and_replay() {
-    use lyne_app::application::{
+    use sumi_app::application::{
         AppOptions, AppRuntime, cache_usage::ClearCache, queue::QueueSource,
     };
     let directory =
-        std::env::temp_dir().join(format!("lyne-clear-playback-{}", rand::random::<u64>()));
+        std::env::temp_dir().join(format!("sumi-clear-playback-{}", rand::random::<u64>()));
     fs::create_dir(&directory).unwrap();
     let options = AppOptions::in_directory(&directory);
     let songs = options.paths.cache_dir.join("ncm-audio");
@@ -145,7 +145,7 @@ fn cache_clear_preserves_playback_preload_seek_and_replay() {
 #[ignore = "requires a real output device; isolated embedded audio runtime"]
 fn embedded_scan_queue_play_pause_seek_and_lyrics() {
     let directory =
-        std::env::temp_dir().join(format!("lyne-native-contract-{}", rand::random::<u64>()));
+        std::env::temp_dir().join(format!("sumi-native-contract-{}", rand::random::<u64>()));
     assert!(
         !directory.exists(),
         "Refuse to overwrite existing test data"
@@ -158,14 +158,14 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
         "[00:00.00]开始\n[00:04.00]继续\n",
     )
     .expect("write lyrics");
-    let (mut runtime, services) = lyne_app::application::AppRuntime::start(
-        lyne_app::application::AppOptions::in_directory(directory.join("data")),
+    let (mut runtime, services) = sumi_app::application::AppRuntime::start(
+        sumi_app::application::AppOptions::in_directory(directory.join("data")),
     )
     .expect("start embedded application");
     let client = Client::connect(services.clone()).expect("connect typed native projection");
     services
         .analysis()
-        .scan_library(lyne_app::application::analysis::LibraryScanRequest {
+        .scan_library(sumi_app::application::analysis::LibraryScanRequest {
             path: directory.join("music").to_string_lossy().into_owned(),
             display_name: None,
             source_key: None,
@@ -301,7 +301,7 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
         || {
             matches!(
                 events.try_recv(),
-                Ok(lyne_app::application::messages::Event::Position { .. })
+                Ok(sumi_app::application::messages::Event::Position { .. })
             )
         },
         "application position stream",
@@ -465,7 +465,7 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
     );
     services
         .playback()
-        .repeat(lyne_app::player::RepeatMode::Off)
+        .repeat(sumi_app::player::RepeatMode::Off)
         .unwrap()
         .blocking_result()
         .unwrap();
@@ -514,7 +514,7 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
     fs::copy(&audio, child.join("second.wav")).expect("nested silent fixture");
     services
         .analysis()
-        .scan_library(lyne_app::application::analysis::LibraryScanRequest {
+        .scan_library(sumi_app::application::analysis::LibraryScanRequest {
             path: directory.join("music").to_string_lossy().into_owned(),
             display_name: None,
             source_key: None,
@@ -690,8 +690,8 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
     client.shutdown().unwrap();
     runtime.shutdown().unwrap();
     assert!(close.elapsed() < Duration::from_secs(15));
-    let (runtime, services) = lyne_app::application::AppRuntime::start(
-        lyne_app::application::AppOptions::in_directory(directory.join("data")),
+    let (runtime, services) = sumi_app::application::AppRuntime::start(
+        sumi_app::application::AppOptions::in_directory(directory.join("data")),
     )
     .unwrap();
     assert_eq!(

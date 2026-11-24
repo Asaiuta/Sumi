@@ -4,6 +4,52 @@ use super::*;
 use gpui_kit::base::motion::{self, Transition};
 use std::time::Duration;
 
+pub(super) struct SearchRow {
+    pub(super) category: usize,
+    id: &'static str,
+    label: &'static str,
+    description: SharedString,
+    normalized: String,
+    parent: Option<&'static str>,
+    visible: bool,
+}
+
+impl SearchRow {
+    fn from_row(category: usize, row: &SettingRow) -> Self {
+        let description = row.description.clone();
+        let normalized = format!("{} {description}", crate::i18n::text(row.label)).to_lowercase();
+        Self {
+            category,
+            id: row.id,
+            label: row.label,
+            description,
+            normalized,
+            parent: row.parent,
+            visible: row.visible,
+        }
+    }
+
+    pub(super) fn from_categories(categories: &[(usize, Vec<Section>)]) -> Vec<Self> {
+        categories
+            .iter()
+            .flat_map(|(category, sections)| Self::for_category(*category, sections))
+            .collect()
+    }
+
+    pub(super) fn for_category(category: usize, sections: &[Section]) -> Vec<Self> {
+        sections
+            .iter()
+            .flat_map(|section| &section.rows)
+            .map(|row| Self::from_row(category, row))
+            .collect()
+    }
+
+    pub(super) fn replace_category(rows: &mut Vec<Self>, category: usize, sections: &[Section]) {
+        rows.retain(|row| row.category != category);
+        rows.extend(Self::for_category(category, sections));
+    }
+}
+
 pub(super) struct Locate {
     id: &'static str,
     entered: Instant,
@@ -19,7 +65,7 @@ impl SettingsView {
 
     pub(super) fn search(
         &self,
-        categories: &[(usize, Vec<Section>)],
+        rows: &[SearchRow],
         height: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -42,92 +88,86 @@ impl SettingsView {
         let query = self.input.read(cx).value().trim().to_lowercase();
         let colors = crate::theme::colors(cx);
         let mut results = Vec::new();
-        for (category, sections) in categories {
-            for row in sections.iter().flat_map(|section| &section.rows) {
-                if query.is_empty()
-                    || !format!("{} {}", row.label, row.description)
-                        .to_lowercase()
-                        .contains(&query)
-                {
-                    continue;
-                }
-                let id = ElementId::from(SharedString::from(format!("{category}-{}", row.id)));
-                let hover = window.use_keyed_state((id.clone(), "search-hover"), cx, |_, _| false);
-                let fill = motion::transition(
-                    (id.clone(), "search-fill"),
-                    if *hover.read(cx) { 0.08 } else { 0. },
-                    crate::controls::standard(200),
-                    window,
-                    cx,
-                );
-                let category = *category;
-                let target_id = if row.visible {
-                    row.id
-                } else {
-                    row.parent.unwrap_or(row.id)
-                };
-                results.push(
-                    div()
-                        .id((id, "result"))
-                        .w_full()
-                        .min_w_0()
-                        .flex_shrink_0()
-                        .px(self.unit(12.))
-                        .py(self.unit(8.))
-                        .rounded(self.unit(8.))
-                        .bg(tint(colors.ink, fill))
-                        .cursor_pointer()
-                        .flex()
-                        .flex_col()
-                        .on_hover(move |value, _, cx| {
-                            hover.update(cx, |hover, cx| {
-                                *hover = *value;
-                                cx.notify();
-                            })
-                        })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
-                                if this.category != category {
-                                    this.select_category(category, cx);
-                                }
-                                this.locate = Some(Locate {
-                                    id: target_id,
-                                    entered: Instant::now(),
-                                    scroll: None,
-                                    finished: false,
-                                });
-                                this.input
-                                    .update(cx, |input, cx| input.set_value("", window, cx));
-                                cx.stop_propagation();
-                                cx.notify();
-                            }),
-                        )
-                        .child(
-                            div()
-                                .text_size(self.unit(12.))
-                                .line_height(self.unit(16.))
-                                .text_color(tint(colors.muted, 0.4))
-                                .child(crate::typography::label(super::categories()[category].1)),
-                        )
-                        .child(
-                            div()
-                                .text_size(self.unit(14.))
-                                .line_height(self.unit(20.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(crate::typography::label(row.label)),
-                        )
-                        .child(
-                            div()
-                                .text_size(self.unit(12.))
-                                .line_height(self.unit(16.))
-                                .truncate()
-                                .text_color(tint(colors.muted, 0.5))
-                                .child(crate::typography::label(row.description.clone())),
-                        )
-                        .into_any_element(),
-                );
+        for row in rows {
+            if !query.is_empty() && !row.normalized.contains(&query) {
+                continue;
             }
+            let id = ElementId::from(SharedString::from(format!("{}-{}", row.category, row.id)));
+            let hover = window.use_keyed_state((id.clone(), "search-hover"), cx, |_, _| false);
+            let fill = motion::transition(
+                (id.clone(), "search-fill"),
+                if *hover.read(cx) { 0.08 } else { 0. },
+                crate::controls::standard(200),
+                window,
+                cx,
+            );
+            let category = row.category;
+            let target_id = if row.visible {
+                row.id
+            } else {
+                row.parent.unwrap_or(row.id)
+            };
+            results.push(
+                div()
+                    .id((id, "result"))
+                    .w_full()
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .px(self.unit(12.))
+                    .py(self.unit(8.))
+                    .rounded(self.unit(8.))
+                    .bg(tint(colors.ink, fill))
+                    .cursor_pointer()
+                    .flex()
+                    .flex_col()
+                    .on_hover(move |value, _, cx| {
+                        hover.update(cx, |hover, cx| {
+                            *hover = *value;
+                            cx.notify();
+                        })
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            if this.category != category {
+                                this.select_category(category, cx);
+                            }
+                            this.locate = Some(Locate {
+                                id: target_id,
+                                entered: Instant::now(),
+                                scroll: None,
+                                finished: false,
+                            });
+                            this.input
+                                .update(cx, |input, cx| input.set_value("", window, cx));
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .text_size(self.unit(12.))
+                            .line_height(self.unit(16.))
+                            .text_color(tint(colors.muted, 0.4))
+                            .child(crate::typography::label(super::categories()[category].1)),
+                    )
+                    .child(
+                        div()
+                            .text_size(self.unit(14.))
+                            .line_height(self.unit(20.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(crate::typography::label(crate::i18n::text(row.label))),
+                    )
+                    .child(
+                        div()
+                            .text_size(self.unit(12.))
+                            .line_height(self.unit(16.))
+                            .truncate()
+                            .text_color(tint(colors.muted, 0.5))
+                            .child(crate::typography::label(row.description.clone())),
+                    )
+                    .into_any_element(),
+            );
         }
         if results.is_empty() {
             results.push(
@@ -291,4 +331,70 @@ fn pulse(seconds: f32) -> f32 {
         _ => return 0.,
     };
     from + (to - from) * Easing::EaseInOut.sample((seconds % 0.5) / 0.5)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SearchRow;
+    use crate::settings::{Section, SettingRow};
+    use gpui_kit::{SharedString, div};
+
+    fn section(row_id: &'static str) -> Section {
+        Section {
+            title: "settings.general_978",
+            beta: false,
+            rows: vec![SettingRow::block(row_id, div())],
+        }
+    }
+
+    #[test]
+    fn search_index_normalizes_the_label_and_description_once() {
+        let section = Section {
+            title: "settings.general_978",
+            beta: false,
+            rows: vec![SettingRow {
+                id: "settings.interface_language",
+                label: "settings.interface_language",
+                description: SharedString::from("Display Language"),
+                content: div(),
+                parent: None,
+                visible: true,
+            }],
+        };
+
+        let rows = SearchRow::for_category(3, &[section]);
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].category, 3);
+        assert!(rows[0].normalized.contains("display language"));
+        assert!(
+            rows[0]
+                .normalized
+                .contains(&crate::i18n::text("settings.interface_language").to_lowercase())
+        );
+    }
+
+    #[test]
+    fn refreshing_a_category_preserves_search_rows_from_other_categories() {
+        let mut rows = SearchRow::from_categories(&[
+            (0, vec![section("settings.interface_language")]),
+            (1, vec![section("settings.appearance")]),
+        ]);
+
+        SearchRow::replace_category(&mut rows, 0, &[section("settings.remember_window_state")]);
+
+        assert!(
+            rows.iter()
+                .any(|row| row.category == 1 && row.id == "settings.appearance")
+        );
+        assert!(
+            rows.iter()
+                .any(|row| { row.category == 0 && row.id == "settings.remember_window_state" })
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|row| { row.category == 0 && row.id == "settings.interface_language" })
+        );
+    }
 }

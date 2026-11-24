@@ -401,7 +401,12 @@ pub fn install(
                     host.reset_taskbar();
                     Request::RefreshMedia
                 }
-                Input::Native(Ok(native::Event::ThemeChanged)) => Request::RefreshMedia,
+                Input::Native(Ok(native::Event::ThemeChanged)) => {
+                    if let Err(error) = host.sync_tray_theme() {
+                        log::error!("Cannot update tray icon theme: {error:#}");
+                    }
+                    Request::RefreshMedia
+                }
                 Input::Native(Ok(native::Event::TaskbarClick(command))) => {
                     if let Some(action) = taskbar::click(command) {
                         cx.update(|cx| actions::dispatch(action, cx));

@@ -26,7 +26,7 @@ use windows::{
 
 use super::tray;
 
-const SUBCLASS_ID: usize = 0x4c59_4e45;
+const SUBCLASS_ID: usize = 0x5355_4d49;
 const TRAY_ID: u32 = 1;
 // The SDK defines this as a macro; windows 0.62 projects its component constants.
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
@@ -68,6 +68,7 @@ pub struct NativeHost {
     // retag/borrow the callback allocation while Win32 dispatches synchronously.
     callback: NonNull<CallbackState>,
     icon: OwnedIcon,
+    icon_dark: bool,
     title: String,
     tray_present: bool,
     media: Option<super::smtc::Smtc>,
@@ -99,14 +100,15 @@ impl NativeHost {
             (0xc000..=0xffff).contains(&wake_message),
             "wake message is not a registered message"
         );
-        let tray_message = unsafe { RegisterWindowMessageW(w!("Lyne.TrayCallback.v1")) };
+        let tray_message = unsafe { RegisterWindowMessageW(w!("Sumi.TrayCallback.v1")) };
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         let taskbar_button_created = unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) };
         ensure!(
             tray_message != 0 && taskbar_created != 0 && taskbar_button_created != 0,
             "could not register tray messages"
         );
-        let icon = OwnedIcon::load()?;
+        let icon_dark = dark_menu_icons();
+        let icon = OwnedIcon::load(icon_dark)?;
         let callback = NonNull::from(Box::leak(Box::new(CallbackState {
             sender,
             wake_message,
@@ -122,6 +124,7 @@ impl NativeHost {
             hwnd,
             callback,
             icon,
+            icon_dark,
             title: tray::display_title(""),
             tray_present: false,
             media: None,
@@ -360,6 +363,27 @@ impl NativeHost {
         Ok(())
     }
 
+    pub fn sync_tray_theme(&mut self) -> Result<()> {
+        self.ensure_window()?;
+        let dark = dark_menu_icons();
+        if dark == self.icon_dark {
+            return Ok(());
+        }
+        let icon = OwnedIcon::load(dark)?;
+        if self.tray_present {
+            let mut data = self.notify_data();
+            data.hIcon = icon.0;
+            data.uFlags = NIF_ICON;
+            ensure!(
+                unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool(),
+                "could not update notification icon theme"
+            );
+        }
+        self.icon = icon;
+        self.icon_dark = dark;
+        Ok(())
+    }
+
     pub fn recreate_tray(&mut self) -> Result<()> {
         self.ensure_window()?;
         let mut data = self.notify_data();
@@ -540,9 +564,14 @@ impl OwnedIcon {
         ))
     }
 
-    fn load() -> Result<Self> {
+    fn load(dark: bool) -> Result<Self> {
         let edge = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
-        let resource = ico_resource(include_bytes!("../../assets/tray/tray.ico"), edge as u32)?;
+        let bytes: &[u8] = if dark {
+            include_bytes!("../../assets/tray/sumi-dark.ico")
+        } else {
+            include_bytes!("../../assets/tray/sumi-light.ico")
+        };
+        let resource = ico_resource(bytes, edge as u32)?;
         Self::png(resource, edge)
     }
 }
@@ -785,7 +814,7 @@ mod tests {
             CreateWindowExW(
                 Default::default(),
                 w!("STATIC"),
-                w!("Lyne DWM preview contract"),
+                w!("Sumi DWM preview contract"),
                 WS_OVERLAPPEDWINDOW,
                 0,
                 0,
@@ -862,11 +891,16 @@ mod tests {
 
     #[test]
     fn embedded_icon_directory_selects_a_bounded_image() {
-        let bytes = include_bytes!("../../assets/tray/tray.ico");
-        for edge in [16, 20, 24, 32, 48, 256] {
-            assert!(!ico_resource(bytes, edge).unwrap().is_empty());
+        let icons = [
+            include_bytes!("../../assets/tray/sumi-light.ico").as_slice(),
+            include_bytes!("../../assets/tray/sumi-dark.ico").as_slice(),
+        ];
+        for bytes in icons {
+            for edge in [16, 20, 24, 32, 48, 256] {
+                assert!(!ico_resource(bytes, edge).unwrap().is_empty());
+            }
         }
-        assert!(ico_resource(&bytes[..12], 16).is_err());
+        assert!(ico_resource(&icons[0][..12], 16).is_err());
         assert!(ico_resource(&[0, 0, 1, 0, 0, 0], 16).is_err());
     }
 

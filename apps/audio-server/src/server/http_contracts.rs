@@ -160,12 +160,12 @@ mod tests {
     #[actix_web::test]
     async fn queue_mutation_envelopes_return_committed_entries_and_preserve_failures() {
         let root =
-            std::env::temp_dir().join(format!("lyne-queue-contract-{}", rand::random::<u64>()));
+            std::env::temp_dir().join(format!("sumi-queue-contract-{}", rand::random::<u64>()));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("queue.wav");
         std::fs::write(&path, b"").unwrap();
-        let (owner, readiness) = lyne_app::application::AppRuntime::launch(
-            lyne_app::application::AppOptions::in_directory(&root),
+        let (owner, readiness) = sumi_app::application::AppRuntime::launch(
+            sumi_app::application::AppOptions::in_directory(&root),
         )
         .unwrap();
         let state = readiness.await.unwrap().unwrap();
@@ -285,18 +285,18 @@ mod tests {
     #[actix_web::test]
     async fn history_tracks_and_clear_round_trip_preserves_media() {
         let root =
-            std::env::temp_dir().join(format!("lyne-history-contract-{}", rand::random::<u64>()));
-        let options = lyne_app::application::AppOptions::in_directory(&root);
+            std::env::temp_dir().join(format!("sumi-history-contract-{}", rand::random::<u64>()));
+        let options = sumi_app::application::AppOptions::in_directory(&root);
         options.paths.ensure().unwrap();
         let database =
-            lyne_app::app_database::AppDatabase::open(&options.paths.app_db_path).unwrap();
+            sumi_app::app_database::AppDatabase::open(&options.paths.app_db_path).unwrap();
         let path = "D:/Music/history-contract.flac";
         let media_id = database.record_media_stub(path).unwrap();
         database
             .append_playback_history(None, path, "play", Some(0.0), None)
             .unwrap();
         drop(database);
-        let (owner, readiness) = lyne_app::application::AppRuntime::launch(options).unwrap();
+        let (owner, readiness) = sumi_app::application::AppRuntime::launch(options).unwrap();
         let state = readiness.await.unwrap().unwrap();
         let app = actix_test::init_service(
             App::new()
@@ -339,8 +339,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let database = lyne_app::app_database::AppDatabase::open(
-            lyne_app::runtime::RuntimePaths::in_directory(&root).app_db_path,
+        let database = sumi_app::app_database::AppDatabase::open(
+            sumi_app::runtime::RuntimePaths::in_directory(&root).app_db_path,
         )
         .unwrap();
         assert!(database
@@ -355,12 +355,12 @@ mod tests {
     #[actix_web::test]
     async fn listening_routes_return_measured_summary_and_ranked_tracks() {
         let root =
-            std::env::temp_dir().join(format!("lyne-listening-contract-{}", rand::random::<u64>()));
-        let options = lyne_app::application::AppOptions::in_directory(&root);
+            std::env::temp_dir().join(format!("sumi-listening-contract-{}", rand::random::<u64>()));
+        let options = sumi_app::application::AppOptions::in_directory(&root);
         options.paths.ensure().unwrap();
         let database =
-            lyne_app::app_database::AppDatabase::open(&options.paths.app_db_path).unwrap();
-        let snapshot = lyne_app::app_database::PlaybackRuntimeSnapshot {
+            sumi_app::app_database::AppDatabase::open(&options.paths.app_db_path).unwrap();
+        let snapshot = sumi_app::app_database::PlaybackRuntimeSnapshot {
             position_secs: Some(300.),
             duration_secs: Some(400.),
             volume: Some(0.),
@@ -379,7 +379,7 @@ mod tests {
             .checkpoint_listening(listening, 6500, true)
             .unwrap();
         drop(database);
-        let (owner, readiness) = lyne_app::application::AppRuntime::launch(options).unwrap();
+        let (owner, readiness) = sumi_app::application::AppRuntime::launch(options).unwrap();
         let state = readiness.await.unwrap().unwrap();
         let app = actix_test::init_service(
             App::new()
@@ -432,14 +432,14 @@ mod tests {
 
     #[actix_web::test]
     async fn local_likes_validate_identity_and_publish_only_after_success() {
-        let root = std::env::temp_dir().join(format!("lyne-likes-{}", rand::random::<u64>()));
-        let options = lyne_app::application::AppOptions::in_directory(&root);
+        let root = std::env::temp_dir().join(format!("sumi-likes-{}", rand::random::<u64>()));
+        let options = sumi_app::application::AppOptions::in_directory(&root);
         options.paths.ensure().unwrap();
         let database =
-            lyne_app::app_database::AppDatabase::open(&options.paths.app_db_path).unwrap();
+            sumi_app::app_database::AppDatabase::open(&options.paths.app_db_path).unwrap();
         let media_id = database.record_media_stub("D:/Music/liked.wav").unwrap();
         drop(database);
-        let (owner, readiness) = lyne_app::application::AppRuntime::launch(options).unwrap();
+        let (owner, readiness) = sumi_app::application::AppRuntime::launch(options).unwrap();
         let state = readiness.await.unwrap().unwrap();
         let mut events = state.playback().events().unwrap();
         let app = actix_test::init_service(
@@ -492,14 +492,14 @@ mod tests {
     #[actix_web::test]
     async fn authenticated_sidecar_readiness_reaches_playback_state() {
         use std::sync::Arc;
-        let root = std::env::temp_dir().join(format!("lyne-readiness-{}", rand::random::<u64>()));
-        let options = lyne_app::application::AppOptions::in_directory(&root);
+        let root = std::env::temp_dir().join(format!("sumi-readiness-{}", rand::random::<u64>()));
+        let options = sumi_app::application::AppOptions::in_directory(&root);
         options.paths.ensure().unwrap();
         let database =
-            lyne_app::app_database::AppDatabase::open(&options.paths.app_db_path).unwrap();
+            sumi_app::app_database::AppDatabase::open(&options.paths.app_db_path).unwrap();
         let token = Arc::new("readiness-contract-test".to_string());
         drop(database);
-        let (owner, readiness) = lyne_app::application::AppRuntime::launch(options).unwrap();
+        let (owner, readiness) = sumi_app::application::AppRuntime::launch(options).unwrap();
         let state = readiness.await.unwrap().unwrap();
         let app = actix_test::init_service(
             App::new()

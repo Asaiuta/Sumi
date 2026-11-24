@@ -12,7 +12,7 @@ pub enum Fill {
     Center,
 }
 
-pub(super) struct Appearance {
+pub(crate) struct Appearance {
     pub style: SliderStyle,
     pub ratio: f32,
     pub thumb: f32,
@@ -22,11 +22,14 @@ pub(super) struct Appearance {
     /// How far a vertical thumb may extend beyond the rail's ends.
     pub vertical_bleed: f32,
     pub overlay: Option<super::range_overlay::RangeOverlay>,
+    /// An absolute horizontal thumb center, used when the owner has measured its rail.
+    pub horizontal_thumb_x: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Geometry {
     thumb: f32,
+    horizontal_thumb_x: Option<f32>,
     fill_start: f32,
     fill_length: f32,
 }
@@ -49,13 +52,18 @@ impl Geometry {
         };
         Self {
             thumb,
+            horizontal_thumb_x: if style.vertical {
+                None
+            } else {
+                appearance.horizontal_thumb_x
+            },
             fill_start,
             fill_length: fill_end - fill_start,
         }
     }
 }
 
-pub(super) fn render(
+pub(crate) fn render(
     state: &Entity<SliderState>,
     appearance: Appearance,
     on_thumb_hover: impl Fn(&bool, &mut Window, &mut App) + 'static,
@@ -130,9 +138,11 @@ pub(super) fn render(
                 .bg(rgb(style.ink))
                 .shadow_sm()
                 .when(!style.vertical, |el| {
-                    el.left(relative(geometry.thumb))
-                        .ml(px(-thumb / 2.))
-                        .top(px((style.rail - thumb) / 2.))
+                    let el = match geometry.horizontal_thumb_x {
+                        Some(x) => el.left(px(x)),
+                        None => el.left(relative(geometry.thumb)),
+                    };
+                    el.ml(px(-thumb / 2.)).top(px((style.rail - thumb) / 2.))
                 })
                 .when(style.vertical, |el| {
                     el.bottom(px(geometry.thumb * style.height))
@@ -158,9 +168,13 @@ pub(super) fn render(
         )
 }
 
+pub(crate) fn horizontal_thumb_center_x(width: f32, ratio: f32, endpoint_inset: f32) -> f32 {
+    (width * ratio).clamp(endpoint_inset, (width - endpoint_inset).max(endpoint_inset))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Appearance, Fill, Geometry, SliderStyle};
+    use super::{Appearance, Fill, Geometry, SliderStyle, horizontal_thumb_center_x};
     use gpui_kit::rgb;
 
     fn appearance(ratio: f32, scale: f32) -> Appearance {
@@ -180,6 +194,7 @@ mod tests {
             label: "EQ".into(),
             vertical_bleed: 2. * scale,
             overlay: None,
+            horizontal_thumb_x: None,
         }
     }
 
@@ -233,5 +248,21 @@ mod tests {
         assert_eq!(Geometry::new(&legacy).thumb, 1.);
         legacy.ratio = 0.37;
         assert_eq!(Geometry::new(&legacy).fill_length, 0.37);
+    }
+
+    #[test]
+    fn setting_thumb_center_keeps_scaled_endpoint_inset_and_midpoint() {
+        for (width, scale) in [(100., 1.), (150., 1.5), (200., 2.)] {
+            let inset = 5. * scale;
+            assert_eq!(horizontal_thumb_center_x(width, 0., inset), inset);
+            assert_eq!(horizontal_thumb_center_x(width, 0.5, inset), width * 0.5);
+            assert_eq!(horizontal_thumb_center_x(width, 1., inset), width - inset);
+        }
+        assert_eq!(horizontal_thumb_center_x(6., 0.5, 5.), 5.);
+
+        let mut setting = appearance(0.5, 1.);
+        setting.style.vertical = false;
+        setting.horizontal_thumb_x = Some(horizontal_thumb_center_x(100., 0., 5.));
+        assert_eq!(Geometry::new(&setting).horizontal_thumb_x, Some(5.));
     }
 }

@@ -1,6 +1,6 @@
 use crate::server::request_types::application_error_response;
 use actix_web::{web, HttpResponse};
-use lyne_app::application::AppServices;
+use sumi_app::application::AppServices;
 
 crate::server::http_contracts::define_http_routes! {
     GET "/diagnostics/runtime" => get_runtime_diagnostics,

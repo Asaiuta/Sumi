@@ -1,5 +1,5 @@
 use super::data::Accounts;
-use lyne_app::application::accounts::{AccountSnapshot, AccountSummary};
+use sumi_app::application::accounts::{AccountSnapshot, AccountSummary};
 #[test]
 fn active_account_projection_requires_saved_credentials() {
     let accounts: Accounts = AccountSnapshot {

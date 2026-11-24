@@ -5,7 +5,8 @@ use crate::{
     menu::{ContextMenuExt, DropdownMenu, MenuItem},
     typography::label,
 };
-use lyne_app::application::ncm::queue::QueueAction;
+use gpui_kit::prelude::FluentBuilder;
+use sumi_app::application::ncm::queue::QueueAction;
 
 impl DailyView {
     fn heading(&self, cx: &mut Context<Self>) -> Div {
@@ -238,7 +239,6 @@ impl Render for DailyView {
         let count = self.data.as_ref().map_or(0, |d| d.tracks.len());
         self.scroll
             .sync(count, 1, px(crate::track_row::row_height(cx)));
-        let colors = crate::theme::colors(cx);
         let mut page = div()
             .size_full()
             .min_h_0()
@@ -246,6 +246,36 @@ impl Render for DailyView {
             .flex_col()
             .child(self.heading(cx))
             .child(self.picker.clone());
+        let retry = |cx: &mut Context<Self>| {
+            ActionButton::labeled(
+                "daily-retry",
+                crate::tr!("cloud.retry"),
+                "assets.refresh",
+                30.,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.load(None, true, cx)))
+        };
+        if count == 0 || self.identity.0.is_none() {
+            let failed = self.error.is_some();
+            let message: crate::i18n::Message = if let Some(error) = &self.error {
+                error.clone()
+            } else if self.identity.0.is_none() {
+                crate::tr!("daily.sign_in_to_see_daily_recommendations").into()
+            } else if self.loading {
+                crate::tr!("daily.loading").into()
+            } else {
+                crate::tr!("daily.no_daily_recommendations_available").into()
+            };
+            let content = div()
+                .child(label(message))
+                .when(failed, |el| el.child(retry(cx)));
+            return page.child(crate::surface::state(
+                Some("assets.daily_picks"),
+                content,
+                failed,
+                cx,
+            ));
+        }
         if let Some(error) = &self.error {
             page = page.child(
                 div()
@@ -254,38 +284,7 @@ impl Render for DailyView {
                     .flex()
                     .gap(px(12.))
                     .child(error.clone())
-                    .child(
-                        ActionButton::labeled(
-                            "daily-retry",
-                            crate::tr!("cloud.retry"),
-                            "assets.refresh",
-                            30.,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.load(None, true, cx))),
-                    ),
-            );
-        }
-        if count == 0 || self.identity.0.is_none() {
-            let message = if self.identity.0.is_none() {
-                crate::tr!("daily.sign_in_to_see_daily_recommendations")
-            } else if self.loading {
-                crate::tr!("daily.loading")
-            } else if self.error.is_some() {
-                crate::tr!("daily.could_not_load_daily_recommendations")
-            } else {
-                crate::tr!("daily.no_daily_recommendations_available")
-            };
-            return page.child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(12.))
-                    .text_color(tint(colors.muted, 0.5))
-                    .child(icon("assets.daily_picks", 48., colors.muted).opacity(0.2))
-                    .child(label(message)),
+                    .child(retry(cx)),
             );
         }
         page.child(if self.selection.active {

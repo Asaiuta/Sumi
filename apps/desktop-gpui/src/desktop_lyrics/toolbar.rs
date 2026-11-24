@@ -189,7 +189,7 @@ impl DesktopLyric {
     }
     pub(super) fn toolbar(&self, opacity: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let title = if self.playback.title.is_empty() {
-            "SPlayer Next Desktop Lyric"
+            "Sumi Desktop Lyric"
         } else {
             &self.playback.title
         };

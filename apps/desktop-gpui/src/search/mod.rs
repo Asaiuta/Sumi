@@ -73,7 +73,7 @@ pub struct SearchView {
     _input: Subscription,
     cover_revision: u64,
     likes_revision: u64,
-    current_song: Option<lyne_app::TrackId>,
+    current_song: Option<sumi_app::TrackId>,
     _updates: Task<()>,
     _history_errors: Task<()>,
 }

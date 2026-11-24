@@ -10,8 +10,8 @@ use crate::{
     track_row::{TrackRow, quality_tag as tag},
 };
 use gpui_kit::{prelude::FluentBuilder, *};
-use lyne_app::TrackId;
 use std::sync::Arc;
+use sumi_app::TrackId;
 pub struct PresentationOptions {
     pub show_album: bool,
     pub metadata_links: bool,

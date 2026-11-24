@@ -1,0 +1,143 @@
+//! Stable-ID cache for provider lyrics; legacy local-metadata keys stay readable.
+use crate::application::lyrics::LyricLine;
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+const MAX_ENTRY_BYTES: u64 = 2 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum OnlineLyricKey {
+    Track(crate::TrackId),
+    Metadata {
+        title: String,
+        artist: Option<String>,
+    },
+}
+
+impl OnlineLyricKey {
+    pub(super) fn from_metadata(title: Option<&str>, artist: Option<&str>) -> Option<Self> {
+        let title = title.map(str::trim).filter(|title| !title.is_empty())?;
+        Some(Self::Metadata {
+            title: title.to_owned(),
+            artist: artist
+                .map(str::trim)
+                .filter(|artist| !artist.is_empty())
+                .map(str::to_owned),
+        })
+    }
+
+    fn path(&self, cache_dir: &Path) -> PathBuf {
+        let name = match self {
+            Self::Track(id) => format!("{}-{}.json", id.provider(), id.local()),
+            Self::Metadata { title, artist } => {
+                use std::{
+                    collections::hash_map::DefaultHasher,
+                    hash::{Hash, Hasher},
+                };
+                let mut hasher = DefaultHasher::new();
+                title.trim().to_lowercase().hash(&mut hasher);
+                artist
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .to_lowercase()
+                    .hash(&mut hasher);
+                format!("{:016x}.json", hasher.finish())
+            }
+        };
+        cache_dir
+            .join(crate::application::cache_usage::LYRIC_DIRECTORY)
+            .join(name)
+    }
+}
+
+pub(super) fn read(cache_dir: &Path, key: &OnlineLyricKey) -> Option<Vec<LyricLine>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(key.path(cache_dir))
+        .ok()?
+        .take(MAX_ENTRY_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_ENTRY_BYTES {
+        return None;
+    }
+    let lines: Vec<LyricLine> = serde_json::from_slice(&bytes).ok()?;
+    (!lines.is_empty()).then_some(lines)
+}
+
+/// Cache failure must not discard successfully resolved display lyrics.
+pub(super) fn write(cache_dir: &Path, key: &OnlineLyricKey, lines: &[LyricLine]) {
+    if lines.is_empty() {
+        return;
+    }
+    let path = key.path(cache_dir);
+    let result = (|| -> Result<(), String> {
+        let bytes = serde_json::to_vec(lines).map_err(|error| error.to_string())?;
+        if bytes.len() as u64 > MAX_ENTRY_BYTES {
+            return Err("Lyric cache entry exceeds 2 MiB".into());
+        }
+        let parent = path.parent().ok_or("Lyric cache directory is missing")?;
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("Create lyric cache directory: {error}"))?;
+        crate::config::atomic_write_settings(&path, &bytes)
+    })();
+    if let Err(error) = result {
+        log::warn!("Failed to cache lyrics '{}': {error}", path.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::lyrics::read_embedded_lyric_lines;
+
+    #[test]
+    fn metadata_cache_names_remain_normalized_and_distinct_from_song_ids() {
+        let directory = Path::new("cache");
+        let first = OnlineLyricKey::from_metadata(Some(" Title "), Some(" ARTIST ")).unwrap();
+        let second = OnlineLyricKey::from_metadata(Some("title"), Some("artist")).unwrap();
+        assert_eq!(first.path(directory), second.path(directory));
+        assert_ne!(
+            first.path(directory),
+            OnlineLyricKey::Track(crate::TrackId::Ncm(42)).path(directory)
+        );
+        assert_eq!(
+            OnlineLyricKey::Track(crate::TrackId::Ncm(42)).path(directory),
+            directory.join("online-lyrics").join("ncm-42.json")
+        );
+        assert!(OnlineLyricKey::from_metadata(Some(" "), None).is_none());
+    }
+
+    #[test]
+    fn corrupt_oversized_and_empty_entries_are_misses_and_writes_replace_atomically() {
+        let directory =
+            std::env::temp_dir().join(format!("sumi-lyric-cache-{}", rand::random::<u64>()));
+        let key = OnlineLyricKey::Track(crate::TrackId::Ncm(42));
+        let lines = read_embedded_lyric_lines("[00:01.00]first");
+        write(&directory, &key, &lines);
+        assert_eq!(read(&directory, &key).unwrap()[0].text, "first");
+        write(
+            &directory,
+            &key,
+            &read_embedded_lyric_lines("[00:02.00]replacement"),
+        );
+        assert_eq!(read(&directory, &key).unwrap()[0].text, "replacement");
+        assert_eq!(
+            std::fs::read_dir(directory.join("online-lyrics"))
+                .unwrap()
+                .count(),
+            1
+        );
+        for bytes in [
+            b"broken".to_vec(),
+            b"[]".to_vec(),
+            vec![b' '; MAX_ENTRY_BYTES as usize + 1],
+        ] {
+            std::fs::write(key.path(&directory), bytes).unwrap();
+            assert!(read(&directory, &key).is_none());
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}

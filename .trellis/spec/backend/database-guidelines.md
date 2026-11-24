@@ -372,7 +372,7 @@ await userAccount(); // backend injects the active cookie
 
 ### NCM user playlist DTO contract
 
-User playlist list parsing belongs in Rust once the frontend only needs playlist summaries for navigation and cards. Keep raw `/user/playlist` parsing inside `crates/lyne-app/src/application/ncm/parsers`; native consumers call typed services.
+User playlist list parsing belongs in Rust once the frontend only needs playlist summaries for navigation and cards. Keep raw `/user/playlist` parsing inside `crates/sumi-app/src/application/ncm/parsers`; native consumers call typed services.
 
 #### Signature
 
@@ -417,7 +417,7 @@ Content-Type: application/json
 
 #### Tests Required
 
-- Unit-test playlist summary parsing and mode filtering in `crates/lyne-app/src/application/ncm/parser_tests.rs`.
+- Unit-test playlist summary parsing and mode filtering in `crates/sumi-app/src/application/ncm/parser_tests.rs`.
 - Run frontend typecheck after changing `ApiClient.listNcmUserPlaylists()`.
 
 ### NCM track list DTO contract
@@ -761,7 +761,7 @@ NCM listen reporting belongs to the Rust playback layer because the backend owns
 
 #### Online track identity (2026-11-13)
 
-`lyne_app::TrackId` is the only representation of an online track: `Ncm(u64)`, `Qq([u8; 14])`,
+`sumi_app::TrackId` is the only representation of an online track: `Ncm(u64)`, `Qq([u8; 14])`,
 `Kugou([u8; 16])`, `Copy`, 24 bytes. Its canonical text `<provider>:<id>` is the serde form (HTTP
 `song_id`, snapshot/history/top-track `track_id`), the lyric-offset key, and `provider || ':' || track_id`
 in SQL. Do not pass a bare `i64`/`u64` song id across a function boundary outside the NetEase client
@@ -1216,7 +1216,7 @@ case "playback_history_updated":
 
 #### Tests required
 
-- `cargo check -p lyne-audio-server --bin audio_server` after changing event constants or playback handlers.
+- `cargo check -p sumi-audio-server --bin audio_server` after changing event constants or playback handlers.
 - Frontend `typecheck` after changing `WsEvent` payloads.
 - Manual or integration coverage should verify direct load and queue play both create recent-playback rows and refresh an already-open History page.
 
@@ -1415,7 +1415,7 @@ CREATE TABLE library_root_memberships (
 - Cleanup test: assert history, sessions, queue entries/state, playlists, covers, NCM mappings, and actual media rows are removed while the source file is untouched.
 - Runtime cleanup test: use legacy/ordinary path variants and assert the current queue cursor, pending preload, deleted active session, scrobble state, and persisted queue snapshot are reconciled while an already loaded `file_path` remains playable.
 - Scan tests: assert stored IDs are marked seen, failed/canceled scans preserve committed memberships, metadata-refresh failures preserve old members, partial finalize preserves unseen members with zero cleanup, and successful complete finalize removes only last-owner stale media.
-- Run `cargo fmt --check`, `cargo test --lib`, `cargo check -p lyne-audio-server --bin audio_server`, and a read-only backup verification with `PRAGMA foreign_key_check`.
+- Run `cargo fmt --check`, `cargo test --lib`, `cargo check -p sumi-audio-server --bin audio_server`, and a read-only backup verification with `PRAGMA foreign_key_check`.
 
 #### 7. Wrong vs Correct
 

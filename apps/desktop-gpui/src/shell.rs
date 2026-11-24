@@ -46,7 +46,7 @@ impl Shell {
     #[cfg(all(windows, feature = "native-probe"))]
     pub(crate) fn probe_state(
         &self,
-        route: Option<crate::navigation::ProbeRoute>,
+        route: Option<crate::native_probe::ProbeRoute>,
         cx: &App,
     ) -> serde_json::Value {
         let account = self.account.read(cx);

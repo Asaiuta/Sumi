@@ -6,21 +6,21 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
-use lyne_app::{
+use std::sync::Arc;
+use sumi_app::{
     application::{
         jobs::Cancellation,
         library::tag_edit::{Edit, SaveState},
     },
     metadata::editor::{CoverChange, Fields, MAX_BATCH, Patch, Snapshot, Version},
 };
-use std::sync::Arc;
 
 mod matching;
 mod view;
 
 pub fn supports_file(path: &str) -> bool {
     std::path::Path::new(path).is_absolute()
-        && !path.contains(lyne_app::cue_sheet::VIRTUAL_SOURCE_MARKER)
+        && !path.contains(sumi_app::cue_sheet::VIRTUAL_SOURCE_MARKER)
 }
 
 struct Draft {
@@ -423,7 +423,7 @@ impl MetadataEditor {
                 CoverChange::Keep => {
                     let snapshot = app.library().read_tags(id)?.result().await?;
                     if snapshot.version != version {
-                        return Err(lyne_app::application::AppError::Conflict(
+                        return Err(sumi_app::application::AppError::Conflict(
                             crate::tr!("metadata_editor.the_file_changed_reopen_the_editor").into(),
                         ));
                     }
@@ -652,10 +652,10 @@ impl MetadataEditor {
                             let mut bytes = Vec::new();
                             std::fs::File::open(path)
                                 .map_err(|e| e.to_string())?
-                                .take((lyne_app::metadata::editor::MAX_COVER_BYTES + 1) as u64)
+                                .take((sumi_app::metadata::editor::MAX_COVER_BYTES + 1) as u64)
                                 .read_to_end(&mut bytes)
                                 .map_err(|e| e.to_string())?;
-                            lyne_app::metadata::editor::validate_cover(&bytes)?;
+                            sumi_app::metadata::editor::validate_cover(&bytes)?;
                             let image = crate::image_decode::decode(&bytes, 300)
                                 .map(crate::image_decode::render_image)
                                 .map_err(|e| e.to_string())?;

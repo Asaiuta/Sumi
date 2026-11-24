@@ -1,8 +1,0 @@
-    Finished `test` profile [unoptimized] target(s) in 2.17s
-     Running unittests src\lib.rs (F:/lyne-p2-gpui-tests\debug\deps\gpui_base-35bcf05efeb8fd1d.exe)
-
-running 1 test
-test text::text_view::tests::stateless_markdown_with_rebuilt_parser_settles ... ok
-
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1636 filtered out; finished in 0.35s
-

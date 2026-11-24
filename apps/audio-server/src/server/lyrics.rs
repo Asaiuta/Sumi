@@ -1,4 +1,4 @@
-use lyne_app::application::lyrics::LyricLine;
+use sumi_app::application::lyrics::LyricLine;
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]

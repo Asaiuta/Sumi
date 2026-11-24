@@ -14,11 +14,11 @@ python -m pip install -r tools/performance/native/requirements.txt
 python -m unittest discover -s tools/performance/native -p 'test_*.py' -v
 
 # Explicit instrumentation; normal desktop builds omit this feature.
-cargo build -p lyne-desktop-gpui --release --locked --features native-probe
+pwsh -NoProfile -File scripts/cargo.ps1 build -p sumi-desktop-gpui --release --locked --features native-probe
 
 # Short collection smoke test (not a performance acceptance run).
 python tools/performance/native/run.py --architecture embedded --mode audio `
-  --binary target/release/lyne-desktop-gpui.exe `
+  --binary target/release/sumi-desktop-gpui.exe `
   --out tools/performance/output/native-smoke-001 `
   --seconds 5 --repeat 1 --input-trials 4 --require gpu input audio
 ```
@@ -64,21 +64,21 @@ the [versioned upstream schema](https://github.com/GameTechDev/PresentMon/blob/v
 ```powershell
 # Three 30-second windows per scene, six scenes with actual audio.
 python tools/performance/native/run.py --architecture embedded --mode audio `
-  --binary target/release/lyne-desktop-gpui.exe `
+  --binary target/release/sumi-desktop-gpui.exe `
   --presentmon C:/Tools/PresentMon-2.6.0-x64.exe `
   --out tools/performance/output/native-full-001 `
   --seconds 30 --repeat 3 --input-trials 20 --require frames gpu input audio
 
 # Ten-minute uninterrupted real lyric stress, including resource sampling.
 python tools/performance/native/run.py --architecture embedded --mode audio `
-  --binary target/release/lyne-desktop-gpui.exe `
+  --binary target/release/sumi-desktop-gpui.exe `
   --presentmon C:/Tools/PresentMon-2.6.0-x64.exe `
   --scenarios playing-timed-full --seconds 600 --repeat 1 `
   --input-trials 0 --out tools/performance/output/native-soak-001
 
 # Ten-minute real audio playback with ordinary LRC.
 python tools/performance/native/run.py --mode audio `
-  --binary target/release/lyne-desktop-gpui.exe `
+  --binary target/release/sumi-desktop-gpui.exe `
   --scenarios playing-normal-full --seconds 600 --repeat 1 --input-trials 0 `
   --out tools/performance/output/native-audio-soak-001 --require audio
 ```
@@ -249,10 +249,10 @@ Build the explicitly instrumented executable through the repository Cargo
 wrapper, then run the probe from the repository root:
 
 ```powershell
-pwsh -NoProfile -File scripts/cargo.ps1 build -p lyne-desktop-gpui --release --locked --features native-probe
+pwsh -NoProfile -File scripts/cargo.ps1 build -p sumi-desktop-gpui --release --locked --features native-probe
 python tools/performance/native/gpui_visual_probe.py list
 python tools/performance/native/gpui_visual_probe.py capture `
-  --binary target/release/lyne-desktop-gpui.exe `
+  --binary target/release/sumi-desktop-gpui.exe `
   --out tools/performance/output/gpui-visual-001
 ```
 

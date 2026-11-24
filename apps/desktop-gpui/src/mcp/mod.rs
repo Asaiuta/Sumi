@@ -7,7 +7,6 @@ mod tests;
 mod tools;
 
 use anyhow::{Context, Result, ensure};
-use lyne_app::application::AppServices;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -19,6 +18,7 @@ use std::{
     },
     thread::JoinHandle,
 };
+use sumi_app::application::AppServices;
 use tokio_util::sync::CancellationToken;
 
 pub const DEFAULT_PORT: u16 = 14559;
@@ -206,7 +206,7 @@ impl Mcp {
         }
         let cancel = stop.clone();
         let worker = std::thread::Builder::new()
-            .name("lyne-mcp".into())
+            .name("sumi-mcp".into())
             .spawn(move || runtime.block_on(http::serve(listener, tools, key, cancel)))?;
         state.running = Some(Running {
             stop,
@@ -233,7 +233,7 @@ impl Mcp {
         let port = state.running.as_ref().map_or(state.saved.port, |r| r.port);
         let key = Self::key(&mut state)?;
         Ok(serde_json::to_string_pretty(
-            &serde_json::json!({"mcpServers":{"lyne":{"type":"http","url":format!("http://127.0.0.1:{port}/mcp"),"headers":{"X-MCP-Key":key}}}}),
+            &serde_json::json!({"mcpServers":{"sumi":{"type":"http","url":format!("http://127.0.0.1:{port}/mcp"),"headers":{"X-MCP-Key":key}}}}),
         )?)
     }
     pub fn request_shutdown(&self) {

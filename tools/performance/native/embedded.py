@@ -26,7 +26,7 @@ def validate_ready(value, pid):
         raise ValueError("Probe protocol or owned process identity mismatch")
     for key, prefix in (("request_event", "Request"), ("response_event", "Response")):
         name = value.get(key, "")
-        expected = f"Local\\LyneProbe{prefix}-{pid}-"
+        expected = f"Local\\SumiProbe{prefix}-{pid}-"
         if not isinstance(name, str) or not name.startswith(expected) or not name[len(expected) :].isdigit():
             raise ValueError("Invalid owned probe event name")
     return value
@@ -141,7 +141,7 @@ class EmbeddedEndpoint:
 def start_embedded(binary, directory, *, no_activate=False, offline_network=False):
     directory = Path(directory)
     probe = directory / "probe"
-    environment = {"LYNE_DATA_DIR": str(directory / "data")}
+    environment = {"SUMI_DATA_DIR": str((directory / "data").resolve())}
     if offline_network:
         blocked_proxy = "http://127.0.0.1:9"
         for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):

@@ -1,10 +1,10 @@
 use crate::server::request_types::{application_error_response, complete};
 use actix_web::{web, HttpResponse};
-use lyne_app::app_database::{
+use sumi_app::app_database::{
     LibraryTrackGroupKind, LibraryTrackGroupsQuery, LibraryTrackViewQuery, LibraryTrackViewRange,
     LibraryTrackViewSort, LibraryTrackViewSortField, LibraryTrackViewSortOrder,
 };
-use lyne_app::application::{library::ExternalMetadata, AppServices};
+use sumi_app::application::{library::ExternalMetadata, AppServices};
 
 use super::get_media_cover_art_by_id;
 use super::types::{
@@ -23,7 +23,7 @@ pub(super) async fn get_recent_analysis_tasks(
     data: web::Data<AppServices>,
     query: web::Query<LimitQuery>,
 ) -> HttpResponse {
-    use lyne_app::application::analysis::tasks::TaskKind;
+    use sumi_app::application::analysis::tasks::TaskKind;
     let kind = match query.task_type.as_deref() {
         None => None,
         Some("scan_loudness") => Some(TaskKind::ScanLoudness),
@@ -460,11 +460,11 @@ pub(super) async fn get_media_cover_art_by_query(
 
 pub(super) async fn resolve_current_lyrics(
     data: web::Data<AppServices>,
-    body: web::Json<lyne_app::application::assets::CurrentLyricsRequest>,
+    body: web::Json<sumi_app::application::assets::CurrentLyricsRequest>,
 ) -> HttpResponse {
     match complete(data.assets().current_lyrics(
         body.into_inner(),
-        lyne_app::application::jobs::Cancellation::default(),
+        sumi_app::application::jobs::Cancellation::default(),
     ))
     .await
     {
@@ -513,7 +513,7 @@ pub(super) async fn get_library_scan_task(
 ) -> HttpResponse {
     match complete(data.analysis().task(
         path.task_id,
-        lyne_app::application::analysis::tasks::TaskKind::LibraryScan,
+        sumi_app::application::analysis::tasks::TaskKind::LibraryScan,
     ))
     .await
     {
@@ -526,7 +526,7 @@ pub(super) async fn cancel_library_scan_task(
     data: web::Data<AppServices>,
     path: web::Path<ScanTaskPath>,
 ) -> HttpResponse {
-    use lyne_app::application::analysis::tasks::{CancelResult, TaskKind};
+    use sumi_app::application::analysis::tasks::{CancelResult, TaskKind};
     match complete(data.analysis().cancel(path.task_id, TaskKind::LibraryScan)).await {
         Ok(value) => HttpResponse::Ok().json(serde_json::json!({"status":"success", "task_id":path.task_id, "message":match value { CancelResult::Canceled => "Library scan task canceled", CancelResult::AlreadyFinished => "Task already finished" }})),
         Err(error) => super::analysis_error_response(error),
@@ -534,7 +534,7 @@ pub(super) async fn cancel_library_scan_task(
 }
 pub(super) async fn scan_library_root(
     data: web::Data<AppServices>,
-    body: web::Json<lyne_app::application::analysis::LibraryScanRequest>,
+    body: web::Json<sumi_app::application::analysis::LibraryScanRequest>,
 ) -> HttpResponse {
     match complete(data.analysis().scan_library(body.into_inner())).await {
         Ok(value) => HttpResponse::Ok().json(serde_json::json!({"status":"success", "task_id":value.task_id, "root_id":value.root_id, "scanned_files":0, "indexed_files":0})),

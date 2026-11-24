@@ -112,7 +112,7 @@ Raw evidence: task `research/p3-output-final`, `p3-output-public-http/5s`, and
 The intermediate 5-second local preflight completed three laps with unchanged
 identity and zero deltas for underruns, DSP errors and both shortfall counters.
 It expanded active payload from 2 MiB to 4 MiB. That artifact is retained under
-`.trellis/tasks/11-12-playback-toolbox/research/p3-output-preliminary`.
+`.trellis/research/11-12-playback-toolbox/research/p3-output-preliminary`.
 
 Silent PCM establishes control/data-path behavior and counters only. It cannot
 establish audible continuity, absence of clicks, or a complete performance
@@ -123,7 +123,7 @@ non-regression result.
 Installed SPlayer reference: owned isolated session, 1280×800 / 96 DPI / light.
 The AB panel is 440×370 in the ordinary state; it has independent A/B clear,
 ±0.1 second steps and `m:ss.d` flooring. Empty and enabled screenshots are under
-`.trellis/tasks/11-12-playback-toolbox/research/p3-reference-20261116/captures`.
+`.trellis/research/11-12-playback-toolbox/research/p3-reference-20261116/captures`.
 The instance exited normally with code 0, no forced termination and no remaining
 owned window or known descendant.
 

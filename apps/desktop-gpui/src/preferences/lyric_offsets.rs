@@ -12,7 +12,7 @@ impl LyricOffsets {
             .find(|(key, _)| match playback.track_id {
                 Some(id) => {
                     key.split_once(':')
-                        .and_then(|(provider, id)| lyne_app::TrackId::from_parts(provider, id))
+                        .and_then(|(provider, id)| sumi_app::TrackId::from_parts(provider, id))
                         == Some(id)
                 }
                 None => playback.media_id.as_ref().or(playback.file_path.as_ref()) == Some(key),
@@ -65,7 +65,7 @@ fn identity(playback: &Playback) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lyne_app::TrackId;
+    use sumi_app::TrackId;
     #[test]
     fn offsets_follow_track_identity_reset_and_bound_storage() {
         let mut offsets = LyricOffsets::default();

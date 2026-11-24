@@ -8,14 +8,14 @@ const appRoot = path.resolve(__dirname, "..");
 const DEFAULT_MANIFEST = path.join(
   appRoot,
   "output",
-  "lyne-evidence",
+  "sumi-evidence",
   "pipeline-v2-fixtures",
   "manifest.json"
 );
 const DEFAULT_OUTPUT_DIR = path.join(
   appRoot,
   "output",
-  "lyne-evidence",
+  "sumi-evidence",
   "pipeline-v2-baseline",
   "playback-matrix"
 );
@@ -174,7 +174,7 @@ const runMatrixRow = async (options, fixture, outputMode) => {
   const rowOutputDir = path.join(options.outputDir, outputMode, fixture.id);
   await fs.promises.mkdir(rowOutputDir, { recursive: true });
   const port = await findAvailablePort();
-  const benchmarkScript = path.join(__dirname, "lyne-playback-latency-benchmark.cjs");
+  const benchmarkScript = path.join(__dirname, "sumi-playback-latency-benchmark.cjs");
   const args = [
     benchmarkScript,
     "--track",

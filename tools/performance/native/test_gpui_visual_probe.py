@@ -2,10 +2,23 @@ import json
 import unittest
 
 from embedded import ApplicationError, validate_response
-from gpui_visual_probe import CATALOG, load_catalog, selected_scenarios
+from gpui_visual_probe import CATALOG, SOURCE_FILES, load_catalog, selected_scenarios
 
 
 class GpuiVisualProbeTests(unittest.TestCase):
+    def test_source_manifest_covers_the_shared_and_settings_slider_drawers(self):
+        sources = {path.as_posix() for path in SOURCE_FILES}
+        self.assertTrue(
+            {
+                "apps/desktop-gpui/src/settings/slider.rs",
+                "apps/desktop-gpui/src/value_slider.rs",
+                "apps/desktop-gpui/src/value_slider/numeric.rs",
+                "apps/desktop-gpui/src/value_slider/primitive.rs",
+                "apps/desktop-gpui/src/value_slider/range_overlay.rs",
+            }
+            <= sources
+        )
+
     def test_catalog_covers_all_native_routes_and_settings_categories(self):
         catalog = load_catalog(CATALOG)
         scenarios = catalog["scenarios"]

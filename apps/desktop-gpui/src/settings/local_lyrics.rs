@@ -98,7 +98,7 @@ impl Render for RepositoryDialog {
         }
         let colors = crate::theme::colors(cx);
         let directories = &cx.global::<Preferences>().local_lyrics.directories;
-        let full = directories.len() >= lyne_app::application::assets::MAX_LOCAL_LYRIC_DIRECTORIES;
+        let full = directories.len() >= sumi_app::application::assets::MAX_LOCAL_LYRIC_DIRECTORIES;
         let empty = directories.is_empty();
         let mut list = div()
             .id("lyric-repository-list")

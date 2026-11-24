@@ -35,11 +35,10 @@ static ASSETS: &[(&str, &[u8])] = &[
     asset!("icons/next/settings-player.svg"),
     asset!("icons/next/settings-plugins.svg"),
     asset!("icons/next/settings-services.svg"),
-    asset!("wordmark.svg"),
+    asset!("icons/sumi.svg"),
     asset!("icons/next/audio-lines.svg"),
     asset!("icons/next/audio-waveform.svg"),
     asset!("icons/next/sliders-horizontal.svg"),
-    asset!("icons/next/brand.svg"),
     asset!("icons/next/brand-disc.svg"),
     asset!("icons/next/brand-note.svg"),
     asset!("icons/next/captions.svg"),
@@ -180,6 +179,7 @@ pub fn icon_path(label: &str) -> Option<&'static str> {
         }
         "assets.remove_from_cloud" => "icons/next/cloud-off.svg",
         "assets.media_sources" => "icons/next/library.svg",
+        "assets.server" => "icons/next/server.svg",
         "assets.play_history" => "icons/next/history.svg",
         "assets.create_playlist" | "assets.add_media_source" => "icons/next/plus.svg",
         "assets.collapse_created_playlists" | "assets.expand_options" => {

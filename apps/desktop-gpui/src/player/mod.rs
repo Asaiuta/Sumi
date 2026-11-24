@@ -1015,15 +1015,15 @@ mod clock_tests {
             Some(TrackRef::Local(id)) if id == "local-id"
         ));
 
-        playback.track_id = Some(lyne_app::TrackId::Ncm(42));
+        playback.track_id = Some(sumi_app::TrackId::Ncm(42));
         assert!(matches!(
             super::full::playlist_target(&playback),
-            Some(TrackRef::Online(lyne_app::TrackId::Ncm(42)))
+            Some(TrackRef::Online(sumi_app::TrackId::Ncm(42)))
         ));
 
-        playback.track_id = Some(lyne_app::TrackId::Qq([b'a'; 14]));
+        playback.track_id = Some(sumi_app::TrackId::Qq([b'a'; 14]));
         assert!(super::full::playlist_target(&playback).is_none());
-        playback.track_id = Some(lyne_app::TrackId::Kugou([0; 16]));
+        playback.track_id = Some(sumi_app::TrackId::Kugou([0; 16]));
         assert!(super::full::playlist_target(&playback).is_none());
 
         playback.track_id = None;

@@ -17,7 +17,7 @@ const supportedExtensions = new Set([
 
 const parseArgs = (argv) => {
   const options = {
-    root: process.env.SPLAYER_BENCH_ROOT || process.env.LYNE_REAL_LIBRARY_ROOT || "",
+    root: process.env.SPLAYER_BENCH_ROOT || process.env.SUMI_REAL_LIBRARY_ROOT || "",
     splayerDir: process.env.SPLAYER_DIR || "",
     toolsNode: process.env.SPLAYER_TOOLS_NODE || "",
     betterSqlite3: process.env.SPLAYER_BETTER_SQLITE3 || "",
@@ -370,7 +370,7 @@ const summarizeSamples = (samples) => {
 const writeReport = async (options, report) => {
   attachReportProvenance(report, {
     workload: { script: "splayer-library-benchmark" },
-    attribution: ["lyne-evidence"]
+    attribution: ["sumi-evidence"]
   });
   await fs.mkdir(options.outputDir, { recursive: true });
   const outputPath = path.join(options.outputDir, "splayer-library-benchmark.json");

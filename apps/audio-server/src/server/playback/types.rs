@@ -173,7 +173,7 @@ pub(super) struct LocalPlaylistItemsRequest {
     pub(super) media_ids: Vec<String>,
 }
 
-use lyne_app::application::queue::library::PlaylistLoadMode;
+use sumi_app::application::queue::library::PlaylistLoadMode;
 
 #[derive(Deserialize)]
 pub(super) struct PlaylistLoadRequest {

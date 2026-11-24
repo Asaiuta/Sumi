@@ -17,18 +17,21 @@ pub fn gap(
     let y = position.y - bounds.top() - offset - px(leading);
     ((f32::from(y).max(0.) / height + 0.5).floor() as usize).min(count)
 }
-pub struct Preview(pub String);
+pub struct Preview(pub String, pub FontWeight);
 impl Render for Preview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .max_w(px(240.))
             .px(px(16.))
             .py(px(8.))
+            .flex()
+            .items_center()
             .rounded_full()
             .shadow_lg()
             .bg(rgb(crate::theme::colors(cx).bright))
             .text_color(rgb(crate::theme::colors(cx).ink))
             .text_size(px(14.))
+            .font_weight(self.1)
             .truncate()
             .child(self.0.clone())
     }

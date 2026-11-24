@@ -1,7 +1,7 @@
 use crate::menu::{Menu, MenuItem};
 use gpui_kit::{component::Icon, *};
-use lyne_app::TrackId;
 use std::rc::Rc;
+use sumi_app::TrackId;
 
 type ActionHandler = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 
@@ -176,7 +176,7 @@ pub(crate) fn open_location(path: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{Action, Context, available_actions};
-    use lyne_app::TrackId;
+    use sumi_app::TrackId;
 
     #[test]
     fn local_and_online_tracks_expose_only_supported_actions() {

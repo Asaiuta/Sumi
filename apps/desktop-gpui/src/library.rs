@@ -739,15 +739,9 @@ impl LibraryView {
         let count = self.catalog.visible.len();
         if matches!(self.route, Route::Playlist(_)) && count == 0 {
             if let Some(error) = self.catalog.error.clone() {
-                return div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_col()
-                    .gap(px(12.))
-                    .child(error)
-                    .child(
+                return crate::surface::state(
+                    None,
+                    div().child(crate::typography::label(error)).child(
                         crate::controls::ActionButton::labeled(
                             "playlist-detail-retry",
                             crate::tr!("cloud.retry"),
@@ -755,7 +749,10 @@ impl LibraryView {
                             32.,
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.load_playlist(cx))),
-                    );
+                    ),
+                    true,
+                    cx,
+                );
             }
             return if self.search.read(cx).value().is_empty() {
                 crate::surface::no_songs(self.catalog.loading, cx)
@@ -763,6 +760,51 @@ impl LibraryView {
                 crate::surface::no_matching_songs(cx)
             };
         }
+        let full_empty = empty && !self.show_albums();
+        let failed = full_empty && self.catalog.error.is_some();
+        let empty_surface = if full_empty {
+            let colors = crate::theme::colors(cx);
+            let content = div()
+                .when_some(self.catalog.error.clone(), |el, error| {
+                    el.child(crate::typography::label(error))
+                })
+                .when(!failed, |el| {
+                    el.child(div().child(if self.catalog.loading {
+                        crate::tr!("collections.reading_your_music_library")
+                    } else {
+                        crate::tr!("library.library_is_empty")
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .opacity(0.7)
+                            .child(crate::tr!("library.add_a_music_folder_to_get_started")),
+                    )
+                })
+                .child(
+                    gpui_kit::base::Button::new("scan")
+                        .h(px(36.))
+                        .px(px(14.))
+                        .rounded(px(6.))
+                        .bg(tint(colors.accent, 0.16))
+                        .text_color(rgb(colors.accent))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .cursor_pointer()
+                        .child(icon("assets.manage_music_folders", 18., colors.accent))
+                        .child(crate::tr!("library.add_folder"))
+                        .on_click(cx.listener(|this, _, window, cx| this.manage_roots(window, cx))),
+                );
+            Some(crate::surface::state(
+                Some("assets.tracks"),
+                content,
+                failed,
+                cx,
+            ))
+        } else {
+            None
+        };
         self.scroll.sync_sections(
             count,
             px(crate::track_row::row_height(cx)),
@@ -788,62 +830,18 @@ impl LibraryView {
             .flex()
             .flex_col()
             .when_some(self.catalog.error.as_ref(), |el, error| {
-                el.child(
-                    div()
-                        .p_3()
-                        .text_color(rgb(tokens::ERROR))
-                        .child(error.clone()),
-                )
-            })
-            .when(empty && !self.show_albums(), |el| {
-                el.child(
-                    div().flex_1().flex().items_center().justify_center().child(
+                if full_empty {
+                    el
+                } else {
+                    el.child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .text_color(tint(crate::theme::colors(cx).muted, 0.5))
-                            .child(
-                                icon("assets.tracks", 48., crate::theme::colors(cx).muted)
-                                    .opacity(0.15)
-                                    .mb(px(12.)),
-                            )
-                            .child(div().mb(px(4.)).child(if self.catalog.loading {
-                                crate::tr!("collections.reading_your_music_library")
-                            } else {
-                                crate::tr!("library.library_is_empty")
-                            }))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .opacity(0.7)
-                                    .mb(px(16.))
-                                    .child(crate::tr!("library.add_a_music_folder_to_get_started")),
-                            )
-                            .child(
-                                gpui_kit::base::Button::new("scan")
-                                    .h(px(36.))
-                                    .px(px(14.))
-                                    .rounded(px(6.))
-                                    .bg(tint(crate::theme::colors(cx).accent, 0.16))
-                                    .text_color(rgb(crate::theme::colors(cx).accent))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .cursor_pointer()
-                                    .child(icon(
-                                        "assets.manage_music_folders",
-                                        18.,
-                                        crate::theme::colors(cx).accent,
-                                    ))
-                                    .child(crate::tr!("library.add_folder"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.manage_roots(window, cx)
-                                    })),
-                            ),
-                    ),
-                )
+                            .p_3()
+                            .text_color(rgb(tokens::ERROR))
+                            .child(error.clone()),
+                    )
+                }
             })
+            .when_some(empty_surface, |el, state| el.child(state))
             .when(!empty && !self.show_albums(), |el| {
                 el.child(if self.selection.active {
                     self.batch_toolbar(window, cx)

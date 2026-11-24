@@ -1,6 +1,6 @@
 use super::*;
 use crate::model::{LibraryFolder, LibraryRoot, Track, Word};
-use lyne_app::application::assets::CurrentLyricsRequest;
+use sumi_app::application::assets::CurrentLyricsRequest;
 pub(super) fn fetch_artwork(app: &AppServices, id: &str) -> Result<Option<(Vec<u8>, String)>> {
     match app.assets().cover(id.into())?.blocking_result() {
         Ok(cover) => Ok(Some((cover.bytes.to_vec(), cover.mime_type))),
@@ -132,8 +132,8 @@ pub(super) fn fetch_library(app: &AppServices, known: String) -> Result<Option<L
             .collect(),
     }))
 }
-impl From<lyne_app::app_database::QueueEntryRecord> for QueueEntry {
-    fn from(e: lyne_app::app_database::QueueEntryRecord) -> Self {
+impl From<sumi_app::app_database::QueueEntryRecord> for QueueEntry {
+    fn from(e: sumi_app::app_database::QueueEntryRecord) -> Self {
         Self {
             entry_id: e.entry_id as u64,
             order_index: e.shuffle_index.unwrap_or(e.position_index),

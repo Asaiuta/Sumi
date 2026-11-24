@@ -1,7 +1,7 @@
 use actix_web::http::header;
 use actix_web::{web, HttpRequest, HttpResponse};
 use actix_ws::{self, Message};
-use lyne_app::application::AppServices;
+use sumi_app::application::AppServices;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, oneshot};
@@ -12,10 +12,10 @@ use super::request_types::unauthorized_response;
 use super::ws_events;
 use super::ServerControlState;
 
-use lyne_app::application::diagnostics::{
+use sumi_app::application::diagnostics::{
     WS_IDLE_AFTER_TICKS, WS_IDLE_SLEEP_MS, WS_TICK_INTERVAL_MS,
 };
-use lyne_app::application::messages::Event;
+use sumi_app::application::messages::Event;
 
 #[derive(Default, serde::Deserialize)]
 struct Subscription {

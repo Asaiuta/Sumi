@@ -1,7 +1,7 @@
 //! Optional HTTP envelopes for online settings.
 use super::request_types::{application_error_response, complete};
 use actix_web::{web, HttpResponse};
-use lyne_app::application::{online::OnlineSettings, AppServices};
+use sumi_app::application::{online::OnlineSettings, AppServices};
 
 crate::server::http_contracts::define_http_routes! {
     GET "/domain/online_settings" => get_online_settings,
@@ -36,15 +36,15 @@ mod tests {
     async fn failed_save_returns_500_and_get_keeps_previous_settings() {
         use actix_web::{test, App};
         let root = std::env::temp_dir().join(format!(
-            "lyne-online-http-failure-{}-{}",
+            "sumi-online-http-failure-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        let (owner, readiness) = lyne_app::application::AppRuntime::launch(
-            lyne_app::application::AppOptions::in_directory(&root),
+        let (owner, readiness) = sumi_app::application::AppRuntime::launch(
+            sumi_app::application::AppOptions::in_directory(&root),
         )
         .unwrap();
         let state = readiness.await.unwrap().unwrap();

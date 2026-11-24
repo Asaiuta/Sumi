@@ -12,14 +12,14 @@ enum Pending {
     DefaultCache,
 }
 pub(super) struct DataSettings {
-    services: lyne_app::application::AppServices,
+    services: sumi_app::application::AppServices,
     pending: Option<Pending>,
     task: Option<Task<()>>,
     focus: FocusHandle,
     restore_focus: Option<FocusHandle>,
 }
 impl DataSettings {
-    pub fn new(services: lyne_app::application::AppServices, cx: &mut Context<Self>) -> Self {
+    pub fn new(services: sumi_app::application::AppServices, cx: &mut Context<Self>) -> Self {
         Self {
             services,
             pending: None,
@@ -41,7 +41,7 @@ impl DataSettings {
         let Ok(directory) = crate::runtime::data_directory() else {
             return;
         };
-        let prompt = cx.prompt_for_new_path(&directory, Some("SPlayer-settings.json"));
+        let prompt = cx.prompt_for_new_path(&directory, Some("Sumi-settings.json"));
         let preferences = cx.global::<Preferences>().clone();
         let history = cx
             .global::<crate::search::history::HistoryStore>()

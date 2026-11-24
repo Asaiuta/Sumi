@@ -1,19 +1,19 @@
 use super::backup::Backup;
 use crate::json_store;
 use anyhow::{Context, Result, ensure};
-use lyne_app::{
-    application::cache_usage::CacheUsage,
-    runtime::{FILE_ONLINE_SETTINGS, RuntimePaths},
-};
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
     path::{Path, PathBuf},
 };
+use sumi_app::{
+    application::cache_usage::CacheUsage,
+    runtime::{FILE_ONLINE_SETTINGS, RuntimePaths},
+};
 
 const PENDING: &str = "pending-maintenance.json";
 const LOCATION: &str = "cache-location.json";
-const OWNER: &str = ".lyne-cache-owner.json";
+const OWNER: &str = ".sumi-cache-owner.json";
 const LIMIT: u64 = 513 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -77,7 +77,7 @@ fn target(profile: &Path, selected: Option<&Path>) -> Result<Option<PathBuf>> {
             "preferences.the_selected_folder_isn_t_empty_please_pick_an_empty_folder"
         ));
     }
-    let probe = path.join(format!(".lyne-write-{}", rand::random::<u64>()));
+    let probe = path.join(format!(".sumi-write-{}", rand::random::<u64>()));
     drop(fs::File::create_new(&probe).context(crate::tm!(
         "preferences.the_selected_folder_is_not_writable"
     ))?);
@@ -207,10 +207,10 @@ pub fn prepare(paths: &mut RuntimePaths) -> Result<()> {
 mod tests {
     use super::*;
     use crate::preferences::Preferences;
-    use lyne_app::{application::online::OnlineSettings, config::EngineSettings};
+    use sumi_app::{application::online::OnlineSettings, config::EngineSettings};
 
     fn fixture() -> (PathBuf, RuntimePaths) {
-        let root = std::env::temp_dir().join(format!("lyne-maintenance-{}", rand::random::<u64>()));
+        let root = std::env::temp_dir().join(format!("sumi-maintenance-{}", rand::random::<u64>()));
         fs::create_dir(&root).unwrap();
         let paths = RuntimePaths::in_directory(root.join("data"));
         paths.ensure().unwrap();

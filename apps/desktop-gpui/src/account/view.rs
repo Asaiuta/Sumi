@@ -34,7 +34,7 @@ impl AccountView {
                     .gap(px(8.))
                     .child(
                         svg()
-                            .path("icons/next/brand.svg")
+                            .path("icons/sumi.svg")
                             .size(px(48.))
                             .text_color(rgb(colors.accent)),
                     )
@@ -43,7 +43,7 @@ impl AccountView {
                             .text_size(px(20.))
                             .line_height(px(28.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("SPlayer-Next"),
+                            .child("Sumi"),
                     ),
             )
             .child(

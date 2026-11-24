@@ -7,10 +7,24 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, build_opener
 
-from fixture import OwnedChild, UiFixture, generate_silence
+from fixture import OwnedChild, UiFixture, generate_silence, start_app
 
 
 class FixtureTests(unittest.TestCase):
+    @patch("fixture.OwnedChild")
+    def test_application_fixture_uses_sumi_environment_names(self, child):
+        endpoint = type("EndpointFixture", (), {"origin": "http://127.0.0.1:3100", "token": "token"})()
+        directory = Path("fixture-app")
+        start_app("sumi-desktop-gpui.exe", directory, endpoint)
+        self.assertEqual(
+            child.call_args.kwargs["env"],
+            {
+                "SUMI_AUDIO_ORIGIN": endpoint.origin,
+                "SUMI_AUDIO_TOKEN": endpoint.token,
+                "SUMI_DATA_DIR": str((directory / "data").resolve()),
+            },
+        )
+
     def test_auth_and_state_mutation_are_owned_loopback_only(self):
         fixture = UiFixture()
         try:

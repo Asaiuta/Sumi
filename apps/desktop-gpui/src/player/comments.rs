@@ -8,13 +8,13 @@ use crate::{
     typography::label,
 };
 use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
-use lyne_app::{
+use std::sync::Arc;
+use sumi_app::{
     TrackId,
     application::ncm::comments::{
         Comment, CommentKind, CommentLikeRequest, CommentPage, CommentSource, CommentsRequest,
     },
 };
-use std::sync::Arc;
 
 fn source_label(source: CommentSource) -> &'static str {
     match source {
@@ -710,7 +710,7 @@ impl Render for CommentsDialog {
 #[cfg(test)]
 mod tests {
     use super::{PageState, count_after_like};
-    use lyne_app::application::ncm::comments::CommentPage;
+    use sumi_app::application::ncm::comments::CommentPage;
 
     #[test]
     fn changing_pages_drops_old_rows_but_retains_total_for_error_paging() {

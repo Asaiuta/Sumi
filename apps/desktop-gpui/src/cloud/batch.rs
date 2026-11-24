@@ -22,7 +22,7 @@ impl CloudView {
             .track()
             .is_some_and(|id| self.selection.contains(id))
     }
-    fn selected_ids(&self) -> Vec<lyne_app::TrackId> {
+    fn selected_ids(&self) -> Vec<sumi_app::TrackId> {
         self.visible
             .iter()
             .filter_map(|i| self.tracks[*i].id.track())
@@ -186,7 +186,7 @@ impl CloudView {
     }
     fn delete(
         &mut self,
-        targets: Vec<(lyne_app::TrackId, String)>,
+        targets: Vec<(sumi_app::TrackId, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

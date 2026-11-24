@@ -20,7 +20,7 @@ impl LocalLyricLibrary {
             seen.insert(key.trim_end_matches('/').to_owned())
         });
         self.directories
-            .truncate(lyne_app::application::assets::MAX_LOCAL_LYRIC_DIRECTORIES);
+            .truncate(sumi_app::application::assets::MAX_LOCAL_LYRIC_DIRECTORIES);
     }
 }
 
