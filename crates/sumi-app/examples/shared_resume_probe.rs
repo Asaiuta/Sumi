@@ -1,10 +1,6 @@
 //! Explicit real-device pause/resume probe. No GUI or network listener is started.
 //! Usage: shared_resume_probe OUT SILENT_WAV WINDOW_MIB CYCLES HOLD_MS [--paused-seek]
 //! OUT must be absent. Supply a silent local track of at least 600 seconds.
-use sumi_app::application::{
-    diagnostics::PlaybackDiagnostics, jobs::Ticket, playback::LoadTrack, AppOptions, AppRuntime,
-    AppServices,
-};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
@@ -14,6 +10,10 @@ use std::{
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
+};
+use sumi_app::application::{
+    diagnostics::PlaybackDiagnostics, jobs::Ticket, playback::LoadTrack, AppOptions, AppRuntime,
+    AppServices,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;

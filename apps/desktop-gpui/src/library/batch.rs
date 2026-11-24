@@ -13,8 +13,7 @@ impl LibraryView {
     }
     pub(super) fn summarize_selection(&mut self) {
         self.selection.summarize(
-            self.catalog
-                .visible
+            self.visible
                 .iter()
                 .filter(|&&i| {
                     self.selection
@@ -38,8 +37,7 @@ impl LibraryView {
             }));
     }
     fn targets(&self) -> Vec<(String, String)> {
-        self.catalog
-            .visible
+        self.visible
             .iter()
             .filter_map(|&i| {
                 let track = &self.catalog.library.tracks[i];
@@ -50,8 +48,7 @@ impl LibraryView {
             .collect()
     }
     fn file_targets(&self) -> Vec<(String, String)> {
-        self.catalog
-            .visible
+        self.visible
             .iter()
             .filter_map(|&i| {
                 let track = &self.catalog.library.tracks[i];
@@ -62,7 +59,7 @@ impl LibraryView {
             .collect()
     }
     pub(super) fn batch_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let editable = self.catalog.visible.iter().any(|&i| {
+        let editable = self.visible.iter().any(|&i| {
             let track = &self.catalog.library.tracks[i];
             self.selection.contains(track.track_key)
                 && crate::metadata_editor::supports_file(&track.source_path)
@@ -79,7 +76,7 @@ impl LibraryView {
             .collect();
         BatchToolbar {
             count: self.selection.len(),
-            all: self.selection.all_visible(self.catalog.visible.len()),
+            all: self.selection.all_visible(self.visible.len()),
             busy: self.mutation.is_some(),
             actions: &actions,
         }
@@ -89,7 +86,6 @@ impl LibraryView {
         match action {
             Action::SelectAll | Action::Invert => {
                 let keys = self
-                    .catalog
                     .visible
                     .iter()
                     .map(|&i| self.catalog.library.tracks[i].track_key);

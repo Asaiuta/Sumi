@@ -192,7 +192,7 @@ impl CloudView {
                     .into_any_element()
             })
             .unwrap_or_else(|| crate::theme::cover(48. * scale, 6. * scale).into_any_element());
-        Button::new(("cloud-match-candidate", entry.key()))
+        Button::new(("cloud-match-candidate", crate::ncm::entry_key(entry)))
             .disabled(self.mutation.is_some() || dialog.unknown)
             .w_full()
             .h(unit(64.))
@@ -223,7 +223,7 @@ impl CloudView {
                             .text_size(unit(12.))
                             .text_color(rgb(colors.muted))
                             .truncate()
-                            .child(label(entry.subtitle())),
+                            .child(label(crate::ncm::entry_subtitle(entry))),
                     ),
             )
             .child(

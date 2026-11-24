@@ -188,9 +188,11 @@ mod tests {
     use super::{CloseAction, Preferences};
 
     #[test]
-    fn existing_preferences_keep_reference_close_defaults() {
-        let preferences: Preferences =
-            serde_json::from_str(r#"{"remember_window_state":false}"#).unwrap();
+    fn close_defaults_are_explicit_in_current_preferences() {
+        let preferences = Preferences {
+            remember_window_state: false,
+            ..Preferences::default()
+        };
         assert_eq!(preferences.close_action, CloseAction::Hide);
         assert!(!preferences.remember_close_choice);
         assert!(!preferences.remember_window_state);

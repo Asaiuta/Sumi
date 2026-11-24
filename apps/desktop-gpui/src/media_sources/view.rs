@@ -7,16 +7,57 @@ use gpui_kit::{
     base::{Button, motion},
     prelude::FluentBuilder,
 };
+use sumi_app::webdav::DavEntry;
 
 pub struct OpenSettings;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SourceTab {
+    Songs,
+    Albums,
+    Artists,
+    Playlists,
+}
+
+impl SourceTab {
+    const ALL: [Self; 4] = [Self::Songs, Self::Albums, Self::Artists, Self::Playlists];
+
+    const fn id(self) -> &'static str {
+        match self {
+            Self::Songs => "source-tab-songs",
+            Self::Albums => "source-tab-albums",
+            Self::Artists => "source-tab-artists",
+            Self::Playlists => "source-tab-playlists",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Songs => crate::tr!("library.songs"),
+            Self::Albums => crate::tr!("account.albums"),
+            Self::Artists => crate::tr!("assets.artists"),
+            Self::Playlists => crate::tr!("account.playlists"),
+        }
+    }
+
+    const fn indicator_offset(self) -> f32 {
+        match self {
+            Self::Songs => 14.,
+            Self::Albums => 78.,
+            Self::Artists => 142.,
+            Self::Playlists => 206.,
+        }
+    }
+}
+
 pub struct MediaSourcesView {
     model: Entity<Sources>,
     active: bool,
-    tab: usize,
+    tab: SourceTab,
     source: Option<String>,
     source_revision: u64,
     path: String,
-    entries: Vec<Entry>,
+    entries: Vec<DavEntry>,
     error: Option<crate::i18n::Message>,
     lane: crate::latest_request::LatestRequest<String>,
     task: Option<Task<()>>,
@@ -36,7 +77,7 @@ impl MediaSourcesView {
         Self {
             model,
             active: false,
-            tab: 0,
+            tab: SourceTab::Songs,
             source: None,
             source_revision: 0,
             path: "/".into(),
@@ -189,7 +230,7 @@ impl MediaSourcesView {
                 crate::tr!("cloud.loading").into()
             } else if !configured {
                 crate::tr!("media_sources.no_streaming_server_configured").into()
-            } else if self.tab != 0 {
+            } else if self.tab != SourceTab::Songs {
                 crate::tr!("media_sources.browse_webdav_music_by_folder").into()
             } else {
                 crate::tr!("media_sources.this_folder_is_empty").into()
@@ -237,7 +278,7 @@ impl Render for MediaSourcesView {
         let colors = crate::theme::colors(cx);
         let left = motion::transition(
             "source-tab",
-            14. + self.tab as f32 * 64.,
+            self.tab.indicator_offset(),
             standard(320),
             window,
             cx,
@@ -289,34 +330,25 @@ impl Render for MediaSourcesView {
                             .rounded_full()
                             .bg(rgb(colors.accent)),
                     )
-                    .children(
-                        [
-                            crate::tr!("library.songs"),
-                            crate::tr!("account.albums"),
-                            crate::tr!("assets.artists"),
-                            crate::tr!("account.playlists"),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, name)| {
-                            Button::new(("source-tab", i))
-                                .w(px(52.))
-                                .h(px(32.))
-                                .text_color(rgb(if i == self.tab {
-                                    colors.accent
-                                } else {
-                                    colors.muted
-                                }))
-                                .child(label(name))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.tab = i;
-                                    cx.notify();
-                                }))
-                        }),
-                    ),
+                    .children(SourceTab::ALL.into_iter().map(|tab| {
+                        let name = tab.label();
+                        Button::new(ElementId::Name(tab.id().into()))
+                            .w(px(52.))
+                            .h(px(32.))
+                            .text_color(rgb(if tab == self.tab {
+                                colors.accent
+                            } else {
+                                colors.muted
+                            }))
+                            .child(label(name))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.tab = tab;
+                                cx.notify();
+                            }))
+                    })),
             );
         let mut page = div().size_full().flex().flex_col().child(heading);
-        if self.source.is_none() || self.tab != 0 {
+        if self.source.is_none() || self.tab != SourceTab::Songs {
             page = page.child(self.empty(cx));
         } else {
             let source = self

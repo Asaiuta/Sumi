@@ -57,7 +57,6 @@ impl Field {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct Sort {
     pub field: Field,
     pub descending: bool,

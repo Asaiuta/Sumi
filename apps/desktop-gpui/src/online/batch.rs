@@ -37,7 +37,7 @@ impl OnlineView {
         BatchToolbar {
             count: self.selection.len(),
             all: self.selection.all_visible(self.visible.len()),
-            busy: self.preparing || self.edit_work.is_some(),
+            busy: self.prepare.is_some() || self.edit_work.is_some(),
             actions: &actions,
         }
         .render(window, cx, Self::batch_action)
@@ -52,13 +52,13 @@ impl OnlineView {
             .filter_map(|&i| detail.tracks[i].id.track());
         match action {
             Action::Download => {
-                let tracks = self
+                let tracks: Vec<_> = self
                     .visible
                     .iter()
                     .filter_map(|&i| {
                         let entry = &detail.tracks[i];
                         entry.id.track().filter(|&id| self.selection.contains(id))?;
-                        crate::downloads::track(&entry.queue_track())
+                        crate::downloads::track(entry)
                     })
                     .collect();
                 crate::downloads::enqueue(tracks, None, cx);
@@ -76,40 +76,34 @@ impl OnlineView {
                     .update(cx, |p, cx| p.open(ids, user, window, cx));
             }
             Action::EnqueueNext => {
-                if self.preparing {
+                if self.prepare.is_some() {
                     return;
                 }
-                let tracks = self
+                let tracks: Vec<_> = self
                     .visible
                     .iter()
                     .filter_map(|&i| {
                         let t = &detail.tracks[i];
                         t.id.track()
                             .filter(|&id| self.selection.contains(id))
-                            .map(|_| t.queue_track())
+                            .map(|_| t.clone())
                     })
                     .collect();
                 let client = self.client.clone();
                 let identity = detail
                     .account
                     .map(|(user, revision)| (Some(user), revision));
-                let generation = client.begin_online_preparation();
                 let epoch = self.selection.epoch;
-                let work = cx.background_executor().spawn(async move {
-                    crate::online_playback::queue(
-                        &client,
-                        tracks,
-                        generation,
-                        identity,
-                        crate::online_playback::QueueAction::BatchNext,
-                    )
-                    .await
-                });
-                self.preparing = true;
-                self.prepare = Some(cx.spawn(async move |this, cx| {
-                    let result = work.await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.preparing = false;
+                if tracks.is_empty() {
+                    return;
+                }
+                self.prepare = crate::online_playback::queue_task(
+                    client,
+                    tracks,
+                    identity,
+                    crate::online_playback::QueueAction::BatchNext,
+                    cx,
+                    move |this, result, cx| {
                         this.prepare = None;
                         match result {
                             Ok(Some(())) if this.selection.epoch == epoch => this.selection.exit(),
@@ -119,8 +113,8 @@ impl OnlineView {
                             _ => {}
                         }
                         cx.notify();
-                    });
-                }));
+                    },
+                );
             }
             Action::RemovePlaylist => {
                 let ids = keys.filter(|&id| self.selection.contains(id)).collect();
@@ -347,7 +341,6 @@ impl OnlineView {
             return div().into_any_element();
         };
         let view = cx.entity().downgrade();
-        let target = crate::list_actions::Target::online(entry);
         let client = self.client.clone();
         let actions = self.row_actions.downgrade();
         let activate = cx.listener(move |this, _, _, cx| {
@@ -355,10 +348,10 @@ impl OnlineView {
                 this.selection.toggle_visible(id);
                 cx.notify();
             } else {
-                this.client.send(crate::client::Command::PlayOnline(id));
+                this.client.play_online(id);
             }
         });
-        crate::online_track::presentation(
+        let row_element = crate::online_track::presentation(
             entry,
             self.album_layout.numbers.get(row).map_or(row, |n| n - 1),
             self.current_song,
@@ -375,37 +368,48 @@ impl OnlineView {
             window,
             cx,
             activate,
-        )
-        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-            if this.selection.active {
+        );
+        crate::online_track::selection_or_double_click(
+            row_element,
+            cx,
+            |this| this.selection.active,
+            move |this, cx| {
                 this.selection.toggle_visible(id);
                 cx.notify();
-            } else if event.click_count() == 2 {
-                this.client.send(crate::client::Command::PlayOnline(id));
-            }
-        }))
+            },
+            move |this, _| this.client.play_online(id),
+        )
         .context_menu(move |menu, _, cx| {
+            let target = view
+                .read_with(cx, |this, _| {
+                    let detail = this.detail.as_ref()?;
+                    let index = *this.visible.get(row)?;
+                    detail
+                        .tracks
+                        .get(index)
+                        .filter(|entry| entry.id.track() == Some(id))
+                        .map(crate::list_actions::Target::online)
+                })
+                .ok()
+                .flatten();
+            let Some(target) = target else {
+                return menu;
+            };
             let remove = view.clone();
             let bulk = view.clone();
             let owned = view
                 .upgrade()
                 .is_some_and(|v| v.read(cx).owned_playlist().is_some());
-            let mut menu = crate::list_actions::menu(
-                menu,
-                target.clone(),
-                client.clone(),
-                actions.clone(),
-                cx,
-            )
-            .item(
-                MenuItem::new(crate::tr!("library.batch_actions")).on_click(move |_, _, cx| {
-                    let _ = bulk.update(cx, |this, cx| {
-                        this.selection.enter();
-                        this.selection.toggle_visible(id);
-                        cx.notify();
-                    });
-                }),
-            );
+            let mut menu =
+                crate::list_actions::menu(menu, target, client.clone(), actions.clone(), cx).item(
+                    MenuItem::new(crate::tr!("library.batch_actions")).on_click(move |_, _, cx| {
+                        let _ = bulk.update(cx, |this, cx| {
+                            this.selection.enter();
+                            this.selection.toggle_visible(id);
+                            cx.notify();
+                        });
+                    }),
+                );
             if owned {
                 menu = menu.item(
                     MenuItem::new(crate::tr!("batch_toolbar.remove_from_playlist")).on_click(

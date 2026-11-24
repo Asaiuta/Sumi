@@ -492,13 +492,19 @@ mod tests {
         let pause = playback.pause().unwrap();
         let snapshot = playback.snapshot().unwrap().blocking_result().unwrap();
         settings.blocking_result().unwrap().unwrap();
-        assert_eq!(repeat.blocking_result().unwrap().repeat_mode, "all");
-        assert_eq!(shuffle.blocking_result().unwrap().shuffle_mode, "on");
+        assert_eq!(
+            repeat.blocking_result().unwrap().repeat_mode,
+            RepeatMode::All
+        );
+        assert_eq!(
+            shuffle.blocking_result().unwrap().shuffle_mode,
+            ShuffleMode::On
+        );
         assert!(pause.blocking_result().unwrap().is_paused);
         assert_eq!(snapshot.volume, 0.4);
         assert!(snapshot.is_paused);
-        assert_eq!(snapshot.repeat_mode, "all");
-        assert_eq!(snapshot.shuffle_mode, "on");
+        assert_eq!(snapshot.repeat_mode, RepeatMode::All);
+        assert_eq!(snapshot.shuffle_mode, ShuffleMode::On);
         playback.stop().unwrap().blocking_result().unwrap();
         owner.shutdown().unwrap();
         assert!(matches!(playback.snapshot(), Err(AppError::Closing)));
@@ -526,8 +532,8 @@ mod revision_tests {
         let playback = services.playback();
         let stale = playback.snapshot().unwrap().blocking_result().unwrap();
         assert!(stale.is_playing);
-        assert_eq!(stale.repeat_mode, "off");
-        assert_eq!(stale.shuffle_mode, "off");
+        assert_eq!(stale.repeat_mode, RepeatMode::Off);
+        assert_eq!(stale.shuffle_mode, ShuffleMode::Off);
 
         // Every activation is admitted while execution is held. The mode setters
         // represent another consumer; relative commands must observe those too.
@@ -550,19 +556,40 @@ mod revision_tests {
         let play = playback.toggle_play().unwrap();
         release.send(()).unwrap();
         held.blocking_result().unwrap();
-        assert_eq!(repeat.blocking_result().unwrap().repeat_mode, "all");
-        assert_eq!(repeat_one.blocking_result().unwrap().repeat_mode, "one");
-        assert_eq!(repeat_off.blocking_result().unwrap().repeat_mode, "off");
-        assert_eq!(repeat_all.blocking_result().unwrap().repeat_mode, "all");
-        assert_eq!(shuffled.blocking_result().unwrap().shuffle_mode, "on");
-        assert_eq!(shuffle_off.blocking_result().unwrap().shuffle_mode, "off");
-        assert_eq!(shuffle_on.blocking_result().unwrap().shuffle_mode, "on");
+        assert_eq!(
+            repeat.blocking_result().unwrap().repeat_mode,
+            RepeatMode::All
+        );
+        assert_eq!(
+            repeat_one.blocking_result().unwrap().repeat_mode,
+            RepeatMode::One
+        );
+        assert_eq!(
+            repeat_off.blocking_result().unwrap().repeat_mode,
+            RepeatMode::Off
+        );
+        assert_eq!(
+            repeat_all.blocking_result().unwrap().repeat_mode,
+            RepeatMode::All
+        );
+        assert_eq!(
+            shuffled.blocking_result().unwrap().shuffle_mode,
+            ShuffleMode::On
+        );
+        assert_eq!(
+            shuffle_off.blocking_result().unwrap().shuffle_mode,
+            ShuffleMode::Off
+        );
+        assert_eq!(
+            shuffle_on.blocking_result().unwrap().shuffle_mode,
+            ShuffleMode::On
+        );
         assert!(pause.blocking_result().unwrap().is_paused);
         assert!(play.blocking_result().unwrap().is_playing);
         let final_state = playback.snapshot().unwrap().blocking_result().unwrap();
         assert!(final_state.is_playing);
-        assert_eq!(final_state.repeat_mode, "all");
-        assert_eq!(final_state.shuffle_mode, "on");
+        assert_eq!(final_state.repeat_mode, RepeatMode::All);
+        assert_eq!(final_state.shuffle_mode, ShuffleMode::On);
         drop(state);
         std::fs::remove_dir_all(dir).unwrap();
     }

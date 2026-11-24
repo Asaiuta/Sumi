@@ -452,11 +452,13 @@ mod tests {
     }
 
     #[test]
-    fn old_preferences_and_close_reopen_preserve_locale() {
+    fn preference_defaults_and_close_reopen_preserve_locale() {
         use crate::{json_store::JsonStore, preferences::Preferences};
-        let old: Preferences = serde_json::from_str("{}").unwrap();
-        assert_eq!(old.locale, Locale::Chinese);
-        let unknown: Preferences = serde_json::from_str(r#"{"locale":"future"}"#).unwrap();
+        let defaults = Preferences::default();
+        assert_eq!(defaults.locale, Locale::Chinese);
+        let mut unknown_document = serde_json::to_value(&defaults).unwrap();
+        unknown_document["locale"] = "future".into();
+        let unknown: Preferences = serde_json::from_value(unknown_document).unwrap();
         assert_eq!(unknown.locale, Locale::Chinese);
         let directory = std::env::temp_dir().join(format!(
             "locale-{}-{}",
@@ -468,7 +470,7 @@ mod tests {
             let store = JsonStore::<Preferences>::open(path.clone(), "preferences").unwrap();
             store.save(Preferences {
                 locale: Locale::English,
-                ..old
+                ..defaults
             });
         }
         {

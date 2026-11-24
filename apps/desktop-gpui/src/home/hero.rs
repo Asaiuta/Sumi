@@ -8,6 +8,14 @@ pub(super) struct OnlineHero {
     pub total: usize,
     pub tracks: Vec<Entry>,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeroSource {
+    Local,
+    DailyRecommendations,
+    OnlineLikes,
+}
+
 impl HomeView {
     pub(super) fn load_hero(&mut self, cx: &mut Context<Self>) {
         if !self.active {
@@ -24,18 +32,17 @@ impl HomeView {
             let Some(user) = account.active_user_id.map(|id| id as u64) else {
                 return Ok(None);
             };
-            let mut sources = vec![1, 2];
+            let mut sources = vec![HeroSource::DailyRecommendations, HeroSource::OnlineLikes];
             if local {
-                sources.push(0);
+                sources.push(HeroSource::Local);
             }
             sources.shuffle(&mut rand::thread_rng());
             let mut error = None;
             for source in sources {
-                if source == 0 {
-                    return Ok(None);
-                }
-                let result = if source == 1 {
-                    app.ncm()
+                let result = match source {
+                    HeroSource::Local => return Ok(None),
+                    HeroSource::DailyRecommendations => app
+                        .ncm()
                         .daily_recommendations(DailyRequest {
                             user_id: user,
                             account_revision: account.revision,
@@ -44,17 +51,19 @@ impl HomeView {
                         })?
                         .result()
                         .await
-                        .map(|data| (data.tracks.len(), data.tracks))
-                } else if likes.user == Some(user) && !likes.ordered.is_empty() {
-                    // Retain a bounded preview; remaining identities resolve only when played.
-                    let ids = likes.ordered.iter().take(50).copied().collect();
-                    app.ncm()
-                        .account_song_details(user, ids)?
-                        .result()
-                        .await
-                        .map(|tracks| (likes.ordered.len(), tracks))
-                } else {
-                    continue;
+                        .map(|data| (data.tracks.len(), data.tracks)),
+                    HeroSource::OnlineLikes
+                        if likes.user == Some(user) && !likes.ordered.is_empty() =>
+                    {
+                        // Retain a bounded preview; remaining identities resolve only when played.
+                        let ids = likes.ordered.iter().take(50).copied().collect();
+                        app.ncm()
+                            .account_song_details(user, ids)?
+                            .result()
+                            .await
+                            .map(|tracks| (likes.ordered.len(), tracks))
+                    }
+                    HeroSource::OnlineLikes => continue,
                 };
                 match result {
                     Ok((total, mut tracks)) if !tracks.is_empty() => {
@@ -63,7 +72,7 @@ impl HomeView {
                         return Ok(Some(OnlineHero {
                             user,
                             revision: account.revision,
-                            liked: source == 2,
+                            liked: source == HeroSource::OnlineLikes,
                             total,
                             tracks,
                         }));

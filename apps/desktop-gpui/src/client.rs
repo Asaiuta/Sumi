@@ -2,7 +2,7 @@ use crate::{
     local_catalog::Collections,
     model::{Library, LyricLine, Playback, QueueEntry, validate_lyrics},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use std::{
     sync::{
         Arc, Mutex,
@@ -27,11 +27,6 @@ pub enum Command {
     },
     TogglePlay,
     SetPlaying(bool),
-    PlayOnline(sumi_app::TrackId),
-    ResolvedOnline {
-        intent: online::Intent,
-        result: std::result::Result<String, crate::i18n::Message>,
-    },
     PreparedOnline {
         generation: u64,
         paths: Vec<String>,
@@ -65,16 +60,67 @@ pub enum Command {
 }
 #[derive(Clone, Default)]
 pub struct Catalog {
+    pub(crate) status: CatalogStatus,
     pub library: Arc<Library>,
     pub collections: Arc<Collections>,
-    pub visible: Arc<Vec<usize>>,
     pub queue: Arc<Vec<Arc<QueueEntry>>>,
-    pub queue_domain_revision: u64,
-    pub queue_loaded: bool,
     pub revision: u64,
-    pub loading: bool,
+}
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct CatalogStatus {
+    accepted: bool,
     pub error: Option<crate::i18n::Message>,
 }
+
+impl CatalogStatus {
+    pub(crate) fn loading(&self) -> bool {
+        !self.accepted && self.error.is_none()
+    }
+
+    fn begin_retry(&mut self) -> bool {
+        if self.accepted || self.error.is_none() {
+            return false;
+        }
+        self.error = None;
+        true
+    }
+
+    fn accept(&mut self) -> bool {
+        let changed = !self.accepted || self.error.is_some();
+        self.accepted = true;
+        self.error = None;
+        changed
+    }
+
+    fn fail(&mut self, error: crate::i18n::Message) -> bool {
+        let changed = self.error.as_ref() != Some(&error);
+        self.error = Some(error);
+        changed
+    }
+}
+
+#[cfg(test)]
+mod catalog_status_tests {
+    use super::CatalogStatus;
+
+    #[test]
+    fn initial_load_failure_retry_and_acceptance_have_one_transition_owner() {
+        let mut status = CatalogStatus::default();
+        assert!(status.loading());
+        assert!(status.fail("failed".into()));
+        assert!(!status.loading());
+
+        assert!(status.begin_retry());
+        assert!(status.loading());
+        assert!(!status.begin_retry());
+
+        assert!(status.accept());
+        assert!(!status.loading());
+        assert!(status.error.is_none());
+        assert!(!status.accept());
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Lyrics {
     pub format: Option<&'static str>,
@@ -104,11 +150,8 @@ pub struct Client {
     pub catalog: Arc<Mutex<Catalog>>,
     pub lyrics: Arc<Mutex<Lyrics>>,
     pub artwork: Arc<Mutex<Artwork>>,
-    tx: SyncSender<Command>,
-    stop: Arc<AtomicBool>,
-    event_cancel: Cancellation,
+    commands: commands::CommandSender,
     workers: crate::workers::Workers,
-    online_generation: Arc<AtomicU64>,
     #[cfg(all(windows, feature = "native-probe"))]
     pub(crate) probe_actions: Option<async_channel::Receiver<crate::actions::Action>>,
 }
@@ -142,34 +185,23 @@ impl Client {
         self.probe_actions = Some(receiver);
         Ok(())
     }
-    pub fn connect(services: AppServices) -> Result<Self> {
+    pub fn new(services: AppServices) -> Result<Self> {
         let workers = crate::workers::Workers::default();
         let mut subscription = services.subscribe()?;
         let mut events = services.playback().events()?;
         let event_cancel = Cancellation::default();
         let updates = crate::updates::Updates::default();
-        let playback = Arc::new(Mutex::new(Playback {
-            connected: true,
-            ..Playback::default()
-        }));
-        let initial_catalog = Catalog {
-            queue_domain_revision: subscription.initial.queue,
-            ..Catalog::default()
-        };
-        let catalog = Arc::new(Mutex::new(initial_catalog));
+        let playback = Arc::new(Mutex::new(Playback::default()));
+        let catalog = Arc::new(Mutex::new(Catalog::default()));
         let lyrics = Arc::new(Mutex::new(Lyrics::default()));
         let artwork = Arc::new(Mutex::new(Artwork::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let online_generation = Arc::new(AtomicU64::new(0));
-        let preparation_generation = online_generation.clone();
-        let (tx, rx) = mpsc::sync_channel(32);
-        let close_commands = tx.clone();
         let close_stop = stop.clone();
         let close_events = event_cancel.clone();
         workers.on_shutdown(move || {
             close_stop.store(true, Ordering::Release);
             close_events.cancel();
-            let _ = close_commands.try_send(Command::Refresh);
         });
         let app = services.clone();
         let likes = crate::likes::Likes::start(
@@ -187,11 +219,14 @@ impl Client {
             playback.clone(),
         )?;
         let thumbnail_app = services.clone();
-        let remote_artwork = crate::remote_artwork::RemoteArtwork::new()?;
         let covers = Arc::new(crate::cover_cache::CoverCache::new(
             move |id| {
                 if id.starts_with("http://") || id.starts_with("https://") {
-                    remote_artwork.fetch(id)
+                    let cover = thumbnail_app
+                        .assets()
+                        .remote_cover(id.to_owned())?
+                        .blocking_result()?;
+                    Ok(cover.map(|cover| cover.bytes.to_vec()))
                 } else {
                     fetch_artwork(&thumbnail_app, id).map(|image| image.map(|(bytes, _)| bytes))
                 }
@@ -204,6 +239,7 @@ impl Client {
             reads::Snapshots {
                 playback: playback.clone(),
                 catalog: catalog.clone(),
+                queue_revision: subscription.initial.queue,
                 lyrics: lyrics.clone(),
                 artwork: artwork.clone(),
             },
@@ -218,29 +254,24 @@ impl Client {
             online_generation.clone(),
             stop.clone(),
         )?;
-        let reader = reads.clone();
-        let online = online::OnlineResolver::start(
-            app.clone(),
+        let command_sender = commands::CommandSender::start(
             &workers,
-            tx.clone(),
+            app.clone(),
+            playback.clone(),
+            reads.clone(),
+            next_track.clone(),
             online_generation.clone(),
             stop.clone(),
-            playback.clone(),
             updates.clone(),
+        )?;
+        let online = online::OnlineResolver::start(
+            app,
+            &workers,
+            command_sender.clone(),
+            online_generation.clone(),
+            stop.clone(),
         )
         .inspect_err(|_| reads.shutdown())?;
-        let commands = commands::CommandWorker {
-            app,
-            state: playback.clone(),
-            reader,
-            resolve_retry: online.clone(),
-            next_track,
-            preparation_generation,
-            cancelled: stop.clone(),
-        };
-        workers
-            .spawn("sumi-service", move || commands.run(rx))
-            .context("Start audio command worker")?;
         let state = playback.clone();
         let event_reads = reads.clone();
         let event_updates = updates.clone();
@@ -293,12 +324,9 @@ impl Client {
             catalog,
             lyrics,
             artwork,
-            tx,
-            stop,
-            online_generation,
+            commands: command_sender,
             #[cfg(all(windows, feature = "native-probe"))]
             probe_actions: None,
-            event_cancel,
             workers,
         };
         client.reads.queue();
@@ -307,58 +335,21 @@ impl Client {
         Ok(client)
     }
     pub fn send(&self, command: Command) {
-        match command {
-            Command::PlayOnline(song) => {
-                self.online.request(online::Intent {
-                    generation: self.begin_online_preparation(),
-                    song,
-                    failed_source: None,
-                });
-                return;
-            }
-            Command::Refresh => {
-                self.reads.refresh();
-                return;
-            }
-            Command::Library => {
-                self.reads.library();
-                return;
-            }
-            _ => {}
-        }
-        if matches!(
-            command,
-            Command::Load { .. }
-                | Command::TogglePlay
-                | Command::SetPlaying(_)
-                | Command::PlayOnline(_)
-                | Command::PlayLibrary { .. }
-                | Command::PlayQueue(_)
-                | Command::Next
-                | Command::Previous
-                | Command::Seek(_)
-                | Command::ClearQueue
-                | Command::RemoveQueue(_)
-                | Command::MoveQueue { .. }
-                | Command::EnqueueMedia(_)
-                | Command::EnqueueNextMedia(_)
-        ) {
-            self.online_generation.fetch_add(1, Ordering::AcqRel);
-        }
-        if self.tx.try_send(command).is_err()
-            && let Ok(mut p) = self.playback.lock()
-        {
-            p.error = Some(crate::tm!("client.too_many_requests_try_again_shortly"));
-            p.revision += 1;
-        }
-        self.updates.publish(crate::updates::PLAYBACK);
+        self.commands.send(command);
+    }
+    pub fn play_online(&self, song: sumi_app::TrackId) {
+        let generation = self.begin_online_preparation();
+        self.online.request(online::Intent {
+            generation,
+            song,
+            failed_source: None,
+        });
     }
     pub fn begin_online_preparation(&self) -> u64 {
-        self.online_generation.fetch_add(1, Ordering::AcqRel) + 1
+        self.commands.begin_online_preparation()
     }
     pub fn online_preparation_current(&self, generation: u64) -> bool {
-        !self.stop.load(Ordering::Relaxed)
-            && self.online_generation.load(Ordering::Acquire) == generation
+        self.commands.online_preparation_current(generation)
     }
 }
 impl Client {
@@ -366,13 +357,6 @@ impl Client {
     pub fn request_shutdown(&self) {
         self.mcp.request_shutdown();
         self.workers.request_shutdown();
-        self.stop.store(true, Ordering::Release);
-        self.event_cancel.cancel();
-        let _ = self.tx.try_send(Command::Refresh);
-        self.reads.wake_shutdown();
-        self.online.wake_shutdown();
-        self.likes.shutdown();
-        self.online_likes.shutdown();
         self.covers.request_shutdown();
     }
     pub fn shutdown(&self) -> Result<()> {

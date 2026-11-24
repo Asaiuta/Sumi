@@ -9,7 +9,7 @@ impl SearchView {
         let tab_width = Kind::ALL
             .iter()
             .map(|kind| {
-                let text = kind.label();
+                let text = crate::ncm::kind_label(*kind);
                 let runs = crate::typography::runs(
                     text,
                     window.text_style().font(),
@@ -130,7 +130,7 @@ impl SearchView {
                             } else {
                                 crate::theme::colors(cx).muted
                             }))
-                            .child(kind.label())
+                            .child(crate::ncm::kind_label(kind))
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(Navigate(Route::Search(query.clone(), kind)))
                             }))
@@ -175,7 +175,7 @@ impl SearchView {
                             .map(|entry| {
                                 let entry = entry.clone();
                                 crate::cover_card::CoverCard {
-                                    id: ("search-card", entry.key()).into(),
+                                    id: ("search-card", crate::ncm::entry_key(&entry)).into(),
                                     title: entry.name.clone(),
                                     subtitle: entry.artist.clone(),
                                     image: entry.cover.as_ref().and_then(|url| {

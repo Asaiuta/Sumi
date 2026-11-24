@@ -21,9 +21,9 @@ impl LibraryView {
             return;
         };
         self.playlist_lane.replace(id.clone());
-        self.catalog.loading = true;
-        self.catalog.error = None;
+        self.playlist_error = None;
         self.pump_playlist(cx);
+        cx.notify();
     }
     fn pump_playlist(&mut self, cx: &mut Context<Self>) {
         let Some((generation, id)) = self.playlist_lane.start() else {
@@ -40,7 +40,6 @@ impl LibraryView {
             let _ = this.update(cx, |this, cx| {
                 this.playlist_task = None;
                 if this.playlist_lane.finish(generation) {
-                    this.catalog.loading = false;
                     match result {
                         Ok(detail) => {
                             this.selection
@@ -55,7 +54,7 @@ impl LibraryView {
                             this.update_playlist_duration();
                             this.filter_playlist(cx);
                         }
-                        Err(error) => this.catalog.error = Some(error),
+                        Err(error) => this.playlist_error = Some(error),
                     }
                     cx.notify();
                 }
@@ -70,7 +69,7 @@ impl LibraryView {
             filter.configure_sorted(self.playlist_index.clone(), &query, sort, cx);
             (filter.visible.clone(), filter.album.clone())
         });
-        self.catalog.visible = visible;
+        self.visible = visible;
         self.album_layout = album;
     }
     pub(super) fn sort_scope(&self) -> &'static str {

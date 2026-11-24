@@ -10,6 +10,7 @@ pub const MAX_LOCAL_LYRIC_DIRECTORIES: usize = 16;
 pub(crate) mod library;
 mod local;
 mod lyrics;
+pub(crate) mod remote;
 
 #[derive(Clone, Debug)]
 pub struct CoverArt {
@@ -50,6 +51,15 @@ impl AssetService {
 
     pub fn track_cover(&self, track_key: i64) -> Result<Ticket<CoverArt>, AppError> {
         self.cover_for(CoverSource::LibraryTrack(track_key))
+    }
+
+    /// Fetches a public remote image under the application's artwork limits.
+    pub fn remote_cover(&self, url: String) -> Result<Ticket<Option<CoverArt>>, AppError> {
+        let state = self.0.state()?;
+        let cancellation = state.online.jobs.cancellation();
+        state.online.jobs.spawn(async move {
+            remote::fetch(&url, remote::MAX_ARTWORK_BYTES, &cancellation).await
+        })
     }
 
     fn cover_for(&self, source: CoverSource) -> Result<Ticket<CoverArt>, AppError> {

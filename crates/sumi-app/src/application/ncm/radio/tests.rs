@@ -218,7 +218,7 @@ fn fm_does_not_mutate_queue_snapshot_and_locks_shuffle_repeat_and_previous() {
             .blocking_result()
             .unwrap()
             .shuffle_mode,
-        "off"
+        crate::player::ShuffleMode::Off
     );
     assert_eq!(
         app.playback()
@@ -227,7 +227,7 @@ fn fm_does_not_mutate_queue_snapshot_and_locks_shuffle_repeat_and_previous() {
             .blocking_result()
             .unwrap()
             .repeat_mode,
-        "off"
+        crate::player::RepeatMode::Off
     );
     assert!(matches!(
         app.queue().previous().unwrap().blocking_result(),

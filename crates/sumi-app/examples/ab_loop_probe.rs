@@ -1,12 +1,6 @@
 //! Explicit, silent-fixture real-output AB loop probe. The external collector
 //! must bound startup, measurement and joined shutdown for this process.
 //! Usage: ab_loop_probe OUT SOURCE A B WINDOW_MIB LAPS resident|source
-use sumi_app::application::{
-    diagnostics::{DecodedMemoryLedgerDiagnostics, PlaybackDiagnostics},
-    jobs::Ticket,
-    playback::{AbLoopAction, AbLoopMode, LoadTrack, PlaybackSnapshot},
-    AppOptions, AppRuntime, AppServices,
-};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
@@ -16,6 +10,12 @@ use std::{
     path::Path,
     thread,
     time::{Duration, Instant},
+};
+use sumi_app::application::{
+    diagnostics::{DecodedMemoryLedgerDiagnostics, PlaybackDiagnostics},
+    jobs::Ticket,
+    playback::{AbLoopAction, AbLoopMode, LoadTrack, PlaybackSnapshot},
+    AppOptions, AppRuntime, AppServices,
 };
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 

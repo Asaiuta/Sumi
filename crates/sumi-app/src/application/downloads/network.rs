@@ -1,17 +1,12 @@
 //! Destination policy for application-owned transfers, separate from decoder I/O.
-use super::super::transfer_client;
 use reqwest::Url;
 
 pub(crate) fn validate_url(url: &Url) -> Result<(), String> {
-    let host = transfer_client::host(url);
-    if !transfer_client::https(url) || !host.ends_with(".music.126.net") {
-        return Err(format!("下载地址不受支持：{host}"));
-    }
-    Ok(())
+    super::super::transfer_client::validate_ncm_cdn_url(url)
 }
 
 pub(crate) fn client() -> Result<reqwest::Client, String> {
-    transfer_client::builder()
+    super::super::transfer_client::builder()
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 5 {
                 return attempt.error("Too many download redirects");
@@ -27,7 +22,8 @@ pub(crate) fn client() -> Result<reqwest::Client, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{transfer_client::public, validate_url};
+    use super::validate_url;
+    use crate::application::transfer_client::public;
     #[test]
     fn every_hop_requires_https_label_boundary_and_public_connection_address() {
         for url in [

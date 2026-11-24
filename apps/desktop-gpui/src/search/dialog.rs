@@ -283,12 +283,12 @@ impl SearchView {
                     continue;
                 }
                 let mut group = div().flex().flex_col().gap(px(6.)).child(Self::section(
-                    kind.label(),
-                    kind.icon(),
+                    crate::ncm::kind_label(kind),
+                    crate::ncm::kind_icon(kind),
                     cx,
                 ));
                 for (i, entry) in entries {
-                    let subtitle = entry.subtitle();
+                    let subtitle = crate::ncm::entry_subtitle(&entry);
                     group = group.child(
                         self.option(("suggestion", i).into(), i + 1, (0., 0.05), window, cx)
                             .child(

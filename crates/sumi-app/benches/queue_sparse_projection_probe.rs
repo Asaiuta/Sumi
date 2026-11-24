@@ -4,9 +4,9 @@ use std::{
     time::Instant,
 };
 
-use sumi_app::bench_provenance::{self, ProvenanceRequest};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
+use sumi_app::bench_provenance::{self, ProvenanceRequest};
 
 const ROWS: i64 = 10_000;
 const KEY_STEP: i64 = 1_i64 << 32;

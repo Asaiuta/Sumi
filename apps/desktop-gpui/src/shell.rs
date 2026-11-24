@@ -4,7 +4,7 @@ use crate::{
     collections::CollectionsView,
     controls::{standard, tint},
     library::LibraryView,
-    navigation::{History, Navigate, Route},
+    navigation::{History, Navigate, Page, Route, SidebarItem, SidebarSelection},
     theme::*,
 };
 use gpui_kit::{base::motion, prelude::FluentBuilder, *};
@@ -52,23 +52,18 @@ impl Shell {
         let account = self.account.read(cx);
         let (login, menu) = account.probe_surfaces();
         use crate::native_probe::content_state;
-        let content = match &self.displayed_route {
-            Route::Daily => Some(content_state(self.daily.read(cx))),
-            Route::Favorites => Some(content_state(self.favorites.read(cx))),
-            Route::Downloads => Some(content_state(self.downloads.read(cx))),
-            Route::Recent => Some(content_state(self.recent.read(cx))),
-            Route::Artists | Route::Albums => Some(content_state(self.collections.read(cx))),
-            Route::Library
-            | Route::Folders
-            | Route::Artist(_)
-            | Route::ArtistAlbums(_)
-            | Route::Album(_)
-            | Route::Playlist(_) => Some(content_state(self.library.read(cx))),
-            Route::Search(..) => Some(content_state(self.search.read(cx))),
-            Route::Online(_) => Some(content_state(self.online.read(cx))),
-            Route::Liked => Some(content_state(self.liked.read(cx))),
-            Route::Cloud => Some(content_state(self.cloud.read(cx))),
-            _ => None,
+        let content = match self.displayed_route.page() {
+            Page::Daily => Some(content_state(self.daily.read(cx))),
+            Page::Favorites => Some(content_state(self.favorites.read(cx))),
+            Page::Downloads => Some(content_state(self.downloads.read(cx))),
+            Page::Recent => Some(content_state(self.recent.read(cx))),
+            Page::Collections => Some(content_state(self.collections.read(cx))),
+            Page::Library => Some(content_state(self.library.read(cx))),
+            Page::Search => Some(content_state(self.search.read(cx))),
+            Page::Online => Some(content_state(self.online.read(cx))),
+            Page::Liked => Some(content_state(self.liked.read(cx))),
+            Page::Cloud => Some(content_state(self.cloud.read(cx))),
+            Page::Home | Page::Statistics | Page::MediaSources => None,
         };
         serde_json::json!({
             "route": format!("{:?}", self.displayed_route),
@@ -265,7 +260,9 @@ impl Shell {
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let route = self.history.current.clone();
         *self = Self::new(self.client.clone(), self.settings.clone(), window, cx);
-        self.history.current = route;
+        self.history.current = route.clone();
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.select(&route, cx));
         self.commit_route(window, cx);
         self.client.send(crate::client::Command::Library);
         self.client.send(crate::client::Command::Refresh);
@@ -276,9 +273,9 @@ impl Shell {
         }
     }
     fn apply_route(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar.update(cx, |sidebar, cx| {
-            sidebar.select(self.history.current.clone(), cx)
-        });
+        let route = self.history.current.clone();
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.select(&route, cx));
         self.leaving_route = self.displayed_route != self.history.current;
         if cx.reduce_motion() || !cx.global::<crate::preferences::Preferences>().route_fade {
             self.commit_route(window, cx);
@@ -287,46 +284,36 @@ impl Shell {
     }
     fn commit_route(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let route = self.history.current.clone();
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.select(route.clone(), cx));
+        let page = route.page();
         self.displayed_route = route.clone();
         self.leaving_route = false;
         self.home
-            .update(cx, |home, cx| home.activate(route == Route::Home, cx));
+            .update(cx, |home, cx| home.activate(page == Page::Home, cx));
         self.statistics
-            .update(cx, |view, cx| view.activate(route == Route::Statistics, cx));
+            .update(cx, |view, cx| view.activate(page == Page::Statistics, cx));
         self.recent
-            .update(cx, |view, cx| view.activate(route == Route::Recent, cx));
+            .update(cx, |view, cx| view.activate(page == Page::Recent, cx));
         self.daily
-            .update(cx, |view, cx| view.activate(route == Route::Daily, cx));
+            .update(cx, |view, cx| view.activate(page == Page::Daily, cx));
         self.liked
-            .update(cx, |view, cx| view.activate(route == Route::Liked, cx));
+            .update(cx, |view, cx| view.activate(page == Page::Liked, cx));
         self.favorites
-            .update(cx, |view, cx| view.activate(route == Route::Favorites, cx));
-        self.media_sources.update(cx, |view, cx| {
-            view.activate(route == Route::MediaSources, cx)
-        });
+            .update(cx, |view, cx| view.activate(page == Page::Favorites, cx));
+        self.media_sources
+            .update(cx, |view, cx| view.activate(page == Page::MediaSources, cx));
         self.cloud
-            .update(cx, |view, cx| view.activate(route == Route::Cloud, cx));
+            .update(cx, |view, cx| view.activate(page == Page::Cloud, cx));
         self.downloads
-            .update(cx, |view, cx| view.activate(route == Route::Downloads, cx));
+            .update(cx, |view, cx| view.activate(page == Page::Downloads, cx));
         self.search.update(cx, |search, cx| {
-            search.active = matches!(route, Route::Search(..));
+            search.active = page == Page::Search;
             cx.notify();
         });
         self.online.update(cx, |online, cx| {
-            online.active = matches!(route, Route::Online(_));
+            online.active = page == Page::Online;
             cx.notify();
         });
-        if !matches!(
-            route,
-            Route::Library
-                | Route::Folders
-                | Route::Artist(_)
-                | Route::ArtistAlbums(_)
-                | Route::Album(_)
-                | Route::Playlist(_)
-        ) {
+        if page != Page::Library {
             self.library.update(cx, |view, cx| view.deactivate(cx));
         }
         match route {
@@ -399,56 +386,56 @@ impl Render for Shell {
                         .flex()
                         .flex_col()
                         .opacity(opacity.value)
-                        .child(match self.displayed_route {
-                            Route::Home => self
+                        .child(match self.displayed_route.page() {
+                            Page::Home => self
                                 .home
                                 .clone()
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element(),
-                            Route::Statistics => self
+                            Page::Statistics => self
                                 .statistics
                                 .clone()
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element(),
-                            Route::Recent => self
+                            Page::Recent => self
                                 .recent
                                 .clone()
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element(),
-                            Route::Daily => self.daily.clone().into_any_element(),
-                            Route::Liked => self
+                            Page::Daily => self.daily.clone().into_any_element(),
+                            Page::Liked => self
                                 .liked
                                 .clone()
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element(),
-                            Route::Favorites => self
+                            Page::Favorites => self
                                 .favorites
                                 .clone()
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element(),
-                            Route::Cloud => self
+                            Page::Cloud => self
                                 .cloud
                                 .clone()
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element(),
-                            Route::Downloads => self.downloads.clone().into_any_element(),
-                            Route::MediaSources => self
+                            Page::Downloads => self.downloads.clone().into_any_element(),
+                            Page::MediaSources => self
                                 .media_sources
                                 .clone()
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element(),
-                            Route::Online(_) => self
+                            Page::Online => self
                                 .online
                                 .clone()
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element(),
-                            Route::Search(..) => div().into_any_element(),
-                            Route::Artists | Route::Albums => self
+                            Page::Search => div().into_any_element(),
+                            Page::Collections => self
                                 .collections
                                 .clone()
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element(),
-                            _ => self
+                            Page::Library => self
                                 .library
                                 .clone()
                                 .cached(StyleRefinement::default().size_full())

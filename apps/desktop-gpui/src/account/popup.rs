@@ -64,7 +64,7 @@ impl AccountView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let colors = crate::theme::colors(cx);
-        let account = self.accounts.active();
+        let account = data::active(&self.accounts);
         let name = account.and_then(|a| a.nickname.clone()).unwrap_or_default();
         let image = account
             .and_then(|a| a.avatar_url.as_ref())

@@ -407,15 +407,17 @@ async fn candidate_patch(
                 .await?;
             request_cancel.check()?;
             let artwork = if let Some(url) = cover {
-                Some(
-                    crate::remote_artwork::RemoteArtwork::new()?
-                        .fetch(&url)?
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(crate::tm!(
-                                "metadata_editor.candidate_artwork_is_unavailable"
-                            ))
-                        })?,
-                )
+                let artwork = app
+                    .assets()
+                    .remote_cover(url)?
+                    .result()
+                    .await?
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(crate::tm!(
+                            "metadata_editor.candidate_artwork_is_unavailable"
+                        ))
+                    })?;
+                Some(artwork.bytes.to_vec())
             } else {
                 None
             };

@@ -48,11 +48,22 @@ fn cue_encoding_label(encoding: CueTextEncoding) -> &'static str {
 
 /// Canonicalized local roots carry the Windows verbatim prefix; it is a storage
 /// detail, not part of the path the user recognizes.
-fn display_path(source_path: &str) -> &str {
-    source_path
+fn display_path(source_path: &str) -> String {
+    let Some(path) = source_path
         .strip_prefix(r"\\?\")
         .or_else(|| source_path.strip_prefix(r"\??\"))
-        .unwrap_or(source_path)
+    else {
+        return source_path.to_owned();
+    };
+
+    if let Some(share) = path
+        .strip_prefix("UNC\\")
+        .or_else(|| path.strip_prefix("UNC/"))
+    {
+        return format!(r"\\{share}");
+    }
+
+    path.to_owned()
 }
 
 fn scanned_at(epoch_secs: Option<u64>) -> Option<String> {
@@ -508,5 +519,27 @@ impl Render for RootManager {
                     .popup(popup),
             )
             .child(confirmation)
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::display_path;
+
+    #[test]
+    fn display_path_removes_verbatim_prefix_and_preserves_unc_root() {
+        assert_eq!(display_path(r"\\?\C:\Music"), r"C:\Music");
+        assert_eq!(
+            display_path(r"\\?\UNC\server\share\Music"),
+            r"\\server\share\Music"
+        );
+        assert_eq!(
+            display_path(r"\??\UNC\server\share\Music"),
+            r"\\server\share\Music"
+        );
+        assert_eq!(
+            display_path(r"\\server\share\Music"),
+            r"\\server\share\Music"
+        );
     }
 }

@@ -1,7 +1,7 @@
 //! Shared online track presentation for search and provider detail views.
 use crate::theme::tokens;
 use crate::{
-    client::{Client, Command},
+    client::Client,
     controls::tint,
     navigation::{Navigate, Route},
     ncm::Entry,
@@ -17,6 +17,34 @@ pub struct PresentationOptions {
     pub metadata_links: bool,
 }
 
+pub fn selection_or_double_click<T: 'static>(
+    row: Stateful<Div>,
+    cx: &mut Context<T>,
+    is_selecting: impl Fn(&T) -> bool + 'static,
+    select: impl Fn(&mut T, &mut Context<T>) + 'static,
+    play: impl Fn(&mut T, &mut Context<T>) + 'static,
+) -> Stateful<Div> {
+    row.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+        if is_selecting(this) {
+            select(this, cx);
+        } else if event.click_count() == 2 {
+            play(this, cx);
+        }
+    }))
+}
+
+pub fn on_double_click<T: 'static>(
+    row: Stateful<Div>,
+    cx: &mut Context<T>,
+    play: impl Fn(&mut T, &mut Context<T>) + 'static,
+) -> Stateful<Div> {
+    row.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+        if event.click_count() == 2 {
+            play(this, cx);
+        }
+    }))
+}
+
 pub fn row<T: EventEmitter<Navigate> + 'static>(
     entry: &Entry,
     index: usize,
@@ -27,30 +55,27 @@ pub fn row<T: EventEmitter<Navigate> + 'static>(
     cx: &mut Context<T>,
 ) -> Stateful<Div> {
     let Some(id) = entry.id.track() else {
-        return div().id(("online-song", entry.key()));
+        return div().id(("online-song", crate::ncm::entry_key(entry)));
     };
     let play_client = client.clone();
     let double_client = client.clone();
-    presentation(
-        entry,
-        index,
-        current_song,
-        client,
-        PresentationOptions {
-            show_album,
-            metadata_links: true,
-        },
-        window,
+    on_double_click(
+        presentation(
+            entry,
+            index,
+            current_song,
+            client,
+            PresentationOptions {
+                show_album,
+                metadata_links: true,
+            },
+            window,
+            cx,
+        )
+        .render(window, cx, move |_, _, _| play_client.play_online(id)),
         cx,
+        move |_, _| double_client.play_online(id),
     )
-    .render(window, cx, move |_, _, _| {
-        play_client.send(Command::PlayOnline(id))
-    })
-    .on_click(move |event: &ClickEvent, _, _| {
-        if event.click_count() == 2 {
-            double_client.send(Command::PlayOnline(id));
-        }
-    })
 }
 
 pub fn presentation<T: EventEmitter<Navigate> + 'static>(
@@ -66,7 +91,7 @@ pub fn presentation<T: EventEmitter<Navigate> + 'static>(
         show_album,
         metadata_links,
     } = options;
-    let key = entry.key();
+    let key = crate::ncm::entry_key(entry);
     let artwork = entry
         .cover
         .as_ref()

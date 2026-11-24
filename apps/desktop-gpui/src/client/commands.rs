@@ -1,213 +1,533 @@
-//! Ordered native command delivery. Provider resolution and preload waiting
-//! have separate bounded workers so transport controls remain responsive.
-use super::*;
+//! Submit mutations directly to sumi-app and serialize their terminal replies.
+use super::{AppServices, Command, Playback, next, online, reads};
+use anyhow::{Context, Result};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        mpsc::{self, SyncSender},
+    },
+    time::Instant,
+};
+use sumi_app::application::{
+    AppError, jobs::Ticket, playback::PlaybackSnapshot, queue::QueueSource,
+};
 
-pub(super) struct CommandWorker {
-    pub app: AppServices,
-    pub state: Arc<Mutex<Playback>>,
-    pub reader: reads::ReadService,
-    pub resolve_retry: online::OnlineResolver,
-    pub next_track: next::Next,
-    pub preparation_generation: Arc<AtomicU64>,
-    pub cancelled: Arc<AtomicBool>,
+const MAX_PENDING_REPLIES: usize = 33;
+
+type ReplyWork = Box<dyn FnOnce() -> Result<Option<PlaybackSnapshot>, AppError> + Send + 'static>;
+
+enum Message {
+    Reply {
+        scope: crate::model::ReplyScope,
+        work: ReplyWork,
+        _permit: ReplyPermit,
+    },
+    Stop,
 }
-impl CommandWorker {
-    pub fn run(self, rx: mpsc::Receiver<Command>) {
-        let Self {
+
+struct ReplyPermit(Arc<AtomicUsize>);
+
+impl Drop for ReplyPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct CommandSender {
+    app: AppServices,
+    state: Arc<Mutex<Playback>>,
+    reader: reads::ReadService,
+    next_track: next::Next,
+    online_generation: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+    updates: crate::updates::Updates,
+    replies: SyncSender<Message>,
+    pending_replies: Arc<AtomicUsize>,
+    admission: Arc<Mutex<()>>,
+}
+
+impl CommandSender {
+    pub fn start(
+        workers: &crate::workers::Workers,
+        app: AppServices,
+        state: Arc<Mutex<Playback>>,
+        reader: reads::ReadService,
+        next_track: next::Next,
+        online_generation: Arc<AtomicU64>,
+        stop: Arc<AtomicBool>,
+        updates: crate::updates::Updates,
+    ) -> Result<Self> {
+        let (replies, receiver) = mpsc::sync_channel(MAX_PENDING_REPLIES);
+        let pending_replies = Arc::new(AtomicUsize::new(0));
+        let worker_state = state.clone();
+        let worker_reader = reader.clone();
+        let worker_stop = stop.clone();
+        workers
+            .spawn("sumi-command-replies", move || {
+                while let Ok(message) = receiver.recv() {
+                    match message {
+                        Message::Stop => break,
+                        Message::Reply { scope, work, .. }
+                            if worker_stop.load(Ordering::Acquire) =>
+                        {
+                            drop((scope, work));
+                            break;
+                        }
+                        Message::Reply { scope, work, .. } => {
+                            let before = worker_state
+                                .lock()
+                                .expect("playback state poisoned")
+                                .stamp();
+                            let result = work();
+                            if worker_stop.load(Ordering::Acquire) {
+                                break;
+                            }
+                            match result {
+                                Ok(snapshot) => {
+                                    if let Ok(mut playback) = worker_state.lock() {
+                                        if let Some(snapshot) = snapshot {
+                                            playback.apply_snapshot_reply(
+                                                &snapshot,
+                                                &before,
+                                                scope,
+                                                Instant::now(),
+                                            );
+                                        }
+                                        playback.error = None;
+                                        playback.revision += 1;
+                                    }
+                                }
+                                Err(error) => {
+                                    Self::set_error(&worker_state, Self::error_message(&error));
+                                }
+                            }
+                            worker_reader.playback_changed();
+                        }
+                    }
+                }
+            })
+            .context("Start audio command reply worker")?;
+
+        let shutdown_replies = replies.clone();
+        let shutdown_stop = stop.clone();
+        workers.on_shutdown(move || {
+            shutdown_stop.store(true, Ordering::Release);
+            let _ = shutdown_replies.try_send(Message::Stop);
+        });
+
+        Ok(Self {
             app,
             state,
             reader,
-            resolve_retry,
             next_track,
-            preparation_generation,
-            cancelled,
-        } = self;
-        while let Ok(command) = rx.recv() {
-            if cancelled.load(Ordering::Acquire) {
-                break;
+            online_generation,
+            stop,
+            updates,
+            replies,
+            pending_replies,
+            admission: Arc::new(Mutex::new(())),
+        })
+    }
+
+    pub fn send(&self, command: Command) {
+        let _admission = self.admission.lock();
+        if self.stop.load(Ordering::Acquire) {
+            return;
+        }
+
+        if Self::invalidates_online_preparation(&command) {
+            self.online_generation.fetch_add(1, Ordering::AcqRel);
+        }
+
+        let result = match command {
+            Command::Refresh => {
+                self.reader.refresh();
+                return;
             }
-            let stamp = state.lock().expect("playback state poisoned").stamp();
-            let scope = match command {
-                Command::Volume(_) => crate::model::ReplyScope::Volume,
-                Command::CycleRepeat | Command::Repeat(_) => crate::model::ReplyScope::Repeat,
-                Command::ToggleShuffle | Command::Shuffle(_) => crate::model::ReplyScope::Shuffle,
-                _ => crate::model::ReplyScope::Snapshot,
-            };
-            let result = (|| -> Result<()> {
-                use sumi_app::application::{playback::LoadTrack, queue::QueueSource};
-                let value = match command {
-                    Command::PreparedOnline {
-                        generation,
-                        paths,
-                        start,
-                        append,
-                    } => {
-                        if preparation_generation.load(Ordering::Acquire) != generation {
-                            return Ok(());
-                        }
-                        let first = paths
-                            .get(start)
-                            .context("Prepared start track is missing")?
-                            .clone();
-                        let sources = paths
-                            .into_iter()
-                            .map(|path| QueueSource {
-                                path,
-                                source_key: None,
-                            })
-                            .collect();
-                        if append {
-                            app.queue().enqueue(sources)?.blocking_result()?;
-                            None
-                        } else {
-                            app.queue().replace(sources)?.blocking_result()?;
-                            if preparation_generation.load(Ordering::Acquire) != generation {
-                                return Ok(());
-                            }
-                            Some(app.queue().play(None, Some(first))?.blocking_result()?)
-                        }
-                    }
-                    Command::Load { path, source_key } => Some(
-                        app.playback()
-                            .load(LoadTrack {
-                                path,
-                                source_key,
-                                autoplay: true,
-                            })?
-                            .blocking_result()?,
-                    ),
-                    Command::TogglePlay => Some(app.playback().toggle_play()?.blocking_result()?),
-                    Command::SetPlaying(playing) => Some(if playing {
-                        app.playback().play()?.blocking_result()?
+            Command::Library => {
+                self.reader.library();
+                return;
+            }
+            Command::Next => {
+                let stamp = self.state.lock().expect("playback state poisoned").stamp();
+                self.next_track
+                    .submit(
+                        &self.app,
+                        stamp,
+                        self.online_generation.load(Ordering::Acquire),
+                    )
+                    .map_err(|error| AppError::Failed(error.to_string()))
+            }
+            Command::Load { path, source_key } => self.submit_reply(
+                crate::model::ReplyScope::Snapshot,
+                move |app| {
+                    app.playback()
+                        .load(sumi_app::application::playback::LoadTrack {
+                            path,
+                            source_key,
+                            autoplay: true,
+                        })
+                },
+                |result| result.map(Some),
+            ),
+            Command::TogglePlay => self.submit_reply(
+                crate::model::ReplyScope::Snapshot,
+                |app| app.playback().toggle_play(),
+                |result| result.map(Some),
+            ),
+            Command::SetPlaying(playing) => self.submit_reply(
+                crate::model::ReplyScope::Snapshot,
+                move |app| {
+                    if playing {
+                        app.playback().play()
                     } else {
-                        app.playback().pause()?.blocking_result()?
-                    }),
-                    Command::ResolvedOnline { intent, result } => {
-                        if preparation_generation.load(Ordering::Acquire) != intent.generation {
-                            return Ok(());
-                        }
-                        let path = result.map_err(anyhow::Error::msg)?;
-                        match app
-                            .playback()
-                            .load(LoadTrack {
-                                path: path.clone(),
-                                source_key: None,
-                                autoplay: true,
-                            })
-                            .and_then(|ticket| ticket.blocking_result())
-                        {
-                            Ok(value) => Some(value),
-                            Err(_)
-                                if preparation_generation.load(Ordering::Acquire)
-                                    != intent.generation =>
-                            {
-                                return Ok(());
-                            }
-                            Err(_) if intent.failed_source.is_none() => {
-                                resolve_retry.request(online::Intent {
-                                    failed_source: Some(path),
-                                    ..intent
-                                });
-                                return Ok(());
-                            }
-                            Err(error) => return Err(error.into()),
-                        }
+                        app.playback().pause()
                     }
-                    Command::Seek(position) => {
-                        Some(app.playback().seek(position)?.blocking_result()?)
-                    }
-                    Command::Volume(volume) => {
-                        ensure!(
-                            volume.is_finite() && (0. ..=1.).contains(&volume),
-                            "Invalid volume"
-                        );
-                        app.settings()
-                            .commit(
+                },
+                |result| result.map(Some),
+            ),
+            Command::Seek(position) => self.submit_reply(
+                crate::model::ReplyScope::Snapshot,
+                move |app| app.playback().seek(position),
+                |result| result.map(Some),
+            ),
+            Command::Volume(volume) => {
+                if !volume.is_finite() || !(0. ..=1.).contains(&volume) {
+                    Err(AppError::InvalidInput("Invalid volume".into()))
+                } else {
+                    self.submit_reply(
+                        crate::model::ReplyScope::Volume,
+                        move |app| {
+                            app.settings().commit(
                                 sumi_app::settings::PersistentSettingsUpdate {
                                     volume: Some(volume as f32),
                                     ..Default::default()
                                 },
                                 None,
                                 None,
-                            )?
-                            .blocking_result()?
-                            .map_err(|e| anyhow::anyhow!(crate::i18n::error(&e)))?;
-                        Some(app.playback().snapshot()?.blocking_result()?)
-                    }
-                    Command::Repeat(mode) => Some(app.playback().repeat(mode)?.blocking_result()?),
-                    Command::Shuffle(mode) => {
-                        Some(app.playback().shuffle(mode)?.blocking_result()?)
-                    }
-                    Command::CycleRepeat => Some(app.playback().cycle_repeat()?.blocking_result()?),
-                    Command::ToggleShuffle => {
-                        Some(app.playback().toggle_shuffle()?.blocking_result()?)
-                    }
-                    Command::EnqueueMedia(ids) => {
-                        app.queue().enqueue_media(ids)?.blocking_result()?;
-                        None
-                    }
-                    Command::EnqueueNextMedia(ids) => {
-                        app.queue().insert_media_next(ids)?.blocking_result()?;
-                        None
-                    }
-                    Command::MoveQueue {
-                        entry_id,
-                        placement,
-                    } => {
-                        app.queue()
-                            .move_entry(entry_id as i64, placement)?
-                            .blocking_result()?;
-                        None
-                    }
-                    Command::Next => {
-                        next_track.submit(
-                            &app,
-                            state.lock().expect("playback state poisoned").stamp(),
-                            preparation_generation.load(Ordering::Acquire),
-                        )?;
-                        None
-                    }
-                    Command::Previous => Some(app.queue().previous()?.blocking_result()?),
-                    Command::PlayQueue(entry) => Some(
-                        app.queue()
-                            .play(Some(entry as i64), None)?
-                            .blocking_result()?,
-                    ),
-                    Command::RemoveQueue(entry) => {
-                        app.queue().remove(entry as i64)?.blocking_result()?;
-                        None
-                    }
-                    Command::ClearQueue => {
-                        app.queue().clear()?.blocking_result()?;
-                        None
-                    }
-                    Command::PlayLibrary { ids, start } => Some(
-                        app.queue()
-                            .replace_from_media(ids, Some(start))?
-                            .blocking_result()?
-                            .state,
-                    ),
-
-                    Command::Refresh | Command::Library | Command::PlayOnline(_) => {
-                        unreachable!("intent routed before command lane")
-                    }
-                };
-                if let Ok(mut p) = state.lock() {
-                    if let Some(value) = value {
-                        p.apply_snapshot_reply(&value, &stamp, scope, Instant::now());
-                    }
-                    p.error = None;
-                    p.revision += 1;
+                            )
+                        },
+                        |result| {
+                            result?.map_err(|error| {
+                                AppError::Failed(crate::i18n::error(&error).to_string())
+                            })?;
+                            Ok(None)
+                        },
+                    )
                 }
-                Ok(())
-            })();
-            if let Err(error) = result
-                && let Ok(mut p) = state.lock()
-            {
-                p.error = Some(crate::i18n::error(&error));
-                p.revision += 1;
             }
-            reader.playback_changed();
+            Command::Repeat(mode) => self.submit_reply(
+                crate::model::ReplyScope::Repeat,
+                move |app| app.playback().repeat(mode),
+                |result| result.map(Some),
+            ),
+            Command::Shuffle(mode) => self.submit_reply(
+                crate::model::ReplyScope::Shuffle,
+                move |app| app.playback().shuffle(mode),
+                |result| result.map(Some),
+            ),
+            Command::CycleRepeat => self.submit_reply(
+                crate::model::ReplyScope::Repeat,
+                |app| app.playback().cycle_repeat(),
+                |result| result.map(Some),
+            ),
+            Command::ToggleShuffle => self.submit_reply(
+                crate::model::ReplyScope::Shuffle,
+                |app| app.playback().toggle_shuffle(),
+                |result| result.map(Some),
+            ),
+            Command::EnqueueMedia(ids) => self.submit_reply(
+                crate::model::ReplyScope::Snapshot,
+                move |app| app.queue().enqueue_media(ids),
+                |result| result.map(|_| None),
+            ),
+            Command::EnqueueNextMedia(ids) => self.submit_reply(
+                crate::model::ReplyScope::Snapshot,
+                move |app| app.queue().insert_media_next(ids),
+                |result| result.map(|_| None),
+            ),
+            Command::MoveQueue {
+                entry_id,
+                placement,
+            } => self.submit_reply(
+                crate::model::ReplyScope::Snapshot,
+                move |app| app.queue().move_entry(entry_id as i64, placement),
+                |result| result.map(|_| None),
+            ),
+            Command::Previous => self.submit_reply(
+                crate::model::ReplyScope::Snapshot,
+                |app| app.queue().previous(),
+                |result| result.map(Some),
+            ),
+            Command::PlayQueue(entry) => self.submit_reply(
+                crate::model::ReplyScope::Snapshot,
+                move |app| app.queue().play(Some(entry as i64), None),
+                |result| result.map(Some),
+            ),
+            Command::RemoveQueue(entry) => self.submit_reply(
+                crate::model::ReplyScope::Snapshot,
+                move |app| app.queue().remove(entry as i64),
+                |result| result.map(|_| None),
+            ),
+            Command::ClearQueue => self.submit_reply(
+                crate::model::ReplyScope::Snapshot,
+                |app| app.queue().clear(),
+                |result| result.map(|_| None),
+            ),
+            Command::PlayLibrary { ids, start } => self.submit_reply(
+                crate::model::ReplyScope::Snapshot,
+                move |app| app.queue().replace_from_media(ids, Some(start)),
+                |result| result.map(|playback| Some(playback.state)),
+            ),
+            Command::PreparedOnline {
+                generation,
+                paths,
+                start,
+                append,
+            } => {
+                if !self.online_preparation_current(generation) {
+                    return;
+                }
+                match paths.get(start) {
+                    None => Err(AppError::InvalidInput(
+                        "Prepared start track is missing".into(),
+                    )),
+                    Some(_) => {
+                        let sources = paths
+                            .into_iter()
+                            .map(|path| QueueSource {
+                                path,
+                                source_key: None,
+                            })
+                            .collect::<Vec<_>>();
+                        if append {
+                            self.submit_reply(
+                                crate::model::ReplyScope::Snapshot,
+                                move |app| app.queue().enqueue(sources),
+                                |result| result.map(|_| None),
+                            )
+                        } else {
+                            self.submit_reply(
+                                crate::model::ReplyScope::Snapshot,
+                                move |app| app.queue().replace_and_play(sources, start),
+                                |result| result.map(Some),
+                            )
+                        }
+                    }
+                }
+            }
+        };
+
+        if let Err(error) = result {
+            self.report_error(error);
         }
+    }
+
+    pub fn submit_online_load(
+        &self,
+        intent: online::Intent,
+        path: String,
+        retry: online::OnlineResolver,
+    ) {
+        let _admission = self.admission.lock();
+        if !self.online_preparation_current(intent.generation) {
+            return;
+        }
+
+        let generation = intent.generation;
+        let failed_source = intent.failed_source.clone();
+        let retry_path = path.clone();
+        let current = self.clone();
+        let result = self.submit_reply(
+            crate::model::ReplyScope::Snapshot,
+            move |app| {
+                app.playback()
+                    .load(sumi_app::application::playback::LoadTrack {
+                        path,
+                        source_key: None,
+                        autoplay: true,
+                    })
+            },
+            move |result| match result {
+                Ok(snapshot) => Ok(Some(snapshot)),
+                Err(_) if !current.online_preparation_current(generation) => Ok(None),
+                Err(_) if failed_source.is_none() => {
+                    retry.request(online::Intent {
+                        failed_source: Some(retry_path),
+                        ..intent
+                    });
+                    Ok(None)
+                }
+                Err(error) => Err(error),
+            },
+        );
+
+        if let Err(error) = result {
+            self.report_error(error);
+        } else {
+            self.updates.publish(crate::updates::PLAYBACK);
+        }
+    }
+
+    pub fn report_message(&self, message: crate::i18n::Message) {
+        Self::set_error(&self.state, message);
+        self.updates.publish(crate::updates::PLAYBACK);
+        self.reader.playback_changed();
+    }
+
+    pub fn begin_online_preparation(&self) -> u64 {
+        let _admission = self.admission.lock();
+        self.online_generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    pub fn online_preparation_current(&self, generation: u64) -> bool {
+        !self.stop.load(Ordering::Acquire)
+            && self.online_generation.load(Ordering::Acquire) == generation
+    }
+
+    fn submit_reply<T: Send + 'static>(
+        &self,
+        scope: crate::model::ReplyScope,
+        start: impl FnOnce(&AppServices) -> Result<Ticket<T>, AppError>,
+        finish: impl FnOnce(Result<T, AppError>) -> Result<Option<PlaybackSnapshot>, AppError>
+        + Send
+        + 'static,
+    ) -> Result<(), AppError> {
+        let permit = self.reserve_reply()?;
+        let ticket = start(&self.app)?;
+        let work = Box::new(move || finish(ticket.blocking_result()));
+        self.replies
+            .try_send(Message::Reply {
+                scope,
+                work,
+                _permit: permit,
+            })
+            .map_err(|_| AppError::Closing)
+    }
+
+    fn reserve_reply(&self) -> Result<ReplyPermit, AppError> {
+        let pending = self.pending_replies.load(Ordering::Acquire);
+        if pending >= MAX_PENDING_REPLIES {
+            return Err(AppError::Busy);
+        }
+        self.pending_replies.fetch_add(1, Ordering::AcqRel);
+        Ok(ReplyPermit(self.pending_replies.clone()))
+    }
+
+    fn report_error(&self, error: AppError) {
+        Self::set_error(&self.state, Self::error_message(&error));
+        self.updates.publish(crate::updates::PLAYBACK);
+        self.reader.playback_changed();
+    }
+
+    fn error_message(error: &AppError) -> crate::i18n::Message {
+        if matches!(error, AppError::Busy) {
+            crate::tm!("client.too_many_requests_try_again_shortly")
+        } else {
+            crate::i18n::error(error)
+        }
+    }
+
+    fn set_error(state: &Arc<Mutex<Playback>>, error: crate::i18n::Message) {
+        if let Ok(mut playback) = state.lock() {
+            playback.error = Some(error);
+            playback.revision += 1;
+        }
+    }
+
+    fn invalidates_online_preparation(command: &Command) -> bool {
+        matches!(
+            command,
+            Command::Load { .. }
+                | Command::TogglePlay
+                | Command::SetPlaying(_)
+                | Command::PlayLibrary { .. }
+                | Command::PlayQueue(_)
+                | Command::Next
+                | Command::Previous
+                | Command::Seek(_)
+                | Command::ClearQueue
+                | Command::RemoveQueue(_)
+                | Command::MoveQueue { .. }
+                | Command::EnqueueMedia(_)
+                | Command::EnqueueNextMedia(_)
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use sumi_app::application::{AppOptions, AppRuntime, jobs::Jobs};
+
+    #[test]
+    fn shutdown_discards_a_ticket_reply_already_in_flight() {
+        let directory = std::env::temp_dir().join(format!(
+            "sumi-command-reply-shutdown-{}",
+            rand::random::<u64>()
+        ));
+        let (mut owner, services) =
+            AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
+        let client = crate::client::Client::new(services.clone()).unwrap();
+        let workers = crate::workers::Workers::default();
+        let state = Arc::new(Mutex::new(Playback::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let sender = CommandSender::start(
+            &workers,
+            services,
+            state.clone(),
+            client.reads.clone(),
+            client.commands.next_track.clone(),
+            Arc::new(AtomicU64::new(0)),
+            stop,
+            client.updates.clone(),
+        )
+        .unwrap();
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let jobs = Jobs::new(runtime.handle().clone(), 1);
+        let (release, wait) = tokio::sync::oneshot::channel::<()>();
+        let ticket = jobs
+            .spawn(async move {
+                let _ = wait.await;
+                Ok::<(), AppError>(())
+            })
+            .unwrap();
+        let (reply_started, reply_started_rx) = mpsc::channel();
+        let work = Box::new(move || {
+            let _ = reply_started.send(());
+            ticket.blocking_result().map(|_| None)
+        });
+        let permit = sender.reserve_reply().unwrap();
+        assert!(
+            sender
+                .replies
+                .try_send(Message::Reply {
+                    scope: crate::model::ReplyScope::Snapshot,
+                    work,
+                    _permit: permit,
+                })
+                .is_ok()
+        );
+
+        reply_started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
+        workers.request_shutdown();
+        client.request_shutdown();
+        owner.request_shutdown();
+        release.send(()).unwrap();
+        jobs.close();
+        runtime.block_on(jobs.drain()).unwrap();
+        workers.join().unwrap();
+
+        assert_eq!(state.lock().unwrap().revision, 0);
+
+        client.shutdown().unwrap();
+        owner.shutdown().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

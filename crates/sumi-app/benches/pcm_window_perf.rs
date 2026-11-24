@@ -7,11 +7,11 @@ use std::thread;
 use std::time::Instant;
 
 use crossbeam::queue::ArrayQueue;
+use serde::Serialize;
 use sumi_app::bench_provenance::{collect as collect_provenance, Provenance, ProvenanceRequest};
 use sumi_app::player::bench_support::{
     create_pcm_window_for_bench, PcmWindowAccessError, PcmWindowGeometry,
 };
-use serde::Serialize;
 
 const CHANNELS: usize = 2;
 const SLOT_COUNT: usize = 64;

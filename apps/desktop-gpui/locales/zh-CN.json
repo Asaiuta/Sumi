@@ -78,13 +78,11 @@
   "assets.liked": "已喜欢",
   "assets.more_77": "更多操作",
   "assets.shuffle_off": "随机关",
-  "assets.unknown_shuffle_mode": "未知随机模式",
   "assets.shuffle_on": "随机开",
   "assets.previous": "上一首",
   "assets.next": "下一首",
   "assets.repeat_off": "不循环",
   "assets.repeat_all": "列表循环",
-  "assets.unknown_repeat_mode": "未知循环模式",
   "assets.repeat_one": "单曲循环",
   "assets.desktop_lyric": "桌面歌词",
   "assets.more_controls": "更多控制",
@@ -1305,5 +1303,7 @@
   "settings.lyric_repository_remove": "移除",
   "settings.lyric_repository_refresh": "刷新索引",
   "settings.lyric_repository_refreshed": "已请求刷新歌词库",
-  "diagnostic.Local lyric library exceeds its directory, file or memory limit": "歌词库超过目录、文件数量或内存限制，请减少目录范围"
+  "diagnostic.Local lyric library exceeds its directory, file or memory limit": "歌词库超过目录、文件数量或内存限制，请减少目录范围",
+  "player.offset_minus_100_ms": "歌词偏移减少 100 毫秒",
+  "player.offset_plus_100_ms": "歌词偏移增加 100 毫秒"
 }

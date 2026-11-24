@@ -16,8 +16,9 @@ is not a verified source match. See the active task's PRD and coverage matrix.
 ## 2. Signatures
 
 - `Runtime::launch() -> Result<(Runtime, Readiness)>` owns an embedded `AppRuntime`.
-- `Client::connect(services: AppServices) -> Result<Client>` creates typed projections.
-- `Client::send(Command)` sends to a bounded worker queue.
+- `Client::new(services: AppServices) -> Result<Client>` creates typed projections.
+- `Client::send(Command)` dispatches to typed `AppServices` methods. Terminal
+  tickets flow through one bounded FIFO reply worker.
 - `online_playback::resolve_track(&AppServices, id: TrackId, failed_source: Option<&str>)`
   returns a playable path without mutating playback or the persistent queue.
   `TrackId` is the provider-qualified identity; do not reintroduce a bare `u64`
@@ -46,7 +47,8 @@ is not a verified source match. See the active task's PRD and coverage matrix.
 - `SUMI_DATA_DIR` selects isolated data. Legacy `SUMI_AUDIO_ORIGIN`,
   `SUMI_AUDIO_TOKEN` and `SUMI_AUDIO_SERVER_PATH` do not select a service.
 - Client commands call `AppServices` directly; use typed queue/playback methods.
-  Outbound provider/artwork HTTP remains bounded and off the UI thread.
+  Do not add a second UI-side mutation queue. Outbound provider/artwork HTTP
+  remains bounded and off the UI thread.
 - Scan task terminal statuses are `success/error/canceled`; a library root's
   `completed` status is a different contract.
 - Playback, virtual library and virtual queue have separate invalidation.
@@ -359,16 +361,17 @@ crate::surface::state(
   `online_playback::resolve(&Client, &[u64], generation)` performs bounded serial
   URL resolution away from the transport worker and returns `None` if superseded.
   A failed resolution must leave the persistent queue unchanged.
-- Single-song `Command::PlayOnline` uses its own resolver with one running HTTP
-  request, one replaceable pending intent and a capacity-1 wake channel. The
-  generation-tagged `ResolvedOnline` command uses the typed playback load service with
-  autoplay, preserving the single-song persistent-queue behavior. On first load
-  failure, `failed_source` requests fresh resolution and matching cache cleanup
-  (see backend NCM contract); there is at most one retry. Shutdown sets the shared
-  stop flag and explicitly wakes the resolver; the transport owns a sender clone,
-  so dropping just the frontend sender is insufficient.
+- `Client::play_online` uses its resolver with one running HTTP request, one
+  replaceable pending intent and a capacity-1 wake channel. A generation-checked
+  result submits directly to the typed playback load service with autoplay,
+  preserving the single-song persistent-queue behavior. On first load failure,
+  `failed_source` requests fresh resolution and matching cache cleanup (see
+  backend NCM contract); there is at most one retry. Shutdown stops the resolver
+  and discards terminal replies that return after shutdown begins.
 - `Command::PreparedOnline { generation, paths, append }` rechecks generation on
-  the command worker. Replace and append use typed queue services with generation checks.
+  dispatch. Replace and append use typed queue services with generation checks.
+  Replace-and-play carries the requested start index through queue insertion, so
+  repeated source paths keep distinct queue-entry identity.
   This is client intent ordering, not a rollback of an already committed mutation. Tests must distinguish prepare cancellation from in-flight commit.
 - Playlist detail IDs are normalized/deduplicated, resolved in at most 200-ID
   batches and reordered to match the requested IDs. Do not enable play-all on
@@ -407,12 +410,16 @@ crate::surface::state(
   subscriber. Publications coalesce; subscribe before the initial snapshot read.
   Views retain the receiving `Task` and use revision checks. Do not add perpetual
   per-view snapshot timers. Slow/disposed subscribers cannot block a publisher.
-- Playback mutation commands remain ordered on one bounded lane. Auxiliary
-  catalog/state/queue reads and track metadata reads have independent workers;
+- Playback mutations submit directly to sumi-app's ordered control service.
+  A bounded FIFO reply worker applies terminal tickets to the UI playback
+  projection. The preload-waiting `Queue.next` ticket has a separate waiter so
+  it cannot stall other playback replies. Auxiliary catalog/state/queue reads
+  and track metadata reads have independent workers;
   each read lane has one running request and coalesced pending intent. Explicit
   Refresh requests force a state read. Typed domain revisions trigger recovery reads; there is no periodic state
-  recovery poll. Metadata failures retry after 5s. Shutdown wakes and joins
-  workers; outstanding provider/artwork requests retain bounded timeouts.
+  recovery poll. Metadata failures retry after 5s. Shutdown stops client command
+  admission before closing `AppRuntime`, then wakes and joins workers; outstanding
+  provider/artwork requests retain bounded timeouts.
 - Clear lyrics/artwork immediately on identity change. Validate both identity
   and generation while holding the playback/track guards through publication.
   Library/filter publication holds the pending-intent guard through commit and
@@ -584,6 +591,10 @@ crate::surface::state(
 - Route fade retains the displayed route during its 100ms CSS-ease exit, then
   configures the latest requested route and enters over 150ms. Rapid navigation
   replaces the pending destination. Reduced motion commits immediately.
+- `Route::page()` is the exhaustive content-page mapping used by Shell activation,
+  rendering and probes. `Route::sidebar_selection()` derives the selected
+  navigation item or playlist identity. Sidebar state stores that selection,
+  never a second full `Route`; keep playlist identity qualified as local or online.
 
 ### Shared application dispatch (2026-11-14)
 
@@ -655,11 +666,11 @@ crate::surface::state(
 
 ## Current resource review contracts
 
-- `Http::{remote_artwork, artwork, json}` must each set RequestBuilder timeout
-  from `REQUEST_TIMEOUT` (12 seconds). Blocking ClientBuilder timeout alone is
-  per wait/read in reqwest 0.12.28. Retain byte limits. Regression: three actual
-  loopback responses trickle bytes every 250ms for longer than the deadline;
-  all three exits must fail with timeout around 12s, not accept a slow body.
+- The UI crate routes remote artwork through `AppServices::assets().remote_cover`.
+  The application service accepts credential-free HTTP(S) URLs resolving only
+  to public addresses, follows no redirects, applies a 12-second request timeout,
+  and caps response bodies at 16 MiB. Download metadata applies the NCM CDN
+  destination policy and its stricter 5 MiB embedded-cover limit before use.
 - Within a window update, pass `Some(window)` to `App::drop_image`; that current
   window is temporarily absent from the App window table. App-only entity release
   retains `None`. QR replacement and close must retire the old image explicitly.
@@ -808,12 +819,13 @@ relative mode transitions are evaluated on the application control lane.
 - Subscriber registry poison is visible; recovery is limited to its independent
   sender/mask entries. Do not extend this policy to partially mutated playback
   or runtime ownership state.
-- Repeat values are `off/all/one`; shuffle values are `off/on/heartbeat`. Parse
-  absent optional fields as Off and unknown strings as explicit Unknown. Unknown
-  presentation must not pretend to be On. Bar/full controls, keyboard shortcuts
-  and desktop lyric transport dispatch typed relative actions; never derive an
-  absolute target from those presentation modes. Heartbeat has its own label/icon;
-  the service shuffle toggle disables it on activation.
+- `PlaybackSnapshot` carries `sumi_app::player::RepeatMode` and `ShuffleMode`
+  directly. Their serialized values remain `off/all/one` and `off/on`; heartbeat
+  is the separate `heartbeat` boolean and never a shuffle mode. GPUI presentation
+  exhaustively maps the service enums without an unreachable Unknown state. Bar/full
+  controls, keyboard shortcuts and desktop lyric transport dispatch typed relative
+  actions; never derive an absolute target from those presentation modes. Heartbeat
+  has its own label/icon; the service shuffle toggle disables it on activation.
 - Recent-like controls use the same stable history track ID as their TrackRow;
   commands capture provider/media identity, never a visible index. Seek bars
   receive their concrete slider entity; element-ID spelling cannot select behavior.
@@ -919,6 +931,10 @@ Verify toggle and flip with real-window input where a scenario covers them.
 - Obtain library/queue snapshots directly from typed application services.
   Project on read workers and share retained collections with `Arc`; do not
   serialize internal snapshots to JSON or recreate response envelopes.
+- The read service owns the initial catalog loading transition. Publish loading
+  before the first projection, then clear it on success, unchanged snapshots,
+  or failure. Refreshes after an accepted snapshot retain the current view
+  without re-entering the initial loading state.
 - Domain revisions coalesce queue/library refresh requests. Keep catalog
   projection and filtering off the UI thread; a failed read never replaces
   the last accepted snapshot with empty data.
@@ -968,3 +984,13 @@ full-player format badge participates in its visual cache key; known TTML/LRC/et
 formats derive once from the service source. A repository is not a new source
 badge. Native probe `lyrics` reads the actual published native snapshot and reports
 its format/revision and artwork revision, without starting an independent read.
+
+## Structural remediation
+
+When fixing a reported GPUI defect or structural smell, verify the current code
+and identify the responsible state or control-flow boundary before editing. If
+duplicated ownership or repeated logic causes the issue, consolidate that
+ownership or shared entry point instead of accumulating local guards,
+compatibility branches, or wrappers. Keep the refactor bounded by the verified
+responsibility, preserve existing caller behavior unless the requested outcome
+changes it, and update this contract when a confirmed fix changes an invariant.

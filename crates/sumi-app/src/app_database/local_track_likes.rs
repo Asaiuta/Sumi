@@ -27,8 +27,9 @@ impl AppDatabase {
         }
         if liked {
             tx.execute(
-                "INSERT INTO local_track_likes (media_id, liked_order)
-                 SELECT ?1, COALESCE(MAX(liked_order), 0) + 1 FROM local_track_likes WHERE true
+                "INSERT INTO local_track_likes (media_id, liked_order, added_at_epoch_secs)
+                 SELECT ?1, COALESCE(MAX(liked_order), 0) + 1, unixepoch('now')
+                 FROM local_track_likes WHERE true
                  ON CONFLICT(media_id) DO NOTHING",
                 [media_id],
             )
@@ -69,9 +70,15 @@ pub(super) fn reconcile_local_likes(
     canonical_id: &str,
 ) -> Result<(), String> {
     conn.execute(
-        "INSERT INTO local_track_likes (media_id, liked_order)
-         SELECT ?2, liked_order FROM local_track_likes WHERE media_id = ?1
-         ON CONFLICT(media_id) DO UPDATE SET liked_order = MAX(liked_order, excluded.liked_order)",
+        "INSERT INTO local_track_likes (media_id, liked_order, added_at_epoch_secs)
+         SELECT ?2, liked_order, added_at_epoch_secs FROM local_track_likes WHERE media_id = ?1
+         ON CONFLICT(media_id) DO UPDATE SET
+            liked_order = MAX(liked_order, excluded.liked_order),
+            added_at_epoch_secs = CASE
+                WHEN added_at_epoch_secs IS NULL THEN excluded.added_at_epoch_secs
+                WHEN excluded.added_at_epoch_secs IS NULL THEN added_at_epoch_secs
+                ELSE MIN(added_at_epoch_secs, excluded.added_at_epoch_secs)
+            END",
         params![old_id, canonical_id],
     )
     .map_err(|e| format!("Failed to reconcile local likes: {e}"))?;
@@ -99,11 +106,32 @@ mod tests {
             db.set_local_track_liked(&a, true).unwrap(),
             Some(vec![a.clone()])
         );
+        let first_added_at: i64 = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT added_at_epoch_secs FROM local_track_likes WHERE media_id = ?1",
+                [&a],
+                |row| row.get(0),
+            )
+            .unwrap();
         db.set_local_track_liked(&b, true).unwrap();
         assert_eq!(
             db.set_local_track_liked(&a, true).unwrap(),
             Some(vec![b.clone(), a.clone()])
         );
+        let repeated_added_at: i64 = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT added_at_epoch_secs FROM local_track_likes WHERE media_id = ?1",
+                [&a],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(repeated_added_at, first_added_at);
         db.set_local_track_liked(&a, false).unwrap();
         assert_eq!(
             db.set_local_track_liked(&a, true).unwrap(),

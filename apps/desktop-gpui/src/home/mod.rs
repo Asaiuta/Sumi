@@ -22,8 +22,8 @@ pub struct HomeView {
     hero_lane: LatestRequest<()>,
     hero_task: Option<Task<()>>,
     hero_action: Option<Task<()>>,
-    summary: Option<data::Summary>,
-    top: Vec<data::Track>,
+    summary: Option<sumi_app::app_database::ListeningSummary>,
+    top: Vec<sumi_app::app_database::ListeningTopTrack>,
     stats_error: Option<crate::i18n::Message>,
     stats_lane: LatestRequest<()>,
     stats_task: Option<Task<()>>,
@@ -32,7 +32,7 @@ pub struct HomeView {
     feed_task: Option<Task<()>>,
     scroll: ScrollHandle,
     _updates: Task<()>,
-    _history: Task<()>,
+    _summary_updates: Task<()>,
     _accounts: Task<()>,
 }
 impl EventEmitter<Navigate> for HomeView {}
@@ -57,9 +57,11 @@ impl HomeView {
                 }
             }
         });
-        let history = client.updates.subscribe(crate::updates::HISTORY);
-        let history_task = cx.spawn(async move |this, cx| {
-            while history.recv().await.is_ok() {
+        let summary_updates = client
+            .updates
+            .subscribe(crate::updates::HISTORY | crate::updates::LIKES);
+        let summary_updates_task = cx.spawn(async move |this, cx| {
+            while summary_updates.recv().await.is_ok() {
                 if this
                     .update(cx, |this, cx| {
                         if this.active {
@@ -108,7 +110,7 @@ impl HomeView {
             feed_task: None,
             scroll: ScrollHandle::new(),
             _updates: task,
-            _history: history_task,
+            _summary_updates: summary_updates_task,
             _accounts: accounts_task,
         }
     }
@@ -175,14 +177,14 @@ impl HomeView {
     }
     fn play_top(&self, index: usize) {
         if let Some(track) = self.top.get(index) {
-            self.client.send(if let Some(id) = track.track_id {
-                Command::PlayOnline(id)
+            if let Some(id) = track.track_id {
+                self.client.play_online(id);
             } else {
-                Command::Load {
+                self.client.send(Command::Load {
                     path: track.source_path.clone(),
                     source_key: None,
-                }
-            });
+                });
+            }
         }
     }
     fn play_random(&self) {
@@ -196,7 +198,7 @@ impl HomeView {
             .checked_sub(self.library.tracks.len())
             .and_then(|i| likes.ordered.get(i))
         {
-            self.client.send(Command::PlayOnline(*id));
+            self.client.play_online(*id);
             return;
         }
         if let Some(track) = self.library.tracks.choose(&mut rand::thread_rng()) {

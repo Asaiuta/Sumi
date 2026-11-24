@@ -83,7 +83,6 @@ mod progress;
 mod queue;
 mod recent;
 mod recommendations;
-mod remote_artwork;
 mod render_probe;
 mod runtime;
 mod search;

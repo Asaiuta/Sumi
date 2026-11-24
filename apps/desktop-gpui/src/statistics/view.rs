@@ -1,4 +1,4 @@
-use super::StatisticsView;
+use super::{RankingKind, StatisticsView};
 use crate::theme::tokens;
 use gpui_kit::{prelude::FluentBuilder, *};
 impl Render for StatisticsView {
@@ -54,7 +54,8 @@ impl Render for StatisticsView {
                                     })
                                     .gap(px(20.))
                                     .children(
-                                        (0..3)
+                                        RankingKind::ALL
+                                            .into_iter()
                                             .map(|kind| self.ranking(kind, window, cx))
                                             .collect::<Vec<_>>(),
                                     ),

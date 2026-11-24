@@ -4,12 +4,12 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ebur128::Channel;
+use rustfft::{num_complex::Complex, FftPlanner};
+use serde::Serialize;
 use sumi_app::analysis::LoudnessMeter;
 use sumi_app::config::{PhaseResponse, ResampleQuality};
 use sumi_app::player::bench_support::{resample_append_for_bench, resample_flush_for_bench};
 use sumi_app::processor::{NoiseShaper, NoiseShaperCurve, PeakLimiter, StreamingResampler};
-use rustfft::{num_complex::Complex, FftPlanner};
-use serde::Serialize;
 
 const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: usize = 2;

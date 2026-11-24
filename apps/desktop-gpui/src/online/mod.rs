@@ -58,8 +58,6 @@ pub struct OnlineView {
     description_open: bool,
     description_focus: FocusHandle,
     restore_focus: Option<FocusHandle>,
-    preparing: bool,
-    action_error: Option<crate::i18n::Message>,
     prepare: Option<Task<()>>,
     subscription: Option<Task<()>>,
     subscription_state: subscription::Projection,
@@ -193,8 +191,6 @@ impl OnlineView {
             description_open: false,
             description_focus: cx.focus_handle(),
             restore_focus: None,
-            preparing: false,
-            action_error: None,
             prepare: None,
             subscription: None,
             subscription_state: Default::default(),
@@ -413,50 +409,51 @@ impl OnlineView {
         self.request(Request::Page(route, page), cx);
     }
     fn play_all(&mut self, append: bool, cx: &mut Context<Self>) {
-        if self.preparing {
+        if self.prepare.is_some() {
             return;
         }
-        let Some(detail) = &self.detail else {
+        let (Some(route), Some(detail)) = (self.route, self.detail.as_ref()) else {
             return;
         };
+        let account = detail.account;
         let tracks: Vec<_> = self
             .visible
             .iter()
-            .map(|i| detail.tracks[*i].queue_track())
+            .map(|i| detail.tracks[*i].clone())
             .collect();
         if tracks.is_empty() {
             return;
         }
-        self.preparing = true;
-        self.action_error = None;
         let client = self.client.clone();
-        let generation = client.begin_online_preparation();
-        let work = cx.background_executor().spawn(async move {
-            crate::online_playback::queue(
-                &client,
-                tracks,
-                generation,
-                None,
-                if append {
-                    crate::online_playback::QueueAction::Append
-                } else {
-                    crate::online_playback::QueueAction::Play(0)
-                },
-            )
-            .await
-        });
-        self.prepare = Some(cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |this, cx| {
-                this.preparing = false;
+        let identity = account.map(|(user, revision)| (Some(user), revision));
+        let action = if append {
+            crate::online_playback::QueueAction::Append
+        } else {
+            crate::online_playback::QueueAction::Play(0)
+        };
+        self.prepare = crate::online_playback::queue_task(
+            client,
+            tracks,
+            identity,
+            action,
+            cx,
+            move |this, result, cx| {
                 this.prepare = None;
-                match result {
-                    Ok(_) => {}
-                    Err(error) => this.action_error = Some(crate::i18n::error(&error)),
+                let still_showing_collection = this
+                    .route
+                    .is_some_and(|current| current.same_collection(route))
+                    && this
+                        .detail
+                        .as_ref()
+                        .is_some_and(|detail| detail.account == account);
+                if still_showing_collection {
+                    if let Err(error) = result {
+                        crate::feedback::show(crate::i18n::error(&error), true, cx);
+                    }
                 }
                 cx.notify();
-            });
-        }));
+            },
+        );
         cx.notify();
     }
     fn toggle_subscription(&mut self, cx: &mut Context<Self>) {

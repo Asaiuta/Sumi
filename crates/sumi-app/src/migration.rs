@@ -152,6 +152,13 @@ pub(crate) fn run_migrations_with_webdav_fallback(
             Ok(())
         })?;
     }
+    if current < 24 {
+        apply_sql_migration(
+            conn,
+            24,
+            include_str!("../migrations/024_local_like_timestamps.sql"),
+        )?;
+    }
     Ok(())
 }
 
@@ -159,7 +166,10 @@ pub(crate) fn run_migrations_with_webdav_fallback(
 #[cfg(test)]
 pub(crate) fn revert_online_track_sources(conn: &Connection) {
     conn.execute_batch(&format!(
-        "DROP TABLE online_track_sources; {NCM_TRACK_SOURCES_SQL}
+        "DROP TABLE online_track_sources;
+         DROP INDEX IF EXISTS idx_local_track_likes_added_at_epoch_secs;
+         ALTER TABLE local_track_likes DROP COLUMN added_at_epoch_secs;
+         {NCM_TRACK_SOURCES_SQL}
          DELETE FROM schema_version WHERE version >= 18;
          DROP TABLE ncm_daily_archive;
          DROP INDEX idx_queue_online_owner;
@@ -452,6 +462,8 @@ mod tests {
     fn root_identity_v18() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(BASELINE_SQL).unwrap();
+        conn.execute_batch(include_str!("../migrations/016_local_track_likes.sql"))
+            .unwrap();
         conn.execute_batch("ALTER TABLE media_items ADD COLUMN codec TEXT;
             ALTER TABLE media_items ADD COLUMN mtime REAL;
             ALTER TABLE media_items ADD COLUMN size_bytes INTEGER;
@@ -538,7 +550,7 @@ mod tests {
         conn.execute("DELETE FROM library_root_memberships WHERE root_id=999", [])
             .unwrap();
         run_migrations(&mut conn).unwrap();
-        assert_eq!(current_version(&conn).unwrap(), 23);
+        assert_eq!(current_version(&conn).unwrap(), 24);
     }
 
     #[test]
@@ -610,7 +622,16 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 23);
+        assert_eq!(version, 24);
+        let like_timestamp_indexed: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_index_list('local_track_likes')
+                 WHERE name = 'idx_local_track_likes_added_at_epoch_secs'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(like_timestamp_indexed, 1);
         let indexed: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM pragma_index_list('playback_queue_entries') WHERE name = 'idx_playback_queue_entries_source_key'",
@@ -721,7 +742,38 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 23);
+        assert_eq!(version, 24);
+    }
+
+    #[test]
+    fn local_like_timestamp_migration_preserves_unknown_history() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_version (
+                version INTEGER PRIMARY KEY,
+                applied_at INTEGER NOT NULL
+            );
+            INSERT INTO schema_version (version, applied_at) VALUES (23, 1);
+            CREATE TABLE local_track_likes (
+                media_id TEXT PRIMARY KEY,
+                liked_order INTEGER NOT NULL
+            );
+            INSERT INTO local_track_likes (media_id, liked_order) VALUES ('legacy', 1);",
+        )
+        .unwrap();
+
+        run_migrations(&mut conn).unwrap();
+        run_migrations(&mut conn).unwrap();
+
+        let added_at: Option<i64> = conn
+            .query_row(
+                "SELECT added_at_epoch_secs FROM local_track_likes WHERE media_id = 'legacy'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(added_at, None);
+        assert_eq!(current_version(&conn).unwrap(), 24);
     }
 
     #[test]
@@ -1239,7 +1291,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 23);
+        assert_eq!(version, 24);
         let foreign_key_errors: i64 = conn
             .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
                 row.get(0)

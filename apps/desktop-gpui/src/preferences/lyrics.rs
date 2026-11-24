@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct LyricStyle {
     pub adaptive_size: bool,
     pub font_size: f32,

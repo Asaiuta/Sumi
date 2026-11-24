@@ -33,8 +33,7 @@ impl Sort {
 pub struct CollectionsView {
     client: Arc<Client>,
     collections: Arc<crate::local_catalog::Collections>,
-    loading: bool,
-    error: Option<crate::i18n::Message>,
+    status: crate::client::CatalogStatus,
     route: Route,
     sort: Sort,
     indices: Vec<usize>,
@@ -48,8 +47,8 @@ pub struct CollectionsView {
 }
 impl EventEmitter<Navigate> for CollectionsView {}
 probe_content!(CollectionsView, |view| (
-    view.loading,
-    view.error.is_some(),
+    view.status.loading(),
+    view.status.error.is_some(),
     !view.indices.is_empty()
 ));
 impl CollectionsView {
@@ -57,28 +56,29 @@ impl CollectionsView {
         let updates = client
             .updates
             .subscribe(crate::updates::CATALOG | crate::updates::COVERS);
+        let (collections, status) = {
+            let catalog = client.catalog.lock().expect("catalog state poisoned");
+            (catalog.collections.clone(), catalog.status.clone())
+        };
         let updates_task = cx.spawn(async move |this, cx| {
             while updates.recv().await.is_ok() {
                 if this
                     .update(cx, |this, cx| {
-                        let next = this
-                            .client
-                            .catalog
-                            .lock()
-                            .ok()
-                            .map(|c| (c.collections.clone(), c.loading, c.error.clone()));
+                        let next =
+                            this.client.catalog.lock().ok().map(|catalog| {
+                                (catalog.collections.clone(), catalog.status.clone())
+                            });
                         let revision = this.client.covers.revision();
                         let mut changed = revision != this.cover_revision;
                         this.cover_revision = revision;
-                        if let Some((collections, loading, error)) = next {
+                        if let Some((collections, status)) = next {
                             if !Arc::ptr_eq(&collections, &this.collections) {
                                 this.collections = collections;
                                 this.reindex(cx);
                                 changed = true;
                             }
-                            changed |= loading != this.loading || error != this.error;
-                            this.loading = loading;
-                            this.error = error;
+                            changed |= status != this.status;
+                            this.status = status;
                         }
                         if changed {
                             cx.notify();
@@ -90,11 +90,10 @@ impl CollectionsView {
                 }
             }
         });
-        Self {
+        let mut this = Self {
             client,
-            collections: Arc::default(),
-            loading: false,
-            error: None,
+            collections,
+            status,
             route: Route::Artists,
             sort: Sort::Default,
             indices: Vec::new(),
@@ -104,7 +103,9 @@ impl CollectionsView {
             cover_revision: 0,
             width: px(0.),
             _updates: updates_task,
-        }
+        };
+        this.reindex(cx);
+        this
     }
     pub fn configure(&mut self, route: Route, cx: &mut Context<Self>) {
         if self.route == route {
@@ -309,7 +310,7 @@ impl Render for CollectionsView {
         let edge = (width - (columns - 1) as f32 * 20.) / columns as f32;
         let rows = self.indices.len().div_ceil(usize::from(columns));
         let empty_surface = if rows == 0 {
-            let failure = self.error.clone();
+            let failure = self.status.error.clone();
             let glyph = if self.artists() {
                 "assets.artists"
             } else {
@@ -319,7 +320,7 @@ impl Render for CollectionsView {
             let content = if let Some(error) = failure {
                 div().child(error)
             } else {
-                div().child(crate::typography::label(if self.loading {
+                div().child(crate::typography::label(if self.status.loading() {
                     crate::tr!("collections.reading_your_music_library")
                 } else {
                     crate::tr!("collections.add_a_music_folder_to_start_your_local_library")
@@ -355,9 +356,10 @@ impl Render for CollectionsView {
                 .size_full(),
             )
             .when(!embedded, |el| el.child(self.heading(cx)))
-            .when_some(self.error.clone().filter(|_| rows > 0), |el, error| {
-                el.child(div().p_3().text_color(rgb(tokens::ERROR)).child(error))
-            })
+            .when_some(
+                self.status.error.clone().filter(|_| rows > 0),
+                |el, error| el.child(div().p_3().text_color(rgb(tokens::ERROR)).child(error)),
+            )
             .when_some(empty_surface, |el, state| el.child(state))
             .when(rows > 0, |el| {
                 el.child(

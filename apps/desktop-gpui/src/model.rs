@@ -1,10 +1,11 @@
 mod modes;
-pub use modes::{RepeatMode, ShuffleMode};
+pub use modes::{repeat_label_key, shuffle_label_key};
 use serde::{Deserialize, Serialize};
 use std::{
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
+pub use sumi_app::player::{RepeatMode, ShuffleMode};
 
 /// A seek the user asked for that the engine has not confirmed yet.
 #[derive(Clone, Copy, Debug)]
@@ -59,7 +60,6 @@ pub struct Playback {
     pub heartbeat: bool,
     pub fm: Option<sumi_app::application::ncm::radio::FmOptions>,
     pub has_cover_art: bool,
-    pub connected: bool,
     pub revision: u64,
     pub transport_revision: u64,
     pub clock_revision: u64,
@@ -95,7 +95,6 @@ impl Default for Playback {
             heartbeat: false,
             fm: None,
             has_cover_art: false,
-            connected: false,
             revision: 0,
             transport_revision: 0,
             clock_revision: 0,
@@ -166,8 +165,8 @@ impl Playback {
         }
         self.anchor = now;
         self.volume = f64::from(state.volume).clamp(0., 1.);
-        self.repeat = RepeatMode::parse(&state.repeat_mode);
-        self.shuffle = ShuffleMode::parse(&state.shuffle_mode);
+        self.repeat = state.repeat_mode;
+        self.shuffle = state.shuffle_mode;
         self.heartbeat = state.heartbeat;
         self.fm = state.fm.clone();
         self.file_path = state.file_path.clone();
@@ -183,7 +182,6 @@ impl Playback {
         self.artist = state.artist.clone().unwrap_or_default();
         self.album = state.album.clone().unwrap_or_default();
         self.has_cover_art = state.has_cover_art;
-        self.connected = true;
     }
 
     fn merge_reply(

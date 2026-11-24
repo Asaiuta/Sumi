@@ -1,5 +1,11 @@
-//! One running URL resolution and one replaceable intent, independent of transport.
-use super::*;
+//! Resolve one online track at a time and retain only the latest pending intent.
+use super::{AppServices, commands::CommandSender};
+use anyhow::{Context, Result};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    mpsc::{self, SyncSender},
+};
 
 #[derive(Clone)]
 pub struct Intent {
@@ -18,15 +24,18 @@ impl OnlineResolver {
     pub fn start(
         app: AppServices,
         workers: &crate::workers::Workers,
-        commands: SyncSender<Command>,
+        commands: CommandSender,
         generation: Arc<AtomicU64>,
         stop: Arc<AtomicBool>,
-        playback: Arc<Mutex<Playback>>,
-        updates: crate::updates::Updates,
     ) -> Result<Self> {
         let pending = Arc::new(Mutex::new(None::<Intent>));
         let work = pending.clone();
         let (wake, receiver) = mpsc::sync_channel(1);
+        let resolver = Self {
+            pending: pending.clone(),
+            wake: wake.clone(),
+        };
+        let retry = resolver.clone();
         let close_wake = wake.clone();
         let close_stop = stop.clone();
         workers.on_shutdown(move || {
@@ -39,7 +48,8 @@ impl OnlineResolver {
                     if stop.load(Ordering::Acquire) {
                         break;
                     }
-                    let Some(intent) = work.lock().ok().and_then(|mut p| p.take()) else {
+                    let Some(intent) = work.lock().ok().and_then(|mut pending| pending.take())
+                    else {
                         continue;
                     };
                     if generation.load(Ordering::Acquire) != intent.generation {
@@ -57,38 +67,25 @@ impl OnlineResolver {
                     {
                         continue;
                     }
-                    let intent_generation = intent.generation;
-                    if commands
-                        .try_send(Command::ResolvedOnline { intent, result })
-                        .is_err()
-                        && let Ok(mut state) = playback.lock()
-                        && generation.load(Ordering::Acquire) == intent_generation
-                    {
-                        state.error =
-                            Some(crate::tm!("client.too_many_requests_try_again_shortly"));
-                        state.revision += 1;
-                        updates.publish(crate::updates::PLAYBACK);
+                    match result {
+                        Ok(path) => commands.submit_online_load(intent, path, retry.clone()),
+                        Err(error) => commands.report_message(error),
                     }
                 }
             })
             .context("Start online resolution worker")?;
-        Ok(Self { pending, wake })
+        Ok(resolver)
     }
 
     pub fn request(&self, intent: Intent) {
         if let Ok(mut pending) = self.pending.lock() {
-            // A failed old load cannot overwrite a newer user request.
             if pending
                 .as_ref()
-                .is_none_or(|p| p.generation <= intent.generation)
+                .is_none_or(|current| current.generation <= intent.generation)
             {
                 *pending = Some(intent);
             }
         }
-        let _ = self.wake.try_send(());
-    }
-
-    pub fn wake_shutdown(&self) {
         let _ = self.wake.try_send(());
     }
 }

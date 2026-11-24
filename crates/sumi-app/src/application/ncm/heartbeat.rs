@@ -215,7 +215,7 @@ mod tests {
                 .blocking_result()
                 .unwrap()
                 .shuffle_mode,
-            "off"
+            crate::player::ShuffleMode::Off
         );
         let before = app.queue().entries().unwrap().blocking_result().unwrap();
         app.ncm()

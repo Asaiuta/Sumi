@@ -455,15 +455,19 @@ mod tests {
         }
         // No get()/revision() tick is needed to wake subscribers at retry expiry.
         while events.try_recv().is_ok() {}
-        let start = Instant::now();
+        let deadline = Instant::now() + RETRY_DELAY + Duration::from_secs(2);
         loop {
-            if !cache.state.lock().unwrap().entries.contains_key("current") {
+            let notified = events.try_recv().is_ok();
+            let expired = !cache.state.lock().unwrap().entries.contains_key("current");
+            if notified && expired {
                 break;
             }
-            assert!(start.elapsed() < RETRY_DELAY + Duration::from_secs(2));
+            assert!(
+                Instant::now() < deadline,
+                "cover retry notification timed out"
+            );
             thread::sleep(Duration::from_millis(10));
         }
-        assert!(events.try_recv().is_ok());
         cache.get_pixels("current", 64);
         assert_eq!(
             observed.recv_timeout(Duration::from_secs(2)).unwrap(),

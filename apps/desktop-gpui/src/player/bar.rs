@@ -135,9 +135,9 @@ impl PlayerView {
                                 super::track_menu::Action::Share => {
                                     if let Some(id) = this.playback.track_id.and_then(|id| id.ncm())
                                     {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(format!(
-                                            "https://music.163.com/#/song?id={id}"
-                                        )));
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            crate::online_playback::ncm_share_url(id),
+                                        ));
                                     }
                                 }
                                 super::track_menu::Action::OpenLocation => {

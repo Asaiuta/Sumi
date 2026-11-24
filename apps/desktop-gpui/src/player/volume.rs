@@ -31,7 +31,7 @@ pub struct VolumeControl {
 }
 
 impl VolumeControl {
-    pub fn new(client: Arc<Client>, full: bool, cx: &mut Context<Self>) -> Self {
+    pub fn new(client: Arc<Client>, cx: &mut Context<Self>) -> Self {
         let slider = cx.new(|cx| ValueSlider::new(client.clone(), SliderKind::Volume, cx));
         Self {
             client,
@@ -39,18 +39,27 @@ impl VolumeControl {
             gain: 0.,
             last_volume: 0.7,
             ink: crate::theme::colors(cx).accent,
-            full,
+            full: false,
             open: false,
             hovered: [false; 2],
             close: None,
         }
     }
 
-    pub fn configure(&mut self, gain: f64, ink: u32, active: bool, cx: &mut Context<Self>) {
-        let changed = self.gain != gain || self.ink != ink;
+    pub fn configure(
+        &mut self,
+        gain: f64,
+        ink: u32,
+        full: bool,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let layout_changed = self.full != full;
+        let changed = self.gain != gain || self.ink != ink || layout_changed;
         self.gain = gain;
         self.ink = ink;
-        if !active {
+        self.full = full;
+        if !active || layout_changed {
             self.hovered = [false; 2];
             self.close = None;
             if self.open {

@@ -55,7 +55,10 @@ impl FavoritesView {
                                 .line_height(px(20.))
                                 .opacity(opacity)
                                 .text_color(tint(colors.muted, 0.5))
-                                .child(icon(self.kind.icon(), 14., colors.muted).opacity(0.5))
+                                .child(
+                                    icon(crate::ncm::kind_icon(self.kind), 14., colors.muted)
+                                        .opacity(0.5),
+                                )
                                 .child(label(crate::tf!(
                                     "favorites.chinese",
                                     a0 = self.items.len(),
@@ -97,7 +100,7 @@ impl FavoritesView {
                             } else {
                                 colors.muted
                             }))
-                            .child(label(kind.label()))
+                            .child(label(crate::ncm::kind_label(kind)))
                             .on_click(cx.listener(move |this, _, _, cx| this.select(kind, cx)))
                     })),
             )
@@ -213,7 +216,7 @@ impl Render for FavoritesView {
                                 |entry| {
                                     let route = DetailRoute::from_entry(entry);
                                     crate::cover_card::CoverCard {
-                                        id: ("favorite-cover", entry.key()).into(),
+                                        id: ("favorite-cover", crate::ncm::entry_key(entry)).into(),
                                         title: entry.name.clone(),
                                         subtitle: if entry.kind == Kind::Playlist {
                                             entry

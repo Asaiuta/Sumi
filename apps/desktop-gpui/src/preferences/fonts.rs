@@ -4,7 +4,6 @@ use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct FontPreferences {
     pub global: String,
     pub lyric: String,

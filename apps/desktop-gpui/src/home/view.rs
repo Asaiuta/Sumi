@@ -51,8 +51,7 @@ impl HomeView {
             (
                 self.summary
                     .as_ref()
-                    .and_then(|s| s.week_favorite_adds)
-                    .map(|n| n.to_string()),
+                    .map(|summary| summary.week_favorite_adds.to_string()),
                 crate::tr!("home.songs"),
                 crate::tr!("home.new_favorites"),
             ),

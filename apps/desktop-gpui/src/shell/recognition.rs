@@ -1,5 +1,5 @@
 use crate::{
-    client::{Client, Command},
+    client::Client,
     controls::{ActionButton, tint},
     modal::Presentation,
     navigation::{Navigate, Route},
@@ -446,7 +446,7 @@ impl RecognitionDialog {
                                 let song_id = result.song_id;
                                 move |this, _, _, _| {
                                     if let Some(song_id) = song_id {
-                                        this.client.send(Command::PlayOnline(song_id));
+                                        this.client.play_online(song_id);
                                     }
                                 }
                             }))

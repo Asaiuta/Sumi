@@ -55,7 +55,7 @@ pub fn presentation(
         size: options.size.then(|| {
             track
                 .size_bytes
-                .map(|n| format!("{:.1} MB", n as f64 / 1048576.))
+                .map(crate::model::format_bytes)
                 .unwrap_or_default()
         }),
     }

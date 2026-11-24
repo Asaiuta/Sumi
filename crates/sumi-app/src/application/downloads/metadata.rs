@@ -83,36 +83,14 @@ pub(super) async fn prepare(
     ))
 }
 async fn cover(url: &str, cancel: &Cancellation) -> Result<Vec<u8>, AppError> {
-    let url =
+    let parsed =
         reqwest::Url::parse(url).map_err(|_| AppError::InvalidInput("封面地址无效".into()))?;
-    network::validate_url(&url).map_err(AppError::InvalidInput)?;
+    network::validate_url(&parsed).map_err(AppError::InvalidInput)?;
     let client = network::client().map_err(AppError::Failed)?;
-    let request = async {
-        let mut response = client
-            .get(url)
-            .send()
-            .await
-            .map_err(|_| AppError::Upstream("封面请求失败".into()))?;
-        if !response.status().is_success()
-            || response
-                .content_length()
-                .is_some_and(|n| n > MAX_COVER_BYTES as u64)
-        {
-            return Err(AppError::Upstream("封面响应无效或过大".into()));
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| AppError::Upstream("封面响应失败".into()))?
-        {
-            if bytes.len() + chunk.len() > MAX_COVER_BYTES {
-                return Err(AppError::Upstream("封面过大".into()));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        crate::metadata::editor::validate_cover(&bytes).map_err(AppError::Upstream)?;
-        Ok(bytes)
-    };
-    tokio::select! { _ = cancel.cancelled() => Err(AppError::Cancelled), value = tokio::time::timeout(Duration::from_secs(12), request) => value.map_err(|_| AppError::Timeout("封面超时".into()))? }
+    let cover =
+        super::super::assets::remote::fetch_with_client(url, MAX_COVER_BYTES, cancel, client)
+            .await?
+            .ok_or_else(|| AppError::Upstream("封面不可用".into()))?;
+    crate::metadata::editor::validate_cover(&cover.bytes).map_err(AppError::Upstream)?;
+    Ok(cover.bytes.to_vec())
 }

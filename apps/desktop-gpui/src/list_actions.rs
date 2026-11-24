@@ -53,7 +53,7 @@ impl Target {
             item: track.id.track().map(TrackRef::Online),
             path: None,
             playlist: None,
-            online: Some(track.queue_track()),
+            online: Some(track.clone()),
             can_edit_metadata: false,
             can_delete_file: false,
         }
@@ -131,9 +131,9 @@ impl ListActions {
             }
             Action::Share => {
                 if let Some(TrackRef::Online(sumi_app::TrackId::Ncm(id))) = target.item {
-                    cx.write_to_clipboard(ClipboardItem::new_string(format!(
-                        "https://music.163.com/song?id={id}"
-                    )));
+                    cx.write_to_clipboard(ClipboardItem::new_string(
+                        crate::online_playback::ncm_share_url(id),
+                    ));
                 }
             }
             Action::DeleteFile => {
@@ -166,27 +166,20 @@ impl ListActions {
             return;
         }
         let client = self.client.clone();
-        let generation = client.begin_online_preparation();
-        let work = cx.background_executor().spawn(async move {
-            crate::online_playback::queue(
-                &client,
-                vec![entry],
-                generation,
-                None,
-                crate::online_playback::QueueAction::Next,
-            )
-            .await
-        });
-        self.work = Some(cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |this, cx| {
+        self.work = crate::online_playback::queue_task(
+            client,
+            vec![entry],
+            None,
+            crate::online_playback::QueueAction::Next,
+            cx,
+            |this, result, cx| {
                 this.work = None;
                 if let Err(error) = result {
                     crate::feedback::show(crate::i18n::error(&error), true, cx);
                 }
                 cx.notify();
-            });
-        }));
+            },
+        );
     }
     fn enqueue_path(&mut self, path: String, cx: &mut Context<Self>) {
         if self.work.is_some() {
@@ -348,7 +341,7 @@ pub fn menu(
                         ids: vec![id.clone()],
                         start: id.clone(),
                     }),
-                    TrackRef::Online(id) => play.send(Command::PlayOnline(*id)),
+                    TrackRef::Online(id) => play.play_online(*id),
                 }),
             )
             .item(

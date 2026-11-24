@@ -55,7 +55,7 @@ impl Runtime {
                         .blocking_recv()
                         .context("Application startup interrupted")??;
                     cancel.check()?;
-                    let client = Client::connect(services)?;
+                    let client = Client::new(services)?;
                     client.mcp.open(mcp_directory)?;
                     #[cfg(all(windows, feature = "native-probe"))]
                     let client = {
@@ -87,9 +87,6 @@ impl Runtime {
     }
     pub fn request_shutdown(&mut self) {
         self.closing.cancel();
-        if let Some(owner) = self.owner.as_mut() {
-            owner.request_shutdown();
-        }
         if let Some(client) = self
             .client
             .lock()
@@ -97,6 +94,9 @@ impl Runtime {
             .as_ref()
         {
             client.request_shutdown();
+        }
+        if let Some(owner) = self.owner.as_mut() {
+            owner.request_shutdown();
         }
     }
     pub fn shutdown(mut self) -> Result<()> {

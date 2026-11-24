@@ -108,7 +108,7 @@ fn account_change_invalidates_same_track_and_shutdown_prevents_new_metadata_work
     let directory =
         std::env::temp_dir().join(format!("sumi-lyric-projection-{}", rand::random::<u64>()));
     let (owner, services) = AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
-    let client = Client::connect(services).unwrap();
+    let client = Client::new(services).unwrap();
     let reads = &client.reads;
     let request = reads.0.track.lock().unwrap().clone();
     reads.account_changed();
@@ -156,7 +156,7 @@ fn repository_refresh_rejects_stale_lyrics_without_replacing_artwork() {
     let directory =
         std::env::temp_dir().join(format!("sumi-lyric-refresh-{}", rand::random::<u64>()));
     let (owner, services) = AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
-    let client = Client::connect(services).unwrap();
+    let client = Client::new(services).unwrap();
     let reads = &client.reads;
     let original = reads.0.track.lock().unwrap().clone();
     let artwork = client.artwork.lock().unwrap().clone();

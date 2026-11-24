@@ -171,9 +171,6 @@ impl OnlineLikes {
         let _ = self.wake.try_send(());
         Ok(())
     }
-    pub fn shutdown(&self) {
-        let _ = self.wake.try_send(());
-    }
 }
 fn run(app: &AppServices, user: u64, previous: &Snapshot, job: Job) -> Result<Vec<TrackId>> {
     match job {

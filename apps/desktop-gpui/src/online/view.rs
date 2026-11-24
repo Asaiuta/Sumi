@@ -14,7 +14,7 @@ impl OnlineView {
     fn actions(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let disabled = self.visible.is_empty()
             || self.route.is_some_and(|r| r.albums)
-            || self.preparing
+            || self.prepare.is_some()
             || self
                 .route
                 .is_some_and(|r| r.kind == CollectionKind::Playlist)
@@ -29,7 +29,7 @@ impl OnlineView {
             .child(
                 ActionButton::labeled(
                     "online-play-all",
-                    if self.preparing {
+                    if self.prepare.is_some() {
                         crate::tr!("online.preparing_playback")
                     } else {
                         crate::tr!("cloud.play_all")
@@ -399,7 +399,11 @@ impl OnlineView {
                                                 .map(|entry| {
                                                     let route = DetailRoute::from_entry(entry);
                                                     crate::cover_card::CoverCard {
-                                                        id: ("artist-album", entry.key()).into(),
+                                                        id: (
+                                                            "artist-album",
+                                                            crate::ncm::entry_key(entry),
+                                                        )
+                                                            .into(),
                                                         title: entry.name.clone(),
                                                         subtitle: entry
                                                             .track_count
@@ -547,15 +551,6 @@ impl Render for OnlineView {
             .flex_col()
             .child(self.heading(window, cx))
             .child(self.row_actions.clone())
-            .when_some(self.action_error.clone(), |el, error| {
-                el.child(
-                    div()
-                        .px(px(20.))
-                        .py(px(8.))
-                        .text_color(rgb(tokens::ERROR))
-                        .child(error),
-                )
-            })
             .child(self.body(window, cx))
             .child(self.description(window, cx))
             .child(self.picker.clone())

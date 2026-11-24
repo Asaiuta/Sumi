@@ -62,7 +62,14 @@ impl AppDatabase {
                 COALESCE(SUM(CASE WHEN day >= week_start THEN listened_ms ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN day >= date(week_start, '-7 days') AND day < week_start THEN listened_ms ELSE 0 END), 0),
                 (SELECT COUNT(*) FROM numbered WHERE day = date((SELECT MAX(day) FROM days), '-' || distance || ' days')
-                    AND (SELECT MAX(day) FROM days) >= date(today, '-1 day'))
+                    AND (SELECT MAX(day) FROM days) >= date(today, '-1 day')),
+                (SELECT COUNT(*) FROM local_track_likes l
+                 JOIN media_items m ON m.media_id = l.media_id
+                 WHERE m.source_kind = 'local'
+                    AND l.added_at_epoch_secs IS NOT NULL
+                    AND l.added_at_epoch_secs >= unixepoch(week_start, 'utc')
+                    AND l.added_at_epoch_secs <= ?1
+                )
              FROM calendar LEFT JOIN plays ON 1 = 1",
             params![now as i64],
             |row| Ok(ListeningSummary {
@@ -70,6 +77,7 @@ impl AppDatabase {
                 week_listened_ms: row.get(1)?,
                 last_week_listened_ms: row.get(2)?,
                 streak_days: row.get(3)?,
+                week_favorite_adds: row.get(4)?,
             }),
         ).map_err(|e| format!("Failed to read listening summary: {e}"))
     }
@@ -174,6 +182,7 @@ mod tests {
         assert_eq!(summary.week_listened_ms, 5000);
         assert_eq!(summary.last_week_listened_ms, 18000);
         assert_eq!(summary.streak_days, 3);
+        assert_eq!(summary.week_favorite_adds, 0);
         assert_eq!(
             db.listening_summary(local_epoch(&db, "2026-11-10 12:00:00"))
                 .unwrap()
@@ -186,6 +195,40 @@ mod tests {
                 .streak_days,
             0
         );
+    }
+
+    #[test]
+    fn summary_counts_only_dated_local_favorites_from_this_week() {
+        let db = AppDatabase::in_memory().unwrap();
+        let this_week = db.record_media_stub("D:/music/current.wav").unwrap();
+        let last_week = db.record_media_stub("D:/music/previous.wav").unwrap();
+        let legacy = db.record_media_stub("D:/music/legacy.wav").unwrap();
+        let future = db.record_media_stub("D:/music/future.wav").unwrap();
+        let now = local_epoch(&db, "2026-11-10 12:00:00");
+        let monday = local_epoch(&db, "2026-11-09 00:00:00");
+        let previous_week = local_epoch(&db, "2026-11-08 23:59:59");
+        let future_time = local_epoch(&db, "2026-11-11 00:00:00");
+
+        let conn = db.conn.lock().unwrap();
+        for (index, (media_id, added_at)) in [
+            (this_week.as_str(), Some(monday)),
+            (last_week.as_str(), Some(previous_week)),
+            (legacy.as_str(), None),
+            (future.as_str(), Some(future_time)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            conn.execute(
+                "INSERT INTO local_track_likes (media_id, liked_order, added_at_epoch_secs)
+                 VALUES (?1, ?2, ?3)",
+                rusqlite::params![media_id, index as i64, added_at],
+            )
+            .unwrap();
+        }
+        drop(conn);
+
+        assert_eq!(db.listening_summary(now).unwrap().week_favorite_adds, 1);
     }
 
     #[test]

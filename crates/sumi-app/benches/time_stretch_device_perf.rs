@@ -11,7 +11,6 @@ mod fixture;
 mod stream;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use sumi_app::bench_provenance::{collect, ProvenanceRequest};
 use serde::Serialize;
 use std::{
     path::Path,
@@ -21,6 +20,7 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use sumi_app::bench_provenance::{collect, ProvenanceRequest};
 
 #[global_allocator]
 static ALLOCATOR: allocations::Observer = allocations::Observer;

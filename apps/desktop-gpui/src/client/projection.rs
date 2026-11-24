@@ -71,7 +71,9 @@ pub(super) fn fetch_lyrics(
                 .collect(),
         })
         .collect();
-    ensure!(validate_lyrics(&lines), "Invalid lyric timing");
+    if !validate_lyrics(&lines) {
+        return Err(AppError::InvalidInput("Invalid lyric timing".into()).into());
+    }
     Ok(Lyrics {
         lines: Arc::new(crate::lyric_content::prepare(lines)),
         format,

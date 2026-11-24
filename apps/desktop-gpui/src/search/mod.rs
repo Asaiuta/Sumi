@@ -4,7 +4,7 @@ mod dialog;
 pub(crate) mod history;
 mod results;
 use crate::{
-    client::{Client, Command},
+    client::Client,
     navigation::{Navigate, Route},
 };
 use data::{Entry, HotWord, Kind};
@@ -343,7 +343,7 @@ impl SearchView {
     }
     fn pick(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = entry.id.track() {
-            self.client.send(Command::PlayOnline(id));
+            self.client.play_online(id);
             self.close(window, cx);
         } else {
             self.close(window, cx);

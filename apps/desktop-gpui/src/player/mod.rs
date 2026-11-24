@@ -51,8 +51,7 @@ pub struct PlayerView {
     queue: bool,
     queue_view: Entity<crate::queue::QueueView>,
     _queue_close: Subscription,
-    bar_volume: Entity<volume::VolumeControl>,
-    full_volume: Entity<volume::VolumeControl>,
+    volume: Entity<volume::VolumeControl>,
     bar_slider: Entity<crate::value_slider::ValueSlider>,
     time_bar: Entity<timed_text::TimedText>,
     time_full: Entity<timed_text::TimedText>,
@@ -251,8 +250,7 @@ impl PlayerView {
             timed_text::TimedText::new(client.clone(), timed_text::Kind::Subtitle, window, cx)
         });
         let lyric_view = cx.new(|cx| lyrics::LyricView::new(client.clone(), window, cx));
-        let bar_volume = cx.new(|cx| volume::VolumeControl::new(client.clone(), false, cx));
-        let full_volume = cx.new(|cx| volume::VolumeControl::new(client.clone(), true, cx));
+        let volume = cx.new(|cx| volume::VolumeControl::new(client.clone(), cx));
         let queue_view = cx.new(|cx| crate::queue::QueueView::new(client.clone(), cx));
         let fm = cx.new(|cx| fm::FmDialog::new(window, cx));
         let queue_close = cx.subscribe_in(
@@ -308,8 +306,7 @@ impl PlayerView {
             queue: false,
             queue_view,
             _queue_close: queue_close,
-            bar_volume,
-            full_volume,
+            volume,
             bar_slider,
             time_bar,
             time_full,
@@ -692,19 +689,12 @@ impl PlayerView {
             .update(cx, |slider, cx| slider.set_active(!self.full, cx));
         self.full_slider
             .update(cx, |slider, cx| slider.set_active(self.full, cx));
-        self.bar_volume.update(cx, |control, cx| {
+        self.volume.update(cx, |control, cx| {
             control.configure(
                 self.playback.volume,
-                colors.accent,
-                self.visible && !self.full,
-                cx,
-            )
-        });
-        self.full_volume.update(cx, |control, cx| {
-            control.configure(
-                self.playback.volume,
-                self.ink,
-                self.visible && self.full,
+                if self.full { self.ink } else { colors.accent },
+                self.full,
+                self.visible,
                 cx,
             )
         });
@@ -765,11 +755,7 @@ impl PlayerView {
                     )),
                 )
             })
-            .child(if full {
-                self.full_volume.clone()
-            } else {
-                self.bar_volume.clone()
-            })
+            .child(self.volume.clone())
             .child(
                 button("desktop-lyrics", "assets.desktop_lyric")
                     .fill(
@@ -974,7 +960,6 @@ pub(crate) fn same_presentation(a: &Playback, b: &Playback) -> bool {
         && a.fm == b.fm
         && a.has_cover_art == b.has_cover_art
         && a.ab_loop.enabled == b.ab_loop.enabled
-        && a.connected == b.connected
 }
 
 #[cfg(test)]

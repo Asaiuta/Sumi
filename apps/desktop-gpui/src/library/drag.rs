@@ -22,7 +22,7 @@ impl LibraryView {
             && self.search.read(cx).value().trim().is_empty()
             && !self.selection.active
             && self.mutation.is_none()
-            && !self.catalog.loading
+            && self.playlist_task.is_none()
             && crate::track_sort::preference("playlist", false, cx)
                 == crate::track_sort::Sort::default()
     }
@@ -99,7 +99,7 @@ impl LibraryView {
             self.scroll.handle.offset().y,
             0.,
             crate::track_row::row_height(cx),
-            self.catalog.visible.len(),
+            self.visible.len(),
         );
         if self.drag.gap != Some(gap) {
             self.drag.gap = Some(gap);
@@ -119,7 +119,6 @@ impl LibraryView {
             return;
         };
         let before = self
-            .catalog
             .visible
             .get(gap)
             .map(|&i| self.catalog.library.tracks[i].media_id.clone());

@@ -1,4 +1,4 @@
-//! Manual preload waiting must not occupy the transport command worker.
+//! Manual preload waiting must not occupy the playback reply worker.
 use super::*;
 use sumi_app::application::{jobs::Ticket, queue::QueueStart};
 struct Pending {
@@ -6,6 +6,7 @@ struct Pending {
     stamp: crate::model::StateStamp,
     generation: u64,
 }
+#[derive(Clone)]
 pub(super) struct Next {
     sender: SyncSender<Option<Pending>>,
     busy: Arc<AtomicBool>,
@@ -110,14 +111,14 @@ mod tests {
             std::env::temp_dir().join(format!("sumi-next-lane-{}", rand::random::<u64>()));
         let (mut owner, services) =
             AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
-        let client = Client::connect(services.clone()).unwrap();
+        let client = Client::new(services.clone()).unwrap();
         let workers = crate::workers::Workers::default();
         let stop = Arc::new(AtomicBool::new(false));
         let next = Next::start(
             &workers,
             client.playback.clone(),
             client.reads.clone(),
-            client.online_generation.clone(),
+            Arc::new(AtomicU64::new(0)),
             stop,
         )
         .unwrap();
@@ -160,7 +161,7 @@ mod tests {
                         .await
                         .unwrap()
                         .repeat_mode
-                        == "all"
+                        == sumi_app::player::RepeatMode::All
                     {
                         break;
                     }

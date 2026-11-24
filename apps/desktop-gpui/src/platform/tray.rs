@@ -139,7 +139,6 @@ pub(super) fn menu_model(state: &TrayState) -> Vec<MenuEntry> {
     let (shuffle_label, shuffle_icon) = match state.shuffle {
         ShuffleMode::Off => (crate::tm!("platform.shuffle_off"), Icon::Sequential),
         ShuffleMode::On => (crate::tm!("platform.shuffle_on"), Icon::Shuffle),
-        ShuffleMode::Unknown => (crate::tm!("assets.unknown_shuffle_mode"), Icon::Shuffle),
     };
     let shuffle = MenuItem {
         enabled: !state.fm && !state.heartbeat,
@@ -163,7 +162,7 @@ pub(super) fn menu_model(state: &TrayState) -> Vec<MenuEntry> {
     let repeat_icon = match state.repeat {
         RepeatMode::Off => Icon::Sequential,
         RepeatMode::One => Icon::RepeatOnce,
-        RepeatMode::All | RepeatMode::Unknown => Icon::Repeat,
+        RepeatMode::All => Icon::Repeat,
     };
     let repeat = MenuItem {
         enabled: !state.fm,
@@ -189,7 +188,7 @@ pub(super) fn menu_model(state: &TrayState) -> Vec<MenuEntry> {
             ),
         ],
         ..item(
-            crate::i18n::Message::Key(state.repeat.label_key()),
+            crate::i18n::Message::Key(crate::model::repeat_label_key(state.repeat)),
             repeat_icon,
             MenuAction::Show,
         )
@@ -364,14 +363,9 @@ mod tests {
     }
 
     #[test]
-    fn all_real_modes_are_selectable_and_unknown_never_claims_a_selection() {
-        for repeat in [
-            RepeatMode::Off,
-            RepeatMode::All,
-            RepeatMode::One,
-            RepeatMode::Unknown,
-        ] {
-            for shuffle in [ShuffleMode::Off, ShuffleMode::On, ShuffleMode::Unknown] {
+    fn every_service_mode_has_its_matching_menu_selection() {
+        for repeat in [RepeatMode::Off, RepeatMode::All, RepeatMode::One] {
+            for shuffle in [ShuffleMode::Off, ShuffleMode::On] {
                 let menu = menu_model(&TrayState {
                     repeat,
                     shuffle,

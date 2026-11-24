@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     controls::{ActionButton, standard, tint},
-    navigation::Route,
+    navigation::{PlaylistKey, Route, SidebarSelection},
 };
 use gpui_kit::{
     base::{Button, Placement, motion},
@@ -28,7 +28,7 @@ impl PlaylistSidebar {
     pub fn sidebar_row(
         &self,
         index: usize,
-        route: &Route,
+        selection: Option<&SidebarSelection>,
         expanded: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -37,8 +37,8 @@ impl PlaylistSidebar {
         match self.layout.rows[index] {
             Row::Navigation => div().into_any_element(),
             Row::Heading => self.heading(expanded, cx).into_any_element(),
-            Row::Owned(i) => self.row(&self.groups.owned[i], route, expanded, window, cx),
-            Row::Saved(i) => self.row(&self.groups.saved[i], route, expanded, window, cx),
+            Row::Owned(i) => self.row(&self.groups.owned[i], selection, expanded, window, cx),
+            Row::Saved(i) => self.row(&self.groups.saved[i], selection, expanded, window, cx),
             Row::SavedHeading => self.saved_heading(expanded, cx).into_any_element(),
             Row::Retry => ActionButton::labeled(
                 "playlist-retry",
@@ -118,23 +118,30 @@ impl PlaylistSidebar {
     fn row(
         &self,
         playlist: &data::Playlist,
-        current: &Route,
+        selection: Option<&SidebarSelection>,
         expanded: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let route = if self.online {
-            Route::Online(crate::online::data::DetailRoute::new(
-                crate::online::data::CollectionKind::Playlist,
-                playlist
-                    .playlist_id
-                    .parse()
-                    .expect("normalized provider playlist identity"),
-            ))
+        let (key, route) = if self.online {
+            let id = playlist
+                .playlist_id
+                .parse()
+                .expect("normalized provider playlist identity");
+            (
+                PlaylistKey::Online(id),
+                Route::Online(crate::online::data::DetailRoute::new(
+                    crate::online::data::CollectionKind::Playlist,
+                    id,
+                )),
+            )
         } else {
-            Route::Playlist(playlist.playlist_id.clone())
+            (
+                PlaylistKey::Local(playlist.playlist_id.clone()),
+                Route::Playlist(playlist.playlist_id.clone()),
+            )
         };
-        let selected = &route == current;
+        let selected = selection == Some(&SidebarSelection::Playlist(key));
         let show_cover = cx
             .global::<crate::preferences::Preferences>()
             .sidebar_playlist_cover;

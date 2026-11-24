@@ -288,7 +288,8 @@ impl Smtc {
                 RepeatMode::All => MediaPlaybackAutoRepeatMode::List,
                 _ => MediaPlaybackAutoRepeatMode::None,
             })?;
-            self.controls.SetShuffleEnabled(playback.shuffle.active())?;
+            self.controls
+                .SetShuffleEnabled(playback.shuffle == ShuffleMode::On)?;
             self.modes = Some(modes);
         }
         let timeline = SystemMediaTransportControlsTimelineProperties::new()?;

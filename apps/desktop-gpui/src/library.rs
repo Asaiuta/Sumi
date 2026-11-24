@@ -25,6 +25,8 @@ pub struct LibraryView {
     row_actions: Entity<crate::list_actions::ListActions>,
     client: Arc<Client>,
     catalog: Catalog,
+    visible: Arc<Vec<usize>>,
+    playlist_error: Option<crate::i18n::Message>,
     active: bool,
     playlist_duration: f64,
     playlist_index: Arc<crate::track_filter::SearchIndex>,
@@ -68,8 +70,8 @@ impl EventEmitter<Navigate> for LibraryView {}
 probe_content!(LibraryView, |view| {
     let playlist = matches!(view.route, Route::Playlist(_));
     (
-        view.catalog.loading || (playlist && view.playlist_task.is_some()),
-        view.catalog.error.is_some(),
+        view.loading(),
+        view.error().is_some(),
         if playlist {
             view.playlist
                 .as_ref()
@@ -86,12 +88,11 @@ impl LibraryView {
             &playlist_filter,
             |this, filter, _: &crate::track_filter::Changed, cx| {
                 if this.active {
-                    this.catalog.visible = filter.read(cx).visible.clone();
+                    this.visible = filter.read(cx).visible.clone();
                     this.album_layout = filter.read(cx).album.clone();
                     this.summarize_selection();
                     this.current_row = this.current.as_ref().and_then(|id| {
-                        this.catalog
-                            .visible
+                        this.visible
                             .iter()
                             .position(|&i| &this.catalog.library.tracks[i].media_id == id)
                     });
@@ -145,11 +146,13 @@ impl LibraryView {
         let navigate = cx.subscribe(&albums, |_, _, event: &Navigate, cx| {
             cx.emit(Navigate(event.0.clone()))
         });
-        Self {
+        let mut this = Self {
             row_actions: cx
                 .new(|cx| crate::list_actions::ListActions::new(client.clone(), window, cx)),
             client: client.clone(),
             catalog: Catalog::default(),
+            visible: Arc::default(),
+            playlist_error: None,
             active: true,
             playlist_duration: 0.,
             playlist_index: Arc::default(),
@@ -189,7 +192,9 @@ impl LibraryView {
             _navigate: navigate,
             _search: search_subscription,
             _updates: updates_task,
-        }
+        };
+        this.sync_catalog(cx);
+        this
     }
     fn sync_catalog(&mut self, cx: &mut Context<Self>) {
         let likes_revision = self.client.likes.snapshot().revision;
@@ -214,7 +219,7 @@ impl LibraryView {
             self.current = current;
             cx.notify();
         }
-        if let Some(mut next) = next
+        if let Some(next) = next
             && next.revision != self.catalog.revision
         {
             let mut folders_changed = !Arc::ptr_eq(&self.catalog.collections, &next.collections);
@@ -235,26 +240,17 @@ impl LibraryView {
                     }
                 }
             }
-            current_row_changed |= !Arc::ptr_eq(&self.catalog.visible, &next.visible)
-                || !Arc::ptr_eq(&self.catalog.library, &next.library);
-            {
-                if matches!(self.route, Route::Playlist(_)) {
-                    next.loading = self.catalog.loading;
-                    next.error = self.catalog.error.clone();
-                }
-                next.visible = if Arc::ptr_eq(&self.catalog.library, &next.library) {
-                    self.catalog.visible.clone()
-                } else {
-                    Arc::default()
-                };
-            }
             let library_changed = !Arc::ptr_eq(&self.catalog.library, &next.library);
+            current_row_changed |= library_changed;
             self.retain_selection(&next);
             self.catalog = next;
+            if library_changed {
+                self.visible = Arc::default();
+            }
             if library_changed || folders_changed {
                 self.rebuild_index(cx);
+                self.filter_playlist(cx);
             }
-            self.filter_playlist(cx);
             if folders_changed {
                 self.folder_tree.refresh(&self.catalog.collections.folders);
             }
@@ -262,8 +258,7 @@ impl LibraryView {
         }
         if current_row_changed {
             self.current_row = self.current.as_ref().and_then(|id| {
-                self.catalog
-                    .visible
+                self.visible
                     .iter()
                     .position(|&i| &self.catalog.library.tracks[i].media_id == id)
             });
@@ -282,6 +277,7 @@ impl LibraryView {
             .update(cx, |filter, cx| filter.configure(Arc::default(), "", cx));
         self.playlist_duration = 0.;
         self.catalog = Catalog::default();
+        self.visible = Arc::default();
         self.current_row = None;
         self.selection.exit();
         self.drag.auto.stop();
@@ -332,7 +328,7 @@ impl LibraryView {
         self.drag.gap = None;
         self.confirm.clear();
         self.confirm_operation = None;
-        self.catalog.visible = Arc::new(Vec::new());
+        self.visible = Arc::default();
         self.current_row = None;
         self.scroll.reset();
         self.search
@@ -343,7 +339,6 @@ impl LibraryView {
             if let Ok(catalog) = self.client.catalog.lock() {
                 self.catalog = catalog.clone();
             }
-            self.catalog.visible = Arc::new(Vec::new());
             self.load_playlist(cx);
         } else {
             self.sync_catalog(cx);
@@ -352,6 +347,22 @@ impl LibraryView {
         }
         cx.notify();
     }
+    fn loading(&self) -> bool {
+        if matches!(self.route, Route::Playlist(_)) {
+            self.playlist_task.is_some()
+        } else {
+            self.catalog.status.loading()
+        }
+    }
+
+    fn error(&self) -> Option<&crate::i18n::Message> {
+        if matches!(self.route, Route::Playlist(_)) {
+            self.playlist_error.as_ref()
+        } else {
+            self.catalog.status.error.as_ref()
+        }
+    }
+
     fn filter(&self, _cx: &App) -> TrackFilter {
         TrackFilter {
             route: self.route.clone(),
@@ -373,7 +384,6 @@ impl LibraryView {
         if let Some(track) = self.catalog.library.tracks.get(index) {
             self.client.send(Command::PlayLibrary {
                 ids: self
-                    .catalog
                     .visible
                     .iter()
                     .filter_map(|i| self.catalog.library.tracks.get(*i))
@@ -385,7 +395,6 @@ impl LibraryView {
     }
     fn enqueue_visible(&self) {
         let ids = self
-            .catalog
             .visible
             .iter()
             .filter_map(|&i| self.catalog.library.tracks.get(i))
@@ -418,7 +427,7 @@ impl LibraryView {
     }
     fn heading(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let count = self.catalog.library.total_count;
-        let size = self.catalog.library.total_size_bytes as f64 / 1048576.;
+        let size = crate::model::format_bytes(self.catalog.library.total_size_bytes);
         div()
             .px(px(20.))
             .pt(px(8.))
@@ -475,7 +484,7 @@ impl LibraryView {
                                             )
                                             .opacity(0.5),
                                         )
-                                        .child(format!("{size:.1} MB")),
+                                        .child(size.clone()),
                                 ),
                         )
                     }),
@@ -484,7 +493,7 @@ impl LibraryView {
     }
 
     fn actions(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let count = self.catalog.visible.len();
+        let count = self.visible.len();
         let disabled = count == 0 || self.show_albums();
         let view = cx.entity().downgrade();
         let is_library = self.route == Route::Library;
@@ -506,7 +515,7 @@ impl LibraryView {
                 .glyph(18.)
                 .disabled(disabled)
                 .on_click(cx.listener(|this, _, _, _| {
-                    if let Some(index) = this.catalog.visible.first() {
+                    if let Some(index) = this.visible.first() {
                         this.play(*index);
                     }
                 })),
@@ -631,7 +640,7 @@ impl LibraryView {
     }
 
     fn row(&self, row: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let index = *self.catalog.visible.get(row)?;
+        let index = *self.visible.get(row)?;
         let track = self.catalog.library.tracks.get(index)?;
         let current = self.current.as_ref() == Some(&track.media_id);
         let client = self.client.clone();
@@ -736,9 +745,9 @@ impl LibraryView {
             px(gap as f32 * crate::track_row::row_height(cx)) + self.scroll.handle.offset().y
         });
         let empty = self.catalog.library.tracks.is_empty();
-        let count = self.catalog.visible.len();
+        let count = self.visible.len();
         if matches!(self.route, Route::Playlist(_)) && count == 0 {
-            if let Some(error) = self.catalog.error.clone() {
+            if let Some(error) = self.error().cloned() {
                 return crate::surface::state(
                     None,
                     div().child(crate::typography::label(error)).child(
@@ -755,21 +764,21 @@ impl LibraryView {
                 );
             }
             return if self.search.read(cx).value().is_empty() {
-                crate::surface::no_songs(self.catalog.loading, cx)
+                crate::surface::no_songs(self.loading(), cx)
             } else {
                 crate::surface::no_matching_songs(cx)
             };
         }
         let full_empty = empty && !self.show_albums();
-        let failed = full_empty && self.catalog.error.is_some();
+        let failed = full_empty && self.error().is_some();
         let empty_surface = if full_empty {
             let colors = crate::theme::colors(cx);
             let content = div()
-                .when_some(self.catalog.error.clone(), |el, error| {
+                .when_some(self.error().cloned(), |el, error| {
                     el.child(crate::typography::label(error))
                 })
                 .when(!failed, |el| {
-                    el.child(div().child(if self.catalog.loading {
+                    el.child(div().child(if self.loading() {
                         crate::tr!("collections.reading_your_music_library")
                     } else {
                         crate::tr!("library.library_is_empty")
@@ -829,7 +838,7 @@ impl LibraryView {
             .min_h_0()
             .flex()
             .flex_col()
-            .when_some(self.catalog.error.as_ref(), |el, error| {
+            .when_some(self.error(), |el, error| {
                 if full_empty {
                     el
                 } else {
@@ -907,7 +916,7 @@ impl LibraryView {
                             &self.scroll.handle,
                             crate::theme::colors(cx).ink,
                         ))
-                        .when(self.catalog.visible.is_empty(), |el| {
+                        .when(self.visible.is_empty(), |el| {
                             el.child(
                                 div()
                                     .absolute()

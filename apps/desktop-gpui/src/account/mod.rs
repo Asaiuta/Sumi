@@ -80,9 +80,7 @@ impl AccountView {
             while updates.recv().await.is_ok() {
                 if this
                     .update(cx, |this, cx| {
-                        if this
-                            .accounts
-                            .active()
+                        if data::active(&this.accounts)
                             .and_then(|a| a.avatar_url.as_ref())
                             .is_some()
                         {
@@ -119,7 +117,11 @@ impl AccountView {
         let mut locale = cx.global::<crate::preferences::Preferences>().locale;
         let mut this = Self {
             client,
-            accounts: data::Accounts::default(),
+            accounts: data::Accounts {
+                revision: 0,
+                accounts: Vec::new(),
+                active_user_id: None,
+            },
             counts: data::Counts::default(),
             popup_open: false,
             popup_focus: cx.focus_handle(),
@@ -166,14 +168,13 @@ impl AccountView {
         this
     }
     pub fn label(&self) -> String {
-        self.accounts
-            .active()
+        data::active(&self.accounts)
             .and_then(|a| a.nickname.clone())
             .map(|name| crate::tf!("account.current", name = name))
             .unwrap_or_else(|| crate::tr!("account.current_account_signed_out").into())
     }
     pub fn active_user_id(&self) -> Option<u64> {
-        self.accounts.active().map(|account| account.user_id)
+        data::active_user_id(&self.accounts)
     }
     pub fn revision(&self) -> u64 {
         self.accounts.revision
@@ -264,7 +265,7 @@ impl AccountView {
         let work = cx.background_executor().spawn(async move {
             data::run(&app, job, &cancelled)
                 .await
-                .map_err(|_| crate::tm!("account.login_unavailable"))
+                .map_err(|error| crate::i18n::error(&error))
         });
         self.work = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -280,14 +281,14 @@ impl AccountView {
                                 }
                                 this.accounts = accounts;
                                 this.client.online_likes.set_account(this.active_user_id());
-                                if this.accounts.active().is_none() {
+                                if data::active(&this.accounts).is_none() {
                                     this.popup_open = false;
                                 }
                                 cx.emit(Changed);
                                 if this.open
                                     && !this.manual
                                     && this.key.is_none()
-                                    && this.accounts.active().is_none()
+                                    && data::active(&this.accounts).is_none()
                                 {
                                     this.request(data::Job::Create, cx);
                                 }
@@ -332,7 +333,7 @@ impl AccountView {
                                 if !this.open {
                                     crate::feedback::show(error.clone(), true, cx);
                                 }
-                                this.error = Some(crate::i18n::error(&error));
+                                this.error = Some(error.clone());
                             }
                         }
                         cx.notify();

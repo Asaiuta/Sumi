@@ -89,23 +89,10 @@ pub fn dispatch(action: Action, cx: &mut App) {
             return;
         }
         Action::SetRepeat(mode) => {
-            use crate::model::RepeatMode;
-            let mode = match mode {
-                RepeatMode::Off => sumi_app::player::RepeatMode::Off,
-                RepeatMode::All => sumi_app::player::RepeatMode::All,
-                RepeatMode::One => sumi_app::player::RepeatMode::One,
-                RepeatMode::Unknown => return,
-            };
             owner.client.send(Command::Repeat(mode));
             return;
         }
         Action::SetShuffle(mode) => {
-            use crate::model::ShuffleMode;
-            let mode = match mode {
-                ShuffleMode::Off => sumi_app::player::ShuffleMode::Off,
-                ShuffleMode::On => sumi_app::player::ShuffleMode::On,
-                ShuffleMode::Unknown => return,
-            };
             owner.client.send(Command::Shuffle(mode));
             return;
         }

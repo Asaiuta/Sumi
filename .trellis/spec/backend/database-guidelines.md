@@ -1504,6 +1504,16 @@ CREATE TABLE IF NOT EXISTS schema_version (
 5. Include the migration version in all error messages.
 6. Add tests for fresh databases, already-upgraded databases, and partial/old database upgrade paths.
 
+### Local favorite timestamps (migration 24)
+
+`local_track_likes.added_at_epoch_secs` records when a local track first enters
+the favorites collection. Repeating `liked = true` preserves the timestamp. If
+media identity reconciliation merges duplicate favorite rows, retain the
+earliest known timestamp. Migration 24 leaves existing rows `NULL` because
+their original favorite dates cannot be recovered. Weekly homepage counts
+include only timestamped local favorites within the current local-calendar
+week, so legacy rows with unknown dates are excluded.
+
 ### Column backfills
 
 Do not rely on `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`. Existing user databases may have columns created by old ad-hoc code but no `schema_version` row. Inspect `PRAGMA table_info(table_name)` first, then run plain `ALTER TABLE ... ADD COLUMN` only when the column is missing.

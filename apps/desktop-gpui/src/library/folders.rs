@@ -59,7 +59,7 @@ impl LibraryView {
         }
         self.folder_path = Some(path);
         self.selection.exit();
-        self.catalog.visible = Arc::new(Vec::new());
+        self.visible = Arc::new(Vec::new());
         self.current_row = None;
         self.scroll.reset();
         self.search
@@ -309,7 +309,7 @@ impl LibraryView {
                     .bg(tint(crate::theme::colors(cx).accent, 0.16))
                     .hover(|el| el.bg(tint(crate::theme::colors(cx).accent, 0.22)))
                     .text_color(rgb(crate::theme::colors(cx).accent))
-                    .disabled(self.catalog.visible.is_empty())
+                    .disabled(self.visible.is_empty())
                     .flex()
                     .items_center()
                     .gap(px(4.))
@@ -317,7 +317,7 @@ impl LibraryView {
                     .child(icon("assets.play", 16., crate::theme::colors(cx).accent))
                     .child(crate::tr!("cloud.play_all"))
                     .on_click(cx.listener(|this, _, _, _| {
-                        if let Some(&index) = this.catalog.visible.first() {
+                        if let Some(&index) = this.visible.first() {
                             this.play(index);
                         }
                     })),

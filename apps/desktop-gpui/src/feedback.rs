@@ -88,7 +88,7 @@ impl Render for Notice {
                                     if self.error {
                                         "account.close"
                                     } else {
-                                        "close.confirm"
+                                        "assets.check"
                                     },
                                     11.,
                                     tokens::WHITE,

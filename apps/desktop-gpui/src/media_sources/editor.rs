@@ -1,4 +1,4 @@
-use super::{Change, Changed, Draft, Sources};
+use super::{Change, Changed, Sources};
 use crate::theme::tokens;
 use crate::{
     controls::ActionButton,
@@ -12,12 +12,13 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
+use sumi_app::application::webdav::{SaveSource, WebDavSourceRecord};
 
 pub struct SourceEditor {
     model: Entity<Sources>,
     open: bool,
     key: String,
-    deleting: Option<super::Source>,
+    deleting: Option<WebDavSourceRecord>,
     fields: [Entity<InputState>; 4],
     focus: FocusHandle,
     restore: Option<FocusHandle>,
@@ -94,7 +95,12 @@ impl SourceEditor {
         }
         cx.notify();
     }
-    pub fn delete(&mut self, source: super::Source, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn delete(
+        &mut self,
+        source: WebDavSourceRecord,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.model.read(cx).busy() {
             return;
         }
@@ -116,16 +122,16 @@ impl SourceEditor {
             .each_ref()
             .map(|s| s.read(cx).value().to_string());
         let [name, url, user, password] = values;
-        let draft = Draft {
+        let source = SaveSource {
             source_key: self.key.clone(),
-            display_name: name.trim().into(),
+            display_name: Some(name.trim().into()),
             base_url: url.trim().into(),
             username: (!user.is_empty()).then_some(user),
             password: (!password.is_empty()).then_some(password),
-            is_default: self.model.read(cx).current().is_none(),
+            make_default: self.model.read(cx).current().is_none(),
         };
         self.model
-            .update(cx, |model, cx| model.change(Change::Save(draft), cx));
+            .update(cx, |model, cx| model.change(Change::Save(source), cx));
     }
 }
 impl Render for SourceEditor {

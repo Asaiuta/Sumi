@@ -108,10 +108,17 @@ impl MetadataRequest {
     }
 }
 
+#[derive(Default)]
+struct QueueCursor {
+    revision: u64,
+    loaded: bool,
+}
+
 struct Shared {
     app: AppServices,
     playback: Arc<Mutex<Playback>>,
     catalog: Arc<Mutex<Catalog>>,
+    queue_projection: Mutex<QueueCursor>,
     lyrics: Arc<Mutex<Lyrics>>,
     artwork: Arc<Mutex<Artwork>>,
     covers: Arc<crate::cover_cache::CoverCache>,
@@ -127,6 +134,7 @@ struct Shared {
 pub(super) struct Snapshots {
     pub playback: Arc<Mutex<Playback>>,
     pub catalog: Arc<Mutex<Catalog>>,
+    pub queue_revision: u64,
     pub lyrics: Arc<Mutex<Lyrics>>,
     pub artwork: Arc<Mutex<Artwork>>,
 }
@@ -145,6 +153,7 @@ impl ReadService {
         let Snapshots {
             playback,
             catalog,
+            queue_revision,
             lyrics,
             artwork,
         } = snapshots;
@@ -154,6 +163,10 @@ impl ReadService {
             app,
             playback,
             catalog,
+            queue_projection: Mutex::new(QueueCursor {
+                revision: queue_revision,
+                loaded: false,
+            }),
             lyrics,
             artwork,
             covers,
@@ -307,17 +320,20 @@ impl ReadService {
         revision: u64,
         entries: Vec<sumi_app::app_database::QueueEntryRecord>,
     ) -> bool {
+        let Ok(mut cursor) = self.0.queue_projection.lock() else {
+            return false;
+        };
+        if !cursor.loaded || cursor.revision != from_revision {
+            return false;
+        }
         let Ok(mut catalog) = self.0.catalog.lock() else {
             return false;
         };
-        if !catalog.queue_loaded || catalog.queue_domain_revision != from_revision {
-            return false;
-        }
         catalog.queue = merge_queue_entries(catalog.queue.as_slice(), entries);
-        catalog.queue_domain_revision = revision;
-        catalog.queue_loaded = true;
+        cursor.revision = revision;
         catalog.revision += 1;
         drop(catalog);
+        drop(cursor);
         self.0.updates.publish(QUEUE);
         true
     }
@@ -334,27 +350,7 @@ impl ReadService {
                 .map(|mut i| std::mem::take(&mut *i))
                 .unwrap_or_default();
             if intent.library {
-                let known = self
-                    .0
-                    .catalog
-                    .lock()
-                    .map(|c| c.library.revision.clone())
-                    .unwrap_or_default();
-                let result = fetch_library(&self.0.app, known).map(|library| {
-                    if let Some(library) = library {
-                        self.publish_catalog(library);
-                    }
-                });
-                if let Err(error) = result
-                    && let Ok(mut c) = self.0.catalog.lock()
-                {
-                    c.error = Some(crate::i18n::error(&error));
-                    c.loading = false;
-                    c.revision += 1;
-                    // An unchanged revision publishes nothing; a changed one
-                    // is published by `publish_catalog`.
-                    self.0.updates.publish(CATALOG);
-                }
+                self.read_library();
             }
             if self.stopped() {
                 break;
@@ -392,9 +388,9 @@ impl ReadService {
             if intent.queue && !self.stopped() {
                 let (loaded, from_revision) = self
                     .0
-                    .catalog
+                    .queue_projection
                     .lock()
-                    .map(|catalog| (catalog.queue_loaded, catalog.queue_domain_revision))
+                    .map(|cursor| (cursor.loaded, cursor.revision))
                     .unwrap_or_default();
                 let queue = self.0.app.queue();
                 let target_revision = intent
@@ -419,19 +415,23 @@ impl ReadService {
                         .into_iter()
                         .map(|entry| Arc::new(entry.into()))
                         .collect::<Vec<_>>();
+                    let Ok(mut cursor) = self.0.queue_projection.lock() else {
+                        continue;
+                    };
+                    if cursor.loaded && cursor.revision >= target_revision {
+                        continue;
+                    }
                     let Ok(mut catalog) = self.0.catalog.lock() else {
                         continue;
                     };
-                    if catalog.queue_loaded && catalog.queue_domain_revision >= target_revision {
-                        continue;
-                    }
-                    let changed = !catalog.queue_loaded || catalog.queue.as_slice() != entries;
+                    let changed = !cursor.loaded || catalog.queue.as_slice() != entries;
                     catalog.queue = Arc::new(entries);
-                    catalog.queue_domain_revision = target_revision;
-                    catalog.queue_loaded = true;
+                    cursor.revision = target_revision;
+                    cursor.loaded = true;
                     if changed {
                         catalog.revision += 1;
                         drop(catalog);
+                        drop(cursor);
                         self.0.updates.publish(QUEUE);
                     }
                 }
@@ -439,22 +439,48 @@ impl ReadService {
         }
     }
 
-    fn publish_catalog(&self, incoming: Library) {
-        let library = Arc::new(incoming);
-        let collections = Arc::new(Collections::build(&library));
+    fn read_library(&self) {
+        let (known, retrying) = {
+            let mut catalog = self.0.catalog.lock().expect("catalog state poisoned");
+            let retrying = catalog.status.begin_retry();
+            if retrying {
+                catalog.revision += 1;
+            }
+            (catalog.library.revision.clone(), retrying)
+        };
+        if retrying {
+            self.0.updates.publish(CATALOG);
+        }
+        let result = fetch_library(&self.0.app, known).map(|snapshot| {
+            snapshot.map(|library| {
+                let library = Arc::new(library);
+                let collections = Arc::new(Collections::build(&library));
+                (library, collections)
+            })
+        });
         if self.stopped() {
             return;
         }
-        if let Ok(mut c) = self.0.catalog.lock() {
-            c.library = library;
-            c.collections = collections;
-            c.visible = Arc::default();
-            c.loading = false;
-            c.error = None;
-            c.revision += 1;
+        let mut catalog = self.0.catalog.lock().expect("catalog state poisoned");
+        let new_snapshot = matches!(&result, Ok(Some(_)));
+        let status_changed = match result {
+            Ok(snapshot) => {
+                if let Some((library, collections)) = snapshot {
+                    catalog.library = library;
+                    catalog.collections = collections;
+                }
+                catalog.status.accept()
+            }
+            Err(error) => catalog.status.fail(crate::i18n::error(&error)),
+        };
+        if new_snapshot || status_changed {
+            catalog.revision += 1;
+            drop(catalog);
+            if new_snapshot {
+                self.0.covers.invalidate();
+            }
+            self.0.updates.publish(CATALOG);
         }
-        self.0.covers.invalidate();
-        self.0.updates.publish(CATALOG);
     }
 
     fn metadata(&self, rx: mpsc::Receiver<()>) {

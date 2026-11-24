@@ -1,4 +1,5 @@
-use super::{Change, Draft, update};
+use super::{Change, update};
+use sumi_app::application::webdav::SaveSource;
 use sumi_app::application::{AppOptions, AppRuntime};
 #[test]
 fn saved_source_projection_retains_identity_and_selected_default() {
@@ -6,13 +7,13 @@ fn saved_source_projection_retains_identity_and_selected_default() {
     let (owner, app) = AppRuntime::start(AppOptions::in_directory(&root)).unwrap();
     let sources = futures_lite::future::block_on(update(
         &app,
-        Some(Change::Save(Draft {
+        Some(Change::Save(SaveSource {
             source_key: "one".into(),
-            display_name: "NAS".into(),
+            display_name: Some("NAS".into()),
             base_url: "http://127.0.0.1/dav".into(),
             username: Some("tester".into()),
             password: Some("fixture".into()),
-            is_default: true,
+            make_default: true,
         })),
     ))
     .unwrap();

@@ -132,6 +132,10 @@ impl AssetSource for Assets {
 }
 pub fn icon_path(label: &str) -> Option<&'static str> {
     Some(match label {
+        "assets.check" => "icons/next/check.svg",
+        "account.cancel" => "icons/next/x.svg",
+        "shell.back" => "icons/next/chevron-left.svg",
+        "cloud.retry" => "icons/next/refresh.svg",
         "assets.online" => "icons/next/globe.svg",
         "assets.local" => "icons/next/hard-drive.svg",
         "assets.updated" => "icons/next/calendar-days.svg",
@@ -202,13 +206,11 @@ pub fn icon_path(label: &str) -> Option<&'static str> {
         "assets.like" => "icons/next/heart.svg",
         "assets.liked" => "icons/next/heart-filled.svg",
         "assets.more_77" => "icons/next/more-horizontal.svg",
-        "assets.shuffle_off" | "assets.unknown_shuffle_mode" => "icons/next/play-order.svg",
+        "assets.shuffle_off" => "icons/next/play-order.svg",
         "assets.shuffle_on" => "icons/next/shuffle.svg",
         "assets.previous" => "icons/next/skip-back.svg",
         "assets.next" => "icons/next/skip-forward.svg",
-        "assets.repeat_off" | "assets.repeat_all" | "assets.unknown_repeat_mode" => {
-            "icons/next/repeat.svg"
-        }
+        "assets.repeat_off" | "assets.repeat_all" => "icons/next/repeat.svg",
         "assets.repeat_one" => "icons/next/repeat-1.svg",
         "assets.desktop_lyric" => "icons/next/captions.svg",
         "assets.more_controls" => "icons/next/more-vertical.svg",

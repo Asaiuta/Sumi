@@ -4,32 +4,18 @@ pub mod view;
 use crate::client::Client;
 use anyhow::Result;
 use gpui_kit::*;
-use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use sumi_app::application::AppServices;
+use sumi_app::application::{
+    AppServices,
+    webdav::{SaveSource, WebDavSourceRecord},
+};
+use sumi_app::webdav::DavEntry;
 pub use view::MediaSourcesView;
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Deserialize)]
-pub struct Source {
-    pub source_key: String,
-    pub display_name: String,
-    pub base_url: String,
-    pub is_default: bool,
-}
-// Deliberately neither Debug nor persisted by the presentation store.
-#[derive(Serialize)]
-pub struct Draft {
-    pub source_key: String,
-    pub display_name: String,
-    pub base_url: String,
-    pub username: Option<String>,
-    pub password: Option<String>,
-    pub is_default: bool,
-}
 pub enum Change {
-    Save(Draft),
+    Save(SaveSource),
     Select(String),
     Delete(String),
 }
@@ -39,7 +25,7 @@ pub enum Changed {
 }
 pub struct Sources {
     pub client: Arc<Client>,
-    pub items: Vec<Source>,
+    pub items: Vec<WebDavSourceRecord>,
     pub revision: u64,
     pub error: Option<crate::i18n::Message>,
     task: Option<Task<()>>,
@@ -62,7 +48,7 @@ impl Sources {
     pub fn busy(&self) -> bool {
         self.task.is_some()
     }
-    pub fn current(&self) -> Option<&Source> {
+    pub fn current(&self) -> Option<&WebDavSourceRecord> {
         self.items.iter().find(|s| s.is_default)
     }
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -126,20 +112,10 @@ impl Sources {
         cx.notify();
     }
 }
-async fn update(app: &AppServices, change: Option<Change>) -> Result<Vec<Source>> {
+async fn update(app: &AppServices, change: Option<Change>) -> Result<Vec<WebDavSourceRecord>> {
     match change {
-        Some(Change::Save(draft)) => {
-            app.webdav()
-                .save(sumi_app::application::webdav::SaveSource {
-                    source_key: draft.source_key,
-                    display_name: Some(draft.display_name),
-                    base_url: draft.base_url,
-                    username: draft.username,
-                    password: draft.password,
-                    make_default: draft.is_default,
-                })?
-                .result()
-                .await?;
+        Some(Change::Save(source)) => {
+            app.webdav().save(source)?.result().await?;
         }
         Some(Change::Select(key)) => {
             app.webdav().set_default(key)?.result().await?;
@@ -149,46 +125,16 @@ async fn update(app: &AppServices, change: Option<Change>) -> Result<Vec<Source>
         }
         None => {}
     }
-    Ok(app
-        .webdav()
-        .sources()?
-        .result()
-        .await?
-        .into_iter()
-        .map(|s| Source {
-            source_key: s.source_key,
-            display_name: s.display_name,
-            base_url: s.base_url,
-            is_default: s.is_default,
-        })
-        .collect())
+    Ok(app.webdav().sources()?.result().await?)
 }
 
-#[derive(Clone, Deserialize)]
-struct Entry {
-    href: String,
-    display_name: String,
-    is_dir: bool,
-    content_length: Option<u64>,
-    url: String,
-}
-async fn browse(app: &AppServices, source: &str, path: &str) -> Result<Vec<Entry>> {
+async fn browse(app: &AppServices, source: &str, path: &str) -> Result<Vec<DavEntry>> {
     let result = app
         .webdav()
         .browse_source(source.into(), Some(path.into()))?
         .result()
         .await?;
-    let mut entries: Vec<_> = result
-        .entries
-        .into_iter()
-        .map(|e| Entry {
-            href: e.href,
-            display_name: e.display_name,
-            is_dir: e.is_dir,
-            content_length: e.content_length,
-            url: e.url,
-        })
-        .collect();
+    let mut entries = result.entries;
     entries.retain(|e| e.href.trim_end_matches('/') != path.trim_end_matches('/'));
     entries.sort_by(|a, b| {
         b.is_dir.cmp(&a.is_dir).then_with(|| {

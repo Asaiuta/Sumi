@@ -158,7 +158,7 @@ impl RecentView {
                 .track_id
                 .map(|id| sumi_app::application::ncm::browse::Entry {
                     id: crate::ncm::Id::Track(id),
-                    kind: sumi_app::application::ncm::browse::Kind::Song,
+                    kind: crate::ncm::Kind::Song,
                     name: track.title().into(),
                     artist: track.artist.clone().unwrap_or_default(),
                     album: track.album.clone().unwrap_or_default(),

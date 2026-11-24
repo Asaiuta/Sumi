@@ -3,7 +3,7 @@ use crate::playlists::layout::navigation_height;
 use gpui_kit::base::v_virtual_list;
 pub(super) struct Sidebar {
     playlists: Entity<crate::playlists::PlaylistSidebar>,
-    route: Route,
+    selection: Option<SidebarSelection>,
     expansion: motion::TransitionState<f32>,
     scroll: gpui_kit::base::VirtualListScrollHandle,
     _playlists: Subscription,
@@ -32,14 +32,15 @@ impl Sidebar {
             ),
             _bounds: cx.observe_window_bounds(window, |_, _, cx| cx.notify()),
             playlists,
-            route: Route::default(),
+            selection: Some(SidebarSelection::Navigation(SidebarItem::Library)),
             expansion: motion::TransitionState::default(),
             scroll: gpui_kit::base::VirtualListScrollHandle::new(),
         }
     }
-    pub(super) fn select(&mut self, route: Route, cx: &mut Context<Self>) {
-        if self.route != route {
-            self.route = route;
+    pub(super) fn select(&mut self, route: &Route, cx: &mut Context<Self>) {
+        let selection = route.sidebar_selection();
+        if self.selection != selection {
+            self.selection = selection;
             cx.notify();
         }
     }
@@ -75,7 +76,13 @@ impl Sidebar {
                         } else {
                             let expanded = this.expansion(window, cx);
                             this.playlists.update(cx, |view, cx| {
-                                view.sidebar_row(index, &this.route, expanded, window, cx)
+                                view.sidebar_row(
+                                    index,
+                                    this.selection.as_ref(),
+                                    expanded,
+                                    window,
+                                    cx,
+                                )
                             })
                         }
                     })
@@ -117,28 +124,16 @@ impl Sidebar {
             )))
             .flex()
             .flex_col();
-        for (index, label) in [
-            (0, "assets.home"),
-            (1, "assets.library"),
-            (2, "account.artists"),
-            (3, "account.albums"),
-            (4, "assets.folders"),
-            (5, "assets.stats"),
-            (6, "assets.liked_songs"),
-            (7, "assets.favorites"),
-            (8, "assets.my_cloud"),
-            (11, "assets.downloads"),
-            (9, "assets.media_sources"),
-            (10, "assets.play_history"),
-        ] {
-            if index == 11 && !crate::downloads::enabled(cx) {
+        for item in SidebarItem::ORDERED {
+            let label = item.label();
+            if item == SidebarItem::Downloads && !crate::downloads::enabled(cx) {
                 continue;
             }
-            if index == 9 && !sources_enabled {
+            if item == SidebarItem::MediaSources && !sources_enabled {
                 continue;
             }
-            let selected = self.route.sidebar_index() == index;
-            if index == 6 {
+            let selected = self.selection == Some(SidebarSelection::Navigation(item));
+            if item == SidebarItem::Liked {
                 items = items.child(
                     div()
                         .mx(px(12. + 4. * expanded))
@@ -149,9 +144,16 @@ impl Sidebar {
                         .bg(rgb(crate::theme::colors(cx).border)),
                 );
             }
-            let hover = window.use_keyed_state(("nav-hover", index), cx, |_, _| false);
+            let hover = window.use_keyed_state(
+                ElementId::from((ElementId::Name("nav-hover".into()), label)),
+                cx,
+                |_, _| false,
+            );
             let alpha = motion::transition(
-                (ElementId::from(("nav-fill", index)), "value"),
+                (
+                    ElementId::from((ElementId::Name("nav-fill".into()), label)),
+                    "value",
+                ),
                 if selected {
                     0.1
                 } else if *hover.read(cx) {
@@ -165,7 +167,7 @@ impl Sidebar {
             );
             items = items.child(
                 div()
-                    .id(("nav", index))
+                    .id(ElementId::from((ElementId::Name("nav".into()), label)))
                     .ml(px(8. + 4. * expanded))
                     .mr(px(8. + 10. * expanded))
                     .overflow_hidden()
@@ -215,7 +217,7 @@ impl Sidebar {
                             .opacity(expanded)
                             .child(crate::i18n::text(label)),
                     )
-                    .when(index == 6 && !collapsed, |el| {
+                    .when(item == SidebarItem::Liked && !collapsed, |el| {
                         el.child(div().flex_1()).child(
                             circle(
                                 "heart-mode",
@@ -239,7 +241,7 @@ impl Sidebar {
                         )
                     })
                     .when(
-                        index == 11
+                        item == SidebarItem::Downloads
                             && !collapsed
                             && crate::downloads::owner(cx).read(cx).active > 0,
                         |el| {
@@ -251,24 +253,7 @@ impl Sidebar {
                         },
                     )
                     .on_click(cx.listener(move |_, _, _, cx| {
-                        let route = match index {
-                            0 => Some(Route::Home),
-                            1 => Some(Route::Library),
-                            2 => Some(Route::Artists),
-                            3 => Some(Route::Albums),
-                            4 => Some(Route::Folders),
-                            5 => Some(Route::Statistics),
-                            6 => Some(Route::Liked),
-                            7 => Some(Route::Favorites),
-                            8 => Some(Route::Cloud),
-                            9 => Some(Route::MediaSources),
-                            10 => Some(Route::Recent),
-                            11 => Some(Route::Downloads),
-                            _ => None,
-                        };
-                        if let Some(route) = route {
-                            cx.emit(Navigate(route));
-                        }
+                        cx.emit(Navigate(item.route()));
                     }))
                     .when(!collapsed, |row| {
                         let hover = hover.clone();
@@ -281,10 +266,13 @@ impl Sidebar {
                     })
                     .when(collapsed, |row| {
                         crate::tooltip::hint(
-                            ("nav-hint", index),
+                            ElementId::from((ElementId::Name("nav-hint".into()), label)),
                             row.child(
                                 div()
-                                    .id(("nav-hover-region", index))
+                                    .id(ElementId::from((
+                                        ElementId::Name("nav-hover-region".into()),
+                                        label,
+                                    )))
                                     .absolute()
                                     .inset_0()
                                     .on_hover(move |value, _, cx| {

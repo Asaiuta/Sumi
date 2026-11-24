@@ -1,92 +1,34 @@
 use anyhow::Result;
 use chrono::{Datelike, NaiveDate};
-use serde::Deserialize;
+use std::collections::HashMap;
+use sumi_app::app_database::{ListeningActivity, ListeningDay, ListeningTopTrack};
 use sumi_app::application::AppServices;
 
-#[derive(Default, Deserialize)]
-pub struct Activity {
-    pub today: String,
-    pub daily: Vec<Day>,
-    pub hourly: Vec<Hour>,
-    pub albums: Vec<Group>,
-    pub artists: Vec<Group>,
+pub struct Snapshot {
+    pub activity: ListeningActivity,
+    pub top_tracks: Vec<ListeningTopTrack>,
+    pub daily_counts: HashMap<NaiveDate, u64>,
 }
-#[derive(Deserialize)]
-pub struct Day {
-    pub day: String,
-    pub play_count: u64,
-}
-#[derive(Deserialize)]
-pub struct Hour {
-    pub hour: usize,
-    pub play_count: u64,
-}
-#[derive(Deserialize)]
-pub struct Group {
-    pub name: String,
-    pub artist: Option<String>,
-    pub media_id: String,
-    pub play_count: u64,
-    pub local: bool,
-}
-#[derive(Deserialize)]
-pub struct Song {
-    pub title: Option<String>,
-    pub artist: Option<String>,
-    pub media_id: String,
-    pub source_path: String,
-    pub track_id: Option<sumi_app::TrackId>,
-    pub play_count: u64,
-}
-pub async fn load(app: &AppServices) -> Result<(Activity, Vec<Song>)> {
+
+pub async fn load(app: &AppServices) -> Result<Snapshot> {
     let activity = app.library().listening_activity()?.result().await?;
-    let songs = app.library().top_tracks(10)?.result().await?;
-    let groups = |items: Vec<sumi_app::app_database::ListeningGroup>| {
-        items
-            .into_iter()
-            .map(|g| Group {
-                name: g.name,
-                artist: g.artist,
-                media_id: g.media_id,
-                play_count: g.play_count,
-                local: g.local,
-            })
-            .collect()
-    };
-    Ok((
-        Activity {
-            today: activity.today,
-            daily: activity
-                .daily
-                .into_iter()
-                .map(|d| Day {
-                    day: d.day,
-                    play_count: d.play_count,
-                })
-                .collect(),
-            hourly: activity
-                .hourly
-                .into_iter()
-                .map(|h| Hour {
-                    hour: h.hour as usize,
-                    play_count: h.play_count,
-                })
-                .collect(),
-            albums: groups(activity.albums),
-            artists: groups(activity.artists),
-        },
-        songs
-            .into_iter()
-            .map(|t| Song {
-                title: t.title,
-                artist: t.artist,
-                media_id: t.media_id,
-                source_path: t.source_path,
-                track_id: t.track_id,
-                play_count: t.play_count,
-            })
-            .collect(),
-    ))
+    let top_tracks = app.library().top_tracks(10)?.result().await?;
+    let daily_counts = daily_counts(&activity.daily);
+    Ok(Snapshot {
+        activity,
+        top_tracks,
+        daily_counts,
+    })
+}
+
+fn daily_counts(days: &[ListeningDay]) -> HashMap<NaiveDate, u64> {
+    let mut counts = HashMap::with_capacity(days.len());
+    for day in days {
+        if let Ok(date) = day.day.parse() {
+            counts.entry(date).or_insert(day.play_count);
+        }
+    }
+    counts
 }
 
 /// Calendar cells are column-major, Sunday first, with a partial final week.
@@ -101,6 +43,24 @@ pub fn calendar(today: NaiveDate) -> Vec<Option<NaiveDate>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn daily_counts_index_service_dates_once_and_ignore_invalid_dates() {
+        let counts = daily_counts(&[
+            ListeningDay {
+                day: "2026-11-09".into(),
+                play_count: 3,
+            },
+            ListeningDay {
+                day: "invalid".into(),
+                play_count: 9,
+            },
+        ]);
+
+        assert_eq!(counts.get(&"2026-11-09".parse().unwrap()), Some(&3));
+        assert_eq!(counts.len(), 1);
+    }
+
     #[test]
     fn calendar_includes_exactly_ninety_dates_across_year_and_leap_day() {
         for date in ["2026-01-03", "2024-03-01", "2026-11-09"] {

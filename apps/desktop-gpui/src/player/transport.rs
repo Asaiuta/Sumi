@@ -112,11 +112,11 @@ impl Transport {
             } else {
                 command(
                     "shuffle",
-                    self.state.shuffle.label_key(),
+                    crate::model::shuffle_label_key(self.state.shuffle),
                     edge,
                     Action::Shuffle,
                 )
-                .selected(self.state.shuffle.active())
+                .selected(self.state.shuffle == crate::model::ShuffleMode::On)
             })
             .child(
                 command("previous", "assets.previous", skip_edge, Action::Previous)
@@ -150,12 +150,18 @@ impl Transport {
                     if self.state.fm {
                         "assets.endless_recommendations"
                     } else {
-                        self.state.repeat.label_key()
+                        crate::model::repeat_label_key(self.state.repeat)
                     },
                     edge,
                     Action::Repeat,
                 )
-                .selected(!self.state.fm && self.state.repeat.active())
+                .selected(
+                    !self.state.fm
+                        && matches!(
+                            self.state.repeat,
+                            crate::model::RepeatMode::All | crate::model::RepeatMode::One
+                        ),
+                )
                 .disabled(self.state.fm),
             )
     }

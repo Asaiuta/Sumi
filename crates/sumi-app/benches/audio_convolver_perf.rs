@@ -2,8 +2,8 @@ use std::hint::black_box;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use sumi_app::processor::FFTConvolver;
 use rustfft::{num_complex::Complex, FftPlanner};
+use sumi_app::processor::FFTConvolver;
 
 const SAMPLE_RATE: f64 = 48_000.0;
 

@@ -7,9 +7,9 @@ use std::hint::black_box;
 use std::path::Path;
 use std::time::Instant;
 
-use sumi_app::bench_provenance::{collect, ProvenanceRequest};
 use serde::Serialize;
 use stretch_candidate::{fixture, Candidate};
+use sumi_app::bench_provenance::{collect, ProvenanceRequest};
 
 #[global_allocator]
 static ALLOCATOR: allocations::Observer = allocations::Observer;

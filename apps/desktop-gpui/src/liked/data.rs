@@ -25,7 +25,7 @@ pub async fn load(
                 .result()
                 .await?
                 .into_iter()
-                .filter_map(|song| keyed(song.into())),
+                .filter_map(keyed),
         );
     }
     Ok((current.load(Ordering::Acquire) == generation).then(|| ordered_rows(ids, rows)))

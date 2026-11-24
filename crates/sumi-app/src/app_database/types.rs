@@ -10,6 +10,7 @@ pub struct ListeningSummary {
     pub week_listened_ms: u64,
     pub last_week_listened_ms: u64,
     pub streak_days: u64,
+    pub week_favorite_adds: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

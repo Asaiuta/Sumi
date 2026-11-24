@@ -312,8 +312,8 @@ mod tests {
         Binding::from_key(&Keystroke::parse(key).unwrap()).unwrap()
     }
     #[test]
-    fn scoped_defaults_and_legacy_preferences_are_backward_compatible() {
-        let preferences: crate::preferences::Preferences = serde_json::from_str("{}").unwrap();
+    fn scoped_default_bindings_are_materialized_in_preferences() {
+        let preferences = crate::preferences::Preferences::default();
         assert!(preferences.global_enabled);
         assert_eq!(
             preferences.shortcuts.get(Action::TogglePlay),
@@ -398,13 +398,17 @@ mod tests {
     }
     #[test]
     fn imported_global_collisions_keep_application_bindings_and_clear_invalid_keys() {
-        let mut preferences: crate::preferences::Preferences = serde_json::from_value(serde_json::json!({
-            "global_shortcuts": {
-                "Next": binding("ctrl-left"), "SeekBack": binding("shift-f8"),
-                "Search": binding("ctrl-f8"), "Repeat": binding("ctrl-f12")
-            },
-            "shortcuts": { "Settings": { "key": "comma", "modifiers": binding("ctrl-comma").modifiers } }
-        })).unwrap();
+        let mut document =
+            serde_json::to_value(crate::preferences::Preferences::default()).unwrap();
+        document["global_shortcuts"] = serde_json::json!({
+            "Next": binding("ctrl-left"), "SeekBack": binding("shift-f8"),
+            "Search": binding("ctrl-f8"), "Repeat": binding("ctrl-f12")
+        });
+        document["shortcuts"] = serde_json::json!({
+            "Settings": binding("ctrl-comma")
+        });
+        let mut preferences: crate::preferences::Preferences =
+            serde_json::from_value(document).unwrap();
         preferences.normalize();
         assert_eq!(
             preferences.shortcuts.get(Action::Settings),

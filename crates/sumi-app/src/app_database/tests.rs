@@ -1937,7 +1937,7 @@ fn migrations_create_schema_version_and_expected_columns() {
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    assert_eq!(versions, (1..=23).collect::<Vec<_>>());
+    assert_eq!(versions, (1..=24).collect::<Vec<_>>());
 
     for table in ["cue_sheets", "cue_sheet_memberships", "cue_tracks"] {
         let count: i64 = conn

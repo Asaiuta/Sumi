@@ -78,13 +78,11 @@
   "assets.liked": "Liked",
   "assets.more_77": "More",
   "assets.shuffle_off": "Shuffle off",
-  "assets.unknown_shuffle_mode": "Unknown shuffle mode",
   "assets.shuffle_on": "Shuffle on",
   "assets.previous": "Previous",
   "assets.next": "Next",
   "assets.repeat_off": "Repeat off",
   "assets.repeat_all": "Repeat all",
-  "assets.unknown_repeat_mode": "Unknown repeat mode",
   "assets.repeat_one": "Repeat one",
   "assets.desktop_lyric": "Desktop Lyric",
   "assets.more_controls": "More controls",
@@ -1305,5 +1303,7 @@
   "settings.lyric_repository_remove": "Remove",
   "settings.lyric_repository_refresh": "Refresh index",
   "settings.lyric_repository_refreshed": "Lyric library refresh requested",
-  "diagnostic.Local lyric library exceeds its directory, file or memory limit": "Local lyric library exceeds its directory, file or memory limit. Reduce the selected folder scope."
+  "diagnostic.Local lyric library exceeds its directory, file or memory limit": "Local lyric library exceeds its directory, file or memory limit. Reduce the selected folder scope.",
+  "player.offset_minus_100_ms": "Decrease lyric offset by 100 milliseconds",
+  "player.offset_plus_100_ms": "Increase lyric offset by 100 milliseconds"
 }

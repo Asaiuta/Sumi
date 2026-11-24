@@ -11,7 +11,6 @@ mod fixture;
 mod stream;
 
 use fixture::RepeatingSource;
-use sumi_app::bench_provenance::{collect, ProvenanceRequest};
 use serde::Serialize;
 use std::path::Path;
 use std::{
@@ -19,6 +18,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use stream::Controls;
+use sumi_app::bench_provenance::{collect, ProvenanceRequest};
 
 #[global_allocator]
 static ALLOCATOR: allocations::Observer = allocations::Observer;

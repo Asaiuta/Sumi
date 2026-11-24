@@ -206,34 +206,32 @@ impl DailyView {
         let Some(user) = self.identity.0 else {
             return;
         };
-        self.client.begin_online_preparation();
         if tracks.is_empty() {
             return;
         }
-        let app = self.client.services.clone();
+        let client = self.client.clone();
         let revision = self.identity.1;
         let day = self.data.as_ref().map(|d| d.day.clone());
-        let work = cx.background_executor().spawn(async move {
-            app.ncm()
-                .queue_tracks(Some(user), revision, tracks, action)?
-                .result()
-                .await
-        });
-        self.action = Some(cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |this, cx| {
+        self.action = crate::online_playback::queue_task(
+            client,
+            tracks,
+            Some((Some(user), revision)),
+            action,
+            cx,
+            move |this, result, cx| {
                 this.action = None;
                 if this.identity == (Some(user), revision)
                     && this.data.as_ref().map(|d| &d.day) == day.as_ref()
                 {
                     match result {
-                        Ok(()) => this.selection.exit(),
+                        Ok(Some(())) => this.selection.exit(),
+                        Ok(None) => {}
                         Err(e) => crate::feedback::show(crate::i18n::error(&e), true, cx),
                     }
                 }
                 cx.notify();
-            });
-        }));
+            },
+        );
     }
     fn batch_action(
         &mut self,

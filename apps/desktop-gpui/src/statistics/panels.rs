@@ -36,16 +36,24 @@ impl StatisticsView {
     pub(super) fn heatmap(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::colors(cx);
         let today = self
-            .activity
+            .snapshot
             .as_ref()
-            .and_then(|a| a.today.parse().ok())
+            .and_then(|snapshot| snapshot.activity.today.parse().ok())
             .unwrap_or_else(|| chrono::Local::now().date_naive());
         let cells = data::calendar(today);
         let columns = cells.len().div_ceil(7);
         let max = self
-            .activity
+            .snapshot
             .as_ref()
-            .map(|a| a.daily.iter().map(|d| d.play_count).max().unwrap_or(0))
+            .map(|snapshot| {
+                snapshot
+                    .activity
+                    .daily
+                    .iter()
+                    .map(|day| day.play_count)
+                    .max()
+                    .unwrap_or(0)
+            })
             .unwrap_or(0) as f32;
         let mut previous_month = 0;
         let weeks = (0..columns)
@@ -79,13 +87,8 @@ impl StatisticsView {
                     .children((0..7).map(|row| {
                         let date = cells.get(week * 7 + row).copied().flatten();
                         let count = date
-                            .and_then(|d| {
-                                self.activity
-                                    .as_ref()?
-                                    .daily
-                                    .iter()
-                                    .find(|c| c.day == d.to_string())
-                                    .map(|d| d.play_count)
+                            .and_then(|date| {
+                                self.snapshot.as_ref()?.daily_counts.get(&date).copied()
                             })
                             .unwrap_or(0);
                         let cell = div()
@@ -101,16 +104,18 @@ impl StatisticsView {
                                 },
                             ))
                             .when(date.is_none(), |el| el.opacity(0.));
-                        crate::tooltip::hint(
-                            ("stat-day-hint", week * 7 + row),
-                            cell,
-                            date.map_or(String::new(), |d| {
-                                crate::tf!("statistics.plays", d = d, count = count)
-                            }),
-                            gpui_kit::base::Placement::Top,
-                            window,
-                            cx,
-                        )
+                        if let Some(date) = date {
+                            crate::tooltip::hint(
+                                ("stat-day-hint", date.num_days_from_ce().unsigned_abs()),
+                                cell,
+                                crate::tf!("statistics.plays", d = date, count = count),
+                                gpui_kit::base::Placement::Top,
+                                window,
+                                cx,
+                            )
+                        } else {
+                            cell
+                        }
                     }))
             })
             .collect::<Vec<_>>();
@@ -181,10 +186,11 @@ impl StatisticsView {
     pub(super) fn hourly(&self, cx: &App) -> Div {
         let colors = crate::theme::colors(cx);
         let mut counts = [0; 24];
-        if let Some(activity) = &self.activity {
-            for item in &activity.hourly {
-                if item.hour < 24 {
-                    counts[item.hour] = item.play_count;
+        if let Some(snapshot) = &self.snapshot {
+            for item in &snapshot.activity.hourly {
+                let hour = item.hour as usize;
+                if hour < counts.len() {
+                    counts[hour] = item.play_count;
                 }
             }
         }
@@ -250,7 +256,7 @@ impl StatisticsView {
                             .justify_center()
                             .text_size(px(14.))
                             .text_color(tint(colors.muted, 0.4))
-                            .child(label(if self.activity.is_some() {
+                            .child(label(if self.snapshot.is_some() {
                                 crate::tr!("statistics.no_listening_hour_data_yet")
                             } else {
                                 crate::tr!("cloud.loading")

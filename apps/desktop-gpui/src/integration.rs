@@ -162,7 +162,7 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
         sumi_app::application::AppOptions::in_directory(directory.join("data")),
     )
     .expect("start embedded application");
-    let client = Client::connect(services.clone()).expect("connect typed native projection");
+    let client = Client::new(services.clone()).expect("create typed native projection");
     services
         .analysis()
         .scan_library(sumi_app::application::analysis::LibraryScanRequest {

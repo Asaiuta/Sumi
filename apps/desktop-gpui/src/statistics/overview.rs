@@ -15,7 +15,6 @@ impl StatisticsView {
             .ok()
             .map(|c| c.collections.clone());
         let duration = self.summary.duration_minutes;
-        let bytes = self.library.total_size_bytes as f64;
         let values = [
             (
                 self.library.total_count.to_string(),
@@ -56,16 +55,8 @@ impl StatisticsView {
                 None,
             ),
             (
-                format!(
-                    "{:.1}",
-                    bytes
-                        / if bytes < 1073741824. {
-                            1048576.
-                        } else {
-                            1073741824.
-                        }
-                ),
-                if bytes < 1073741824. { "MB" } else { "GB" },
+                crate::model::format_bytes(self.library.total_size_bytes),
+                "",
                 None,
                 crate::tr!("statistics.total_size"),
                 crate::tr!("assets.library_size"),

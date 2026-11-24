@@ -1,23 +1,14 @@
-use crate::ncm::{Entry, Kind};
+use crate::ncm::Kind;
 use anyhow::Result;
-use sumi_app::application::AppServices;
-// Order must mirror `sumi_app::application::ncm::favorites_page::KINDS`: the
-// backend pages these kinds in that order, and the tab strip walks them in step.
-pub const KINDS: [Kind; 3] = [Kind::Playlist, Kind::Album, Kind::Artist];
-pub struct Page {
-    pub items: Vec<Entry>,
-    pub consumed: usize,
-    pub more: bool,
-}
+use sumi_app::application::{AppServices, ncm::favorites_page};
+
+pub use favorites_page::{KINDS, Page};
+
 pub async fn load(app: &AppServices, user: u64, kind: Kind, offset: usize) -> Result<Page> {
     let page = app
         .ncm()
         .favorites_page(user, kind.into(), offset)?
         .result()
         .await?;
-    Ok(Page {
-        items: page.items.into_iter().map(Into::into).collect(),
-        consumed: page.consumed,
-        more: page.more,
-    })
+    Ok(page)
 }

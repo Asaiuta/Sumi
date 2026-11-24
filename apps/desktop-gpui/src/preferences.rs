@@ -21,10 +21,8 @@ pub use lyric_offsets::LyricOffsets;
 pub use lyrics::LyricStyle;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
 pub struct Preferences {
     pub locale: crate::i18n::Locale,
-    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub track_sorts: std::collections::BTreeMap<String, crate::track_sort::Sort>,
     pub color_mode: ColorMode,
     pub theme_source: ThemeSource,

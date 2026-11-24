@@ -12,7 +12,7 @@ use gpui_kit::{
 impl AccountView {
     pub fn trigger(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = crate::theme::colors(cx);
-        let Some(account) = self.accounts.active() else {
+        let Some(account) = data::active(&self.accounts) else {
             return crate::theme::circle("account", &self.label(), 40., colors.ink)
                 .icon("account.current_account_signed_out")
                 .glyph(20.)

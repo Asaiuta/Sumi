@@ -4,11 +4,11 @@ use std::{
     time::Instant,
 };
 
+use serde::Serialize;
 use sumi_app::{
     app_database::AppDatabase,
     bench_provenance::{self, ProvenanceRequest},
 };
-use serde::Serialize;
 
 #[derive(Serialize)]
 struct Distribution {

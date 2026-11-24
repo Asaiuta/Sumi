@@ -99,7 +99,7 @@ impl Render for ProgressCell {
 pub struct DownloadsView {
     client: Arc<Client>,
     active: bool,
-    filter: usize,
+    filter: Filter,
     offset: usize,
     page: Option<DownloadPage>,
     error: Option<crate::i18n::Message>,
@@ -165,7 +165,7 @@ impl DownloadsView {
             }),
             client,
             active: false,
-            filter: 0,
+            filter: Filter::Pending,
             offset: 0,
             page: None,
             error: None,
@@ -196,7 +196,7 @@ impl DownloadsView {
         }
         self.again = false;
         let app = self.client.services.clone();
-        let filter = [Filter::Pending, Filter::Errors, Filter::Done][self.filter];
+        let filter = self.filter;
         let offset = self.offset;
         let work = cx
             .background_executor()
@@ -205,9 +205,7 @@ impl DownloadsView {
             let result = work.await;
             let _ = this.update(cx, |s, cx| {
                 s.fetch = None;
-                if s.offset != offset
-                    || [Filter::Pending, Filter::Errors, Filter::Done][s.filter] != filter
-                {
+                if s.offset != offset || s.filter != filter {
                     if s.active {
                         s.refresh(cx);
                     }
@@ -577,7 +575,7 @@ impl Render for DownloadsView {
             } else {
                 div().child(if self.fetch.is_some() {
                     crate::tr!("cloud.loading")
-                } else if self.filter == 2 {
+                } else if self.filter == Filter::Done {
                     crate::tr!("downloads.no_completed_downloads_yet")
                 } else {
                     crate::tr!("downloads.no_download_tasks")
@@ -600,52 +598,66 @@ impl Render for DownloadsView {
             .gap(px(12.))
             .children(
                 [
-                    crate::tr!("downloads.queue"),
-                    crate::tr!("downloads.errors"),
-                    crate::tr!("downloads.completed"),
+                    (
+                        Filter::Pending,
+                        "downloads.queue",
+                        crate::tr!("downloads.queue"),
+                    ),
+                    (
+                        Filter::Errors,
+                        "downloads.errors",
+                        crate::tr!("downloads.errors"),
+                    ),
+                    (
+                        Filter::Done,
+                        "downloads.completed",
+                        crate::tr!("downloads.completed"),
+                    ),
                 ]
                 .into_iter()
-                .enumerate()
-                .map(|(i, text)| {
-                    Button::new(("download-filter", i))
-                        .accessibility_label(text)
-                        .relative()
-                        .h(px(48.))
-                        .px(px(14.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .text_size(px(16.))
-                        .text_color(rgb(if self.filter == i {
-                            colors.ink
-                        } else {
-                            colors.muted
-                        }))
-                        .child(label(text))
-                        .when(self.filter == i, |el| {
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .bottom(px(3.))
-                                    .left(relative(0.5))
-                                    .ml(px(-12.))
-                                    .w(px(24.))
-                                    .h(px(3.))
-                                    .rounded_full()
-                                    .bg(rgb(colors.ink)),
-                            )
-                        })
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.filter = i;
-                            s.offset = 0;
-                            s.refresh(cx);
-                            cx.notify();
-                        }))
+                .map(|(filter, label_key, text)| {
+                    Button::new(ElementId::from((
+                        ElementId::Name("download-filter".into()),
+                        label_key,
+                    )))
+                    .accessibility_label(text)
+                    .relative()
+                    .h(px(48.))
+                    .px(px(14.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(px(16.))
+                    .text_color(rgb(if self.filter == filter {
+                        colors.ink
+                    } else {
+                        colors.muted
+                    }))
+                    .child(label(text))
+                    .when(self.filter == filter, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .bottom(px(3.))
+                                .left(relative(0.5))
+                                .ml(px(-12.))
+                                .w(px(24.))
+                                .h(px(3.))
+                                .rounded_full()
+                                .bg(rgb(colors.ink)),
+                        )
+                    })
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.filter = filter;
+                        s.offset = 0;
+                        s.refresh(cx);
+                        cx.notify();
+                    }))
                 }),
             )
             .child(div().flex_1())
-            .when(enabled && self.filter == 2, |el| {
+            .when(enabled && self.filter == Filter::Done, |el| {
                 el.child(
                     ActionButton::labeled(
                         "download-play-all",

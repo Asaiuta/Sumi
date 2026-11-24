@@ -2,7 +2,6 @@ use crate::theme::tokens;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct DesktopLyric {
     pub enabled: bool,
     pub locked: bool,

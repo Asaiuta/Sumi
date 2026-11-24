@@ -1,92 +1,46 @@
-//! Service values are parsed once for presentation. Relative transitions belong
-//! to the application's ordered control lane.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum RepeatMode {
-    #[default]
-    Off,
-    All,
-    One,
-    Unknown,
-}
-impl RepeatMode {
-    pub fn parse(value: &str) -> Self {
-        match value {
-            "off" => Self::Off,
-            "all" => Self::All,
-            "one" => Self::One,
-            _ => Self::Unknown,
-        }
-    }
-    pub fn label_key(self) -> &'static str {
-        match self {
-            Self::Off => "assets.repeat_off",
-            Self::All => "assets.repeat_all",
-            Self::One => "assets.repeat_one",
-            Self::Unknown => "assets.unknown_repeat_mode",
-        }
-    }
-    pub fn active(self) -> bool {
-        matches!(self, Self::All | Self::One)
+use sumi_app::player::{RepeatMode, ShuffleMode};
+
+pub fn repeat_label_key(mode: RepeatMode) -> &'static str {
+    match mode {
+        RepeatMode::Off => "assets.repeat_off",
+        RepeatMode::All => "assets.repeat_all",
+        RepeatMode::One => "assets.repeat_one",
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ShuffleMode {
-    #[default]
-    Off,
-    On,
-    Unknown,
-}
-impl ShuffleMode {
-    pub fn parse(value: &str) -> Self {
-        match value {
-            "off" => Self::Off,
-            "on" => Self::On,
-            _ => Self::Unknown,
-        }
-    }
-    pub fn label_key(self) -> &'static str {
-        match self {
-            Self::Off => "assets.shuffle_off",
-            Self::On => "assets.shuffle_on",
-            Self::Unknown => "assets.unknown_shuffle_mode",
-        }
-    }
-    pub fn active(self) -> bool {
-        matches!(self, Self::On)
+pub fn shuffle_label_key(mode: ShuffleMode) -> &'static str {
+    match mode {
+        ShuffleMode::Off => "assets.shuffle_off",
+        ShuffleMode::On => "assets.shuffle_on",
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn repeat_presentation_preserves_service_values() {
-        for (wire, label, active) in [
-            ("off", "不循环", false),
-            ("all", "列表循环", true),
-            ("one", "单曲循环", true),
+    fn every_service_mode_has_a_presentation_label() {
+        for (label, translated) in [
+            (repeat_label_key(RepeatMode::Off), "不循环"),
+            (repeat_label_key(RepeatMode::All), "列表循环"),
+            (repeat_label_key(RepeatMode::One), "单曲循环"),
+            (shuffle_label_key(ShuffleMode::Off), "随机关"),
+            (shuffle_label_key(ShuffleMode::On), "随机开"),
         ] {
-            let mode = RepeatMode::parse(wire);
             assert_eq!(
-                crate::i18n::text_in(mode.label_key(), crate::i18n::Locale::Chinese),
-                label
+                crate::i18n::text_in(label, crate::i18n::Locale::Chinese),
+                translated
             );
-            assert_eq!(mode.active(), active);
         }
-        let unknown = RepeatMode::parse("future-mode");
-        assert_eq!(unknown, RepeatMode::Unknown);
-        assert!(!unknown.active());
     }
+
     #[test]
-    fn shuffle_rejects_non_shuffle_values() {
-        assert!(!ShuffleMode::parse("off").active());
-        assert!(ShuffleMode::parse("on").active());
-        let heartbeat = ShuffleMode::parse("heartbeat");
-        assert!(!heartbeat.active());
-        assert_eq!(heartbeat, ShuffleMode::Unknown);
-        let unknown = ShuffleMode::parse("invalid");
-        assert_eq!(unknown, ShuffleMode::Unknown);
-        assert!(!unknown.active());
+    fn service_mode_json_names_remain_the_playback_wire_values() {
+        assert_eq!(serde_json::to_value(RepeatMode::Off).unwrap(), "off");
+        assert_eq!(serde_json::to_value(RepeatMode::All).unwrap(), "all");
+        assert_eq!(serde_json::to_value(RepeatMode::One).unwrap(), "one");
+        assert_eq!(serde_json::to_value(ShuffleMode::Off).unwrap(), "off");
+        assert_eq!(serde_json::to_value(ShuffleMode::On).unwrap(), "on");
     }
 }

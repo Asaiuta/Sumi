@@ -2,7 +2,11 @@ use reqwest::{
     dns::{Addrs, Name, Resolve, Resolving},
     Url,
 };
-use std::{net::IpAddr, sync::Arc, time::Duration};
+use std::{
+    net::IpAddr,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 pub(super) fn host(url: &Url) -> String {
     url.host_str()
@@ -16,6 +20,49 @@ pub(super) fn https(url: &Url) -> bool {
         && url.username().is_empty()
         && url.password().is_none()
         && url.port_or_known_default() == Some(443)
+}
+
+pub(super) fn validate_ncm_cdn_url(url: &Url) -> Result<(), String> {
+    let host = host(url);
+    if !https(url) || !host.ends_with(".music.126.net") {
+        return Err(format!("NCM CDN destination is not supported: {host}"));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_remote_artwork(url: &Url) -> Result<(), String> {
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("Artwork URL must use HTTP(S) without credentials".into());
+    }
+    if let Some(host) = url.host_str() {
+        let address = host
+            .strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'))
+            .unwrap_or(host)
+            .parse::<IpAddr>();
+        if let Ok(address) = address {
+            if !public(address) {
+                return Err("Artwork URL must use a public address".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn remote_artwork_client() -> Result<reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|error| format!("Create artwork client: {error}"))
+        })
+        .clone()
 }
 
 pub(super) fn validate_upload_lbs(url: &Url) -> Result<(), String> {
@@ -92,7 +139,7 @@ pub(super) fn builder() -> reqwest::ClientBuilder {
 
 #[cfg(test)]
 mod tests {
-    use super::{validate_upload_body, validate_upload_lbs};
+    use super::{validate_remote_artwork, validate_upload_body, validate_upload_lbs};
     use reqwest::Url;
 
     #[test]
@@ -113,6 +160,31 @@ mod tests {
         ] {
             assert!(
                 validate_upload_body(&Url::parse(denied).unwrap()).is_err(),
+                "{denied}"
+            );
+        }
+    }
+
+    #[test]
+    fn remote_artwork_requires_http_and_rejects_private_ip_literals() {
+        for allowed in [
+            "http://covers.example.test/artwork.jpg",
+            "https://covers.example.test/artwork.jpg",
+            "https://1.1.1.1/artwork.jpg",
+        ] {
+            assert!(
+                validate_remote_artwork(&Url::parse(allowed).unwrap()).is_ok(),
+                "{allowed}"
+            );
+        }
+        for denied in [
+            "file:///artwork.jpg",
+            "https://user:secret@covers.example.test/artwork.jpg",
+            "http://127.0.0.1/artwork.jpg",
+            "https://[::1]/artwork.jpg",
+        ] {
+            assert!(
+                validate_remote_artwork(&Url::parse(denied).unwrap()).is_err(),
                 "{denied}"
             );
         }

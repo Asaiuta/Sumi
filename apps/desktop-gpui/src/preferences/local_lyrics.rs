@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct LocalLyricLibrary {
     pub enabled: bool,
     pub directories: Vec<String>,
@@ -49,11 +48,7 @@ mod tests {
             restored.local_lyrics.directories,
             preferences.local_lyrics.directories
         );
-        assert!(
-            !serde_json::from_str::<super::super::Preferences>("{}")
-                .unwrap()
-                .local_lyrics
-                .enabled
-        );
+        assert!(!super::super::Preferences::default().local_lyrics.enabled);
+        assert!(serde_json::from_str::<super::super::Preferences>("{}").is_err());
     }
 }

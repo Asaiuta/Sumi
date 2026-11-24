@@ -237,6 +237,15 @@ impl DailyView {
 impl Render for DailyView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.data.as_ref().map_or(0, |d| d.tracks.len());
+        let current_song = (count > 0)
+            .then(|| {
+                self.client
+                    .playback
+                    .lock()
+                    .ok()
+                    .and_then(|playback| playback.track_id)
+            })
+            .flatten();
         self.scroll
             .sync(count, 1, px(crate::track_row::row_height(cx)));
         let mut page = div()
@@ -312,12 +321,10 @@ impl Render for DailyView {
                         else {
                             return div().into_any_element();
                         };
-                        let entry: crate::ncm::Entry = entry.clone().into();
-                        let current = this.client.playback.lock().ok().and_then(|p| p.track_id);
                         let presentation = crate::online_track::presentation(
                             &entry,
                             row,
-                            current,
+                            current_song,
                             &this.client,
                             crate::online_track::PresentationOptions {
                                 show_album: true,
@@ -351,13 +358,12 @@ impl Render for DailyView {
                             let play = cx.listener(move |this, _, _, cx| {
                                 this.play(QueueAction::Play(row), false, cx)
                             });
-                            presentation
-                                .render(window, cx, play)
-                                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                                    if event.click_count() == 2 {
-                                        this.play(QueueAction::Play(row), false, cx);
-                                    }
-                                }))
+                            let row_element = presentation.render(window, cx, play);
+                            crate::online_track::on_double_click(
+                                row_element,
+                                cx,
+                                move |this, cx| this.play(QueueAction::Play(row), false, cx),
+                            )
                                 .context_menu(move |mut menu, _, _| {
                                     for (text, action) in [(crate::tr!("daily.play_now"),QueueAction::Play(row)),(crate::tr!("daily.play_next"),QueueAction::Next),(crate::tr!("daily.add_to_queue"),QueueAction::Append)] {
                                         let owner=owner.clone(); let day=day.clone();
@@ -382,7 +388,7 @@ impl Render for DailyView {
                                                 Action::AddToPlaylist => if let Some(id)=track_id { this.picker.update(cx,|picker,cx|picker.open(vec![TrackRef::Online(id)],identity.0,window,cx)); },
                                                 Action::CopyTitle => cx.write_to_clipboard(ClipboardItem::new_string(title.clone())),
                                                 Action::CopyId => if let Some(id)=track_id {cx.write_to_clipboard(ClipboardItem::new_string(id.local().to_string()));},
-                                                Action::Share => if let Some(id)=track_id {cx.write_to_clipboard(ClipboardItem::new_string(format!("https://music.163.com/song?id={}",id.local())));},
+                                                Action::Share => if let Some(id)=track_id.and_then(|id| id.ncm()) {cx.write_to_clipboard(ClipboardItem::new_string(crate::online_playback::ncm_share_url(id)));},
                                                 _ => {}
                                             }
                                         });

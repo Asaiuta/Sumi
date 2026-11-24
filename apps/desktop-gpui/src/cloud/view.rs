@@ -201,6 +201,12 @@ impl Render for CloudView {
             return page.child(self.empty(cx));
         }
         let count = self.visible.len();
+        let current_song = self
+            .client
+            .playback
+            .lock()
+            .ok()
+            .and_then(|playback| playback.track_id);
         self.scroll
             .sync(count, 1, px(crate::track_row::row_height(cx)));
         page.child(if self.selection.active {
@@ -240,10 +246,7 @@ impl Render for CloudView {
                             .on_click(cx.listener(|this, _, _, cx| this.load_more(cx)))
                             .into_any_element();
                         }
-                        let song = this.client.playback.lock().ok().and_then(|p| p.track_id);
                         let id = this.tracks[this.visible[row]].id.track();
-                        let target =
-                            crate::list_actions::Target::online(&this.tracks[this.visible[row]]);
                         let actions = this.row_actions.downgrade();
                         let client = this.client.clone();
                         let revision = this.account_revision;
@@ -252,13 +255,13 @@ impl Render for CloudView {
                             if this.selection.active {
                                 this.toggle_row(row, cx);
                             } else if let Some(id) = this.tracks[this.visible[row]].id.track() {
-                                this.client.send(crate::client::Command::PlayOnline(id));
+                                this.client.play_online(id);
                             }
                         });
-                        crate::online_track::presentation(
+                        let row_element = crate::online_track::presentation(
                             &this.tracks[this.visible[row]],
                             row,
-                            song,
+                            current_song,
                             &this.client,
                             crate::online_track::PresentationOptions {
                                 show_album: true,
@@ -274,17 +277,32 @@ impl Render for CloudView {
                             window,
                             cx,
                             activate,
+                        );
+                        crate::online_track::selection_or_double_click(
+                            row_element,
+                            cx,
+                            |this| this.selection.active,
+                            move |this, cx| this.toggle_row(row, cx),
+                            move |this, _| {
+                                if let Some(id) = this.tracks[this.visible[row]].id.track() {
+                                    this.client.play_online(id);
+                                }
+                            },
                         )
-                        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                            if this.selection.active {
-                                this.toggle_row(row, cx);
-                            } else if event.click_count() == 2
-                                && let Some(id) = this.tracks[this.visible[row]].id.track()
-                            {
-                                this.client.send(crate::client::Command::PlayOnline(id));
-                            }
-                        }))
                         .context_menu(move |menu, _, cx| {
+                            let target = view
+                                .read_with(cx, |this, _| {
+                                    this.visible
+                                        .get(row)
+                                        .and_then(|&index| this.tracks.get(index))
+                                        .filter(|entry| entry.id.track() == id)
+                                        .map(crate::list_actions::Target::online)
+                                })
+                                .ok()
+                                .flatten();
+                            let Some(target) = target else {
+                                return menu;
+                            };
                             let busy = view
                                 .read_with(cx, |this, _| {
                                     this.mutation.is_some() || this.matching.is_some()
@@ -311,7 +329,7 @@ impl Render for CloudView {
                             );
                             crate::list_actions::menu(
                                 menu,
-                                target.clone(),
+                                target,
                                 client.clone(),
                                 actions.clone(),
                                 cx,

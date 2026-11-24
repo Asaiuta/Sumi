@@ -75,6 +75,42 @@ impl QueueService {
         })
     }
 
+    pub fn replace_and_play(
+        &self,
+        sources: Vec<QueueSource>,
+        start_index: usize,
+    ) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        if sources.is_empty() {
+            return Err(AppError::InvalidInput(
+                "queue entries cannot be empty".into(),
+            ));
+        }
+        if start_index >= sources.len() {
+            return Err(AppError::InvalidInput(
+                "queue start index is out of range".into(),
+            ));
+        }
+        self.submit(move |state| {
+            let entries = resolve_inputs(state, &sources)?;
+            let entry_ids = state
+                .app_db
+                .replace_online_queue("active", &entries, None)
+                .map_err(AppError::Failed)?;
+            queue_state::queue_order_changed(state);
+            let entry_id = entry_ids.get(start_index).copied().ok_or_else(|| {
+                AppError::Failed("Queue replacement omitted its start entry".into())
+            })?;
+            let entry = state
+                .app_db
+                .queue_entry_by_id("active", entry_id)
+                .map_err(AppError::Failed)?
+                .ok_or_else(|| AppError::NotFound("Queue start track not found".into()))?;
+            queue_state::load_queue_entry_for_playback(state, entry, true)
+                .map(|(snapshot, _)| snapshot)
+                .map_err(AppError::Failed)
+        })
+    }
+
     pub fn enqueue(&self, sources: Vec<QueueSource>) -> Result<Ticket<()>, AppError> {
         if sources.is_empty() {
             return Err(AppError::InvalidInput(
@@ -515,7 +551,7 @@ fn select_queue_entry_for_play(
 
 #[cfg(test)]
 mod tests {
-    use super::select_queue_entry_for_play;
+    use super::{select_queue_entry_for_play, QueueSource};
     use crate::app_database::QueueEntryRecord;
 
     #[tokio::test]
@@ -1058,6 +1094,52 @@ mod tests {
             Some("https://other.example.test/song.flac"),
         )
         .is_none());
+    }
+
+    #[tokio::test]
+    async fn replace_and_play_rejects_an_invalid_start_before_replacing_the_queue() {
+        use crate::application::AppServices;
+
+        let directory = std::env::temp_dir().join(format!(
+            "sumi-queue-invalid-start-{}",
+            rand::random::<u64>()
+        ));
+        let state =
+            crate::application::test_support::test_app_state_for_analysis(&directory, 30, 1);
+        state
+            .app_db
+            .replace_queue_entries("active", &["previous.wav".into()])
+            .unwrap();
+        let services = AppServices::from_state(&state);
+
+        let result = services.queue().replace_and_play(
+            vec![QueueSource {
+                path: "replacement.wav".into(),
+                source_key: None,
+            }],
+            1,
+        );
+
+        assert!(matches!(
+            result,
+            Err(crate::application::AppError::InvalidInput(_))
+        ));
+        assert_eq!(
+            state
+                .app_db
+                .list_queue_entries("active")
+                .unwrap()
+                .iter()
+                .map(|entry| entry.source_path.as_str())
+                .collect::<Vec<_>>(),
+            ["previous.wav"]
+        );
+
+        drop(services);
+        state.db_jobs.drain().await.unwrap();
+        state.control.drain().unwrap();
+        drop(state);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }
 

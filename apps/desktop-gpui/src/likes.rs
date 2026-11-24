@@ -142,10 +142,6 @@ impl Likes {
             .try_send(Job::Toggle(media_id))
             .map_err(|_| anyhow::anyhow!(crate::tm!("client.too_many_requests_try_again_shortly")))
     }
-
-    pub fn shutdown(&self) {
-        let _ = self.sender.try_send(Job::Stop);
-    }
 }
 
 pub fn button(

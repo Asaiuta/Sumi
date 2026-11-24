@@ -1,12 +1,13 @@
 use std::hint::black_box;
 use std::path::{Path, PathBuf};
 
-use sumi_app::bench_gate::{self, exit_for, GateContext, GateMetric, GateMode};
-use sumi_app::bench_provenance::{self, ProvenanceRequest};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
+use sumi_app::bench_gate::{self, exit_for, GateContext, GateMetric, GateMode};
+use sumi_app::bench_provenance::{self, ProvenanceRequest};
 
+use serde::Serialize;
 use sumi_app::player::bench_support::{
     spectrum_channel_for_bench, SpectrumBenchSender, AUDIO_PROCESS_BUFFER_FRAMES,
 };
@@ -16,7 +17,6 @@ use sumi_app::player::{
 use sumi_app::processor::{
     AtomicLoudnessState, AtomicNoiseShaperParams, DspChain, NoiseShaperCurve, StreamingResampler,
 };
-use serde::Serialize;
 
 const CHANNELS: usize = 2;
 const SOURCE_SAMPLE_RATE: u32 = 44_100;

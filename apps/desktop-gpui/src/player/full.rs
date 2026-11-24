@@ -146,6 +146,11 @@ impl PlayerView {
                         blur,
                         fullscreen_cover,
                         ink,
+                        source: if self.playback.track_id.is_some() {
+                            "ONLINE"
+                        } else {
+                            "LOCAL"
+                        },
                         title: self.playback.title.clone(),
                         artist: self.playback.artist.clone(),
                         album: self.playback.album.clone(),
@@ -301,7 +306,11 @@ impl PlayerView {
     }
 
     fn quality(&self) -> &'static str {
-        self.quality
+        if self.playback.track_id.is_some() {
+            "—"
+        } else {
+            self.quality
+        }
     }
 
     fn bottom_bar(&self, layout: &FullLayout, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -541,6 +550,7 @@ struct VisualKey {
     title: String,
     artist: String,
     album: String,
+    source: &'static str,
     quality: &'static str,
     lyric_format: Option<&'static str>,
 }
@@ -581,7 +591,7 @@ impl VisualFrame {
             .child(
                 div().my(px(4.)).flex().gap(px(6.)).children(
                     [
-                        "LOCAL",
+                        self.key.source,
                         self.key.quality,
                         self.key.lyric_format.unwrap_or("NO-LRC"),
                     ]

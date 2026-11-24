@@ -97,7 +97,6 @@ impl LikedView {
             return;
         }
         let client = self.client.clone();
-        let generation = client.begin_online_preparation();
         let epoch = self.selection.epoch;
         let identity = (self.user, self.account.read(cx).revision());
         let ids: std::collections::HashSet<_> = ids
@@ -112,21 +111,15 @@ impl LikedView {
             .iter()
             .map(|&i| &self.remote[i])
             .filter(|track| track.id.track().is_some_and(|id| ids.contains(&id)))
-            .map(|track| track.queue_track())
+            .cloned()
             .collect();
-        let work = cx.background_executor().spawn(async move {
-            crate::online_playback::queue(
-                &client,
-                tracks,
-                generation,
-                Some(identity),
-                crate::online_playback::QueueAction::BatchNext,
-            )
-            .await
-        });
-        self.prepare = Some(cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |this, cx| {
+        self.prepare = crate::online_playback::queue_task(
+            client,
+            tracks,
+            Some(identity),
+            crate::online_playback::QueueAction::BatchNext,
+            cx,
+            move |this, result, cx| {
                 this.prepare = None;
                 match result {
                     Ok(Some(())) if this.selection.epoch == epoch => this.selection.exit(),
@@ -134,8 +127,8 @@ impl LikedView {
                     Err(e) => crate::feedback::show(crate::i18n::error(&e), true, cx),
                 }
                 cx.notify();
-            });
-        }));
+            },
+        );
         cx.notify();
     }
     fn request_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -231,9 +224,7 @@ impl LikedView {
                 if self.online {
                     let tracks = (0..self.visible.len())
                         .filter(|&row| self.row_selected(row))
-                        .filter_map(|row| {
-                            crate::downloads::track(&self.remote[self.visible[row]].queue_track())
-                        })
+                        .filter_map(|row| crate::downloads::track(&self.remote[self.visible[row]]))
                         .collect();
                     crate::downloads::enqueue(tracks, None, cx);
                 }

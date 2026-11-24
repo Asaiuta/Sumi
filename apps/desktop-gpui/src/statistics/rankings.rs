@@ -1,4 +1,4 @@
-use super::StatisticsView;
+use super::{RankingKind, StatisticsView};
 use crate::{
     assets::icon,
     controls::{standard, tint},
@@ -6,6 +6,26 @@ use crate::{
     typography::label,
 };
 use gpui_kit::{base::motion, prelude::FluentBuilder, *};
+
+fn group_rows<'a>(
+    groups: &'a [sumi_app::app_database::ListeningGroup],
+    artists: bool,
+) -> Vec<RankItem<'a>> {
+    groups
+        .iter()
+        .map(|group| RankItem {
+            title: &group.name,
+            subtitle: if artists {
+                ""
+            } else {
+                group.artist.as_deref().unwrap_or("")
+            },
+            cover: &group.media_id,
+            plays: group.play_count,
+            enabled: group.local,
+        })
+        .collect()
+}
 
 struct RankItem<'a> {
     title: &'a str,
@@ -20,44 +40,48 @@ fn play_count(count: u64) -> String {
 }
 
 impl StatisticsView {
-    pub(super) fn ranking(&self, kind: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn ranking(
+        &self,
+        kind: RankingKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let colors = crate::theme::colors(cx);
-        let glyph = ["assets.library", "account.albums", "account.artists"][kind];
-        let rows: Vec<_> = if kind == 0 {
-            self.songs
-                .iter()
-                .map(|s| RankItem {
-                    title: s
-                        .title
-                        .as_deref()
-                        .unwrap_or(crate::tr!("home.unknown_track")),
-                    subtitle: s
-                        .artist
-                        .as_deref()
-                        .unwrap_or(crate::tr!("recent.unknown_artist")),
-                    cover: &s.media_id,
-                    plays: s.play_count,
-                    enabled: true,
-                })
-                .collect()
-        } else {
-            self.activity
+        let glyph = kind.icon();
+        let rows: Vec<_> = match kind {
+            RankingKind::Tracks => self
+                .snapshot
                 .as_ref()
-                .map(|a| if kind == 1 { &a.albums } else { &a.artists })
-                .into_iter()
-                .flatten()
-                .map(|g| RankItem {
-                    title: &g.name,
-                    subtitle: if kind == 2 {
-                        ""
-                    } else {
-                        g.artist.as_deref().unwrap_or("")
-                    },
-                    cover: &g.media_id,
-                    plays: g.play_count,
-                    enabled: g.local,
+                .map(|snapshot| {
+                    snapshot
+                        .top_tracks
+                        .iter()
+                        .map(|track| RankItem {
+                            title: track
+                                .title
+                                .as_deref()
+                                .unwrap_or(crate::tr!("home.unknown_track")),
+                            subtitle: track
+                                .artist
+                                .as_deref()
+                                .unwrap_or(crate::tr!("recent.unknown_artist")),
+                            cover: &track.media_id,
+                            plays: track.play_count,
+                            enabled: true,
+                        })
+                        .collect()
                 })
-                .collect()
+                .unwrap_or_default(),
+            RankingKind::Albums => self
+                .snapshot
+                .as_ref()
+                .map(|snapshot| group_rows(&snapshot.activity.albums, false))
+                .unwrap_or_default(),
+            RankingKind::Artists => self
+                .snapshot
+                .as_ref()
+                .map(|snapshot| group_rows(&snapshot.activity.artists, true))
+                .unwrap_or_default(),
         };
         card(cx)
             .p(px(12.))
@@ -83,13 +107,7 @@ impl StatisticsView {
                                     .text_size(px(16.))
                                     .line_height(px(24.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(label(
-                                        [
-                                            crate::tr!("statistics.most_played_songs"),
-                                            crate::tr!("statistics.most_played_albums"),
-                                            crate::tr!("statistics.most_played_artists"),
-                                        ][kind],
-                                    )),
+                                    .child(label(kind.title())),
                             )
                             .child(
                                 div()
@@ -119,7 +137,7 @@ impl StatisticsView {
                                 div()
                                     .text_size(px(14.))
                                     .text_color(tint(colors.muted, 0.4))
-                                    .child(label(if self.activity.is_some() {
+                                    .child(label(if self.snapshot.is_some() {
                                         crate::tr!("statistics.no_play_data_yet")
                                     } else {
                                         crate::tr!("cloud.loading")
@@ -137,14 +155,14 @@ impl StatisticsView {
 
     fn rank_row(
         &self,
-        kind: usize,
+        kind: RankingKind,
         index: usize,
         item: &RankItem<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let colors = crate::theme::colors(cx);
-        let id = ElementId::Name(format!("statistics-{kind}-{index}").into());
+        let id = ElementId::Name(format!("statistics-{kind:?}-{index}").into());
         let hover = window.use_keyed_state((id.clone(), "hover"), cx, |_, _| false);
         let amount = motion::transition(
             (id.clone(), "fill"),
@@ -155,7 +173,7 @@ impl StatisticsView {
         );
         let first = index == 0;
         let edge = if first { 80. } else { 44. };
-        let radius = if kind == 2 {
+        let radius = if kind == RankingKind::Artists {
             edge / 2.
         } else if first {
             12.
@@ -168,7 +186,7 @@ impl StatisticsView {
             .relative()
             .child(crate::cover_image::zoomed(
                 self.client.covers.get(item.cover, edge, window),
-                kind == 2,
+                kind == RankingKind::Artists,
                 edge,
                 radius,
                 1.,

@@ -275,7 +275,7 @@ Implemented, checked, and committed Windows SMTC integration (souvlaki, bridge-p
 
 
 
-## Session 6: Remaining online detail route independence
+## Session 8: Remaining online detail route independence
 
 **Date**: 2026-07-05
 **Task**: Remaining online detail route independence
@@ -308,7 +308,7 @@ Isolated daily songs, artist, video/MV, and radio detail pages as standalone onl
 - None - task complete
 
 
-## Session 7: Content page cleanup
+## Session 9: Content page cleanup
 
 **Date**: 2026-07-05
 **Task**: Content page cleanup
@@ -341,7 +341,7 @@ Removed content-page account/debug surfaces, hid Discover MV tab, normalized leg
 - None - task complete
 
 
-## Session 8: SPlayer UI parity Trellis progress correction
+## Session 10: SPlayer UI parity Trellis progress correction
 
 **Date**: 2026-07-09
 **Task**: `07-04-splayer-ui-parity`
@@ -370,7 +370,7 @@ Updated Trellis to match actual UI parity progress. The parent task is now `in_p
 - Capture route/card/full-player motion evidence
 
 
-## Session 9: Complete streaming playback pipeline v2
+## Session 11: Complete streaming playback pipeline v2
 
 **Date**: 2026-07-12
 **Task**: `07-02-streaming-playback-pipeline-v2`
@@ -410,7 +410,7 @@ Replaced the legacy streaming transport with a persistent preallocated PCM windo
 - Track the strict workspace warning cleanup, isolated Cargo benchmark DLL launch, and repeated 44.1 -> 48 kHz device fallback stall outside this completed task.
 
 
-## Session 10: Discover route performance root-cause follow-up
+## Session 12: Discover route performance root-cause follow-up
 
 **Date**: 2026-07-23
 **Task**: `07-12-frontend-tauri-performance-trace`
@@ -456,7 +456,7 @@ changed.
 - Run the full task quality gate before proposing a commit.
 
 
-## Session 10: Bench gate contract implemented and archived
+## Session 13: Bench gate contract implemented and archived
 
 **Date**: 2026-08-08
 **Task**: Bench gate contract implemented and archived
@@ -494,7 +494,7 @@ Completed 08-07-realtime-benchmark-gate-contract (PERF-001+PERF-004): shared src
 - None - task complete
 
 
-## Session 11: Performance artifact provenance implemented and archived
+## Session 14: Performance artifact provenance implemented and archived
 
 **Date**: 2026-08-08
 **Task**: Performance artifact provenance implemented and archived
@@ -527,7 +527,7 @@ PERF-005: shared provenance blocks. Rust src/bench_provenance.rs (collect + comp
 - None - task complete
 
 
-## Session 12: Source-seek benchmark hardened with gate contract (PERF-002)
+## Session 15: Source-seek benchmark hardened with gate contract (PERF-002)
 
 **Date**: 2026-08-08
 **Task**: Source-seek benchmark hardened with gate contract (PERF-002)
@@ -709,7 +709,7 @@ commit 106e417 · 任务 08-09-streaming-v2-window-default 待归档。
 - 任务：08-10-desktop-tray-destroy-webview（子任务，挂 memory-optimize-execution 父任务）；验收 5/6，恢复项待手动验证。
 
 
-## Session 13: Songs list virtualization closeout
+## Session 16: Songs list virtualization closeout
 
 **Date**: 2026-08-10
 **Task**: Songs list virtualization closeout
@@ -743,7 +743,7 @@ Bounded the library viewport, verified 592-to-16-row virtualization and about 30
 - None - task complete
 
 
-## Session 14: Streaming v2 window default closeout
+## Session 17: Streaming v2 window default closeout
 
 **Date**: 2026-08-10
 **Task**: Streaming v2 window default closeout
@@ -777,7 +777,7 @@ Aligned the frontend streaming PCM window fallback to 128 MiB, synchronized mode
 - None - task complete
 
 
-## Session 15: WebDAV credential-origin binding closeout
+## Session 18: WebDAV credential-origin binding closeout
 
 **Date**: 2026-08-11
 **Task**: WebDAV credential-origin binding closeout
@@ -817,7 +817,7 @@ Bound WebDAV Basic Auth to persisted source identity, enforced same-origin href/
 - Resume `07-02-server-fetch-hardening` after removing WebDAV boundaries
   already closed by this task from its residual scope.
 
-## Session 16: audio-engine-core 1.0.1 integration closeout
+## Session 19: audio-engine-core 1.0.1 integration closeout
 
 ### Scope
 
@@ -921,7 +921,7 @@ test by removing the fix and watching it fail before trusting it.
   re-check.
 
 
-## Session 16: Cross-layer HTTP, WS, and settings contract fixes
+## Session 20: Cross-layer HTTP, WS, and settings contract fixes
 
 **Date**: 2026-09-06
 **Task**: Cross-layer HTTP, WS, and settings contract fixes
@@ -957,7 +957,7 @@ Completed authenticated readiness, generated route inventory, atomic online sett
 
 - Broader naming, large-file, and plugin-broker concerns remain outside this completed task.
 
-## Session 17: Four-way comparison learning (Lyne / SPlayer / SPlayer-Next / Folia)
+## Session 21: Four-way comparison learning (Lyne / SPlayer / SPlayer-Next / Folia)
 
 **Date**: 2026-09-10
 **Task**: `.trellis/research/archive/2026-09/09-10-four-way-comparison-learning`(created this session, in_progress)
@@ -994,7 +994,7 @@ Per user request, added Folia as a learning target alongside SPlayer, then produ
 [WIP] Comparison doc complete (G0/G1 passed); awaiting user review of research/comparison.md + learning-goal list; then close task (G2) and archive routinely.
 
 
-## Session 18: Four-way comparison closeout (G2 review + archive)
+## Session 22: Four-way comparison closeout (G2 review + archive)
 
 **Date**: 2026-09-12
 **Task**: Four-way comparison closeout (G2 review + archive)
@@ -1059,7 +1059,7 @@ Closed task 09-10 (four-way comparison learning) at gate G2. User approved proce
 - None - task complete
 
 
-## Session 19: P2托盘生命周期与原生输入验收交付
+## Session 23: P2托盘生命周期与原生输入验收交付
 
 **Date**: 2026-11-15
 **Task**: 11-12-desktop-system-integration（P2阶段）
@@ -1094,7 +1094,7 @@ P1/P2有界阶段已独立交付。系统集成及引擎整任务保持open；�
 - 按既定路线评审并激活播放工具箱：菜单、输出信息、EQ，然后AB/定时停播。
 
 
-## Session 20: 播放工具箱菜单输出信息与EQ阶段提交
+## Session 24: 播放工具箱菜单输出信息与EQ阶段提交
 
 **Date**: 2026-11-16
 **Task**: 播放工具箱菜单输出信息与EQ阶段提交
@@ -1144,7 +1144,7 @@ P1/P2代码已独立提交并通过自动化门禁；性能采集因内存门限
 - Proceed to AB loop and sleep timer in the approved order after the P2 gates.
 
 
-## Session 21: Bounded shared resume probe and 800 real-output cycles
+## Session 25: Bounded shared resume probe and 800 real-output cycles
 
 **Date**: 2026-11-16
 **Task**: Bounded shared resume probe and 800 real-output cycles
@@ -1183,7 +1183,7 @@ Scoped probe implementation complete. Engine, system/toolbox acceptance and the 
 - Keep UI/physical-input acceptance open and continue AB/timer only after the existing P2 gates.
 
 
-## Session 22: Commit slider cancellation fix and accept scoped installed EQ visuals
+## Session 26: Commit slider cancellation fix and accept scoped installed EQ visuals
 
 **Date**: 2026-11-16
 **Task**: Commit slider cancellation fix and accept scoped installed EQ visuals
@@ -1265,7 +1265,7 @@ root 逐图核对，eq-review 只读复核同一组原图，最终结论同样�
 - None - task complete
 
 
-## Session 23: Resume toolbox P3/P4 implementation and scoped native acceptance
+## Session 27: Resume toolbox P3/P4 implementation and scoped native acceptance
 
 **Date**: 2026-11-17
 **Task**: Resume toolbox P3/P4 implementation and scoped native acceptance
@@ -1296,7 +1296,7 @@ P3 slider cancellation and P4 sleep timer implemented uncommitted; 640 backend/1
 - None - task complete
 
 
-## Session 24: Native spectrum implementation and scoped lifecycle validation
+## Session 28: Native spectrum implementation and scoped lifecycle validation
 
 **Date**: 2026-11-17
 **Task**: 11-12-native-spectrum-visual
@@ -1335,7 +1335,7 @@ Implemented opt-in GPUI spectrum using the existing FFT and weak monitor; fixed 
 - Commit only this task's owned changes after reviewed scope, then archive once acceptance is complete.
 
 
-## Session 25: Complete library scan roots and native acceptance
+## Session 29: Complete library scan roots and native acceptance
 
 **Date**: 2026-11-19
 **Task**: Complete library scan roots and native acceptance
@@ -1374,7 +1374,7 @@ None for this task. Additional media-server playback, CUE parsing and full parit
 - `109ab42` — feat(library): complete queued scans and automatic root maintenance
 
 
-## Session 26: Complete bounded MCP control and scoped acceptance
+## Session 30: Complete bounded MCP control and scoped acceptance
 
 **Date**: 2026-11-20
 **Task**: Complete bounded MCP control and scoped acceptance
@@ -1407,7 +1407,7 @@ Completed the approved original MCP PRD: official stateless loopback transport, 
 - None - task complete
 
 
-## Session 27: Complete native UI localization acceptance
+## Session 31: Complete native UI localization acceptance
 
 **Date**: 2026-11-21
 **Task**: Complete native UI localization acceptance
@@ -1438,7 +1438,7 @@ Implemented zh-CN/en-US runtime localization with 1284 catalog keys, stable iden
 - None - task complete
 
 
-## Session 28: 共享 UI 颜色定义收束完成
+## Session 32: 共享 UI 颜色定义收束完成
 
 **Date**: 2026-11-21
 **Task**: 共享 UI 颜色定义收束完成
@@ -1469,7 +1469,7 @@ Implemented zh-CN/en-US runtime localization with 1284 catalog keys, stable iden
 - None - task complete
 
 
-## Session 29: Download manager Release acceptance
+## Session 33: Download manager Release acceptance
 
 **Date**: 2026-11-22
 **Task**: Download manager Release acceptance
@@ -1507,7 +1507,7 @@ Built the cached Release probe and passed local fixture downloads, catalog index
 - None - task complete
 
 
-## Session 30: Cloud upload Release acceptance
+## Session 34: Cloud upload Release acceptance
 
 **Date**: 2026-11-22
 **Task**: Cloud upload Release acceptance
@@ -1542,7 +1542,7 @@ Completed the 11-12-cloud-upload implementation. Release fixture acceptance pass
 - None - task complete
 
 
-## Session 31: Complete CUE sheet support acceptance
+## Session 35: Complete CUE sheet support acceptance
 
 **Date**: 2026-11-22
 **Task**: Complete CUE sheet support acceptance
@@ -1573,3 +1573,99 @@ Release CUE range PCM and cross-restart persistence acceptance passed; task arch
 ### Next Steps
 
 - None - task complete
+
+
+## Session 36: GPUI 在线 DTO 收敛
+<!-- trellis-session: v=3 fp=3c2df81ae90b1963 -->
+
+**Date**: 2026-11-24
+**Task**: GPUI 在线 DTO 收敛
+**Branch**: `master`
+
+### Summary
+
+移除 NCM browse、collection、favorites 和 account 的 UI 镜像 DTO，直接使用 sumi-app 类型并记录验证结果。软件尚未发布，因此内部接口重构不保留旧结构兼容。
+Topics: [.trellis/research/11-24-gpui-structural-audit.md](../../research/11-24-gpui-structural-audit.md), [.trellis/research/11-24-gpui-structural-audit/online-features.md](../../research/11-24-gpui-structural-audit/online-features.md)
+
+### Main Changes
+
+- ncm.rs 改为重导出服务类型，呈现行为收敛到 UI 自由函数并移除逐字段转换。
+- collection、favorites 和 account 数据层改为直接使用服务 DTO；同步更新镜像 DTO 审查状态。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- cargo check -p sumi-desktop-gpui 通过。
+- cargo test -p sumi-desktop-gpui 通过，215 passed、6 ignored。
+
+### Next Steps
+
+- 继续处理 GPUI 结构审查中尚未修复的高优先级问题。
+
+
+## Session 37: GPUI 在线队列收敛
+<!-- trellis-session: v=3 fp=748d3df46f6c5b81 -->
+
+**Date**: 2026-11-24
+**Task**: GPUI 在线队列收敛
+**Branch**: `master`
+
+### Summary
+
+收敛在线播放全部与批量入队的账号校验和错误反馈，删除重复的准备状态字段，并将在线行菜单 Entry 快照改为打开菜单时构造。更新结构审查进度。验证时修正封面缓存重试测试对状态删除与通知发布先后顺序的竞态断言。
+Topics: [.trellis/research/11-24-gpui-structural-audit/online-features.md](../../research/11-24-gpui-structural-audit/online-features.md)
+
+### Main Changes
+
+- OnlineView::play_all 传递详情加载时的账号身份和版本，忽略已切换 collection 或账号的过期错误反馈。
+- 统一在线播放错误提示，移除 action_error 页面横幅和 preparing 布尔状态，直接以 Task 句柄表示准备中。
+- 封面缓存重试测试同时等待通知及过期状态，避免检查落在状态更新早于事件发布的窗口。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- cargo test -p sumi-desktop-gpui：215 passed，0 failed，6 ignored。
+- cargo fmt -p sumi-desktop-gpui -- --check：通过；git diff --check：通过。
+- cargo fmt --all -- --check：未通过，差异位于本次未触及的 audio-server 与 sumi-app 文件。
+
+### Next Steps
+
+- 继续按切片审查剩余已记录问题。
+
+
+## Session 38: GPUI 远程封面服务边界收敛
+<!-- trellis-session: v=3 fp=ce26ff372cda9c52 -->
+
+**Date**: 2026-11-24
+**Task**: GPUI 远程封面服务边界收敛
+**Branch**: `master`
+
+### Summary
+
+将 UI 内的独立远程封面 HTTP 客户端迁入 AppServices::assets().remote_cover，共享请求解析、客户端、地址校验和大小/超时处理；下载元数据复用响应读取逻辑，同时保留 NCM CDN 和重定向策略。更新在线功能审查与 GPUI 规范。
+Topics: [.trellis/research/11-24-gpui-structural-audit/online-features.md](../../research/11-24-gpui-structural-audit/online-features.md), [.trellis/spec/frontend/gpui-native.md](../../spec/frontend/gpui-native.md)
+
+### Main Changes
+
+- CoverCache 在线程中通过 Ticket::blocking_result 调用服务，元数据候选通过异步 Ticket 获取；删除 UI 的 remote_artwork.rs，并将 reqwest 移为 dev-dependency。
+- 封面请求限制为无凭证 HTTP(S) 公网地址、禁用重定向、RequestBuilder 12 秒超时和 16 MiB 上限；下载元数据继续执行 NCM CDN 校验及 5 MiB 嵌入封面校验。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- cargo test -p sumi-app：813 passed、5 ignored；stretch_candidate 5 passed；stretch_delivery 10 passed。
+- cargo test -p sumi-desktop-gpui：215 passed、6 ignored。
+- cargo fmt -p sumi-app -p sumi-desktop-gpui -- --check 与 git diff --check 均通过。
+
+### Next Steps
+
+- 继续处理 GPUI 结构审查中未修复的问题。

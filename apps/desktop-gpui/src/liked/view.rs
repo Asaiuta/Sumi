@@ -294,6 +294,15 @@ impl LikedView {
 impl Render for LikedView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.visible.len();
+        let current_song = (self.online && count > 0)
+            .then(|| {
+                self.client
+                    .playback
+                    .lock()
+                    .ok()
+                    .and_then(|playback| playback.track_id)
+            })
+            .flatten();
         self.scroll
             .sync(count, 1, px(crate::track_row::row_height(cx)));
         let page = div()
@@ -327,23 +336,21 @@ impl Render for LikedView {
                                 .into_any_element();
                         }
                         if this.online {
-                            let song = this.client.playback.lock().ok().and_then(|p| p.track_id);
-                            let target = crate::list_actions::Target::online(
-                                &this.remote[this.visible[row]],
-                            );
+                            let id = this.remote[this.visible[row]].id.track();
+                            let view = cx.entity().downgrade();
                             let actions = this.row_actions.downgrade();
                             let client = this.client.clone();
                             let activate = cx.listener(move |this, _, _, cx| {
                                 if this.selection.active {
                                     this.toggle_row(row, cx);
                                 } else if let Some(id) = this.remote[this.visible[row]].id.track() {
-                                    this.client.send(crate::client::Command::PlayOnline(id));
+                                    this.client.play_online(id);
                                 }
                             });
-                            crate::online_track::presentation(
+                            let row_element = crate::online_track::presentation(
                                 &this.remote[this.visible[row]],
                                 row,
-                                song,
+                                current_song,
                                 &this.client,
                                 crate::online_track::PresentationOptions {
                                     show_album: true,
@@ -357,20 +364,35 @@ impl Render for LikedView {
                                 window,
                                 cx,
                                 activate,
+                            );
+                            crate::online_track::selection_or_double_click(
+                                row_element,
+                                cx,
+                                |this| this.selection.active,
+                                move |this, cx| this.toggle_row(row, cx),
+                                move |this, _| {
+                                    if let Some(id) = this.remote[this.visible[row]].id.track() {
+                                        this.client.play_online(id);
+                                    }
+                                },
                             )
-                            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                                if this.selection.active {
-                                    this.toggle_row(row, cx);
-                                } else if event.click_count() == 2
-                                    && let Some(id) = this.remote[this.visible[row]].id.track()
-                                {
-                                    this.client.send(crate::client::Command::PlayOnline(id));
-                                }
-                            }))
                             .context_menu(move |menu, _, cx| {
+                                let target = view
+                                    .read_with(cx, |this, _| {
+                                        this.visible
+                                            .get(row)
+                                            .and_then(|&index| this.remote.get(index))
+                                            .filter(|entry| entry.id.track() == id)
+                                            .map(crate::list_actions::Target::online)
+                                    })
+                                    .ok()
+                                    .flatten();
+                                let Some(target) = target else {
+                                    return menu;
+                                };
                                 crate::list_actions::menu(
                                     menu,
-                                    target.clone(),
+                                    target,
                                     client.clone(),
                                     actions.clone(),
                                     cx,

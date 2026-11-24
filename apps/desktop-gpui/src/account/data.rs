@@ -1,48 +1,24 @@
-//! Credentials are consumed by the application; UI retains only an opaque challenge.
 use anyhow::Result;
-use serde::Deserialize;
 use sumi_app::application::{
     AppServices,
-    accounts::{
-        AccountSnapshot,
-        login::{LoginResult, QrLoginChallenge},
-    },
+    accounts::{AccountSnapshot, AccountSummary, login::LoginResult},
     jobs::Cancellation,
+    ncm::native_operations::SubscriptionCounts,
 };
-#[derive(Clone, Deserialize)]
-pub struct Account {
-    pub user_id: u64,
-    pub nickname: Option<String>,
-    pub avatar_url: Option<String>,
-    pub has_cookie: bool,
-}
-#[derive(Default, Deserialize)]
-pub struct Accounts {
-    pub revision: u64,
-    pub accounts: Vec<Account>,
-    pub active_user_id: Option<u64>,
-}
-impl Accounts {
-    pub fn active(&self) -> Option<&Account> {
-        self.accounts
-            .iter()
-            .find(|a| Some(a.user_id) == self.active_user_id && a.has_cookie)
-    }
-}
-#[derive(Clone, Copy, Default)]
-pub struct Counts {
-    pub playlists: u64,
-    pub albums: u64,
-    pub artists: u64,
-}
+
+pub use sumi_app::application::{
+    accounts::AccountSnapshot as Accounts, ncm::native_operations::SubscriptionCounts as Counts,
+};
+
 pub enum Job {
     Accounts,
     Summary(u64),
     Create,
-    Poll(QrLoginChallenge),
+    Poll(sumi_app::application::accounts::login::QrLoginChallenge),
     Login(String),
     Logout,
 }
+
 pub enum Outcome {
     Accounts(Accounts),
     Summary {
@@ -50,7 +26,7 @@ pub enum Outcome {
         counts: Counts,
     },
     Created {
-        key: QrLoginChallenge,
+        key: sumi_app::application::accounts::login::QrLoginChallenge,
         image: image::RgbaImage,
     },
     Waiting,
@@ -59,24 +35,18 @@ pub enum Outcome {
     SignedIn(Accounts),
     Cancelled,
 }
-impl From<AccountSnapshot> for Accounts {
-    fn from(value: AccountSnapshot) -> Self {
-        Self {
-            revision: value.revision,
-            accounts: value
-                .accounts
-                .into_iter()
-                .map(|a| Account {
-                    user_id: a.user_id as u64,
-                    nickname: a.nickname,
-                    avatar_url: a.avatar_url,
-                    has_cookie: a.has_cookie,
-                })
-                .collect(),
-            active_user_id: value.active_user_id.and_then(|id| u64::try_from(id).ok()),
-        }
-    }
+
+pub fn active(accounts: &AccountSnapshot) -> Option<&AccountSummary> {
+    accounts
+        .accounts
+        .iter()
+        .find(|account| Some(account.user_id) == accounts.active_user_id && account.has_cookie)
 }
+
+pub fn active_user_id(accounts: &AccountSnapshot) -> Option<u64> {
+    active(accounts).and_then(|account| u64::try_from(account.user_id).ok())
+}
+
 pub async fn run(app: &AppServices, job: Job, cancelled: &Cancellation) -> Result<Outcome> {
     if cancelled.is_cancelled() {
         return Ok(Outcome::Cancelled);
@@ -84,24 +54,15 @@ pub async fn run(app: &AppServices, job: Job, cancelled: &Cancellation) -> Resul
     let result = match job {
         Job::Accounts => {
             return Ok(Outcome::Accounts(
-                app.accounts().snapshot()?.result().await?.into(),
+                app.accounts().snapshot()?.result().await?,
             ));
         }
         Job::Summary(user) => {
-            let counts = app.ncm().subscription_counts(user)?.result().await?;
-            return Ok(Outcome::Summary {
-                user,
-                counts: Counts {
-                    playlists: counts.playlists,
-                    albums: counts.albums,
-                    artists: counts.artists,
-                },
-            });
+            let counts: SubscriptionCounts = app.ncm().subscription_counts(user)?.result().await?;
+            return Ok(Outcome::Summary { user, counts });
         }
         Job::Logout => {
-            return Ok(Outcome::Accounts(
-                app.accounts().logout()?.result().await?.into(),
-            ));
+            return Ok(Outcome::Accounts(app.accounts().logout()?.result().await?));
         }
         Job::Create => {
             app.accounts()
@@ -158,9 +119,10 @@ pub async fn run(app: &AppServices, job: Job, cancelled: &Cancellation) -> Resul
         LoginResult::Waiting => Outcome::Waiting,
         LoginResult::Scanned => Outcome::Scanned,
         LoginResult::Expired => Outcome::Expired,
-        LoginResult::SignedIn(accounts) => Outcome::SignedIn(accounts.into()),
+        LoginResult::SignedIn(accounts) => Outcome::SignedIn(accounts),
     })
 }
+
 pub fn cancellation() -> Cancellation {
     Cancellation::default()
 }

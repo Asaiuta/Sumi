@@ -56,7 +56,7 @@ impl CloudView {
                     .iter()
                     .map(|&i| &self.tracks[i])
                     .filter(|entry| self.selected(entry))
-                    .filter_map(|entry| crate::downloads::track(&entry.queue_track()))
+                    .filter_map(crate::downloads::track)
                     .collect();
                 crate::downloads::enqueue(tracks, None, cx);
             }
@@ -105,7 +105,6 @@ impl CloudView {
             return;
         }
         let client = self.client.clone();
-        let generation = client.begin_online_preparation();
         let epoch = self.selection.epoch;
         let user = self.user;
         let identity = (user, self.account_revision);
@@ -115,21 +114,15 @@ impl CloudView {
             .iter()
             .map(|&i| &self.tracks[i])
             .filter(|track| track.id.track().is_some_and(|id| ids.contains(&id)))
-            .map(|track| track.queue_track())
+            .cloned()
             .collect();
-        let work = cx.background_executor().spawn(async move {
-            crate::online_playback::queue(
-                &client,
-                tracks,
-                generation,
-                Some(identity),
-                crate::online_playback::QueueAction::BatchNext,
-            )
-            .await
-        });
-        self.prepare = Some(cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |this, cx| {
+        self.prepare = crate::online_playback::queue_task(
+            client,
+            tracks,
+            Some(identity),
+            crate::online_playback::QueueAction::BatchNext,
+            cx,
+            move |this, result, cx| {
                 this.prepare = None;
                 if this.user == user {
                     match result {
@@ -143,8 +136,8 @@ impl CloudView {
                     }
                 }
                 cx.notify();
-            });
-        }));
+            },
+        );
     }
     pub(super) fn deletion_dialog(
         &self,

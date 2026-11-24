@@ -356,28 +356,17 @@ impl CloudView {
         if self.prepare.is_some() || self.loading || self.more || self.tracks.is_empty() {
             return;
         }
-        let tracks = self
-            .tracks
-            .iter()
-            .map(|track| track.queue_track())
-            .collect::<Vec<_>>();
+        let tracks = self.tracks.iter().cloned().collect::<Vec<_>>();
         let client = self.client.clone();
-        let generation = client.begin_online_preparation();
         let user = self.user;
         let identity = (user, self.account_revision);
-        let work = cx.background_executor().spawn(async move {
-            crate::online_playback::queue(
-                &client,
-                tracks,
-                generation,
-                Some(identity),
-                crate::online_playback::QueueAction::Play(0),
-            )
-            .await
-        });
-        self.prepare = Some(cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |this, cx| {
+        self.prepare = crate::online_playback::queue_task(
+            client,
+            tracks,
+            Some(identity),
+            crate::online_playback::QueueAction::Play(0),
+            cx,
+            move |this, result, cx| {
                 this.prepare = None;
                 if this.user == user {
                     match result {
@@ -386,8 +375,8 @@ impl CloudView {
                     }
                 }
                 cx.notify();
-            });
-        }));
+            },
+        );
         cx.notify();
     }
 }

@@ -180,9 +180,9 @@ impl Render for OffsetControl {
             .anchor(Anchor::RightCenter)
             .offset(px(8.));
         if presence.should_render() {
-            let step = |id, glyph, delta| {
+            let step = |id, glyph, label: SharedString, delta| {
                 Button::new(id)
-                    .accessibility_label(crate::i18n::control_label(glyph).into_owned())
+                    .accessibility_label(label)
                     .w(px(28.))
                     .h_full()
                     .flex_shrink_0()
@@ -254,7 +254,12 @@ impl Render for OffsetControl {
                         .flex()
                         .items_center()
                         .overflow_hidden()
-                        .child(step("offset-decrement", "assets.lyrics_500_ms", -100))
+                        .child(step(
+                            "offset-decrement",
+                            "assets.lyrics_500_ms",
+                            crate::tr!("player.offset_minus_100_ms").into(),
+                            -100,
+                        ))
                         .child(
                             crate::text_input::TextInput::new(&self.input)
                                 .foreground(ink)
@@ -273,7 +278,12 @@ impl Render for OffsetControl {
                                 .text_color(tint(ink, 0.6))
                                 .child("ms"),
                         )
-                        .child(step("offset-increment", "assets.lyrics_500_ms_105", 100)),
+                        .child(step(
+                            "offset-increment",
+                            "assets.lyrics_500_ms_105",
+                            crate::tr!("player.offset_plus_100_ms").into(),
+                            100,
+                        )),
                 )
                 .child(
                     ActionButton::labeled("offset-reset", crate::tr!("assets.reset"), "", 24.)

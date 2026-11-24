@@ -1,29 +1,8 @@
-//! Homepage DTOs; unavailable statistics remain unavailable instead of becoming zero.
+//! Homepage service loading and presentation data.
 use anyhow::Result;
-use serde::Deserialize;
+use sumi_app::app_database::{ListeningSummary, ListeningTopTrack};
 use sumi_app::application::AppServices;
 
-#[derive(Default, Deserialize)]
-pub struct Summary {
-    pub week_listened_ms: u64,
-    pub streak_days: u64,
-    #[serde(default)]
-    pub week_favorite_adds: Option<u64>,
-}
-
-#[derive(Deserialize)]
-pub struct Track {
-    pub media_id: String,
-    pub track_id: Option<sumi_app::TrackId>,
-    pub source_path: String,
-    pub title: Option<String>,
-    pub artist: Option<String>,
-    pub external_artwork_url: Option<String>,
-    pub has_cover_art: bool,
-    pub play_count: u64,
-}
-
-#[derive(Deserialize)]
 pub struct Card {
     pub id: u64,
     pub title: String,
@@ -31,46 +10,25 @@ pub struct Card {
     pub cover_url: Option<String>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default)]
 pub struct Feed {
     pub authenticated: bool,
     pub radar_playlists: Vec<Card>,
     pub recommended_playlists: Vec<Card>,
     pub featured_artists: Vec<Card>,
     pub new_albums: Vec<Card>,
-    #[serde(default)]
     pub errors: Vec<FeedError>,
 }
 
-#[derive(Deserialize)]
 pub struct FeedError {
     pub section: String,
     pub message: String,
 }
 
-pub async fn listening(app: &AppServices) -> Result<(Summary, Vec<Track>)> {
+pub async fn listening(app: &AppServices) -> Result<(ListeningSummary, Vec<ListeningTopTrack>)> {
     let summary = app.library().listening_summary()?.result().await?;
     let tracks = app.library().top_tracks(6)?.result().await?;
-    Ok((
-        Summary {
-            week_listened_ms: summary.week_listened_ms,
-            streak_days: summary.streak_days,
-            week_favorite_adds: None,
-        },
-        tracks
-            .into_iter()
-            .map(|t| Track {
-                media_id: t.media_id,
-                track_id: t.track_id,
-                source_path: t.source_path,
-                title: t.title,
-                artist: t.artist,
-                external_artwork_url: t.external_artwork_url,
-                has_cover_art: t.has_cover_art,
-                play_count: t.play_count,
-            })
-            .collect(),
-    ))
+    Ok((summary, tracks))
 }
 pub async fn feed(app: &AppServices) -> Result<Feed> {
     let account = app.accounts().snapshot()?.result().await?;

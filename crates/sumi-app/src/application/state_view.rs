@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use crate::app_database::{AppDatabase, PlaybackRuntimeSnapshot};
 use crate::config::{normalization_mode_to_string, NormalizationMode};
-use crate::player::{AudioPlayer, OutputInfo, PlayerState};
+use crate::player::{AudioPlayer, OutputInfo, PlayerState, RepeatMode, ShuffleMode};
 
 use super::state::AppState;
 
@@ -81,8 +81,8 @@ pub struct PlaybackSnapshot {
     pub year: Option<u32>,
     pub has_cover_art: bool,
     pub external_artwork_url: Option<String>,
-    pub repeat_mode: String,
-    pub shuffle_mode: String,
+    pub repeat_mode: RepeatMode,
+    pub shuffle_mode: ShuffleMode,
 }
 
 pub(crate) fn get_player_state(player: &AudioPlayer) -> PlaybackSnapshot {
@@ -190,8 +190,8 @@ pub(crate) fn get_player_state(player: &AudioPlayer) -> PlaybackSnapshot {
         year: metadata.year,
         has_cover_art: metadata.cover_art.is_some(),
         external_artwork_url: None,
-        repeat_mode: shared.repeat_mode().as_str().to_string(),
-        shuffle_mode: shared.shuffle_mode().as_str().to_string(),
+        repeat_mode: shared.repeat_mode(),
+        shuffle_mode: shared.shuffle_mode(),
     }
 }
 
@@ -412,8 +412,8 @@ mod tests {
             year: None,
             has_cover_art: false,
             external_artwork_url: None,
-            repeat_mode: "off".to_string(),
-            shuffle_mode: "off".to_string(),
+            repeat_mode: RepeatMode::Off,
+            shuffle_mode: ShuffleMode::Off,
         }
     }
 

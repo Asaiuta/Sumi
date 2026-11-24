@@ -24,27 +24,155 @@ pub enum Route {
 }
 
 impl Route {
-    pub fn sidebar_index(&self) -> usize {
+    pub fn page(&self) -> Page {
         match self {
-            Self::Home | Self::Daily => 0,
-            Self::Library => 1,
-            Self::Artists | Self::Artist(_) | Self::ArtistAlbums(_) => 2,
-            Self::Albums | Self::Album(_) => 3,
-            Self::Folders => 4,
-            Self::Statistics => 5,
-            Self::Liked => 6,
-            Self::Favorites => 7,
-            Self::Cloud => 8,
-            Self::Downloads => 11,
-            Self::MediaSources => 9,
-            Self::Recent => 10,
-            Self::Playlist(_) => usize::MAX,
-            Self::Search(..) => 0,
-            Self::Online(route) => match route.kind {
-                crate::online::data::CollectionKind::Album => 1,
+            Self::Home => Page::Home,
+            Self::Daily => Page::Daily,
+            Self::Library
+            | Self::Folders
+            | Self::Artist(_)
+            | Self::ArtistAlbums(_)
+            | Self::Album(_)
+            | Self::Playlist(_) => Page::Library,
+            Self::Artists | Self::Albums => Page::Collections,
+            Self::Statistics => Page::Statistics,
+            Self::Liked => Page::Liked,
+            Self::Favorites => Page::Favorites,
+            Self::Cloud => Page::Cloud,
+            Self::Downloads => Page::Downloads,
+            Self::MediaSources => Page::MediaSources,
+            Self::Recent => Page::Recent,
+            Self::Search(..) => Page::Search,
+            Self::Online(_) => Page::Online,
+        }
+    }
+
+    pub fn sidebar_item(&self) -> Option<SidebarItem> {
+        match self {
+            Self::Home | Self::Daily | Self::Search(..) => Some(SidebarItem::Home),
+            Self::Library => Some(SidebarItem::Library),
+            Self::Artists | Self::Artist(_) | Self::ArtistAlbums(_) => Some(SidebarItem::Artists),
+            Self::Albums | Self::Album(_) => Some(SidebarItem::Albums),
+            Self::Folders => Some(SidebarItem::Folders),
+            Self::Statistics => Some(SidebarItem::Statistics),
+            Self::Liked => Some(SidebarItem::Liked),
+            Self::Favorites => Some(SidebarItem::Favorites),
+            Self::Cloud => Some(SidebarItem::Cloud),
+            Self::Downloads => Some(SidebarItem::Downloads),
+            Self::MediaSources => Some(SidebarItem::MediaSources),
+            Self::Recent => Some(SidebarItem::Recent),
+            Self::Playlist(_) => None,
+            Self::Online(route) => Some(match route.kind {
+                crate::online::data::CollectionKind::Album => SidebarItem::Library,
                 crate::online::data::CollectionKind::Artist
-                | crate::online::data::CollectionKind::Playlist => 0,
-            },
+                | crate::online::data::CollectionKind::Playlist => SidebarItem::Home,
+            }),
+        }
+    }
+
+    pub fn sidebar_selection(&self) -> Option<SidebarSelection> {
+        match self {
+            Self::Playlist(id) => Some(SidebarSelection::Playlist(PlaylistKey::Local(id.clone()))),
+            Self::Online(route) if route.kind == crate::online::data::CollectionKind::Playlist => {
+                Some(SidebarSelection::Playlist(PlaylistKey::Online(route.id)))
+            }
+            _ => self.sidebar_item().map(SidebarSelection::Navigation),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Home,
+    Daily,
+    Library,
+    Collections,
+    Statistics,
+    Liked,
+    Favorites,
+    Cloud,
+    Downloads,
+    MediaSources,
+    Recent,
+    Search,
+    Online,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlaylistKey {
+    Local(String),
+    Online(u64),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SidebarSelection {
+    Navigation(SidebarItem),
+    Playlist(PlaylistKey),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SidebarItem {
+    Home,
+    Library,
+    Artists,
+    Albums,
+    Folders,
+    Statistics,
+    Liked,
+    Favorites,
+    Cloud,
+    Downloads,
+    MediaSources,
+    Recent,
+}
+
+impl SidebarItem {
+    pub const ORDERED: [Self; 12] = [
+        Self::Home,
+        Self::Library,
+        Self::Artists,
+        Self::Albums,
+        Self::Folders,
+        Self::Statistics,
+        Self::Liked,
+        Self::Favorites,
+        Self::Cloud,
+        Self::Downloads,
+        Self::MediaSources,
+        Self::Recent,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Home => "assets.home",
+            Self::Library => "assets.library",
+            Self::Artists => "account.artists",
+            Self::Albums => "account.albums",
+            Self::Folders => "assets.folders",
+            Self::Statistics => "assets.stats",
+            Self::Liked => "assets.liked_songs",
+            Self::Favorites => "assets.favorites",
+            Self::Cloud => "assets.my_cloud",
+            Self::Downloads => "assets.downloads",
+            Self::MediaSources => "assets.media_sources",
+            Self::Recent => "assets.play_history",
+        }
+    }
+
+    pub const fn route(self) -> Route {
+        match self {
+            Self::Home => Route::Home,
+            Self::Library => Route::Library,
+            Self::Artists => Route::Artists,
+            Self::Albums => Route::Albums,
+            Self::Folders => Route::Folders,
+            Self::Statistics => Route::Statistics,
+            Self::Liked => Route::Liked,
+            Self::Favorites => Route::Favorites,
+            Self::Cloud => Route::Cloud,
+            Self::Downloads => Route::Downloads,
+            Self::MediaSources => Route::MediaSources,
+            Self::Recent => Route::Recent,
         }
     }
 }
@@ -92,6 +220,131 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routes_resolve_to_their_sidebar_items() {
+        let cases = [
+            (Route::Home, Some(SidebarItem::Home)),
+            (Route::Daily, Some(SidebarItem::Home)),
+            (Route::Library, Some(SidebarItem::Library)),
+            (Route::Artists, Some(SidebarItem::Artists)),
+            (Route::Artist("A".into()), Some(SidebarItem::Artists)),
+            (Route::ArtistAlbums("A".into()), Some(SidebarItem::Artists)),
+            (Route::Albums, Some(SidebarItem::Albums)),
+            (Route::Album("A".into()), Some(SidebarItem::Albums)),
+            (Route::Folders, Some(SidebarItem::Folders)),
+            (Route::Statistics, Some(SidebarItem::Statistics)),
+            (Route::Liked, Some(SidebarItem::Liked)),
+            (Route::Favorites, Some(SidebarItem::Favorites)),
+            (Route::Cloud, Some(SidebarItem::Cloud)),
+            (Route::Downloads, Some(SidebarItem::Downloads)),
+            (Route::MediaSources, Some(SidebarItem::MediaSources)),
+            (Route::Recent, Some(SidebarItem::Recent)),
+            (Route::Playlist("P".into()), None),
+            (
+                Route::Search("query".into(), crate::ncm::Kind::Song),
+                Some(SidebarItem::Home),
+            ),
+            (
+                Route::Online(crate::online::data::DetailRoute {
+                    kind: crate::online::data::CollectionKind::Album,
+                    id: 1,
+                    albums: false,
+                }),
+                Some(SidebarItem::Library),
+            ),
+            (
+                Route::Online(crate::online::data::DetailRoute {
+                    kind: crate::online::data::CollectionKind::Artist,
+                    id: 1,
+                    albums: false,
+                }),
+                Some(SidebarItem::Home),
+            ),
+            (
+                Route::Online(crate::online::data::DetailRoute {
+                    kind: crate::online::data::CollectionKind::Playlist,
+                    id: 1,
+                    albums: false,
+                }),
+                Some(SidebarItem::Home),
+            ),
+        ];
+
+        for (route, expected) in cases {
+            assert_eq!(route.sidebar_item(), expected, "{route:?}");
+        }
+    }
+
+    #[test]
+    fn sidebar_selection_keeps_playlist_identity_without_storing_routes() {
+        assert_eq!(
+            Route::Playlist("local-id".into()).sidebar_selection(),
+            Some(SidebarSelection::Playlist(PlaylistKey::Local(
+                "local-id".into()
+            )))
+        );
+        assert_eq!(
+            Route::Online(crate::online::data::DetailRoute {
+                kind: crate::online::data::CollectionKind::Playlist,
+                id: 42,
+                albums: false,
+            })
+            .sidebar_selection(),
+            Some(SidebarSelection::Playlist(PlaylistKey::Online(42)))
+        );
+        assert_eq!(
+            Route::Album("album".into()).sidebar_selection(),
+            Some(SidebarSelection::Navigation(SidebarItem::Albums))
+        );
+    }
+
+    #[test]
+    fn routes_resolve_to_their_content_pages() {
+        let cases = [
+            (Route::Home, Page::Home),
+            (Route::Daily, Page::Daily),
+            (Route::Library, Page::Library),
+            (Route::Artists, Page::Collections),
+            (Route::Albums, Page::Collections),
+            (Route::Folders, Page::Library),
+            (Route::Statistics, Page::Statistics),
+            (Route::Liked, Page::Liked),
+            (Route::Favorites, Page::Favorites),
+            (Route::Cloud, Page::Cloud),
+            (Route::Downloads, Page::Downloads),
+            (Route::MediaSources, Page::MediaSources),
+            (Route::Recent, Page::Recent),
+            (Route::Artist("A".into()), Page::Library),
+            (Route::ArtistAlbums("A".into()), Page::Library),
+            (Route::Album("A".into()), Page::Library),
+            (Route::Playlist("P".into()), Page::Library),
+            (
+                Route::Search("query".into(), crate::ncm::Kind::Song),
+                Page::Search,
+            ),
+            (
+                Route::Online(crate::online::data::DetailRoute {
+                    kind: crate::online::data::CollectionKind::Playlist,
+                    id: 1,
+                    albums: false,
+                }),
+                Page::Online,
+            ),
+        ];
+
+        for (route, expected) in cases {
+            assert_eq!(route.page(), expected, "{route:?}");
+        }
+    }
+
+    #[test]
+    fn sidebar_items_round_trip_to_their_primary_routes() {
+        for item in SidebarItem::ORDERED {
+            assert_eq!(item.route().sidebar_item(), Some(item));
+        }
+    }
+
     #[test]
     fn branching_navigation_discards_only_the_forward_stack() {
         let mut history = History::default();

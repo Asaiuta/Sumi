@@ -15,6 +15,33 @@ use crate::{
 use gpui_kit::*;
 use std::sync::Arc;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RankingKind {
+    Tracks,
+    Albums,
+    Artists,
+}
+
+impl RankingKind {
+    const ALL: [Self; 3] = [Self::Tracks, Self::Albums, Self::Artists];
+
+    const fn icon(self) -> &'static str {
+        match self {
+            Self::Tracks => "assets.library",
+            Self::Albums => "account.albums",
+            Self::Artists => "account.artists",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Tracks => crate::tr!("statistics.most_played_songs"),
+            Self::Albums => crate::tr!("statistics.most_played_albums"),
+            Self::Artists => crate::tr!("statistics.most_played_artists"),
+        }
+    }
+}
+
 pub struct StatisticsView {
     client: Arc<Client>,
     active: bool,
@@ -22,8 +49,7 @@ pub struct StatisticsView {
     summary: library_summary::LibrarySummary,
     derivations: LatestRequest<Arc<Library>>,
     derivation: Option<Task<()>>,
-    activity: Option<data::Activity>,
-    songs: Vec<data::Song>,
+    snapshot: Option<data::Snapshot>,
     error: Option<crate::i18n::Message>,
     scroll: ScrollHandle,
     requests: LatestRequest<()>,
@@ -75,8 +101,7 @@ impl StatisticsView {
             summary: Default::default(),
             derivations: Default::default(),
             derivation: None,
-            activity: None,
-            songs: vec![],
+            snapshot: None,
             error: None,
             scroll: ScrollHandle::new(),
             requests: LatestRequest::default(),
@@ -142,9 +167,8 @@ impl StatisticsView {
                 this.task = None;
                 if this.requests.finish(generation) {
                     match result {
-                        Ok((activity, songs)) => {
-                            this.activity = Some(activity);
-                            this.songs = songs;
+                        Ok(snapshot) => {
+                            this.snapshot = Some(snapshot);
                             this.error = None;
                         }
                         Err(error) => this.error = Some(error),
@@ -155,29 +179,43 @@ impl StatisticsView {
             });
         }));
     }
-    fn open_rank(&self, kind: usize, index: usize, cx: &mut Context<Self>) {
-        if kind == 0 {
-            if let Some(song) = self.songs.get(index) {
-                self.client
-                    .send(song.track_id.map(Command::PlayOnline).unwrap_or_else(|| {
-                        Command::Load {
+    fn open_rank(&self, kind: RankingKind, index: usize, cx: &mut Context<Self>) {
+        match kind {
+            RankingKind::Tracks => {
+                if let Some(song) = self
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.top_tracks.get(index))
+                {
+                    if let Some(id) = song.track_id {
+                        self.client.play_online(id);
+                    } else {
+                        self.client.send(Command::Load {
                             path: song.source_path.clone(),
                             source_key: None,
-                        }
-                    }));
+                        });
+                    }
+                }
             }
-        } else if let Some(activity) = &self.activity {
-            let groups = if kind == 1 {
-                &activity.albums
-            } else {
-                &activity.artists
-            };
-            if let Some(group) = groups.get(index).filter(|g| g.local) {
-                cx.emit(Navigate(if kind == 1 {
-                    Route::Album(group.name.clone())
-                } else {
-                    Route::Artist(group.name.clone())
-                }));
+            RankingKind::Albums => {
+                if let Some(group) = self
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.activity.albums.get(index))
+                    .filter(|group| group.local)
+                {
+                    cx.emit(Navigate(Route::Album(group.name.clone())));
+                }
+            }
+            RankingKind::Artists => {
+                if let Some(group) = self
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.activity.artists.get(index))
+                    .filter(|group| group.local)
+                {
+                    cx.emit(Navigate(Route::Artist(group.name.clone())));
+                }
             }
         }
     }

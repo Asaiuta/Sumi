@@ -5,14 +5,22 @@ use std::{
 #[derive(Default)]
 pub struct Workers {
     handles: Mutex<Vec<JoinHandle<()>>>,
-    cancellation: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
+    shutdown: Mutex<Shutdown>,
+}
+#[derive(Default)]
+struct Shutdown {
+    requested: bool,
+    callbacks: Vec<Box<dyn Fn() + Send + Sync>>,
 }
 impl Workers {
     pub fn on_shutdown(&self, cancel: impl Fn() + Send + Sync + 'static) {
-        self.cancellation
-            .lock()
-            .expect("worker registry poisoned")
-            .push(Box::new(cancel));
+        let mut shutdown = self.shutdown.lock().expect("worker registry poisoned");
+        if shutdown.requested {
+            drop(shutdown);
+            cancel();
+        } else {
+            shutdown.callbacks.push(Box::new(cancel));
+        }
     }
     pub fn spawn(
         &self,
@@ -27,12 +35,15 @@ impl Workers {
         Ok(())
     }
     pub fn request_shutdown(&self) {
-        for cancel in self
-            .cancellation
-            .lock()
-            .expect("worker registry poisoned")
-            .iter()
-        {
+        let callbacks = {
+            let mut shutdown = self.shutdown.lock().expect("worker registry poisoned");
+            if shutdown.requested {
+                return;
+            }
+            shutdown.requested = true;
+            std::mem::take(&mut shutdown.callbacks)
+        };
+        for cancel in callbacks {
             cancel();
         }
     }
@@ -55,5 +66,36 @@ impl Drop for Workers {
         if let Err(error) = self.join() {
             log::error!("{error}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Workers;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[test]
+    fn shutdown_callbacks_run_once_across_request_join_and_drop() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let workers = Workers::default();
+        let callback_calls = calls.clone();
+        workers.on_shutdown(move || {
+            callback_calls.fetch_add(1, Ordering::SeqCst);
+        });
+
+        workers.request_shutdown();
+        workers.request_shutdown();
+        workers.join().unwrap();
+
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let late_calls = calls.clone();
+        workers.on_shutdown(move || {
+            late_calls.fetch_add(1, Ordering::SeqCst);
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }

@@ -19,7 +19,7 @@ pub struct Page {
 }
 pub async fn load(app: &AppServices, user: u64, offset: usize) -> Result<Page> {
     let page = app.ncm().cloud_page(user, offset)?.result().await?;
-    let tracks: Vec<Entry> = page.tracks.into_iter().map(Into::into).collect();
+    let tracks: Vec<Entry> = page.tracks;
     let index = crate::track_filter::SearchIndex::build(
         tracks
             .iter()
