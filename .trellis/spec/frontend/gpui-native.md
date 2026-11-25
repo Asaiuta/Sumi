@@ -29,14 +29,18 @@ is not a verified source match. See the active task's PRD and coverage matrix.
   current shared pixels and admits a bounded asynchronous size upgrade if needed.
 - `render_background(source: Option<Arc<Image>>, width: u32, height: u32,
   renderer: SvgRenderer) -> Result<Arc<RenderImage>>`
-- `platform::request(Request::{Show(Option<Action>), Hide, Quit, RefreshTitle}, &mut App)`
-  admits lifecycle work to one bounded owner. Native callbacks enqueue events only.
+- `platform::request(Request::{Show(Option<Action>), Hide, Quit}, &mut App)`
+  admits lifecycle work to one bounded owner. Native callbacks enqueue events only;
+  coalesced presentation refreshes use a separate capacity-one wake channel so a
+  full request queue cannot block dirty-state delivery.
 - `visibility::{set(bool, &mut App), is_visible(&Window, &App), window_visible(&Window)}`
   distinguishes the explicit main-window gate from auxiliary HWND visibility.
 - `platform::popup::{open(TrayState, i32, i32, &mut App), close(&mut App)}` owns one
   transient typed window for the tray root and child surfaces.
 - `cmd /c apps\desktop-gpui\scripts\build.cmd check` runs fmt, release tests,
   strict Clippy and the locked release build.
+- Rust cache locations follow the repository [AGENTS.md](../../../AGENTS.md).
+  Installed development tools and Codex memory may live outside the repository.
 
 ## 3. Request, environment and ownership contracts
 
@@ -54,7 +58,7 @@ is not a verified source match. See the active task's PRD and coverage matrix.
 - Playback, virtual library and virtual queue have separate invalidation.
   Share large snapshots with `Arc`; avoid rendering whole lists on playback ticks.
 - `client::Artwork` is a shared revisioned snapshot, not a single-consumer queue.
-  Player and native system integration clone its `Arc<Vec<u8>>`; neither may
+  Player and native system integration clone its `Arc<[u8]>`; neither may
   `mem::take` or clear the bytes. Only the guarded metadata producer replaces or
   clears the snapshot. A destructive player read can render correctly while
   leaving SMTC permanently empty at the same revision. The Arc clone shares the
@@ -65,11 +69,30 @@ is not a verified source match. See the active task's PRD and coverage matrix.
   rasterization runs off-thread, has a maximum 640-pixel edge and at most one
   in-flight job per player. Completion re-evaluates the latest size/artwork.
   This texture bound is not a total-memory or temporary-filter-memory bound.
-- Search hot words, suggestions and results use independent bounded request
-  lanes. `LatestRequest<T>` permits one running request and one replaceable
-  pending intent; invalidation rejects stale publication without pretending a
-  blocking HTTP operation was cancelled. Page offsets advance by raw provider
-  rows, while normalized items are deduplicated by provider identity.
+- `player::images::Pipeline` owns decode/scene/fade tasks and texture release as
+  an independent GPUI entity. PlayerView supplies artwork/viewport intent and reads
+  a presentation frame; it cannot mutate pipeline state. Hidden/background-disabled
+  transitions clear scene intent without abandoning a running synchronous job.
+- The player toolbox owns five mutually exclusive tools. Opening one dismisses
+  the previous tool synchronously before capturing destination focus, preserving
+  each dialog's own close and accepted-operation lifetime.
+- `cloud::upload::UploadDialog` is a separate entity owning its progress
+  subscription, picker, receipt waiter and focus. CloudView supplies the typed
+  account identity and open/dismiss intent. Picker results are bound to the
+  initiating account revision; close, account change and page deactivation drop
+  the picker waiter. Use the framework asynchronous path prompt and its native
+  cancellation lifecycle. Releasing a receipt waiter does not undo a mutation
+  already accepted by the upload service. Snapshot read errors clear on the next
+  successful read independently of operation errors.
+- Search suggestions and results use independent bounded request lanes.
+  `LatestRequest<T>` permits one running request and one replaceable pending
+  intent; invalidation rejects stale publication without pretending a blocking
+  HTTP operation was cancelled. Hot words are an unparameterized one-shot read
+  owned by one task and cached after success. Page offsets advance by raw
+  provider rows, while normalized items are deduplicated by provider identity.
+- High-frequency window-placement updates go through `JsonStore`'s background
+  writer. It coalesces updates until the 250 ms quiet period and flushes the
+  latest pending value when the store shuts down.
 - GPUI Kit `Input::h` configures multiline input height. Use
   `Styled::h(Input::new(...), px(40.))` for the search dialog's single-line box.
   `Dialog` Confirm may precede deferred `InputEvent::PressEnter`: route both to
@@ -118,7 +141,9 @@ is not a verified source match. See the active task's PRD and coverage matrix.
   an old callback must not close a replacement popup or touch a recycled HWND.
 - Taskbar cover previews use the current shared `Artwork` only when its media ID
   matches playback. Decode off-thread with the shared 640-pixel image bound and
-  reject stale media/revision results before publishing. The HWND owner retains a
+  reject stale media/revision results before publishing. Keep the running decoder
+  until completion and coalesce one pending replacement; cancelling a Task waiter
+  cannot interrupt synchronous decoding. The HWND owner retains a
   bounded premultiplied BGRA DIB and one requested-size thumbnail; DWM callbacks
   read that cache without entering GPUI or decoding. Replacing artwork or disabling
   the preference releases cached bitmaps, updates iconic attributes and invalidates
@@ -228,6 +253,11 @@ or invalidate unrelated library routes.
   and the result is presented as lifecycle cancellation.
 
 ## 6. Required tests and evidence
+
+- Add regression tests only when existing checks do not cover a concrete failure mode.
+  For a newly required regression test, first encode boundary and failure cases,
+  run it against the existing implementation to establish that it fails, then
+  change the implementation. Do not shape assertions around the new implementation.
 
 - Unit assertions cover typed snapshot/event ordering, transport-clock bounds, stale
   metadata clearing, lyric boundaries, and nonuniform opaque background pixels.
@@ -593,8 +623,11 @@ crate::surface::state(
   replaces the pending destination. Reduced motion commits immediately.
 - `Route::page()` is the exhaustive content-page mapping used by Shell activation,
   rendering and probes. `Route::sidebar_selection()` derives the selected
-  navigation item or playlist identity. Sidebar state stores that selection,
-  never a second full `Route`; keep playlist identity qualified as local or online.
+  navigation item or playlist identity. Shell and Sidebar share one `Entity<History>`;
+  Sidebar derives its selection directly from that authority. `displayed_route`
+  is only the route-fade snapshot. Page activation is an exhaustive lifecycle
+  projection, not another writable route. Keep playlist identity qualified as
+  local or online.
 
 ### Shared application dispatch (2026-11-14)
 
@@ -710,6 +743,10 @@ Report private working set (QueryWorkingSet Shared=0) alongside RSS and Private
 Bytes; MEM_PRIVATE region type is a different classification. Shared=1 marks
 shareable pages, not multiple current users. Do not relabel Windows estimates as
 precise PSS or substitute private working set for an existing RSS target.
+
+Native visual `Inspect` is read-only: it must not dismiss player tools or change
+focus before a capture. Probe actions that actually navigate or open surfaces own
+their dismissal policy; they do not inherit the user-action dispatch side effects.
 
 CPU savings require a separate smoothness check: distinguish CPU layout/paint
 duration, application Present interval, displayed interval and input-to-visible
@@ -920,6 +957,15 @@ calls and allocation traffic separately; neither proves Present/RSS acceptance.
 
 ## Anchored popup geometry
 
+Context/dropdown menus share one window-owned `menu::Host`, mounted by a base
+RootPlugin. Rows create neither menu entities nor focus handles. The immutable
+menu tree supports recursive surfaces; `Positioner::tracked_side_bounds` records
+actual submenu anchors and flips at viewport edges. Close the previous menu and
+release its entity borrow before deferred callbacks run, so callbacks can open
+another menu. A second press on the open dropdown trigger prevents default focus
+transfer before click; the click then closes the same host. Host changes refresh
+the owning window because trigger styling lives outside the host entity.
+
 Use `Popup::flip()` when a selector should prefer the opposite side if it runs
 out of space. The positioner uses measured content and current trigger bounds.
 For that popup, use `on_position` to capture the trigger bounds for dismissal.
@@ -931,6 +977,12 @@ Verify toggle and flip with real-window input where a scenario covers them.
 - Obtain library/queue snapshots directly from typed application services.
   Project on read workers and share retained collections with `Arc`; do not
   serialize internal snapshots to JSON or recreate response envelopes.
+- Retain `LibraryCatalogRecord`, `LibraryTrackSummaryRecord` and
+  `QueueEntryRecord` through the UI catalog. Local catalog keys, queue entry
+  IDs, selection and service commands use the service's signed integer domain.
+  GPUI keyed elements preserve those 64-bit identities at the widget boundary.
+  Queue display order is derived from `shuffle_index.unwrap_or(position_index)`,
+  while provider track identity remains the provider-qualified `TrackId`.
 - The read service owns the initial catalog loading transition. Publish loading
   before the first projection, then clear it on success, unchanged snapshots,
   or failure. Refreshes after an accepted snapshot retain the current view
@@ -994,3 +1046,49 @@ ownership or shared entry point instead of accumulating local guards,
 compatibility branches, or wrappers. Keep the refactor bounded by the verified
 responsibility, preserve existing caller behavior unless the requested outcome
 changes it, and update this contract when a confirmed fix changes an invariant.
+
+Settings search indexes the same row definitions used by the content pane.
+Build category controls, custom row content and UI synchronization only for the
+selected page; project other categories through row metadata during index
+refreshes.
+
+Settings cache inspection and file clearing belong to `cache::Usage`, including
+the operation receipt, raw service snapshot and confirmation. While a clear
+confirmation is pending, refresh must not occupy its operation slot. Closing
+Settings dismisses the confirmation but retains an accepted operation through
+completion. Mount the confirmation at the Settings root so changing categories
+cannot detach a pending decision with the usage card. Online cache budget edits
+remain part of `OnlineSettings`; cache-directory changes use restart maintenance.
+See the [cache lifecycle evidence](../../research/11-24-gpui-structural-audit/validation/settings-cache-followup/README.md).
+
+
+## Shared ownership after the structural audit (2026-11-25)
+
+`remote.rs` owns confirmed service-setting lanes for Settings and Player;
+`track_menu.rs` owns immutable menu contexts, action sections and clipboard
+values. `recognition.rs` is an independent feature. `lyric_timing.rs` and
+`lyric_content::word_spans` share normalized timing and UTF-8 ranges between
+lyric surfaces; each surface still owns its layout and paint geometry.
+
+Playback failures enter `feedback::Inbox`, a FIFO with 32 retained messages and
+an overflow summary, independently of playback snapshots. Successful playback
+cannot acknowledge these failures. The main Notice stops consuming and cancels
+its expiry timer while hidden, then resumes on visibility. Generic local UI
+notices still use `feedback::show`.
+
+NativeOwner alone holds the desired taskbar cover key. Its decode lane retains
+one actual running synchronous job until completion and one replaceable pending
+intent. The callback cache owns accepted pixels and lazily creates bounded DIBs;
+publish pixels and release the RefCell borrow before invoking DWM. Read
+WM_DWMSENDICONICTHUMBNAIL dimensions from lParam. Failure clears/disables the
+preview; a new key can start a fresh request.
+
+The service metadata `Field` enum owns field identity, numeric limits and text
+limits used by native editing and tag read/write validation. UI batch/candidate
+budgets additionally bound unsubmitted drafts. Settings font bindings carry
+labels, groups and their persisted field with the editor; preference invalidation
+uses exhaustive Scope matches rather than a parallel positional Boolean table.
+
+The 189 finding dispositions and the native/check evidence are recorded in the
+[structural audit](../../research/11-24-gpui-structural-audit.md). Retained designs
+are explicit decisions, not unimplemented promises or inferred owner approvals.
