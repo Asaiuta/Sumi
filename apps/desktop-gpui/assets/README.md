@@ -12,13 +12,16 @@ icons/sumi.svg is based on the user-provided square SVG. Its background card and
 The geometry is extracted from rendered SVGs or the same installed icon modules.
 Lucide icons retain their original paths and stroke attributes; the Next brand
 and heart-mode marks retain their upstream geometry. These are vector assets,
-not screenshots of the reference UI. The upstream application is AGPL-3.0;
+not screenshots of the reference UI.
+`icons/next/brand.svg` retains the installed composite as a geometry reference;
+the native view embeds the split `brand-disc.svg` and `brand-note.svg` so their
+colors and rotation can be controlled independently. The upstream application is AGPL-3.0;
 Lucide's ISC license and applicable notices are included in `licenses/`.
 
 `icons/next/clock.svg` uses the geometry in installed 1.2.0 renderer module
 `clock-_4eD7DPU.js` for the statistics duration card. The historical filenames
 `user.svg` and `user-round.svg` are reversed relative to Lucide's component
-names: use the geometry through `icon_path`, not the filename's apparent name.
+names: use the geometry through `assets::Icon`, not the filename's apparent name.
 
 `logo.ttf` is the installed Next renderer's Poppins Medium font, decoded from its
 WOFF2 without changing glyph outlines or names. Use the typographic family
@@ -37,7 +40,7 @@ License sources:
 `CoverList-DpDw2zg4.js` artist fallback. `icons/next/folder-open.svg` preserves
 the path from that installation's `download-DPaBaNZG.js` Lucide module.
 
-SVGs were extracted from the historical AudioPlayer DOM at revision
+The unused root-level SVGs were removed on 2026-11-25 after checking source and tooling references. Their original bytes remain available in Git history. They were extracted from the historical AudioPlayer DOM at revision
 0df00e6876abc547e9f26bd16ac302d01c1373f5 by the former scripts/capture-reference.cjs.
 Geometry/viewBox/stroke data is preserved; currentColor becomes an alpha mask
 for native GPUI tinting. The original project asset licenses continue to apply.
@@ -50,8 +53,7 @@ is a different loading-state asset and must not replace it.
 
 `wordmark.svg` contains the earlier AudioPlayer brand font's outlines
 for the fixed SPlayer brand (3724 font units, 81.928 px at 22 px). It avoids a
-platform font fallback changing the brand's width. `icons/brand.svg` preserves
-the original paths with the reference theme's computed base/accent fills.
+platform font fallback changing the brand's width. The removed `icons/brand.svg` preserved the original paths with the reference theme's computed base/accent fills.
 
 The reference's Windows Chinese text resolves to Microsoft YaHei UI, confirmed
 through CDP's platform-font inspection. The native text system specifies that
