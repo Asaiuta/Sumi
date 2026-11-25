@@ -7,9 +7,11 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
+    time::Duration,
 };
 
 const MAX_BYTES: u64 = 64 * 1024;
+const WRITE_QUIET_PERIOD: Duration = Duration::from_millis(250);
 
 pub struct JsonStore<T> {
     pub initial: T,
@@ -31,9 +33,9 @@ impl<T: Default + Serialize + DeserializeOwned + Send + 'static> JsonStore<T> {
         let work = pending.clone();
         let (wake, receiver) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
-            .name("native-preferences".into())
+            .name(format!("native-json-{label}"))
             .spawn(move || {
-                while receiver.recv().is_ok() {
+                let flush = || {
                     let value = work.lock().ok().and_then(|mut value| value.take());
                     if let Some(value) = value
                         && let Err(error) = write(&path, &value)
@@ -41,6 +43,27 @@ impl<T: Default + Serialize + DeserializeOwned + Send + 'static> JsonStore<T> {
                         log::error!("Cannot save {label}: {error:#}");
                         let _ = errors_tx
                             .try_send(crate::tm!("json_store.could_not_save", label = label));
+                    }
+                };
+                loop {
+                    match receiver.recv() {
+                        Ok(()) => {
+                            let disconnected = loop {
+                                match receiver.recv_timeout(WRITE_QUIET_PERIOD) {
+                                    Ok(()) => continue,
+                                    Err(mpsc::RecvTimeoutError::Timeout) => break false,
+                                    Err(mpsc::RecvTimeoutError::Disconnected) => break true,
+                                }
+                            };
+                            flush();
+                            if disconnected {
+                                break;
+                            }
+                        }
+                        Err(_) => {
+                            flush();
+                            break;
+                        }
                     }
                 }
             })?;
@@ -84,7 +107,7 @@ pub(crate) fn read_optional<T: DeserializeOwned>(path: &Path, limit: u64) -> Res
     file.take(limit + 1).read_to_end(&mut bytes)?;
     ensure!(
         bytes.len() as u64 <= limit,
-        "JSON preferences exceed size limit"
+        "JSON document exceeds size limit"
     );
     Ok(Some(serde_json::from_slice(&bytes)?))
 }
@@ -104,9 +127,9 @@ pub(crate) fn write_bounded<T: Serialize>(path: &Path, value: &T, limit: u64) ->
     let bytes = serde_json::to_vec(value)?;
     ensure!(
         bytes.len() as u64 <= limit,
-        "JSON preferences exceed size limit"
+        "JSON document exceeds size limit"
     );
-    fs::create_dir_all(path.parent().context("Preferences path has no parent")?)?;
+    fs::create_dir_all(path.parent().context("JSON path has no parent")?)?;
     let temporary = path.with_extension(format!("{}.tmp", rand::random::<u64>()));
     let result = (|| {
         let mut file = fs::File::create(&temporary)?;
@@ -118,7 +141,7 @@ pub(crate) fn write_bounded<T: Serialize>(path: &Path, value: &T, limit: u64) ->
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
-    result.context("Replace preferences atomically")
+    result.context("Replace JSON document atomically")
 }
 
 #[cfg(test)]
