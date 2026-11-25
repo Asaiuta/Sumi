@@ -1,9 +1,11 @@
 """Offline local lyric library acceptance on an inactive, owned Win32 desktop."""
 import argparse
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
+import struct
 import time
 from xml.sax.saxutils import escape
 
@@ -18,6 +20,28 @@ from capture import sha256, write_json
 from embedded import EmbeddedEndpoint
 from fixture import OwnedChild
 from windows import NativeWindow, dpi_aware, user, require_isolated_desktop
+
+
+def create_lyric_fixture(fixture, music):
+    """Own the matching identity independently of the general visual corpus."""
+    music.mkdir(parents=True, exist_ok=False)
+    cover = io.BytesIO()
+    fixture.Image.new('RGB', (256, 256), (64, 58, 128)).save(cover, format='JPEG')
+    tags = b''.join(fixture.frame(kind, b'\x01' + text.encode('utf-16')) for kind, text in (
+        ('TIT2', 'Midnight Walk'), ('TPE1', 'Visual Study'), ('TALB', 'Local lyric acceptance'),
+    ))
+    tags += fixture.frame('APIC', b'\x00image/jpeg\x00\x03\x00' + cover.getvalue())
+    length = len(tags)
+    id3 = b'ID3\x03\0\0' + bytes((length >> shift) & 127 for shift in (21, 14, 7, 0)) + tags
+    pcm_bytes = 40 * 16000 * 2
+    prefix = b'WAVE' + fixture.chunk(b'fmt ', struct.pack('<HHIIHH', 1, 1, 16000, 32000, 2, 16))
+    metadata = fixture.chunk(b'id3 ', id3)
+    with (music / 'Midnight Walk.wav').open('xb') as stream:
+        stream.write(b'RIFF' + struct.pack('<I', len(prefix) + 8 + pcm_bytes + len(metadata)) + prefix)
+        stream.write(b'data' + struct.pack('<I', pcm_bytes))
+        stream.seek(pcm_bytes, io.SEEK_CUR)
+        stream.write(metadata)
+    (music / 'Midnight Walk.lrc').write_text('[00:00]Sidecar baseline\n', encoding='utf-8')
 
 
 def until(read, accept, timeout=20):
@@ -62,20 +86,23 @@ def choose_folder(pid, path):
     raise RuntimeError(f"folder picker did not accept the owned local path: edit={edit} button={button}")
 
 
-def run(binary, out, mode):
+def run(binary, out, mode, preferences_template):
     if not os.environ.get('CODEX_ACCEPTANCE_DESKTOP'):
         raise RuntimeError('Run through isolated_desktop.py without --background')
     out.mkdir(parents=True, exist_ok=False)
     profile = out / 'profile'
     profile.mkdir()
-    write_json(profile / 'preferences.json', dict(locale='en-US', close_action='quit', remember_close_choice=True,
-        global_enabled=False, system_media_controls=False, color_mode=mode, reduce_motion=True))
+    preferences = json.loads(preferences_template.read_text(encoding='utf-8'))
+    preferences.update(locale='en-US', close_action='quit', remember_close_choice=True,
+        global_enabled=False, system_media_controls=False, color_mode=mode, reduce_motion=True,
+        local_lyrics=dict(enabled=False, directories=[]), lyric_offsets=[])
+    write_json(profile / 'preferences.json', preferences)
     source = Path(__file__).resolve().parents[3] / 'apps/desktop-gpui/scripts/make-visual-fixture.py'
     spec = importlib.util.spec_from_file_location('visual_fixture', source)
     fixture = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fixture)
     music = out / 'music'
-    fixture.create(music)
+    create_lyric_fixture(fixture, music)
     repo_a, repo_b = out / 'TTML Library', out / 'LRC Library'
     repo_a.mkdir()
     repo_b.mkdir()
@@ -86,7 +113,9 @@ def run(binary, out, mode):
     (repo_b / 'tagged.lrc').write_text('[ti:Midnight Walk]\n[ar:Visual Study]\n[00:00]Secondary library', encoding='utf-8')
     cv2.setNumThreads(1)
     ocr = RapidOCR(use_angle_cls=False, intra_op_num_threads=2, inter_op_num_threads=1)
-    receipt = dict(binary=str(binary), sha256=sha256(binary), mode=mode, stages={}, snapshots={}, exits=[])
+    receipt = dict(binary=str(binary), sha256=sha256(binary), mode=mode,
+        preferences_template=str(preferences_template), preferences_sha256=sha256(preferences_template),
+        stages={}, snapshots={}, exits=[])
     for launch in range(2):
         stage = out / f'run-{launch}'
         probe = stage / 'probe'
@@ -123,7 +152,8 @@ def run(binary, out, mode):
                 window.click(999,32)
                 window.click(*read('settings-menu','Global Settings')['Global Settings'])
                 window.click(*read('settings-navigation','Lyrics')['Lyrics'])
-                return read('repository-settings','Enable local lyric overrides','Configure')
+                return read('repository-settings','Enable local lyric overrides','Configure',
+                    'Main lyric text size','Used when following main size is off','Lyric text weight')
             def config():
                 value = json.loads((profile/'preferences.json').read_text(encoding='utf-8'))
                 value.setdefault('local_lyrics', dict(enabled=False, directories=[]))
@@ -136,7 +166,7 @@ def run(binary, out, mode):
                 return value
             if launch == 0:
                 endpoint.request('/domain/library/scan', {'path':str(music)})
-            tracks = until(lambda:endpoint.request('/domain/library/track_summaries')['tracks'],lambda v:len(v)==12)
+            tracks = until(lambda:endpoint.request('/domain/library/track_summaries')['tracks'],lambda v:len(v)==1)
             track = next(t for t in tracks if t['title']=='Midnight Walk')
             endpoint.request('/domain/library/queue_from_media_ids', {'media_ids':[track['media_id']], 'start_media_id':track['media_id']})
             endpoint.request('/domain/playback/pause')
@@ -231,6 +261,8 @@ if __name__=='__main__':
     parser.add_argument('--binary',type=Path,required=True)
     parser.add_argument('--out',type=Path,required=True)
     parser.add_argument('--mode',choices=['Light','Dark'],default='Light')
+    parser.add_argument('--preferences-template',type=Path,required=True,
+        help='Complete preferences emitted by the tested application version in an owned fixture profile')
     args=parser.parse_args()
     dpi_aware()
-    run(args.binary.resolve(),args.out.resolve(),args.mode)
+    run(args.binary.resolve(),args.out.resolve(),args.mode,args.preferences_template.resolve())

@@ -340,6 +340,29 @@ Installed captures use a clean local profile and do not have the renderer's
 sample-data fixture. Use renderer mode for repeatable populated screenshots.
 Use `compare-images.py` for pixel comparisons against another capture.
 
+## Local lyric library acceptance
+
+`local_lyrics.py` creates its own single-track WAV/sidecar corpus so changes to
+the general visual fixture cannot change lyric matching identities. Run it through
+`isolated_desktop.py` with a frozen native-probe binary and a fresh `--out` path:
+
+```powershell
+python tools/performance/native/isolated_desktop.py --receipt <fresh-receipt.json> --timeout 360 -- `
+  python tools/performance/native/local_lyrics.py --binary <frozen-probe.exe> `
+  --out <fresh-output> --mode Light --preferences-template <owned-complete-preferences.json>
+```
+
+Repeat with `--mode Dark` and separate output/receipt paths. The preferences
+template must be a complete document emitted by the tested application version
+in an owned fixture profile. Partial JSON is rejected by the current schema and
+would silently invalidate the intended language/theme setup after the logged
+load error. The collector records the template hash, resets lyric directories and
+offsets, and writes a separate profile. Never use a user's running profile.
+
+The stages verify folder selection, precedence, live refresh, artwork stability,
+format display and restart persistence. Idle counters are observations; CPU/RSS
+samples collected alongside other workloads do not establish performance budgets.
+
 ## Development checks
 
 ```powershell
