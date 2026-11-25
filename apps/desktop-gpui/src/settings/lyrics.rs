@@ -184,7 +184,7 @@ impl SettingsView {
             preset_disabled || (matches!(field, Range::Secondary) && style.secondary_follows);
         self.lazy_row(
             label,
-            description,
+            crate::i18n::text(description),
             |_window, _cx| {
                 super::slider::SettingSlider::new(state, crate::i18n::text(label), marks)
                     .scaled(self.scale)

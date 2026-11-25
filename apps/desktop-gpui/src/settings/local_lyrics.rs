@@ -174,12 +174,13 @@ impl Render for RepositoryDialog {
                             ("remove-lyric-repository", index),
                             "settings.lyric_repository_remove",
                             Icon::Trash,
-                            28.,
+                            32.,
                             colors.ink,
                         )
                         .glyph(16.)
                         .fill(0.)
                         .scaled(p.scale)
+                        .w(p.unit(36.))
                         .on_click(move |_, _, cx| {
                             preferences::change(cx, |p| {
                                 if index < p.local_lyrics.directories.len() {
@@ -235,8 +236,8 @@ impl Render for RepositoryDialog {
                                     36.,
                                 )
                                 .icon(Icon::FolderPlus)
-                                .fill(0.05)
-                                .hover_fill(0.1)
+                                .fill(0.12)
+                                .hover_fill(0.18)
                                 .scaled(p.scale)
                                 .w_full()
                                 .mt(p.unit(12.))

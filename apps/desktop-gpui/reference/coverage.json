@@ -951,11 +951,11 @@
     ]
   },
   "local_lyric_library": {
-    "date": "2026-11-21",
+    "date": "2026-11-25",
     "implementation": "complete",
     "validation": "passed",
     "scope": "Advanced lyrics P0: local repository settings, bounded matching and main-line TTML isolation",
-    "evidence": ".trellis/research/11-21-local-lyric-library/research/completion.md",
+    "evidence": ".trellis/research/11-21-local-lyric-library/research/acceptance-20261125/completion.md",
     "implemented_behaviors": [
       "Persistent enable switch and multiple directories with native add/remove/refresh",
       "480 px repository dialog using shared controls, colors and localization",
@@ -966,19 +966,32 @@
       "Actual format in the existing player badge and shared native snapshot",
       "Persisted catalog metadata supports matching before startup decoder tags arrive"
     ],
-    "runtime_themes": ["Light", "Dark"],
+    "runtime_themes": [
+      "Light",
+      "Dark"
+    ],
     "runtime_stages_per_theme": 18,
     "snapshots_per_theme": 8,
     "clean_exits": 4,
     "idle_render_counters_zero_per_theme": 14,
-    "probe_sha256": "24f1409ab3b6034e10a7456d8282a195c5174cee8ea03c66d6438f52e1aa6e05",
+    "probe_sha256": "b4ed38b952b9aa5a921378b52324641223365f366f3e8625c36a54f307a044c2",
     "limits": [
       "Rich background rendering, ruby, duet, AMLL and other providers remain in the parent task",
-      "Next 1.2.1 source-informed geometry; installed Next 1.2.0 remains the product reference",
-      "96 DPI isolated HWND/PrintWindow functional evidence, not complete reference parity or physical input acceptance",
-      "Index allocation budget is not total process RSS; warm lookups still validate directory timestamps"
-    ]
+      "Local repository modal normal-state comparison only; Add background differs by at most one RGB channel level",
+      "96 DPI isolated HWND/PrintWindow functional evidence; full settings, all DPI, physical input and hover/pressed parity are not accepted",
+      "Normal release build passed; ordinary release runtime on inactive desktop failed system tray initialization and remains unvalidated",
+      "Index allocation budget is not total process RSS; no new performance comparison was performed"
+    ],
+    "default_sha256": "05485cd26f2df3b6fef737fac1e8809ba86cdea4a465898646e649b40c032c76",
+    "current_tests": {
+      "desktop_passed": 248,
+      "desktop_ignored": 7,
+      "integration_passed": 2,
+      "backend_lyrics_passed": 32
+    },
+    "visual_reference": "Installed SPlayer-Next 1.2.0; paired Light/Dark at 1200x1000, 96 DPI, en-US"
   },
+
   "localization": {
     "date": "2026-11-21",
     "implementation": "complete",
