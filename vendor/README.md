@@ -18,7 +18,8 @@ The package was provisioned from the verified archive, with path validation and 
 
 ## Local changes (2026-11-17)
 
-Only four published source files differ from the source manifest:
+The initial patch covered four source files. The current delta also includes
+`popup.rs` and `positioner.rs`, documented below; original publication hashes remain the baseline.
 
 The slider delta now also centralizes track/thumb mouse drag handling. Loss of
 the held left button cancels local and GPUI ownership, emits Cancel once and
@@ -60,12 +61,29 @@ The former F: build cache no longer existed. This follow-up uses a separate work
 $env:CARGO_PROFILE_TEST_DEBUG = '0'
 $env:CARGO_PROFILE_TEST_INCREMENTAL = 'false'
 $env:CARGO_BUILD_JOBS = '2'
-cargo test --manifest-path vendor/gpui-base/Cargo.toml --locked --lib --no-default-features --features test-support --target-dir target/gpui-base-tests slider::tests -- --test-threads=1
+pwsh -NoProfile -File scripts/cargo.ps1 test --manifest-path vendor/gpui-base/Cargo.toml --locked --lib --no-default-features --features test-support --target-dir target/gpui-base-tests slider::tests -- --test-threads=1
 ```
 
 After the production fix, the same complete slider scope passed 22/22 tests with zero ignored (job `pwsh-05d36f1dfdf443ce`, exit 0). The failed pre-fix run remains a distinct record; the fixed tests did not weaken their event-order, late-event or retained-value assertions.
 
 An entire-file `rustfmt --edition 2024 --check` reports five pre-existing formatting hunks in the 2026-11-15 mouse/touch regressions and no new formatting hunk. Those unrelated lines remain unchanged; `git diff --check` passes. The package manifest, lockfile, original source manifest and other vendored source files are unchanged by this follow-up.
+
+## Anchored popup geometry (2026-11-25)
+
+`src/popup.rs` forwards the trigger's measured bounds to its Positioner and uses
+post-layout bounds to resolve corner anchors. `src/positioner.rs` reads shared
+anchor bounds during prepaint, after the trigger or parent menu row has been
+measured, avoiding a stale/default anchor in the opening frame. The
+`tracked_side_bounds(Rc<Cell<Bounds<Pixels>>>)` builder is public so the application's
+window-owned recursive menu can anchor each submenu to its measured parent row.
+The default builder behavior and placement/flip policy are unchanged.
+
+All manual Cargo commands now run through `scripts/cargo.ps1` from the repository
+root with the MSVC environment initialized by the desktop build scripts. Cargo
+home, temporary files and targets stay inside the main checkout. The older test
+results below are historical receipts, not validation of the current delta.
+Current application/native evidence is linked from
+[the structural audit completion record](../.trellis/research/11-24-gpui-structural-audit/completion.md).
 
 ## Integration and validation
 
@@ -90,8 +108,8 @@ From the application workspace root, after the root workspace exclusion is insta
 ```powershell
 $env:CARGO_PROFILE_TEST_DEBUG = '0'
 $env:CARGO_PROFILE_TEST_INCREMENTAL = 'false'
-cargo test --manifest-path vendor/gpui-base/Cargo.toml --locked --lib --no-default-features --features test-support --target-dir F:/lyne-p2-gpui-tests p2_input_lifecycle_ -- --list
-cargo test --manifest-path vendor/gpui-base/Cargo.toml --locked --lib --no-default-features --features test-support --target-dir F:/lyne-p2-gpui-tests p2_input_lifecycle_ -- --test-threads=1
+pwsh -NoProfile -File scripts/cargo.ps1 test --manifest-path vendor/gpui-base/Cargo.toml --locked --lib --no-default-features --features test-support --target-dir target/gpui-base-tests p2_input_lifecycle_ -- --list
+pwsh -NoProfile -File scripts/cargo.ps1 test --manifest-path vendor/gpui-base/Cargo.toml --locked --lib --no-default-features --features test-support --target-dir target/gpui-base-tests p2_input_lifecycle_ -- --test-threads=1
 ```
 
 The first command must list exactly five lifecycle tests. Recheck the entire 228-test input-state module after the fixture and production corrections, then the BlinkCursor test module (including the new timer regression), followed by the existing Markdown fixture test:
@@ -99,14 +117,14 @@ The first command must list exactly five lifecycle tests. Recheck the entire 228
 ```powershell
 $env:CARGO_PROFILE_TEST_DEBUG = '0'
 $env:CARGO_PROFILE_TEST_INCREMENTAL = 'false'
-cargo test --manifest-path vendor/gpui-base/Cargo.toml --locked --lib --no-default-features --features test-support --target-dir F:/lyne-p2-gpui-tests input::state::tests -- --test-threads=1
-cargo test --manifest-path vendor/gpui-base/Cargo.toml --locked --lib --no-default-features --features test-support --target-dir F:/lyne-p2-gpui-tests input::blink_cursor::tests -- --test-threads=1
+pwsh -NoProfile -File scripts/cargo.ps1 test --manifest-path vendor/gpui-base/Cargo.toml --locked --lib --no-default-features --features test-support --target-dir target/gpui-base-tests input::state::tests -- --test-threads=1
+pwsh -NoProfile -File scripts/cargo.ps1 test --manifest-path vendor/gpui-base/Cargo.toml --locked --lib --no-default-features --features test-support --target-dir target/gpui-base-tests input::blink_cursor::tests -- --test-threads=1
 ```
 
 ```powershell
 $env:CARGO_PROFILE_TEST_DEBUG = '0'
 $env:CARGO_PROFILE_TEST_INCREMENTAL = 'false'
-cargo test --manifest-path vendor/gpui-base/Cargo.toml --locked --lib --no-default-features --features test-support --target-dir F:/lyne-p2-gpui-tests stateless_markdown_with_rebuilt_parser_settles -- --test-threads=1
+pwsh -NoProfile -File scripts/cargo.ps1 test --manifest-path vendor/gpui-base/Cargo.toml --locked --lib --no-default-features --features test-support --target-dir target/gpui-base-tests stateless_markdown_with_rebuilt_parser_settles -- --test-threads=1
 ```
 
 The additional slider check passes and uses the same feature, profile and target directory:
@@ -114,7 +132,7 @@ The additional slider check passes and uses the same feature, profile and target
 ```powershell
 $env:CARGO_PROFILE_TEST_DEBUG = '0'
 $env:CARGO_PROFILE_TEST_INCREMENTAL = 'false'
-cargo test --manifest-path vendor/gpui-base/Cargo.toml --locked --lib --no-default-features --features test-support --target-dir F:/lyne-p2-gpui-tests slider::tests -- --test-threads=1
+pwsh -NoProfile -File scripts/cargo.ps1 test --manifest-path vendor/gpui-base/Cargo.toml --locked --lib --no-default-features --features test-support --target-dir target/gpui-base-tests slider::tests -- --test-threads=1
 ```
 
-The F: target path keeps build artifacts off the constrained source drive; the integrating agent may choose another verified destination. Keep `--locked` to expose resolution changes instead of silently rewriting the publication's lockfile. Do not format the whole vendor crate: preserve unrelated published source formatting. After the targeted tests, run the existing input-state test module to check focus, selection and undo compatibility, then validate the application through its patched dependency graph.
+The target path remains inside the main checkout, as required by the repository cache policy. Keep `--locked` to expose resolution changes instead of silently rewriting the publication's lockfile. Do not format the whole vendor crate: preserve unrelated published source formatting. After the targeted tests, run the existing input-state test module to check focus, selection and undo compatibility, then validate the application through its patched dependency graph.

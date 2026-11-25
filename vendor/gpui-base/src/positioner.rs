@@ -160,7 +160,9 @@ impl Positioner {
         self
     }
 
-    pub(crate) fn tracked_side_bounds(mut self, bounds: Rc<Cell<Bounds<Pixels>>>) -> Self {
+    /// Follow bounds measured earlier in the same frame, including by another
+    /// deferred surface. Useful for cascading menus anchored to actual rows.
+    pub fn tracked_side_bounds(mut self, bounds: Rc<Cell<Bounds<Pixels>>>) -> Self {
         self.side_trigger_bounds = Some(bounds);
         self
     }
