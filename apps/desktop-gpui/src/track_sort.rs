@@ -1,4 +1,5 @@
 //! Presentation ordering. Keys are transient and only built on projection workers.
+use crate::assets::Icon;
 use icu_collator::{
     Collator, CollatorBorrowed,
     options::{CollatorOptions, Strength},
@@ -301,14 +302,14 @@ pub fn trigger<T: 'static>(
                     }),
                 );
             }
-            let caption = |text: &'static str, icon: &'static str| {
+            let caption = |text: &'static str, icon: Icon| {
                 div()
                     .flex()
                     .items_center()
                     .gap(px(6.))
                     .text_size(px(12.))
                     .text_color(rgb(colors.muted))
-                    .child(svg().path(icon).size(px(14.)).text_color(rgb(colors.muted)))
+                    .child(crate::assets::icon(icon, 14., colors.muted))
                     .child(crate::typography::label(text))
             };
             div()
@@ -322,16 +323,10 @@ pub fn trigger<T: 'static>(
                 .flex()
                 .flex_col()
                 .gap(px(12.))
-                .child(caption(
-                    crate::tr!("assets.sort_mode"),
-                    "icons/next/sort.svg",
-                ))
+                .child(caption(crate::tr!("assets.sort_mode"), Icon::Sort))
                 .child(options)
                 .child(div().h(px(1.)).bg(crate::controls::tint(colors.ink, 0.1)))
-                .child(caption(
-                    crate::tr!("track_sort.sort_order"),
-                    "icons/next/sort.svg",
-                ))
+                .child(caption(crate::tr!("track_sort.sort_order"), Icon::Sort))
                 .child(directions)
         })
         .into_any_element()

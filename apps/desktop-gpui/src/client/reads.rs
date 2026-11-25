@@ -1,7 +1,8 @@
 //! Auxiliary reads never occupy the ordered playback mutation worker.
 use super::*;
-use std::{collections::HashSet, sync::atomic::AtomicI64, time::Duration};
+use std::{collections::HashSet, time::Duration};
 
+use crate::model::QueueEntryPresentation;
 use crate::updates::{ARTWORK, CATALOG, LYRICS, PLAYBACK, QUEUE, TRACK, Updates};
 
 #[cfg(test)]
@@ -18,13 +19,10 @@ struct Intent {
 
 fn merge_queue_entries(
     current: &[Arc<QueueEntry>],
-    changed: Vec<sumi_app::app_database::QueueEntryRecord>,
+    changed: Vec<QueueEntry>,
 ) -> Arc<Vec<Arc<QueueEntry>>> {
-    let mut incoming = changed
-        .into_iter()
-        .map(|entry| Arc::new(QueueEntry::from(entry)))
-        .collect::<Vec<_>>();
-    incoming.sort_unstable_by_key(|entry| (entry.order_index, entry.entry_id));
+    let mut incoming = changed.into_iter().map(Arc::new).collect::<Vec<_>>();
+    incoming.sort_unstable_by_key(|entry| (entry.order_index(), entry.entry_id));
 
     if incoming.len() == 1 {
         let mut merged = current.to_vec();
@@ -36,7 +34,7 @@ fn merge_queue_entries(
             merged.remove(index);
         }
         let index = merged.partition_point(|existing| {
-            (existing.order_index, existing.entry_id) < (entry.order_index, entry.entry_id)
+            (existing.order_index(), existing.entry_id) < (entry.order_index(), entry.entry_id)
         });
         merged.insert(index, entry);
         return Arc::new(merged);
@@ -56,7 +54,7 @@ fn merge_queue_entries(
     while current_index < retained.len() && changed_index < incoming.len() {
         let existing = &retained[current_index];
         let next = &incoming[changed_index];
-        if (existing.order_index, existing.entry_id) <= (next.order_index, next.entry_id) {
+        if (existing.order_index(), existing.entry_id) <= (next.order_index(), next.entry_id) {
             merged.push(Arc::clone(existing));
             current_index += 1;
         } else {
@@ -126,7 +124,7 @@ struct Shared {
     stop: Arc<AtomicBool>,
     intent: Mutex<Intent>,
     track: Mutex<MetadataRequest>,
-    queue_cursor: AtomicI64,
+    queue_cursor: Mutex<Option<i64>>,
     wake: SyncSender<()>,
     metadata: SyncSender<()>,
 }
@@ -174,7 +172,7 @@ impl ReadService {
             stop,
             intent: Mutex::new(Intent::default()),
             track: Mutex::new(MetadataRequest::default()),
-            queue_cursor: AtomicI64::new(0),
+            queue_cursor: Mutex::new(None),
             wake,
             metadata,
         }));
@@ -274,8 +272,14 @@ impl ReadService {
                 if self.stopped() {
                     return;
                 }
-                let cursor = p.current_queue_entry_id.unwrap_or(0);
-                let cursor_changed = self.0.queue_cursor.swap(cursor, Ordering::Relaxed) != cursor;
+                let cursor = p.current_queue_entry_id;
+                let cursor_changed = if let Ok(mut previous) = self.0.queue_cursor.lock() {
+                    let changed = *previous != cursor;
+                    *previous = cursor;
+                    changed
+                } else {
+                    false
+                };
                 let key = TrackIdentity::read(&p);
                 if force || track.identity != key {
                     // Publish the empty new-track snapshots before any slow read finishes.
@@ -290,7 +294,6 @@ impl ReadService {
                     if let Ok(mut art) = self.0.artwork.lock() {
                         art.media_id = key.media.clone();
                         art.bytes = Arc::default();
-                        art.mime.clear();
                         art.revision += 1;
                     }
                     track.replace(key);
@@ -411,10 +414,7 @@ impl ReadService {
                     else {
                         continue;
                     };
-                    let entries = entries
-                        .into_iter()
-                        .map(|entry| Arc::new(entry.into()))
-                        .collect::<Vec<_>>();
+                    let entries = entries.into_iter().map(Arc::new).collect::<Vec<_>>();
                     let Ok(mut cursor) = self.0.queue_projection.lock() else {
                         continue;
                     };
@@ -424,7 +424,13 @@ impl ReadService {
                     let Ok(mut catalog) = self.0.catalog.lock() else {
                         continue;
                     };
-                    let changed = !cursor.loaded || catalog.queue.as_slice() != entries;
+                    let changed = !cursor.loaded
+                        || catalog.queue.len() != entries.len()
+                        || catalog
+                            .queue
+                            .iter()
+                            .zip(&entries)
+                            .any(|(current, next)| !current.same_projection(next));
                     catalog.queue = Arc::new(entries);
                     cursor.revision = target_revision;
                     cursor.loaded = true;
@@ -446,14 +452,13 @@ impl ReadService {
             if retrying {
                 catalog.revision += 1;
             }
-            (catalog.library.revision.clone(), retrying)
+            (catalog.library.stats.revision.clone(), retrying)
         };
         if retrying {
             self.0.updates.publish(CATALOG);
         }
         let result = fetch_library(&self.0.app, known).map(|snapshot| {
             snapshot.map(|library| {
-                let library = Arc::new(library);
                 let collections = Arc::new(Collections::build(&library));
                 (library, collections)
             })
@@ -559,9 +564,7 @@ impl ReadService {
                     if let Ok(image) = result
                         && let Ok(mut art) = self.0.artwork.lock()
                     {
-                        let (bytes, mime) = image.unwrap_or_default();
-                        art.bytes = Arc::new(bytes);
-                        art.mime = mime;
+                        art.bytes = image.unwrap_or_default();
                         art.revision += 1;
                         self.0.updates.publish(ARTWORK);
                     }

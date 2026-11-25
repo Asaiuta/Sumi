@@ -82,15 +82,4 @@ mod tests {
         assert_eq!(timeline.wake(3.), Wake::At(5.));
         assert_eq!(timeline.wake(6.), Wake::Idle);
     }
-    #[test]
-    fn long_line_hold_has_one_deadline_and_a_bounded_animation() {
-        let range = super::super::content::scroll_range(0., 0., 10.);
-        assert_eq!(Wake::during(range.clone(), 0.), Wake::At(2.4));
-        assert_eq!(Wake::during(range.clone(), 2.4), Wake::Frame);
-        assert_eq!(Wake::during(range, 8.), Wake::Idle);
-        let range = super::super::content::scroll_range(7., 0., 10.);
-        assert_eq!(Wake::during(range.clone(), 7.), Wake::At(range.start));
-        assert_eq!(Wake::during(range.clone(), range.start), Wake::Frame);
-        assert_eq!(Wake::during(range.clone(), range.end), Wake::Idle);
-    }
 }

@@ -33,17 +33,26 @@ fn duplicate_queue_entries_use_cursor_identity_and_reject_the_old_snapshot() {
     state.file_path = Some("same.wav".into());
     state.media_id = Some("same".into());
     state.current_queue_entry_id = Some(11);
-    let row = |entry_id| QueueEntry {
-        external_artwork_url: None,
+    let row = |entry_id| sumi_app::app_database::QueueEntryRecord {
+        track_id: None,
+        online_user_id: None,
+        queue_id: "active".into(),
         entry_id,
-        order_index: entry_id as i64,
+        position_index: entry_id,
+        shuffle_index: None,
         source_path: "same.wav".into(),
-        status: "queued".into(),
+        source_key: None,
+        source_identity: "same".into(),
+        media_id: Some("same".into()),
+        status: "playing".into(),
+        added_at_epoch_secs: 0,
+        updated_at_epoch_secs: 0,
         title: None,
         artist: None,
         album: None,
-        media_id: Some("same".into()),
         duration_secs: None,
+        has_cover_art: false,
+        external_artwork_url: None,
     };
     let first = row(11);
     let second = row(12);
@@ -368,6 +377,45 @@ fn requested_seek_holds_the_display_clock_until_the_engine_confirms() {
 
     // Once confirmed the clock interpolates again, so it keeps running.
     assert!(p.at(now + Duration::from_secs(1)) > 50.);
+}
+
+#[test]
+fn rejected_snapshot_reply_does_not_confirm_a_shared_seek_intent() {
+    let now = Instant::now();
+    let make_snapshot = |position, seek_revision, is_playing| PlaybackSnapshot {
+        duration: 100.,
+        current_time: position,
+        seek_revision,
+        is_playing,
+        ..snapshot()
+    };
+    let mut playback = Playback::default();
+    playback.apply_snapshot(&make_snapshot(3., 0, true), now);
+    let stale = playback.stamp();
+    playback.intend_seek(50., now);
+
+    playback.apply_application_event(
+        &Event::Pause {
+            position: 3.4,
+            timestamp: 0,
+        },
+        now,
+    );
+    assert!(!playback.apply_snapshot_reply(
+        &make_snapshot(50., 1, false),
+        &stale,
+        ReplyScope::Snapshot,
+        now,
+    ));
+    assert_eq!(playback.seek_intent_position(now), Some(50.));
+
+    assert!(playback.apply_snapshot_reply(
+        &make_snapshot(50., 1, false),
+        &playback.stamp(),
+        ReplyScope::Snapshot,
+        now,
+    ));
+    assert_eq!(playback.seek_intent_position(now), None);
 }
 
 #[test]

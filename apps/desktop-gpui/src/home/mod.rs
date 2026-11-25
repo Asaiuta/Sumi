@@ -42,59 +42,32 @@ impl HomeView {
         let updates = client
             .updates
             .subscribe(crate::updates::CATALOG | crate::updates::COVERS);
-        let task = cx.spawn(async move |this, cx| {
-            while updates.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        if this.active {
-                            this.sync_library();
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        let task = crate::updates::observe(updates, cx, |this, cx| {
+            if this.active {
+                this.sync_library();
+                cx.notify();
             }
         });
         let summary_updates = client
             .updates
             .subscribe(crate::updates::HISTORY | crate::updates::LIKES);
-        let summary_updates_task = cx.spawn(async move |this, cx| {
-            while summary_updates.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        if this.active {
-                            this.stats_lane.replace(());
-                            this.load_stats(cx);
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        let summary_updates_task = crate::updates::observe(summary_updates, cx, |this, cx| {
+            if this.active {
+                this.stats_lane.replace(());
+                this.load_stats(cx);
             }
         });
         let accounts = client.updates.subscribe(crate::updates::ACCOUNTS);
-        let accounts_task = cx.spawn(async move |this, cx| {
-            while accounts.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        this.sync_account();
-                        this.load_feed(cx);
-                        this.load_hero(cx);
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
+        let accounts_task = crate::updates::observe(accounts, cx, |this, cx| {
+            this.sync_account();
+            this.load_feed(cx);
+            this.load_hero(cx);
+            cx.notify();
         });
         Self {
             client,
             active: false,
-            library: Arc::new(Library::default()),
+            library: Arc::new(crate::model::empty_library()),
             hero: vec![],
             online_hero: None,
             hero_lane: Default::default(),
@@ -132,7 +105,7 @@ impl HomeView {
             self.load_feed(cx);
             cx.notify();
         } else {
-            self.library = Arc::default();
+            self.library = Arc::new(crate::model::empty_library());
             self.hero.clear();
             self.online_hero = None;
             self.hero_lane.invalidate();

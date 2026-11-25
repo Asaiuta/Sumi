@@ -8,7 +8,15 @@ use windows::Win32::{
 };
 
 const FIRST_ID: i32 = 0x5100;
-const PROBE_ID: i32 = 0x51ff;
+const PROBE_ID: i32 = FIRST_ID + Action::ALL.len() as i32;
+
+fn action_id(action: Action) -> i32 {
+    let index = Action::ALL
+        .iter()
+        .position(|candidate| *candidate == action)
+        .expect("every shortcut action must have a native hotkey ID");
+    FIRST_ID + index as i32
+}
 
 pub fn event_action(id: usize) -> Option<Action> {
     id.checked_sub(FIRST_ID as usize)
@@ -89,21 +97,17 @@ fn register(hwnd: HWND, id: i32, binding: &Binding, repeats: bool) -> Result<(),
 pub struct Registry {
     hwnd: HWND,
     active: BTreeMap<Action, Binding>,
-    generation: u64,
 }
 impl Registry {
     pub fn new(hwnd: HWND) -> Self {
         Self {
             hwnd,
             active: BTreeMap::new(),
-            generation: 0,
         }
     }
     pub fn clear(&mut self) {
         for action in self.active.keys() {
-            if let Err(error) =
-                unsafe { UnregisterHotKey(Some(self.hwnd), FIRST_ID + *action as i32) }
-            {
+            if let Err(error) = unsafe { UnregisterHotKey(Some(self.hwnd), action_id(*action)) } {
                 log::warn!("Cannot unregister shortcut {action:?}: {error}");
             }
         }
@@ -125,16 +129,10 @@ impl Registry {
     }
     pub fn sync(&mut self, config: &Config) -> BTreeMap<Action, Failure> {
         self.clear();
-        self.generation = config.generation;
         let mut conflicts = BTreeMap::new();
         if config.enabled {
             for (&action, binding) in &config.bindings {
-                match register(
-                    self.hwnd,
-                    FIRST_ID + action as i32,
-                    binding,
-                    action.repeats(),
-                ) {
+                match register(self.hwnd, action_id(action), binding, action.repeats()) {
                     Ok(()) => {
                         self.active.insert(action, binding.clone());
                     }
@@ -148,14 +146,6 @@ impl Registry {
     }
     pub fn active(&self) -> BTreeMap<Action, Binding> {
         self.active.clone()
-    }
-    pub fn accepts(&self, generation: u64, action: Action, combination_bits: u32) -> bool {
-        generation == self.generation
-            && self
-                .active
-                .get(&action)
-                .and_then(combination)
-                .is_some_and(|(modifiers, key)| combination_bits == (key << 16) | modifiers)
     }
     pub fn probe(&self, binding: &Binding) -> Result<(), Failure> {
         if self
@@ -216,6 +206,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires an isolated native desktop and global hotkey ownership"]
     fn native_registration_reports_conflicts_retires_events_and_releases_ownership() {
         let window = TestWindow::new();
         let other_window = TestWindow::new();
@@ -244,18 +235,14 @@ mod tests {
         );
         assert!(other.active().is_empty());
 
-        let (modifiers, key) = combination(&binding).unwrap();
-        let packed = (key << 16) | modifiers;
-        assert!(owner.accepts(1, Action::TogglePlay, packed));
-        assert!(!owner.accepts(0, Action::TogglePlay, packed));
-        assert!(!owner.accepts(1, Action::Next, packed));
-        assert!(!owner.accepts(1, Action::TogglePlay, packed ^ 1));
+        assert_eq!(owner.active().get(&Action::TogglePlay), Some(&binding));
+        assert!(!owner.active().contains_key(&Action::Next));
         unsafe {
             PostMessageW(
                 Some(window.0),
                 WM_HOTKEY,
                 WPARAM(FIRST_ID as usize),
-                LPARAM(packed as isize),
+                LPARAM(0),
             )
             .unwrap();
             PostMessageW(Some(window.0), WM_APP, WPARAM(17), LPARAM(0)).unwrap();
@@ -280,14 +267,12 @@ mod tests {
                 .as_bool()
         );
         assert_eq!(message.wParam.0, 17);
-        assert!(!owner.accepts(1, Action::TogglePlay, packed));
-        assert!(owner.accepts(2, Action::TogglePlay, packed));
+        assert_eq!(owner.active().get(&Action::TogglePlay), Some(&binding));
 
         config.generation = 3;
         config.enabled = false;
         assert!(owner.sync(&config).is_empty());
         assert!(owner.active().is_empty());
-        assert!(!owner.accepts(3, Action::TogglePlay, packed));
         assert_eq!(other.probe(&binding), Ok(()));
         config.generation = 4;
         config.enabled = true;
@@ -296,6 +281,43 @@ mod tests {
         drop(other);
         assert_eq!(owner.probe(&binding), Ok(()));
         assert_eq!(owner.probe(&binding), Ok(()));
+    }
+
+    #[test]
+    fn native_hotkey_ids_round_trip_through_the_action_table() {
+        let expected = [
+            Action::TogglePlay,
+            Action::Previous,
+            Action::Next,
+            Action::SeekBack,
+            Action::SeekForward,
+            Action::VolumeUp,
+            Action::VolumeDown,
+            Action::Repeat,
+            Action::Shuffle,
+            Action::DesktopLyrics,
+            Action::OpenPlayer,
+            Action::ClosePlayer,
+            Action::Queue,
+            Action::Search,
+            Action::Settings,
+        ];
+        assert_eq!(Action::ALL, expected);
+
+        let mut ids = std::collections::BTreeSet::new();
+        for (index, action) in Action::ALL.into_iter().enumerate() {
+            let id = action_id(action);
+            assert_eq!(id, FIRST_ID + index as i32);
+            assert_eq!(event_action(id as usize), Some(action));
+            assert!(ids.insert(id), "native hotkey IDs must be unique");
+        }
+        assert_eq!(ids.len(), Action::ALL.len());
+        assert_eq!(event_action((FIRST_ID - 1) as usize), None);
+        assert_eq!(event_action(PROBE_ID as usize), None);
+        assert_eq!(
+            event_action((FIRST_ID + Action::ALL.len() as i32) as usize),
+            None
+        );
     }
 
     #[test]

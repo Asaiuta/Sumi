@@ -1,8 +1,9 @@
+use crate::assets::Icon;
 use crate::{
     client::Client,
     controls::{ActionButton, tint},
-    menu::{DropdownMenu, MenuItem},
-    modal::Presentation,
+    menu::MenuItem,
+    modal::{FocusRestore, Presentation},
     model::Playback,
     theme::{circle, colors},
     typography::label,
@@ -82,6 +83,21 @@ impl Default for PageState {
 }
 
 impl PageState {
+    fn accepts(&self, request: &Request, generation: u64) -> bool {
+        request.generation == generation
+            && request.page == self.page
+            && request.request_id == self.request_id
+    }
+
+    fn loading<'a>(
+        &self,
+        tab: Tab,
+        generation: u64,
+        mut requests: impl Iterator<Item = &'a Request>,
+    ) -> bool {
+        requests.any(|request| request.tab == tab && self.accepts(request, generation))
+    }
+
     fn begin(&mut self, page: usize, request_id: u64) {
         if self.page != page {
             self.data = None;
@@ -92,7 +108,7 @@ impl PageState {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct Request {
     tab: Tab,
     page: usize,
@@ -109,14 +125,13 @@ pub(super) struct CommentsDialog {
     source: CommentSource,
     tab: Tab,
     pages: [PageState; 2],
-    loading: bool,
     like_work: Option<Task<()>>,
     generation: u64,
     pending: Option<Request>,
-    work: Option<Task<()>>,
+    work: Option<(Request, Task<()>)>,
     next_request_id: u64,
     focus: FocusHandle,
-    restore_focus: Option<FocusHandle>,
+    restore_focus: FocusRestore,
 }
 
 impl CommentsDialog {
@@ -130,14 +145,13 @@ impl CommentsDialog {
             source: CommentSource::Netease,
             tab: Tab::Hot,
             pages: std::array::from_fn(|_| PageState::default()),
-            loading: false,
             like_work: None,
             generation: 0,
             pending: None,
             work: None,
             next_request_id: 0,
             focus: cx.focus_handle(),
-            restore_focus: None,
+            restore_focus: FocusRestore::default(),
         }
     }
 
@@ -154,7 +168,7 @@ impl CommentsDialog {
         self.source = CommentSource::for_track(playback.track_id);
         self.tab = Tab::Hot;
         self.pages = std::array::from_fn(|_| PageState::default());
-        self.restore_focus = window.focused(cx);
+        self.restore_focus.capture(window, cx);
         self.focus.focus(window, cx);
         self.enqueue(Tab::Hot, 1);
         self.pump(cx);
@@ -165,15 +179,23 @@ impl CommentsDialog {
         self.open = false;
         self.generation = self.generation.wrapping_add(1);
         self.pending = None;
-        self.loading = false;
-        if let Some(focus) = self.restore_focus.take() {
-            focus.focus(window, cx);
-        }
+        self.restore_focus.restore(window, cx);
         cx.notify();
     }
 
     fn page(&self) -> &PageState {
         &self.pages[self.tab.index()]
+    }
+
+    fn loading(&self) -> bool {
+        self.open
+            && self.page().loading(
+                self.tab,
+                self.generation,
+                self.pending
+                    .iter()
+                    .chain(self.work.iter().map(|(request, _)| request)),
+            )
     }
 
     fn request(&mut self, tab: Tab, page: usize, cx: &mut Context<Self>) {
@@ -307,47 +329,45 @@ impl CommentsDialog {
                 .await
                 .map_err(anyhow::Error::from)
         });
-        self.loading = true;
-        self.work = Some(cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |this, cx| {
-                this.work = None;
-                this.loading = false;
-                let state = &mut this.pages[request.tab.index()];
-                if this.open
-                    && this.generation == request.generation
-                    && state.page == request.page
-                    && state.request_id == request.request_id
-                {
-                    let page = &mut this.pages[request.tab.index()];
-                    match result {
-                        Ok(data) => {
-                            page.page = request.page;
-                            page.total = data.total;
-                            page.data = Some(data);
-                            page.error = None;
+        self.work = Some((
+            request,
+            cx.spawn(async move |this, cx| {
+                let result = work.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.work = None;
+                    let state = &mut this.pages[request.tab.index()];
+                    if this.open && state.accepts(&request, this.generation) {
+                        let page = &mut this.pages[request.tab.index()];
+                        match result {
+                            Ok(data) => {
+                                page.page = request.page;
+                                page.total = data.total;
+                                page.data = Some(data);
+                                page.error = None;
+                            }
+                            Err(error) => page.error = Some(crate::i18n::error(&error)),
                         }
-                        Err(error) => page.error = Some(crate::i18n::error(&error)),
+                        let next_tab = request.tab.other();
+                        let next_page = &this.pages[next_tab.index()];
+                        if this.source != CommentSource::Kugou
+                            && this.pending.is_none()
+                            && next_page.data.is_none()
+                            && next_page.error.is_none()
+                        {
+                            this.enqueue(next_tab, 1);
+                        }
                     }
-                    let next_tab = request.tab.other();
-                    let next_page = &this.pages[next_tab.index()];
-                    if this.pending.is_none()
-                        && next_page.data.is_none()
-                        && next_page.error.is_none()
-                    {
-                        this.enqueue(next_tab, 1);
-                    }
+                    this.pump(cx);
                     cx.notify();
-                }
-                this.pump(cx);
-            });
-        }));
+                });
+            }),
+        ));
     }
 
     fn status(&self, cx: &mut Context<Self>) -> Div {
         let colors = colors(cx);
         let page = self.page();
-        let message = if self.loading {
+        let message = if self.loading() {
             crate::tr!("player.loading_comments")
         } else if page.error.is_some() {
             crate::tr!("player.could_not_load_comments")
@@ -363,9 +383,9 @@ impl CommentsDialog {
             .gap(px(12.))
             .text_color(tint(colors.ink, 0.55))
             .child(label(message))
-            .when(page.error.is_some() && !self.loading, |el| {
+            .when(page.error.is_some() && !self.loading(), |el| {
                 el.child(
-                    ActionButton::labeled("comments-retry", crate::tr!("cloud.retry"), "", 34.)
+                    ActionButton::labeled("comments-retry", crate::tr!("cloud.retry"), 34.)
                         .on_click(cx.listener(|this, _, _, cx| {
                             let page = this.page().page;
                             this.request(this.tab, page, cx);
@@ -443,6 +463,11 @@ impl CommentsDialog {
                                     "player.unlike"
                                 } else {
                                     "player.like"
+                                },
+                                if comment.liked {
+                                    Icon::HeartFilled
+                                } else {
+                                    Icon::Heart
                                 },
                                 30.,
                                 palette.ink,
@@ -528,19 +553,20 @@ impl CommentsDialog {
                         circle(
                             "comments-refresh",
                             "player.refresh_comments",
+                            Icon::Refresh,
                             32.,
                             palette.ink,
                         )
                         .glyph(15.)
-                        .disabled(self.loading)
+                        .disabled(self.loading())
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
             );
         if let Some(page) = &current.data {
-            if page.items.is_empty() && !self.loading {
+            if page.items.is_empty() && !self.loading() {
                 body = body.child(self.status(cx));
             } else {
-                if self.loading {
+                if self.loading() {
                     body = body.child(
                         div()
                             .flex_shrink_0()
@@ -590,17 +616,16 @@ impl CommentsDialog {
                     ActionButton::labeled(
                         "comments-previous",
                         crate::tr!("downloads.previous"),
-                        "",
                         34.,
                     )
-                    .disabled(self.loading || page_number <= 1)
+                    .disabled(self.loading() || page_number <= 1)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.request(this.tab, page_number - 1, cx)
                     })),
                 )
                 .child(
-                    ActionButton::labeled("comments-next", crate::tr!("downloads.next"), "", 34.)
-                        .disabled(self.loading || page_number >= max_page)
+                    ActionButton::labeled("comments-next", crate::tr!("downloads.next"), 34.)
+                        .disabled(self.loading() || page_number >= max_page)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.request(this.tab, page_number + 1, cx)
                         })),
@@ -627,7 +652,7 @@ impl CommentsDialog {
 
     fn source_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let owner = cx.entity().downgrade();
-        ActionButton::labeled("comments-source", source_label(self.source), "", 32.)
+        ActionButton::labeled("comments-source", source_label(self.source), 32.)
             .dropdown_menu(move |mut menu, _, _| {
                 for source in [
                     CommentSource::Netease,
@@ -698,7 +723,7 @@ impl Render for CommentsDialog {
                 .backdrop(presentation.backdrop())
                 .popup(
                     presentation
-                        .frame(title, 860., self.loading, window, cx)
+                        .frame(title, 860., self.loading(), window, cx)
                         .h(px(720.))
                         .max_h(window.viewport_size().height * 0.84)
                         .child(body),
@@ -709,7 +734,7 @@ impl Render for CommentsDialog {
 
 #[cfg(test)]
 mod tests {
-    use super::{PageState, count_after_like};
+    use super::{PageState, Request, Tab, count_after_like};
     use sumi_app::application::ncm::comments::CommentPage;
 
     #[test]
@@ -749,6 +774,44 @@ mod tests {
 
         state.begin(1, 8);
         assert_eq!(state.request_id, 8);
+    }
+
+    #[test]
+    fn reopening_waits_for_current_request_even_while_an_old_request_finishes() {
+        let mut page = PageState::default();
+        let old = Request {
+            tab: Tab::Hot,
+            page: 1,
+            generation: 1,
+            request_id: 1,
+        };
+        let pending = Request {
+            generation: 3,
+            request_id: 2,
+            ..old
+        };
+        page.begin(1, pending.request_id);
+        assert!(page.loading(Tab::Hot, 3, [&pending, &old].into_iter()));
+        assert!(!page.accepts(&old, 3));
+        assert!(page.loading(Tab::Hot, 3, [&pending].into_iter()));
+        assert!(!page.loading(Tab::Hot, 3, std::iter::empty()));
+    }
+
+    #[test]
+    fn other_tab_prefetch_does_not_block_current_page_or_lose_its_receipt() {
+        let mut page = PageState::default();
+        page.begin(1, 7);
+        let request = Request {
+            tab: Tab::Latest,
+            page: 1,
+            generation: 2,
+            request_id: 7,
+        };
+        assert!(!page.loading(Tab::Hot, 2, [&request].into_iter()));
+        assert!(page.loading(Tab::Latest, 2, [&request].into_iter()));
+        assert!(page.accepts(&request, 2));
+        page.begin(1, 8);
+        assert!(!page.accepts(&request, 2));
     }
 
     #[test]

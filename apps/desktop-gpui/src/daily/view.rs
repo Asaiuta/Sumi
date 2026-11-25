@@ -1,14 +1,94 @@
 use super::*;
 use crate::{
-    assets::icon,
+    assets::{Icon, icon},
     controls::{ActionButton, tint},
-    menu::{ContextMenuExt, DropdownMenu, MenuItem},
+    menu::{ContextMenuExt, MenuItem},
     typography::label,
 };
 use gpui_kit::prelude::FluentBuilder;
 use sumi_app::application::ncm::queue::QueueAction;
 
 impl DailyView {
+    fn row_menu(
+        mut menu: crate::menu::Menu,
+        owner: WeakEntity<Self>,
+        snapshot: DailySnapshot,
+        row: usize,
+        title: String,
+        track_id: Option<sumi_app::TrackId>,
+    ) -> crate::menu::Menu {
+        for (label, action) in [
+            (crate::tr!("daily.play_now"), QueueAction::Play(row)),
+            (crate::tr!("daily.play_next"), QueueAction::Next),
+            (crate::tr!("daily.add_to_queue"), QueueAction::Append),
+        ] {
+            let owner = owner.clone();
+            let snapshot = snapshot.clone();
+            menu = menu.item(MenuItem::new(label).on_click(move |_, _, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    if !snapshot.is_current(this) {
+                        return;
+                    }
+                    match action {
+                        QueueAction::Play(_) => this.play(action, false, cx),
+                        _ => {
+                            if let Some(track) = this
+                                .data
+                                .as_ref()
+                                .and_then(|data| data.tracks.get(row))
+                                .cloned()
+                            {
+                                this.submit(vec![track], action, cx);
+                            }
+                        }
+                    }
+                });
+            }));
+        }
+
+        let context = crate::track_menu::Context {
+            title: title.clone(),
+            track_id,
+            can_add: true,
+            player_actions: false,
+            local_actions: false,
+            local_path: None,
+            media_id: None,
+            copy_label: crate::tr!("daily.copy_track_title"),
+        };
+        crate::track_menu::build(menu.separator(), context, move |action, window, cx| {
+            let _ = owner.update(cx, |this, cx| {
+                if !snapshot.is_current(this) {
+                    return;
+                }
+                match action {
+                    crate::track_menu::Action::AddToPlaylist => {
+                        if let Some(id) = track_id {
+                            this.picker.update(cx, |picker, cx| {
+                                picker.open(
+                                    vec![TrackRef::Online(id)],
+                                    snapshot.identity.user_id,
+                                    window,
+                                    cx,
+                                )
+                            });
+                        }
+                    }
+                    crate::track_menu::Action::CopyTitle
+                    | crate::track_menu::Action::CopyId
+                    | crate::track_menu::Action::Share => {
+                        if let Some(value) =
+                            crate::track_menu::clipboard_value(action, &title, track_id)
+                        {
+                            cx.write_to_clipboard(ClipboardItem::new_string(value));
+                        }
+                    }
+                    _ => {}
+                }
+            });
+        })
+    }
+
     fn heading(&self, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::colors(cx);
         let count = self.data.as_ref().map_or(0, |d| d.tracks.len());
@@ -77,7 +157,7 @@ impl DailyView {
                         }),
                 )
         } else {
-            calendar.child(icon("assets.daily_picks", 32., colors.accent))
+            calendar.child(icon(Icon::CalendarDays, 32., colors.accent))
         };
         let owner = cx.entity().downgrade();
         let dates = self.data.as_ref().map(|d| {
@@ -128,7 +208,7 @@ impl DailyView {
                                     .gap(px(4.))
                                     .text_size(px(14.))
                                     .text_color(tint(colors.muted, 0.6))
-                                    .child(icon("assets.tracks", 14., colors.muted).opacity(0.6))
+                                    .child(icon(Icon::Music, 14., colors.muted).opacity(0.6))
                                     .child(crate::tf!("daily.songs", count = count)),
                             ),
                     )
@@ -157,9 +237,9 @@ impl DailyView {
                                 ActionButton::labeled(
                                     "daily-play",
                                     crate::tr!("cloud.play_all"),
-                                    "assets.play",
                                     36.,
                                 )
+                                .icon(Icon::Play)
                                 .round()
                                 .tonal(colors.accent)
                                 .disabled(count == 0 || self.loading || self.action.is_some())
@@ -168,9 +248,16 @@ impl DailyView {
                                 )),
                             )
                             .child(
-                                ActionButton::new("daily-more", "assets.more", 36., colors.ink)
-                                    .round()
-                                    .dropdown_menu(move |menu, _, _| {
+                                ActionButton::new(
+                                    "daily-more",
+                                    "assets.more",
+                                    Icon::MoreHorizontal,
+                                    36.,
+                                    colors.ink,
+                                )
+                                .round()
+                                .dropdown_menu(
+                                    move |menu, _, _| {
                                         let reload = owner.clone();
                                         let batch = owner.clone();
                                         menu.item(
@@ -192,22 +279,18 @@ impl DailyView {
                                                     });
                                                 }),
                                         )
-                                    }),
+                                    },
+                                ),
                             )
                             .child(div().flex_1())
                             .child({
                                 let owner = cx.entity().downgrade();
-                                ActionButton::labeled(
-                                    "daily-date",
-                                    &date_label,
-                                    "assets.daily_picks",
-                                    36.,
-                                )
-                                .round()
-                                .trailing_icon("assets.expand_options")
-                                .disabled(dates.is_none())
-                                .dropdown_menu(
-                                    move |mut menu, _, _| {
+                                ActionButton::labeled("daily-date", &date_label, 36.)
+                                    .icon(Icon::CalendarDays)
+                                    .round()
+                                    .trailing_icon(Icon::ChevronDown)
+                                    .disabled(dates.is_none())
+                                    .dropdown_menu(move |mut menu, _, _| {
                                         if let Some((today, days)) = &dates {
                                             for day in days {
                                                 let date = day.clone();
@@ -227,8 +310,7 @@ impl DailyView {
                                             }
                                         }
                                         menu
-                                    },
-                                )
+                                    })
                             }),
                     ),
             )
@@ -256,19 +338,15 @@ impl Render for DailyView {
             .child(self.heading(cx))
             .child(self.picker.clone());
         let retry = |cx: &mut Context<Self>| {
-            ActionButton::labeled(
-                "daily-retry",
-                crate::tr!("cloud.retry"),
-                "assets.refresh",
-                30.,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.load(None, true, cx)))
+            ActionButton::labeled("daily-retry", crate::tr!("cloud.retry"), 30.)
+                .icon(Icon::Refresh)
+                .on_click(cx.listener(|this, _, _, cx| this.load(None, true, cx)))
         };
-        if count == 0 || self.identity.0.is_none() {
+        if count == 0 || self.identity.user_id.is_none() {
             let failed = self.error.is_some();
             let message: crate::i18n::Message = if let Some(error) = &self.error {
                 error.clone()
-            } else if self.identity.0.is_none() {
+            } else if self.identity.user_id.is_none() {
                 crate::tr!("daily.sign_in_to_see_daily_recommendations").into()
             } else if self.loading {
                 crate::tr!("daily.loading").into()
@@ -279,7 +357,7 @@ impl Render for DailyView {
                 .child(label(message))
                 .when(failed, |el| el.child(retry(cx)));
             return page.child(crate::surface::state(
-                Some("assets.daily_picks"),
+                Some(Icon::CalendarDays),
                 content,
                 failed,
                 cx,
@@ -298,7 +376,9 @@ impl Render for DailyView {
         }
         page.child(if self.selection.active {
             let mut actions = crate::batch_toolbar::TRACK_ACTIONS.to_vec();
-            if crate::downloads::enabled(cx) { actions.push(crate::batch_toolbar::DOWNLOAD); }
+            if crate::downloads::enabled(cx) {
+                actions.push(crate::batch_toolbar::DOWNLOAD);
+            }
             crate::batch_toolbar::BatchToolbar {
                 count: self.selection.len(),
                 all: self.selection.all_visible(count),
@@ -322,7 +402,7 @@ impl Render for DailyView {
                             return div().into_any_element();
                         };
                         let presentation = crate::online_track::presentation(
-                            &entry,
+                            entry,
                             row,
                             current_song,
                             &this.client,
@@ -351,8 +431,9 @@ impl Render for DailyView {
                                 .into_any_element()
                         } else {
                             let owner = cx.entity().downgrade();
-                            let identity = this.identity;
-                            let day = this.data.as_ref().map(|data|data.day.clone());
+                            let Some(snapshot) = this.snapshot() else {
+                                return div().into_any_element();
+                            };
                             let title = entry.name.clone();
                             let track_id = entry.id.track();
                             let play = cx.listener(move |this, _, _, cx| {
@@ -364,37 +445,17 @@ impl Render for DailyView {
                                 cx,
                                 move |this, cx| this.play(QueueAction::Play(row), false, cx),
                             )
-                                .context_menu(move |mut menu, _, _| {
-                                    for (text, action) in [(crate::tr!("daily.play_now"),QueueAction::Play(row)),(crate::tr!("daily.play_next"),QueueAction::Next),(crate::tr!("daily.add_to_queue"),QueueAction::Append)] {
-                                        let owner=owner.clone(); let day=day.clone();
-                                        menu=menu.item(MenuItem::new(text).on_click(move |_,_,cx| {
-                                            let _=owner.update(cx,|this,cx| {
-                                                if this.identity!=identity || this.data.as_ref().map(|data|&data.day)!=day.as_ref() {return;}
-                                                match action {
-                                                    QueueAction::Play(_) => this.play(action,false,cx),
-                                                    _ => if let Some(track)=this.data.as_ref().and_then(|data|data.tracks.get(row)).cloned() {this.submit(vec![track],action,cx);}
-                                                }
-                                            });
-                                        }));
-                                    }
-                                    let owner=owner.clone(); let day=day.clone(); let title=title.clone();
-                                    crate::player::track_menu::build(menu.separator(),crate::player::track_menu::Context {
-                                        title:title.clone(),track_id,can_add:true,player_actions:false,local_actions:false,local_path:None,media_id:None,copy_label:crate::tr!("daily.copy_track_title"),
-                                    },move |action,window,cx| {
-                                        use crate::player::track_menu::Action;
-                                        let _=owner.update(cx,|this,cx| {
-                                            if this.identity!=identity || this.data.as_ref().map(|data|&data.day)!=day.as_ref() {return;}
-                                            match action {
-                                                Action::AddToPlaylist => if let Some(id)=track_id { this.picker.update(cx,|picker,cx|picker.open(vec![TrackRef::Online(id)],identity.0,window,cx)); },
-                                                Action::CopyTitle => cx.write_to_clipboard(ClipboardItem::new_string(title.clone())),
-                                                Action::CopyId => if let Some(id)=track_id {cx.write_to_clipboard(ClipboardItem::new_string(id.local().to_string()));},
-                                                Action::Share => if let Some(id)=track_id.and_then(|id| id.ncm()) {cx.write_to_clipboard(ClipboardItem::new_string(crate::online_playback::ncm_share_url(id)));},
-                                                _ => {}
-                                            }
-                                        });
-                                    })
-                                })
-                                .into_any_element()
+                            .context_menu(move |menu, _, _| {
+                                Self::row_menu(
+                                    menu,
+                                    owner.clone(),
+                                    snapshot.clone(),
+                                    row,
+                                    title.clone(),
+                                    track_id,
+                                )
+                            })
+                            .into_any_element()
                         }
                     })
                     .h_full(),

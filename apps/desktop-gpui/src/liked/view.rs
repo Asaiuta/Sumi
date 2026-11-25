@@ -1,15 +1,14 @@
 use super::*;
 use crate::menu::ContextMenuExt;
-use crate::menu::{DropdownMenu, MenuItem};
+use crate::menu::MenuItem;
 use crate::{
-    assets::icon,
+    assets::{Icon, icon},
     controls::{ActionButton, standard, tint},
     navigation::{Navigate, Route},
     typography::label,
 };
 use gpui_kit::{
     base::{Button, motion},
-    component::Icon,
     prelude::FluentBuilder,
 };
 
@@ -52,7 +51,7 @@ impl LikedView {
                     (crate::tr!("assets.online"), true),
                 ]
                 .map(|(text, online)| {
-                    Button::new(text)
+                    Button::new(("liked-tab", usize::from(online)))
                         .flex_1()
                         .h_full()
                         .flex()
@@ -109,7 +108,7 @@ impl LikedView {
                                 .items_center()
                                 .gap(px(4.))
                                 .text_color(tint(colors.muted, 0.5))
-                                .child(icon("assets.tracks", 14., colors.muted).opacity(0.5))
+                                .child(icon(Icon::Music, 14., colors.muted).opacity(0.5))
                                 .child(crate::tf!("daily.songs", count = count)),
                         )
                     }),
@@ -121,49 +120,50 @@ impl LikedView {
                     .items_center()
                     .gap(px(12.))
                     .child(
-                        ActionButton::labeled(
-                            "liked-play",
-                            crate::tr!("cloud.play_all"),
-                            "assets.play",
-                            36.,
-                        )
-                        .tonal(colors.accent)
-                        .round()
-                        .glyph(18.)
-                        .disabled(self.visible.is_empty() || self.prepare.is_some())
-                        .on_click(cx.listener(|this, _, _, cx| this.play(0, cx))),
+                        ActionButton::labeled("liked-play", crate::tr!("cloud.play_all"), 36.)
+                            .icon(Icon::Play)
+                            .tonal(colors.accent)
+                            .round()
+                            .glyph(18.)
+                            .disabled(self.visible.is_empty() || self.prepare.is_some())
+                            .on_click(cx.listener(|this, _, _, cx| this.play(0, cx))),
                     )
                     .child(
-                        crate::theme::circle("liked-more", "assets.more", 36., colors.ink)
-                            .glyph(18.)
-                            .fill(0.12)
-                            .hover_fill(0.18)
-                            .dropdown_menu(move |menu, _, _| {
-                                let view = view.clone();
-                                let refresh = view.clone();
-                                menu.when(online, |menu| {
-                                    menu.item(
-                                        MenuItem::new(crate::tr!("cloud.refresh_cache"))
-                                            .icon(Icon::empty().path("icons/next/refresh.svg"))
-                                            .on_click(move |_, _, cx| {
-                                                let _ =
-                                                    refresh.update(cx, |this, cx| this.reload(cx));
-                                            }),
-                                    )
-                                })
-                                .item(
-                                    MenuItem::new(crate::tr!("cloud.batch_manage"))
-                                        .icon(Icon::empty().path("icons/next/list-checks.svg"))
+                        crate::theme::circle(
+                            "liked-more",
+                            "assets.more",
+                            Icon::MoreHorizontal,
+                            36.,
+                            colors.ink,
+                        )
+                        .glyph(18.)
+                        .fill(0.12)
+                        .hover_fill(0.18)
+                        .dropdown_menu(move |menu, _, _| {
+                            let view = view.clone();
+                            let refresh = view.clone();
+                            menu.when(online, |menu| {
+                                menu.item(
+                                    MenuItem::new(crate::tr!("cloud.refresh_cache"))
+                                        .icon(Icon::Refresh)
                                         .on_click(move |_, _, cx| {
-                                            let _ = view.update(cx, |this, cx| {
-                                                if !this.visible.is_empty() {
-                                                    this.selection.enter();
-                                                    cx.notify();
-                                                }
-                                            });
+                                            let _ = refresh.update(cx, |this, cx| this.reload(cx));
                                         }),
                                 )
-                            }),
+                            })
+                            .item(
+                                MenuItem::new(crate::tr!("cloud.batch_manage"))
+                                    .icon(Icon::ListChecks)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = view.update(cx, |this, cx| {
+                                            if !this.visible.is_empty() {
+                                                this.selection.enter();
+                                                cx.notify();
+                                            }
+                                        });
+                                    }),
+                            )
+                        }),
                     )
                     .child(div().flex_1())
                     .child(crate::filter_input::filter_input(
@@ -178,7 +178,8 @@ impl LikedView {
     }
     fn local_row(&self, row: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = &self.catalog.library.tracks[self.visible[row]];
-        let target = crate::list_actions::Target::local(t);
+        let menu_catalog = self.catalog.library.clone();
+        let index = self.visible[row];
         let actions = self.row_actions.downgrade();
         let client = self.client.clone();
         let current = self
@@ -211,7 +212,7 @@ impl LikedView {
             }
         });
         let artist = link(
-            ("liked-artist", t.track_key).into(),
+            ("liked-artist", crate::local_track::element_key(t.track_key)).into(),
             crate::local_catalog::artist(t).into(),
             Route::Artist(crate::local_catalog::artist(t).into()),
             cx,
@@ -219,7 +220,7 @@ impl LikedView {
         .into_any_element();
         let album = Some(
             link(
-                ("liked-album", t.track_key).into(),
+                ("liked-album", crate::local_track::element_key(t.track_key)).into(),
                 crate::local_catalog::album(t).into(),
                 Route::Album(crate::local_catalog::album(t).into()),
                 cx,
@@ -230,7 +231,7 @@ impl LikedView {
             t,
             &self.client,
             crate::local_track::Options {
-                id: ("liked-track", t.track_key).into(),
+                id: ("liked-track", crate::local_track::element_key(t.track_key)).into(),
                 number: row + 1,
                 current,
                 size: false,
@@ -254,7 +255,8 @@ impl LikedView {
             }
         }))
         .context_menu(move |menu, _, cx| {
-            crate::list_actions::menu(menu, target.clone(), client.clone(), actions.clone(), cx)
+            let target = crate::list_actions::Target::local(&menu_catalog.tracks[index]);
+            crate::list_actions::menu(menu, target, client.clone(), actions.clone(), cx)
         })
         .into_any_element()
     }
@@ -288,7 +290,7 @@ impl LikedView {
         };
         let failed = error_text.is_some();
         let content = div().child(label(message.to_owned()));
-        crate::surface::state(Some("assets.liked_songs"), content, failed, cx)
+        crate::surface::state(Some(Icon::Heart), content, failed, cx)
     }
 }
 impl Render for LikedView {

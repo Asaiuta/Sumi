@@ -172,10 +172,11 @@ pub fn app_font(cx: &App) -> Font {
 pub fn circle(
     id: impl Into<ElementId>,
     label: &str,
+    icon: crate::assets::Icon,
     diameter: f32,
     color: u32,
 ) -> crate::controls::ActionButton {
-    crate::controls::ActionButton::new(id, label, diameter, color)
+    crate::controls::ActionButton::new(id, label, icon, diameter, color)
 }
 pub fn cover(edge: f32, radius: f32) -> Div {
     div()

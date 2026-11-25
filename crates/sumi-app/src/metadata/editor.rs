@@ -37,28 +37,81 @@ pub struct Fields {
     pub lyrics: String,
 }
 
-pub const FIELD_LABELS: [&str; 9] = [
-    "标题",
-    "艺人",
-    "专辑",
-    "专辑艺人",
-    "流派",
-    "年份",
-    "音轨",
-    "碟号",
-    "歌词",
-];
-const KEYS: [ItemKey; 9] = [
-    ItemKey::TrackTitle,
-    ItemKey::TrackArtist,
-    ItemKey::AlbumTitle,
-    ItemKey::AlbumArtist,
-    ItemKey::Genre,
-    ItemKey::RecordingDate,
-    ItemKey::TrackNumber,
-    ItemKey::DiscNumber,
-    ItemKey::Lyrics,
-];
+/// Stable identity shared by tag validation, container writes and editors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum Field {
+    Title,
+    Artist,
+    Album,
+    AlbumArtist,
+    Genre,
+    Year,
+    Track,
+    Disc,
+    Lyrics,
+}
+impl Field {
+    pub const ALL: [Self; 9] = [
+        Self::Title,
+        Self::Artist,
+        Self::Album,
+        Self::AlbumArtist,
+        Self::Genre,
+        Self::Year,
+        Self::Track,
+        Self::Disc,
+        Self::Lyrics,
+    ];
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+    pub fn number_limit(self) -> Option<u32> {
+        match self {
+            Self::Year | Self::Track => Some(9999),
+            Self::Disc => Some(999),
+            Self::Title
+            | Self::Artist
+            | Self::Album
+            | Self::AlbumArtist
+            | Self::Genre
+            | Self::Lyrics => None,
+        }
+    }
+    pub fn text_limit(self) -> usize {
+        if self == Self::Lyrics {
+            256 * 1024
+        } else {
+            4096
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Title => "标题",
+            Self::Artist => "艺人",
+            Self::Album => "专辑",
+            Self::AlbumArtist => "专辑艺人",
+            Self::Genre => "流派",
+            Self::Year => "年份",
+            Self::Track => "音轨",
+            Self::Disc => "碟号",
+            Self::Lyrics => "歌词",
+        }
+    }
+    fn key(self) -> ItemKey {
+        match self {
+            Self::Title => ItemKey::TrackTitle,
+            Self::Artist => ItemKey::TrackArtist,
+            Self::Album => ItemKey::AlbumTitle,
+            Self::AlbumArtist => ItemKey::AlbumArtist,
+            Self::Genre => ItemKey::Genre,
+            Self::Year => ItemKey::RecordingDate,
+            Self::Track => ItemKey::TrackNumber,
+            Self::Disc => ItemKey::DiscNumber,
+            Self::Lyrics => ItemKey::Lyrics,
+        }
+    }
+}
 
 impl Fields {
     pub fn values(&self) -> [&str; 9] {
@@ -89,11 +142,14 @@ impl Fields {
         }
     }
     fn from_tag(tag: &Tag) -> Self {
-        Self::from_values(std::array::from_fn(|i| match i {
-            5 => tag.year().map(|v| v.to_string()).unwrap_or_default(),
-            6 => tag.track().map(|v| v.to_string()).unwrap_or_default(),
-            7 => tag.disk().map(|v| v.to_string()).unwrap_or_default(),
-            _ => tag.get_string(&KEYS[i]).unwrap_or_default().to_owned(),
+        Self::from_values(std::array::from_fn(|i| match Field::ALL[i] {
+            Field::Year => tag.year().map(|v| v.to_string()).unwrap_or_default(),
+            Field::Track => tag.track().map(|v| v.to_string()).unwrap_or_default(),
+            Field::Disc => tag.disk().map(|v| v.to_string()).unwrap_or_default(),
+            _ => tag
+                .get_string(&Field::ALL[i].key())
+                .unwrap_or_default()
+                .to_owned(),
         }))
     }
 }
@@ -119,22 +175,22 @@ impl Patch {
     pub fn validate(&self) -> Result<(), String> {
         for (index, value) in self.fields.iter().enumerate() {
             let Some(value) = value else { continue };
-            let max = if index == 8 { 256 * 1024 } else { 4096 };
+            let field = Field::ALL[index];
+            let max = field.text_limit();
             if value.len() > max || value.contains('\0') {
                 return Err(format!(
                     "{} exceeds the text limit or contains NUL",
-                    FIELD_LABELS[index]
+                    Field::ALL[index].label()
                 ));
             }
-            if (5..=7).contains(&index) && !value.is_empty() {
+            if let Some(maximum) = field.number_limit().filter(|_| !value.is_empty()) {
                 let number = value
                     .parse::<u32>()
-                    .map_err(|_| format!("{} must be an integer", FIELD_LABELS[index]))?;
-                let maximum = if index == 7 { 999 } else { 9999 };
+                    .map_err(|_| format!("{} must be an integer", Field::ALL[index].label()))?;
                 if number == 0 || number > maximum {
                     return Err(format!(
                         "{} must be between 1 and {maximum}; leave empty to clear",
-                        FIELD_LABELS[index]
+                        Field::ALL[index].label()
                     ));
                 }
             }
@@ -361,12 +417,12 @@ fn check_writable(kind: FileType, size: u64) -> Result<(), String> {
 fn apply(tag: &mut Tag, patch: &Patch) -> Result<(), String> {
     for (index, value) in patch.fields.iter().enumerate() {
         let Some(value) = value else { continue };
-        tag.remove_key(&KEYS[index]);
+        tag.remove_key(&Field::ALL[index].key());
         // Avoid aliases reintroducing a cleared value during subsequent reads.
-        if index == 5 {
+        if Field::ALL[index] == Field::Year {
             tag.remove_key(&ItemKey::Year);
         }
-        if index == 8 {
+        if Field::ALL[index] == Field::Lyrics {
             for alias in [
                 "LYRICS",
                 "UNSYNCEDLYRICS",
@@ -381,12 +437,12 @@ fn apply(tag: &mut Tag, patch: &Patch) -> Result<(), String> {
         if !value.is_empty() {
             // Lofty's accessors choose the format-specific numeric key (APE
             // uses Year; ID3/MP4/Vorbis use their recording-date equivalent).
-            match index {
-                5 => tag.set_year(value.parse().map_err(|_| "Invalid year")?),
-                6 => tag.set_track(value.parse().map_err(|_| "Invalid track")?),
-                7 => tag.set_disk(value.parse().map_err(|_| "Invalid disc")?),
+            match Field::ALL[index] {
+                Field::Year => tag.set_year(value.parse().map_err(|_| "Invalid year")?),
+                Field::Track => tag.set_track(value.parse().map_err(|_| "Invalid track")?),
+                Field::Disc => tag.set_disk(value.parse().map_err(|_| "Invalid disc")?),
                 _ => {
-                    tag.insert_text(KEYS[index].clone(), value.clone());
+                    tag.insert_text(Field::ALL[index].key().clone(), value.clone());
                 }
             }
         }
@@ -491,18 +547,21 @@ pub(crate) fn prepare(
     for (i, wanted) in patch.fields.iter().enumerate() {
         if let Some(wanted) = wanted {
             let actual = actual.fields.values()[i];
-            let equal = if (5..=7).contains(&i) && !wanted.is_empty() {
+            let equal = if Field::ALL[i].number_limit().is_some() && !wanted.is_empty() {
                 wanted.parse::<u32>().ok() == actual.parse::<u32>().ok()
             } else {
                 wanted == actual
             };
             if !equal {
-                return Err(format!("Container could not preserve {}", FIELD_LABELS[i]));
+                return Err(format!(
+                    "Container could not preserve {}",
+                    Field::ALL[i].label()
+                ));
             }
         } else if actual.fields.values()[i] != prepared.original.fields.values()[i] {
             return Err(format!(
                 "Container changed an untouched field: {}",
-                FIELD_LABELS[i]
+                Field::ALL[i].label()
             ));
         }
     }

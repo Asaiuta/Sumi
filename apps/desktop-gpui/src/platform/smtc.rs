@@ -2,7 +2,6 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use async_channel::Sender;
 use windows::{
     Foundation::{TimeSpan, TypedEventHandler},
     Media::{
@@ -23,7 +22,7 @@ use windows::{
     core::HSTRING,
 };
 
-use super::native::Event;
+use super::{Message, native::Event};
 use crate::{
     client::Artwork,
     model::{Playback, RepeatMode, ShuffleMode},
@@ -121,8 +120,11 @@ impl MediaEvent {
     }
 }
 
-fn send(sender: &Sender<Event>, generation: u64, action: MediaAction) {
-    if let Err(error) = sender.try_send(Event::Media(MediaEvent { generation, action })) {
+fn send(sender: &async_channel::Sender<Message>, generation: u64, action: MediaAction) {
+    if let Err(error) = sender.try_send(Message::Native(Event::Media(MediaEvent {
+        generation,
+        action,
+    }))) {
         log::warn!("Cannot enqueue system media action: {error}");
     }
 }
@@ -153,7 +155,11 @@ pub struct Smtc {
 
 impl Smtc {
     /// Caller has validated this HWND and is running on its COM-initialized thread.
-    pub fn new(hwnd: HWND, sender: Sender<Event>, generation: u64) -> Result<Self> {
+    pub fn new(
+        hwnd: HWND,
+        sender: async_channel::Sender<Message>,
+        generation: u64,
+    ) -> Result<Self> {
         let interop = windows::core::factory::<
             SystemMediaTransportControls,
             ISystemMediaTransportControlsInterop,

@@ -12,7 +12,7 @@ use sumi_app::{
         jobs::Cancellation,
         library::tag_edit::{Edit, SaveState},
     },
-    metadata::editor::{CoverChange, Fields, MAX_BATCH, Patch, Snapshot, Version},
+    metadata::editor::{CoverChange, Field, Fields, MAX_BATCH, Patch, Snapshot, Version},
 };
 
 mod matching;
@@ -38,14 +38,21 @@ struct Draft {
     index_pending: bool,
 }
 impl Draft {
-    fn value(&self, index: usize) -> &str {
-        self.patch.fields[index]
+    fn value(&self, field: Field) -> &str {
+        self.patch.fields[field.index()]
             .as_deref()
-            .unwrap_or(self.original.values()[index])
+            .unwrap_or(self.original.values()[field.index()])
     }
     fn values(&self) -> [String; 9] {
-        std::array::from_fn(|i| self.value(i).to_owned())
+        std::array::from_fn(|i| self.value(Field::ALL[i]).to_owned())
     }
+}
+
+fn track_error(track: String, error: crate::i18n::Message) -> crate::i18n::Message {
+    crate::i18n::Message::Formatted(
+        "metadata_editor.track_error",
+        vec![("track", track.into()), ("error", error)],
+    )
 }
 
 pub struct MetadataEditor {
@@ -87,8 +94,9 @@ impl MetadataEditor {
             .sum()
     }
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let inputs = std::array::from_fn(|_| {
-            cx.new(|cx| InputState::new(window, cx).validate(|text, _| text.len() <= 4096))
+        let inputs = std::array::from_fn(|index| {
+            let limit = Field::ALL[index].text_limit();
+            cx.new(|cx| InputState::new(window, cx).validate(move |text, _| text.len() <= limit))
         });
         let lyrics = cx.new(|cx| TextareaState::new(window, cx).rows(6));
         let mut subscriptions: Vec<_> = inputs
@@ -110,9 +118,9 @@ impl MetadataEditor {
         subscriptions.push(cx.subscribe(&lyrics, |this: &mut Self, _, event, cx| {
             if !this.setting_inputs
                 && matches!(event, InputEvent::Change)
-                && this.lyrics.read(cx).value().as_str() != this.loaded[8]
+                && this.lyrics.read(cx).value().as_str() != this.loaded[Field::Lyrics.index()]
             {
-                this.touched[8] = true;
+                this.touched[Field::Lyrics.index()] = true;
                 this.diff_open = false;
                 cx.notify();
             }
@@ -125,18 +133,9 @@ impl MetadataEditor {
         })
         .detach();
         let updates = client.updates.subscribe(crate::updates::COVERS);
-        let covers = cx.spawn(async move |this, cx| {
-            while updates.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        if this.open {
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        let covers = crate::updates::observe(updates, cx, |this, cx| {
+            if this.open {
+                cx.notify();
             }
         });
         Self {
@@ -212,7 +211,7 @@ impl MetadataEditor {
             let mut bytes = 0;
             let mut errors = Vec::new();
             for id in ids {
-                cancel.check().map_err(|e| e.to_string())?;
+                cancel.check()?;
                 let result = async { app.library().read_tags(id.clone())?.result().await }.await;
                 match result {
                     Ok(Snapshot {
@@ -225,10 +224,9 @@ impl MetadataEditor {
                     }) => {
                         bytes += fields.values().iter().map(|s| s.len()).sum::<usize>();
                         if bytes > 16 * 1024 * 1024 {
-                            return Err(crate::tr!(
+                            anyhow::bail!(crate::tm!(
                                 "metadata_editor.batch_tags_exceed_16_mib_select_fewer_tracks"
-                            )
-                            .to_owned());
+                            ));
                         }
                         if drafts.is_empty() {
                             image = cover
@@ -251,10 +249,10 @@ impl MetadataEditor {
                             index_pending: false,
                         });
                     }
-                    Err(error) => errors.push(format!("{id}: {error}")),
+                    Err(error) => errors.push(track_error(id, crate::i18n::error(&error))),
                 }
             }
-            Ok((drafts, image, errors))
+            Ok::<_, anyhow::Error>((drafts, image, errors))
         });
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
@@ -268,7 +266,7 @@ impl MetadataEditor {
                         this.drafts = drafts;
                         this.set_preview(image, window, cx);
                         if !errors.is_empty() {
-                            this.error = Some(errors.join("\n").into());
+                            this.error = Some(crate::i18n::Message::joined(errors, "\n"));
                         }
                         this.load_inputs(window, cx);
                     }
@@ -299,7 +297,11 @@ impl MetadataEditor {
         let mut values = draft.values();
         if self.bulk {
             for (i, value) in values.iter_mut().enumerate() {
-                if self.drafts.iter().any(|d| d.value(i) != value.as_str()) {
+                if self
+                    .drafts
+                    .iter()
+                    .any(|d| d.value(Field::ALL[i]) != value.as_str())
+                {
                     value.clear();
                 }
             }
@@ -309,8 +311,9 @@ impl MetadataEditor {
         for (input, value) in self.inputs.iter().zip(&values) {
             input.update(cx, |s, cx| s.set_value(value.clone(), window, cx));
         }
-        self.lyrics
-            .update(cx, |s, cx| s.set_value(values[8].clone(), window, cx));
+        self.lyrics.update(cx, |s, cx| {
+            s.set_value(values[Field::Lyrics.index()].clone(), window, cx)
+        });
         self.setting_inputs = false;
         self.touched = [false; 9];
         self.cover = CoverChange::Keep;
@@ -319,7 +322,7 @@ impl MetadataEditor {
 
     fn input_values(&self, cx: &App) -> [String; 9] {
         std::array::from_fn(|i| {
-            if i == 8 {
+            if Field::ALL[i] == Field::Lyrics {
                 self.lyrics.read(cx).value().to_string()
             } else {
                 self.inputs[i].read(cx).value().to_string()
@@ -328,7 +331,7 @@ impl MetadataEditor {
     }
     fn flush(&mut self, cx: &mut Context<Self>) -> bool {
         let values = self.input_values(cx);
-        if values[8].len() > 256 * 1024 {
+        if values[Field::Lyrics.index()].len() > Field::Lyrics.text_limit() {
             self.error = Some(crate::tm!("metadata_editor.lyrics_exceed_256_kib"));
             cx.notify();
             return false;
@@ -343,7 +346,7 @@ impl MetadataEditor {
                 if draft.saved {
                     return 0;
                 }
-                (0..9)
+                (0..Field::ALL.len())
                     .map(|i| {
                         if (self.bulk || index == self.current) && self.touched[i] {
                             if values[i] == draft.original.values()[i] {
@@ -359,12 +362,9 @@ impl MetadataEditor {
             })
             .sum();
         if text_bytes > 16 * 1024 * 1024 {
-            self.error = Some(
-                crate::tr!(
-                    "metadata_editor.draft_tags_exceed_16_mib_select_fewer_tracks_or_shorten_the_ly"
-                )
-                .into(),
-            );
+            self.error = Some(crate::tm!(
+                "metadata_editor.draft_tags_exceed_16_mib_select_fewer_tracks_or_shorten_the_ly"
+            ));
             cx.notify();
             return false;
         }
@@ -387,7 +387,8 @@ impl MetadataEditor {
         true
     }
 
-    fn toggle_field(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn toggle_field(&mut self, field: Field, cx: &mut Context<Self>) {
+        let index = field.index();
         if self.task.is_some() {
             return;
         }
@@ -412,7 +413,14 @@ impl MetadataEditor {
         self.current = index;
         self.set_preview(None, window, cx);
         self.load_inputs(window, cx);
-        let draft = &self.drafts[index];
+        self.load_preview(window, cx);
+    }
+
+    fn load_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.current;
+        let Some(draft) = self.drafts.get(index) else {
+            return;
+        };
         let id = draft.id.clone();
         let cover = draft.patch.cover.clone();
         let version = draft.version.clone();
@@ -423,8 +431,8 @@ impl MetadataEditor {
                 CoverChange::Keep => {
                     let snapshot = app.library().read_tags(id)?.result().await?;
                     if snapshot.version != version {
-                        return Err(sumi_app::application::AppError::Conflict(
-                            crate::tr!("metadata_editor.the_file_changed_reopen_the_editor").into(),
+                        anyhow::bail!(crate::tm!(
+                            "metadata_editor.the_file_changed_reopen_the_editor"
                         ));
                     }
                     snapshot.cover
@@ -432,9 +440,11 @@ impl MetadataEditor {
                 CoverChange::Remove => None,
                 CoverChange::Replace(bytes) => Some(bytes),
             };
-            Ok(bytes
-                .and_then(|b| crate::image_decode::decode(&b, 300).ok())
-                .map(crate::image_decode::render_image))
+            Ok::<_, anyhow::Error>(
+                bytes
+                    .and_then(|b| crate::image_decode::decode(&b, 300).ok())
+                    .map(crate::image_decode::render_image),
+            )
         });
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
@@ -475,14 +485,13 @@ impl MetadataEditor {
                 draft.error = None;
             }
         }
-        let bulk = self.bulk;
         self.touched = [false; 9];
         self.cover = CoverChange::Keep;
         self.error = None;
         self.diff_open = false;
-        self.select(self.current, window, cx);
-        self.bulk = bulk;
+        self.set_preview(None, window, cx);
         self.load_inputs(window, cx);
+        self.load_preview(window, cx);
     }
 
     fn repair_index(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -520,12 +529,9 @@ impl MetadataEditor {
                         });
                     }
                 }
-                let errors: Vec<_> = this
-                    .drafts
-                    .iter()
-                    .filter_map(|d| d.error.as_ref().map(ToString::to_string))
-                    .collect();
-                this.error = (!errors.is_empty()).then(|| errors.join("\n").into());
+                let errors: Vec<_> = this.drafts.iter().filter_map(|d| d.error.clone()).collect();
+                this.error =
+                    (!errors.is_empty()).then(|| crate::i18n::Message::joined(errors, "\n"));
                 cx.notify();
             });
         }));
@@ -572,59 +578,63 @@ impl MetadataEditor {
             .spawn(async move { app.library().save_tags(edits, cancel)?.result().await });
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.task = None;
-                this.saving = false;
-                match result {
-                    Ok(results) => {
-                        let mut errors = Vec::new();
-                        for result in results {
-                            if let Some(draft) =
-                                this.drafts.iter_mut().find(|d| d.id == result.media_id)
-                            {
-                                match result.state {
-                                    SaveState::Saved => {
-                                        draft.saved = true;
-                                        draft.error = None;
-                                    }
-                                    SaveState::FileSavedIndexPending(error) => {
-                                        draft.saved = true;
-                                        draft.index_pending = true;
-                                        draft.error = Some(crate::i18n::error(&error).context(
+            let _ =
+                this.update_in(cx, |this, window, cx| {
+                    this.task = None;
+                    this.saving = false;
+                    match result {
+                        Ok(results) => {
+                            let mut errors = Vec::new();
+                            for result in results {
+                                if let Some(draft) =
+                                    this.drafts.iter_mut().find(|d| d.id == result.media_id)
+                                {
+                                    match result.state {
+                                        SaveState::Saved => {
+                                            draft.saved = true;
+                                            draft.error = None;
+                                        }
+                                        SaveState::FileSavedIndexPending(error) => {
+                                            draft.saved = true;
+                                            draft.index_pending = true;
+                                            draft.error = Some(crate::i18n::error(&error).context(
                                             "metadata_editor.file_saved_index_repair_pending_377",
                                             "error",
                                         ));
+                                        }
+                                        SaveState::Failed(error) => {
+                                            draft.error = Some(crate::i18n::error(&error))
+                                        }
                                     }
-                                    SaveState::Failed(error) => {
-                                        draft.error = Some(crate::i18n::error(&error))
+                                    if let Some(error) = &draft.error {
+                                        errors.push(track_error(
+                                            draft.original.title.clone(),
+                                            error.clone(),
+                                        ));
                                     }
-                                }
-                                if let Some(error) = &draft.error {
-                                    errors.push(format!("{}：{error}", draft.original.title));
-                                }
-                                if let Some(error) = result.playback_error {
-                                    errors.push(crate::tf!(
-                                        "metadata_editor.playback_restoration",
-                                        error = error
-                                    ));
+                                    if let Some(error) = result.playback_error {
+                                        errors.push(crate::i18n::error(&error).context(
+                                            "metadata_editor.playback_restoration",
+                                            "error",
+                                        ));
+                                    }
                                 }
                             }
+                            if errors.is_empty() {
+                                this.close(window, cx);
+                                crate::feedback::show(
+                                    crate::tm!("metadata_editor.metadata_saved"),
+                                    false,
+                                    cx,
+                                );
+                            } else {
+                                this.error = Some(crate::i18n::Message::joined(errors, "\n"));
+                            }
                         }
-                        if errors.is_empty() {
-                            this.close(window, cx);
-                            crate::feedback::show(
-                                crate::tm!("metadata_editor.metadata_saved"),
-                                false,
-                                cx,
-                            );
-                        } else {
-                            this.error = Some(errors.join("\n").into());
-                        }
+                        Err(error) => this.error = Some(crate::i18n::error(&error)),
                     }
-                    Err(error) => this.error = Some(crate::i18n::error(&error)),
-                }
-                cx.notify();
-            });
+                    cx.notify();
+                });
         }));
         cx.notify();
     }
@@ -648,22 +658,19 @@ impl MetadataEditor {
                     cx.background_executor()
                         .spawn(async move {
                             use std::io::Read;
-                            let path = path.ok_or_else(|| crate::tr!("metadata_editor.no_file_selected").to_owned())?;
+                            let path = path.ok_or(crate::tm!("metadata_editor.no_file_selected"))?;
                             let mut bytes = Vec::new();
-                            std::fs::File::open(path)
-                                .map_err(|e| e.to_string())?
+                            std::fs::File::open(path)?
                                 .take((sumi_app::metadata::editor::MAX_COVER_BYTES + 1) as u64)
-                                .read_to_end(&mut bytes)
-                                .map_err(|e| e.to_string())?;
-                            sumi_app::metadata::editor::validate_cover(&bytes)?;
+                                .read_to_end(&mut bytes)?;
+                            sumi_app::metadata::editor::validate_cover(&bytes).map_err(anyhow::Error::msg)?;
                             let image = crate::image_decode::decode(&bytes, 300)
-                                .map(crate::image_decode::render_image)
-                                .map_err(|e| e.to_string())?;
-                            Ok::<_, String>(Some((Arc::<[u8]>::from(bytes), image)))
+                                .map(crate::image_decode::render_image)?;
+                            Ok::<_, anyhow::Error>(Some((Arc::<[u8]>::from(bytes), image)))
                         })
                         .await
                 }
-                Ok(Err(error)) => Err(error.to_string()),
+                Ok(Err(error)) => Err(error),
                 _ => Ok(None),
             };
             let _ = this.update_in(cx, |this, window, cx| {
@@ -692,5 +699,23 @@ impl MetadataEditor {
             });
         }));
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn retained_batch_errors_render_nested_messages_at_the_current_locale() {
+        let error = super::track_error(
+            "song.flac".into(),
+            crate::tm!("metadata_editor.select_1_200_local_tracks_to_edit"),
+        );
+        let batch = crate::i18n::Message::joined(vec![error.clone(), error], "\n");
+        let english = batch.render(crate::i18n::Locale::English);
+        let chinese = batch.render(crate::i18n::Locale::Chinese);
+        assert_ne!(english, chinese);
+        assert_eq!(english.matches("song.flac").count(), 2);
+        assert_eq!(chinese.matches("song.flac").count(), 2);
+        assert!(english.contains("200"));
     }
 }

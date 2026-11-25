@@ -34,13 +34,18 @@ impl TimedText {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let updates = client
-            .updates
-            .subscribe(crate::updates::PLAYBACK | crate::updates::LYRICS);
+        let topics = crate::updates::PLAYBACK
+            | if kind == Kind::Subtitle {
+                crate::updates::LYRICS
+            } else {
+                0
+            };
+        let updates = client.updates.subscribe(topics);
         let task = cx.spawn(async move |this, cx| {
             while updates.recv().await.is_ok() {
                 let playback = client.playback.lock().unwrap().clone();
-                let lyrics = client.lyrics.lock().unwrap().lines.clone();
+                let lyrics =
+                    (kind == Kind::Subtitle).then(|| client.lyrics.lock().unwrap().lines.clone());
                 if this
                     .update(cx, |this, cx| {
                         let ab_changed = this.playback.ab_loop != playback.ab_loop;
@@ -49,7 +54,9 @@ impl TimedText {
                         {
                             cx.notify();
                         }
-                        this.lyrics = lyrics;
+                        if let Some(lyrics) = lyrics {
+                            this.lyrics = lyrics;
+                        }
                         this.refresh(cx);
                     })
                     .is_err()

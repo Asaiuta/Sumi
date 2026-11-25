@@ -1,6 +1,6 @@
 //! Next's shared list filter: expanding focus, clear action and native text input.
 use crate::{
-    assets::icon,
+    assets::{Icon, icon},
     controls::{standard, tint},
 };
 use gpui_kit::{base::motion, component::input::InputState, prelude::FluentBuilder, *};
@@ -81,7 +81,7 @@ pub fn filter_input(
                 cx.stop_propagation();
             }
         })
-        .child(icon("assets.search", 16., crate::theme::colors(cx).muted).opacity(0.4))
+        .child(icon(Icon::Search, 16., crate::theme::colors(cx).muted).opacity(0.4))
         .child(
             div().flex_1().min_w_0().child(
                 crate::text_input::TextInput::new(input)
@@ -97,7 +97,7 @@ pub fn filter_input(
                     .id("clear")
                     .flex_shrink_0()
                     .cursor_pointer()
-                    .child(icon("account.close", 14., crate::theme::colors(cx).muted).opacity(0.5))
+                    .child(icon(Icon::Close, 14., crate::theme::colors(cx).muted).opacity(0.5))
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         cx.stop_propagation();
                         // This is a user edit: replace_all emits Change and

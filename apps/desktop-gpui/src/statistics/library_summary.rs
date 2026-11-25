@@ -1,6 +1,6 @@
 //! Small immutable projection, derived once per accepted library snapshot off-thread.
-use crate::model::Library;
 use std::collections::BTreeMap;
+use sumi_app::app_database::LibraryCatalogRecord;
 
 #[derive(Default)]
 pub(super) struct LibrarySummary {
@@ -11,7 +11,7 @@ pub(super) struct LibrarySummary {
     pub lossless: u64,
 }
 impl LibrarySummary {
-    pub fn derive(library: &Library) -> Self {
+    pub fn derive(library: &LibraryCatalogRecord) -> Self {
         let mut raw = BTreeMap::<&str, u64>::new();
         let mut seconds = 0.;
         for track in &library.tracks {
@@ -62,14 +62,19 @@ mod tests {
     use super::*;
     #[test]
     fn full_denominators_survive_top_four_and_codec_normalization() {
-        let library: Library = serde_json::from_value(serde_json::json!({
-            "revision": "test", "total_count": 8, "total_size_bytes": 0,
-            "tracks": ([" flac ", "FLAC", "mp3", "aac", "opus", "alac", "", "  "]
-                .into_iter().enumerate().map(|(i, codec)| serde_json::json!({
-                    "track_key": i as u64, "media_id": i.to_string(), "file_name": "fixture", "title": "fixture",
-                    "codec": codec, "duration_secs": 30.0
-                })).collect::<Vec<_>>())
-        })).unwrap();
+        let tracks = [" flac ", "FLAC", "mp3", "aac", "opus", "alac", "", "  "]
+            .into_iter()
+            .enumerate()
+            .map(|(index, codec)| {
+                let mut track =
+                    crate::model::test_support::track(index as i64, &index.to_string(), "fixture");
+                track.title = Some("fixture".into());
+                track.codec = Some(codec.into());
+                track.duration_secs = Some(30.);
+                track
+            })
+            .collect();
+        let library = crate::model::test_support::library(tracks, vec![], vec![]);
         let summary = LibrarySummary::derive(&library);
         assert_eq!(summary.duration_minutes, 4);
         assert_eq!(summary.formats.len(), 4);

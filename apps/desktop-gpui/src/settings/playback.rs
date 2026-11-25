@@ -34,33 +34,31 @@ impl SettingsView {
         let normalization = values.is_some_and(|v| v.loudness_enabled);
         let prefetch = values.is_some_and(|v| v.use_next_prefetch);
         let description = |field: &str, text: &str| {
-            snapshot.map_or_else(|| text.to_owned(), |s| s.description(field, text))
+            snapshot.map_or_else(|| text.to_owned(), |s| audio::description(s, field, text))
         };
         let mut sections = Vec::new();
         if failed {
             let model = self.audio.clone();
-            sections.push(
-                self.section(
-                    "settings.audio_settings",
-                    [self.row(
-                        "settings.settings_could_not_be_updated",
-                        crate::tr!(
-                            "settings.your_last_confirmed_settings_have_been_kept_try_again"
-                        ),
+            sections.push(self.section(
+                "settings.audio_settings",
+                [self.lazy_row(
+                    "settings.settings_could_not_be_updated",
+                    crate::tr!("settings.your_last_confirmed_settings_have_been_kept_try_again"),
+                    |_window, _cx| {
                         crate::controls::ActionButton::labeled(
                             "audio-retry",
                             crate::tr!("cloud.retry"),
-                            "",
                             32.,
                         )
                         .disabled(busy)
                         .scaled(self.scale)
-                        .on_click(move |_, _, cx| model.update(cx, |m, cx| m.refresh(cx))),
-                        cx,
-                    )],
+                        .on_click(move |_, _, cx| model.update(cx, |m, cx| m.refresh(cx)))
+                    },
                     cx,
-                ),
-            );
+                    window,
+                )],
+                cx,
+            ));
         }
         let toggle =
             |id, label, checked, change: fn(bool) -> Change, window: &mut Window, cx: &mut App| {
@@ -74,26 +72,29 @@ impl SettingsView {
             };
         sections.push(self.section(
             "settings.playback_control",
-            [self.row(
+            [self.lazy_row(
                 "settings.loudness_normalization",
                 description(
                     "loudness_enabled",
                     crate::tr!("settings.automatically_balance_volume_levels_between_tracks"),
                 ),
-                toggle(
-                    "audio-normalization",
-                    crate::tr!("settings.loudness_normalization"),
-                    normalization,
-                    Change::Loudness,
-                    window,
-                    cx,
-                ),
+                |window, cx| {
+                    toggle(
+                        "audio-normalization",
+                        crate::tr!("settings.loudness_normalization"),
+                        normalization,
+                        Change::Loudness,
+                        window,
+                        cx,
+                    )
+                },
                 cx,
+                window,
             )],
             cx,
         ));
         let mut sources = self.online_rows(window, cx);
-        sources.push(self.row(
+        sources.push(self.lazy_row(
             "settings.preload_next_track",
             description(
                 "use_next_prefetch",
@@ -101,22 +102,23 @@ impl SettingsView {
                     "settings.cache_and_decode_the_next_track_in_advance_which_may_increase"
                 ),
             ),
-            toggle(
-                "audio-prefetch",
-                crate::tr!("settings.preload_next_track"),
-                prefetch,
-                Change::Prefetch,
-                window,
-                cx,
-            ),
+            |window, cx| {
+                toggle(
+                    "audio-prefetch",
+                    crate::tr!("settings.preload_next_track"),
+                    prefetch,
+                    Change::Prefetch,
+                    window,
+                    cx,
+                )
+            },
             cx,
+            window,
         ));
         sections.push(self.section("settings.audio_source", sources, cx));
-        let enabled = cx.global::<Preferences>().spectrum_enabled;
         let width = cx.global::<Preferences>().spectrum_bar_width as f32;
-        if self.spectrum_width.read(cx).value().end() != width {
-            self.spectrum_width
-                .update(cx, |slider, cx| slider.set_value(width, window, cx));
+        if !self.search_metadata_only.get() {
+            slider::sync(&self.spectrum_width.state, width, window, cx);
         }
         let mut spectrum = self.section(
             "settings.music_spectrum",
@@ -132,18 +134,19 @@ impl SettingsView {
                     window,
                     cx,
                 ),
-                self.row(
+                self.lazy_row(
                     "settings.bar_width",
                     crate::tr!("settings.smaller_values_give_thinner_denser_bars"),
-                    super::slider::SettingSlider::new(
-                        &self.spectrum_width,
+                    |_window, _cx| { super::slider::SettingSlider::new(
+                        &self.spectrum_width.state,
                         crate::tr!("settings.bar_width"),
                         &[1., 4., 8., 12.],
                     )
-                    .scaled(self.scale),
+                    .scaled(self.scale) },
                     cx,
+                    window,
                 )
-                .child_of("settings.enable_spectrum", enabled),
+                .child_of("settings.enable_spectrum", SettingVisibility::SpectrumEnabled),
                 self.toggle(
                     "spectrum-reverse",
                     ("settings.reverse_spectrum", crate::tr!("settings.when_enabled_the_frequency_of_the_bars_decreases_from_the_cent")),
@@ -152,72 +155,76 @@ impl SettingsView {
                     window,
                     cx,
                 )
-                .child_of("settings.enable_spectrum", enabled),
+                .child_of("settings.enable_spectrum", SettingVisibility::SpectrumEnabled),
             ],
             cx,
         );
         spectrum.beta = true;
         sections.push(spectrum);
         let model = self.audio.clone();
-        let device = crate::select_field::SelectField::new(
-            "audio-device",
-            crate::tr!("player.output_device"),
-            &options,
-            selected,
-        )
-        .scaled(self.scale)
-        .disabled(disabled)
-        .on_change(move |index, _, cx| {
-            model.update(cx, |m, cx| m.change(Change::Device(ids[index]), cx))
-        });
         let owner = cx.entity().downgrade();
-        let mode = crate::select_field::SelectField::new(
-            "audio-output-mode",
-            crate::tr!("settings.audio_output_mode"),
-            &[
-                crate::tr!("player.shared_mode"),
-                crate::tr!("settings.wasapi_exclusive_mode"),
-            ],
-            usize::from(exclusive),
-        )
-        .scaled(self.scale)
-        .disabled(disabled)
-        .on_change(move |index, window, cx| {
-            let _ = owner.update(cx, |this, cx| {
-                if index == usize::from(exclusive) {
-                    return;
-                }
-                if index == 1 {
-                    this.audio_restore_focus = window.focused(cx);
-                    this.exclusive_confirm = true;
-                    this.audio_confirm_focus.focus(window, cx);
-                    cx.notify();
-                } else {
-                    this.audio
-                        .update(cx, |m, cx| m.change(Change::Exclusive(false), cx));
-                }
-            });
-        });
         sections.push(self.section(
             "player.output_device",
             [
-                self.row(
+                self.lazy_row(
                     "player.output_device",
                     description(
                         "device_id",
                         crate::tr!("settings.select_audio_output_device"),
                     ),
-                    device,
+                    move |_window, _cx| {
+                        crate::select_field::SelectField::new(
+                            "audio-device",
+                            crate::tr!("player.output_device"),
+                            &options,
+                            selected,
+                        )
+                        .scaled(self.scale)
+                        .disabled(disabled)
+                        .on_change(move |index, _, cx| {
+                            model.update(cx, |m, cx| m.change(Change::Device(ids[index]), cx))
+                        })
+                    },
                     cx,
+                    window,
                 ),
-                self.row(
+                self.lazy_row(
                     "settings.audio_output_mode",
                     description(
                         "exclusive_mode",
                         crate::tr!("settings.select_the_current_windows_wasapi_audio_output_mode"),
                     ),
-                    mode,
+                    move |_window, _cx| {
+                        crate::select_field::SelectField::new(
+                            "audio-output-mode",
+                            crate::tr!("settings.audio_output_mode"),
+                            &[
+                                crate::tr!("player.shared_mode"),
+                                crate::tr!("settings.wasapi_exclusive_mode"),
+                            ],
+                            usize::from(exclusive),
+                        )
+                        .scaled(self.scale)
+                        .disabled(disabled)
+                        .on_change(move |index, window, cx| {
+                            let _ = owner.update(cx, |this, cx| {
+                                if index == usize::from(exclusive) {
+                                    return;
+                                }
+                                if index == 1 {
+                                    this.audio_restore_focus = window.focused(cx);
+                                    this.exclusive_confirm = true;
+                                    this.audio_confirm_focus.focus(window, cx);
+                                    cx.notify();
+                                } else {
+                                    this.audio
+                                        .update(cx, |m, cx| m.change(Change::Exclusive(false), cx));
+                                }
+                            });
+                        })
+                    },
                     cx,
+                    window,
                 ),
             ],
             cx,
@@ -249,66 +256,72 @@ impl SettingsView {
         let quality_model = self.online.clone();
         let trial_model = self.online.clone();
         let mut rows = vec![
-            self.row(
+            self.lazy_row(
                 "settings.online_audio_quality",
                 crate::tr!(
                     "settings.preferred_quality_for_online_tracks_the_actual_level_depends_o"
                 ),
-                crate::select_field::SelectField::new(
-                    "online-quality",
-                    crate::tr!("settings.online_audio_quality"),
-                    &labels,
-                    selected,
-                )
-                .scaled(self.scale)
-                .disabled(disabled)
-                .on_change(move |index, _, cx| {
-                    if let Some(level) = online::LEVELS.get(index) {
-                        quality_model
-                            .update(cx, |m, cx| m.change(online::Change::Quality(level), cx));
-                    }
-                }),
+                |_window, _cx| {
+                    crate::select_field::SelectField::new(
+                        "online-quality",
+                        crate::tr!("settings.online_audio_quality"),
+                        &labels,
+                        selected,
+                    )
+                    .scaled(self.scale)
+                    .disabled(disabled)
+                    .on_change(move |index, _, cx| {
+                        if let Some(level) = online::LEVELS.get(index) {
+                            quality_model
+                                .update(cx, |m, cx| m.change(online::Change::Quality(level), cx));
+                        }
+                    })
+                },
                 cx,
+                window,
             ),
-            self.row(
+            self.lazy_row(
                 "settings.allow_trial_playback",
                 crate::tr!(
                     "settings.play_trial_clips_returned_by_the_platform_only_when_full_sourc"
                 ),
-                crate::controls::toggle_scaled(
-                    "online-trial",
-                    crate::tr!("settings.allow_trial_playback"),
-                    current.is_some_and(|v| v.allow_trial_playback),
-                    self.scale,
-                    window,
-                    cx,
-                )
-                .disabled(disabled)
-                .when(disabled, |el| el.opacity(0.5))
-                .on_change(move |value, _, _, cx| {
-                    trial_model.update(cx, |m, cx| m.change(online::Change::Trial(value), cx));
-                }),
+                |window, cx| {
+                    crate::controls::toggle_scaled(
+                        "online-trial",
+                        crate::tr!("settings.allow_trial_playback"),
+                        current.is_some_and(|v| v.allow_trial_playback),
+                        self.scale,
+                        window,
+                        cx,
+                    )
+                    .disabled(disabled)
+                    .when(disabled, |el| el.opacity(0.5))
+                    .on_change(move |value, _, _, cx| {
+                        trial_model.update(cx, |m, cx| m.change(online::Change::Trial(value), cx));
+                    })
+                },
                 cx,
+                window,
             ),
         ];
         if failed {
             let model = self.online.clone();
-            rows.push(
-                self.row(
-                    "settings.audio_source_settings_could_not_be_updated",
-                    crate::tr!("settings.your_last_confirmed_settings_have_been_kept_try_again"),
+            rows.push(self.lazy_row(
+                "settings.audio_source_settings_could_not_be_updated",
+                crate::tr!("settings.your_last_confirmed_settings_have_been_kept_try_again"),
+                |_window, _cx| {
                     crate::controls::ActionButton::labeled(
                         "online-retry",
                         crate::tr!("cloud.retry"),
-                        "",
                         32.,
                     )
                     .scaled(self.scale)
                     .disabled(busy)
-                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.refresh(cx))),
-                    cx,
-                ),
-            );
+                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.refresh(cx)))
+                },
+                cx,
+                window,
+            ));
         }
         rows
     }

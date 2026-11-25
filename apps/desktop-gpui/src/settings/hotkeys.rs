@@ -1,10 +1,11 @@
 //! A scoped recorder owns editing; the native owner owns registration and dispatch.
 use super::*;
+use crate::assets::Icon;
 use crate::theme::tokens;
 use crate::{
     controls::ActionButton,
     platform::hotkeys as runtime,
-    shortcuts::{self, Action, Binding, Bindings, Scope},
+    shortcuts::{self, Action, ActionGroup, Binding, Bindings, Scope},
 };
 
 pub(super) struct Hotkeys {
@@ -327,7 +328,7 @@ impl Hotkeys {
     fn group(
         &self,
         title: &'static str,
-        actions: &[Action],
+        actions: impl Iterator<Item = Action>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -355,7 +356,7 @@ impl Hotkeys {
                 )
                 .child(div().w(px(36. * s))),
         );
-        for &action in actions {
+        for action in actions {
             let application = self.field(Scope::Application, action, window, cx);
             let global = if action.allows_global() {
                 self.field(Scope::Global, action, window, cx)
@@ -388,6 +389,7 @@ impl Hotkeys {
                         ActionButton::new(
                             ("shortcut-reset", action as usize),
                             "settings.reset_to_default",
+                            Icon::RotateCcw,
                             36.,
                             c.ink,
                         )
@@ -453,17 +455,28 @@ impl Render for Hotkeys {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let playback = self.group(
             crate::tr!("settings.playback_control"),
-            &Action::ALL[..9],
+            Action::ALL
+                .into_iter()
+                .filter(|action| action.group() == ActionGroup::Playback),
             window,
             cx,
         );
         let windows = self.group(
             crate::tr!("settings.windows"),
-            &Action::ALL[9..10],
+            Action::ALL
+                .into_iter()
+                .filter(|action| action.group() == ActionGroup::Windows),
             window,
             cx,
         );
-        let views = self.group(crate::tr!("settings.views"), &Action::ALL[10..], window, cx);
+        let views = self.group(
+            crate::tr!("settings.views"),
+            Action::ALL
+                .into_iter()
+                .filter(|action| action.group() == ActionGroup::Views),
+            window,
+            cx,
+        );
         let c = crate::theme::colors(cx);
         let s = self.scale;
         let global = panel(s, c.panel, c.border)
@@ -519,7 +532,6 @@ impl Render for Hotkeys {
                     ActionButton::labeled(
                         "reset-shortcuts",
                         crate::tr!("settings.reset_to_default"),
-                        "",
                         36.,
                     )
                     .scaled(s)
@@ -561,11 +573,15 @@ impl SettingsView {
             "settings.keyboard_shortcuts",
             [SettingRow {
                 id: "settings.hotkey_settings",
-                label: crate::tr!("settings.hotkey_settings"),
+                label: "settings.hotkey_settings",
                 description: crate::tr!("settings.playback_window_and_view_shortcuts").into(),
-                content: div().w_full().child(self.hotkeys.clone()),
+                content: if self.search_metadata_only.get() {
+                    div()
+                } else {
+                    div().w_full().child(self.hotkeys.clone())
+                },
                 parent: None,
-                visible: true,
+                visibility: SettingVisibility::Always,
             }],
             cx,
         )]

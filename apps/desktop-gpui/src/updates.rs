@@ -1,6 +1,10 @@
 //! Coalesced cross-thread notifications. Models own data; subscribers own wakeups.
 use async_channel::{Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use gpui_kit::{Context, Task};
+use std::{
+    ops::Deref,
+    sync::{Arc, Mutex, MutexGuard, Weak},
+};
 
 pub const PLAYBACK: u16 = 1;
 pub const TRACK: u16 = 2;
@@ -19,11 +23,58 @@ pub const OUTPUT: u16 = 4096;
 /// Committed queue rows or cursor changes; excludes position ticks and metadata.
 pub const QUEUE: u16 = 8192;
 pub const DOWNLOADS: u16 = 16384;
+pub const FEEDBACK: u16 = 32768;
 
 type Subscribers = Vec<(u16, Sender<()>)>;
 
 #[derive(Clone, Default)]
 pub struct Updates(Arc<Mutex<Subscribers>>);
+
+/// The entity owns the returned task; dropping it cancels a pending receive.
+/// Registration stays separate so callers can subscribe before their initial read.
+pub fn observe<T: 'static>(
+    wakeups: Subscription,
+    cx: &Context<T>,
+    mut on_wake: impl FnMut(&mut T, &mut Context<T>) + 'static,
+) -> Task<()> {
+    cx.spawn(async move |entity, cx| {
+        while wakeups.recv().await.is_ok() {
+            if entity.update(cx, &mut on_wake).is_err() {
+                break;
+            }
+        }
+    })
+}
+
+/// A wake receiver whose registry entry is removed as soon as its owner drops it.
+pub struct Subscription {
+    receiver: Receiver<()>,
+    sender: async_channel::WeakSender<()>,
+    subscribers: Weak<Mutex<Subscribers>>,
+}
+
+impl Deref for Subscription {
+    type Target = Receiver<()>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.receiver
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let (Some(subscribers), Some(sender)) = (self.subscribers.upgrade(), self.sender.upgrade())
+        else {
+            return;
+        };
+        let mut subscribers = subscribers.lock().unwrap_or_else(|poison| {
+            log::error!("Recovering poisoned UI subscriber registry");
+            subscribers.clear_poison();
+            poison.into_inner()
+        });
+        subscribers.retain(|(_, candidate)| !candidate.same_channel(&sender));
+    }
+}
 
 impl Updates {
     fn subscribers(&self) -> MutexGuard<'_, Subscribers> {
@@ -36,14 +87,19 @@ impl Updates {
             poison.into_inner()
         })
     }
-    pub fn subscribe(&self, topics: u16) -> Receiver<()> {
+    pub fn subscribe(&self, topics: u16) -> Subscription {
         let (sender, receiver) = async_channel::bounded(1);
         // Subscribe before reading the initial snapshot so no publication is lost.
         let _ = sender.try_send(());
         let mut subscribers = self.subscribers();
         subscribers.retain(|(_, sender)| !sender.is_closed());
+        let weak_sender = sender.downgrade();
         subscribers.push((topics, sender));
-        receiver
+        Subscription {
+            receiver,
+            sender: weak_sender,
+            subscribers: Arc::downgrade(&self.0),
+        }
     }
 
     pub fn publish(&self, topics: u16) {
@@ -59,6 +115,39 @@ impl Updates {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dropping_the_last_publisher_closes_subscriber_wakeups() {
+        let changes = Updates::default().subscribe(TRACK);
+        assert_eq!(changes.try_recv(), Ok(()));
+        assert_eq!(changes.try_recv(), Err(async_channel::TryRecvError::Closed));
+    }
+
+    #[test]
+    fn dropping_during_publication_keeps_other_subscribers_registered() {
+        let updates = Updates::default();
+        let removed = updates.subscribe(TRACK);
+        let retained = updates.subscribe(TRACK);
+        removed.try_recv().unwrap();
+        retained.try_recv().unwrap();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let publisher = {
+            let updates = updates.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                for _ in 0..1_000 {
+                    updates.publish(TRACK);
+                }
+            })
+        };
+        barrier.wait();
+        drop(removed);
+        publisher.join().unwrap();
+        updates.publish(TRACK);
+        assert_eq!(updates.0.lock().unwrap().len(), 1);
+        assert!(retained.try_recv().is_ok());
+    }
+
     #[test]
     fn poisoned_registry_retains_existing_and_new_subscriber_delivery() {
         let updates = Updates::default();
@@ -100,6 +189,7 @@ mod tests {
         updates.publish(TRACK);
         assert_eq!(first.len(), 1);
         drop(first);
+        assert_eq!(updates.0.lock().unwrap().len(), 2);
         updates.publish(TRACK);
         assert_eq!(updates.0.lock().unwrap().len(), 2);
     }

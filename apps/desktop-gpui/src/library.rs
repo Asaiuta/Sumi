@@ -1,7 +1,7 @@
-use crate::menu::{ContextMenuExt, DropdownMenu, MenuItem};
+use crate::menu::{ContextMenuExt, MenuItem};
 use crate::theme::tokens;
 use crate::{
-    assets::icon,
+    assets::{Icon, icon},
     client::{Catalog, Client, Command},
     controls::{standard, tint},
     local_catalog::TrackFilter,
@@ -34,11 +34,10 @@ pub struct LibraryView {
     album_layout: Arc<crate::track_filter::album::Layout>,
     _playlist_filter: Subscription,
     scroll: crate::paged_list::PagedList,
-    selection: crate::selection::Selection<u64>,
+    selection: crate::selection::Selection<i64>,
     picker: Entity<crate::playlist_picker::PlaylistPicker>,
     mutation: Option<Task<()>>,
-    confirm: Vec<(String, String)>,
-    confirm_operation: Option<crate::local_actions::Operation>,
+    confirm: Option<batch::PendingConfirmation>,
     confirm_focus: FocusHandle,
     restore_focus: Option<FocusHandle>,
     refresh: Option<Task<()>>,
@@ -114,18 +113,9 @@ impl LibraryView {
                 | crate::updates::COVERS
                 | crate::updates::LIKES,
         );
-        let updates_task = cx.spawn(async move |this, cx| {
-            while updates.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        if this.active {
-                            this.sync_catalog(cx);
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        let updates_task = crate::updates::observe(updates, cx, |this, cx| {
+            if this.active {
+                this.sync_catalog(cx);
             }
         });
         let albums = cx.new(|cx| crate::collections::CollectionsView::new(client.clone(), cx));
@@ -136,13 +126,8 @@ impl LibraryView {
             cx.emit(Navigate(event.0.clone()))
         });
         let playlist_updates = client.updates.subscribe(crate::updates::PLAYLISTS);
-        let playlist_updates_task = cx.spawn(async move |this, cx| {
-            while playlist_updates.recv().await.is_ok() {
-                if this.update(cx, |this, cx| this.load_playlist(cx)).is_err() {
-                    break;
-                }
-            }
-        });
+        let playlist_updates_task =
+            crate::updates::observe(playlist_updates, cx, Self::load_playlist);
         let navigate = cx.subscribe(&albums, |_, _, event: &Navigate, cx| {
             cx.emit(Navigate(event.0.clone()))
         });
@@ -164,8 +149,7 @@ impl LibraryView {
             picker: cx
                 .new(|cx| crate::playlist_picker::PlaylistPicker::new(client.clone(), window, cx)),
             mutation: None,
-            confirm: vec![],
-            confirm_operation: None,
+            confirm: None,
             confirm_focus: cx.focus_handle(),
             restore_focus: None,
             refresh: None,
@@ -282,8 +266,7 @@ impl LibraryView {
         self.selection.exit();
         self.drag.auto.stop();
         self.drag.gap = None;
-        self.confirm.clear();
-        self.confirm_operation = None;
+        self.confirm = None;
         self.folder_tree = Default::default();
     }
     pub fn configure(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
@@ -326,8 +309,7 @@ impl LibraryView {
         self.selection.exit();
         self.drag.auto.stop();
         self.drag.gap = None;
-        self.confirm.clear();
-        self.confirm_operation = None;
+        self.confirm = None;
         self.visible = Arc::default();
         self.current_row = None;
         self.scroll.reset();
@@ -426,8 +408,8 @@ impl LibraryView {
             }))
     }
     fn heading(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let count = self.catalog.library.total_count;
-        let size = crate::model::format_bytes(self.catalog.library.total_size_bytes);
+        let count = self.catalog.library.stats.total_count;
+        let size = crate::model::format_bytes(self.catalog.library.stats.total_size_bytes);
         div()
             .px(px(20.))
             .pt(px(8.))
@@ -462,12 +444,8 @@ impl LibraryView {
                                         .items_center()
                                         .gap(px(4.))
                                         .child(
-                                            icon(
-                                                "assets.tracks",
-                                                14.,
-                                                crate::theme::colors(cx).muted,
-                                            )
-                                            .opacity(0.5),
+                                            icon(Icon::Music, 14., crate::theme::colors(cx).muted)
+                                                .opacity(0.5),
                                         )
                                         .child(crate::tf!("daily.songs", count = count)),
                                 )
@@ -478,7 +456,7 @@ impl LibraryView {
                                         .gap(px(4.))
                                         .child(
                                             icon(
-                                                "assets.library_size",
+                                                Icon::HardDrive,
                                                 14.,
                                                 crate::theme::colors(cx).muted,
                                             )
@@ -507,9 +485,9 @@ impl LibraryView {
                 crate::controls::ActionButton::labeled(
                     "play-all",
                     crate::tr!("cloud.play_all"),
-                    "assets.play",
                     36.,
                 )
+                .icon(Icon::Play)
                 .tonal(crate::theme::colors(cx).accent)
                 .round()
                 .glyph(18.)
@@ -532,6 +510,7 @@ impl LibraryView {
                         } else {
                             "assets.refresh"
                         },
+                        Icon::Refresh,
                         36.,
                         crate::theme::colors(cx).ink,
                     )
@@ -545,9 +524,9 @@ impl LibraryView {
                     crate::controls::ActionButton::labeled(
                         "library-roots",
                         crate::tr!("library.manage_folders"),
-                        "assets.manage_music_folders",
                         36.,
                     )
+                    .icon(Icon::FolderPlus)
                     .fill(0.12)
                     .hover_fill(0.18)
                     .on_click(cx.listener(|this, _, window, cx| this.manage_roots(window, cx))),
@@ -557,6 +536,7 @@ impl LibraryView {
                 circle(
                     "library-more",
                     "assets.more",
+                    Icon::MoreHorizontal,
                     36.,
                     crate::theme::colors(cx).ink,
                 )
@@ -644,15 +624,19 @@ impl LibraryView {
         let track = self.catalog.library.tracks.get(index)?;
         let current = self.current.as_ref() == Some(&track.media_id);
         let client = self.client.clone();
-        let mut target = crate::list_actions::Target::local(track);
-        if let Route::Playlist(id) = &self.route {
-            target.playlist = Some(id.clone());
-        }
+        let menu_catalog = self.catalog.library.clone();
+        let playlist = match &self.route {
+            Route::Playlist(id) => Some(id.clone()),
+            _ => None,
+        };
         let actions = self.row_actions.downgrade();
         let view = cx.entity().downgrade();
         let artist = self
             .metadata_link(
-                ("track-artist", track.track_key),
+                (
+                    "track-artist",
+                    crate::local_track::element_key(track.track_key),
+                ),
                 crate::local_catalog::artist(track).into(),
                 Route::Artist(crate::local_catalog::artist(track).into()),
                 cx,
@@ -660,7 +644,10 @@ impl LibraryView {
             .into_any_element();
         let album = (!matches!(self.route, Route::Album(_))).then(|| {
             self.metadata_link(
-                ("track-album", track.track_key),
+                (
+                    "track-album",
+                    crate::local_track::element_key(track.track_key),
+                ),
                 track
                     .album
                     .clone()
@@ -685,7 +672,7 @@ impl LibraryView {
                     track,
                     &self.client,
                     crate::local_track::Options {
-                        id: ("track", track.track_key).into(),
+                        id: ("track", crate::local_track::element_key(track.track_key)).into(),
                         number: self
                             .album_layout
                             .numbers
@@ -718,17 +705,18 @@ impl LibraryView {
                 cx,
             )
             .context_menu(move |menu, _, cx| {
+                let mut target = crate::list_actions::Target::local(&menu_catalog.tracks[index]);
+                target.playlist = playlist.clone();
                 let view = view.clone();
-                crate::list_actions::menu(menu, target.clone(), client.clone(), actions.clone(), cx)
-                    .item(MenuItem::new(crate::tr!("library.batch_actions")).on_click(
-                        move |_, _, cx| {
-                            let _ = view.update(cx, |this, cx| {
-                                this.selection.enter();
-                                this.selection.toggle_visible(key);
-                                cx.notify();
-                            });
-                        },
-                    ))
+                crate::list_actions::menu(menu, target, client.clone(), actions.clone(), cx).item(
+                    MenuItem::new(crate::tr!("library.batch_actions")).on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.selection.enter();
+                            this.selection.toggle_visible(key);
+                            cx.notify();
+                        });
+                    }),
+                )
             })
             .into_any_element(),
         )
@@ -754,9 +742,9 @@ impl LibraryView {
                         crate::controls::ActionButton::labeled(
                             "playlist-detail-retry",
                             crate::tr!("cloud.retry"),
-                            "assets.refresh",
                             32.,
                         )
+                        .icon(Icon::Refresh)
                         .on_click(cx.listener(|this, _, _, cx| this.load_playlist(cx))),
                     ),
                     true,
@@ -801,12 +789,12 @@ impl LibraryView {
                         .items_center()
                         .gap(px(6.))
                         .cursor_pointer()
-                        .child(icon("assets.manage_music_folders", 18., colors.accent))
+                        .child(icon(Icon::FolderPlus, 18., colors.accent))
                         .child(crate::tr!("library.add_folder"))
                         .on_click(cx.listener(|this, _, window, cx| this.manage_roots(window, cx))),
                 );
             Some(crate::surface::state(
-                Some("assets.tracks"),
+                Some(Icon::Music),
                 content,
                 failed,
                 cx,
@@ -934,6 +922,7 @@ impl LibraryView {
                                     circle(
                                         "library-locate",
                                         "assets.locate_current_track",
+                                        Icon::Locate,
                                         40.,
                                         crate::theme::colors(cx).accent,
                                     )

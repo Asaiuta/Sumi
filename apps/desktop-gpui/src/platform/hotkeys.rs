@@ -31,7 +31,7 @@ pub struct State {
     pub registered: BTreeMap<Action, Binding>,
     pub conflicts: BTreeMap<Action, Failure>,
     #[cfg(windows)]
-    wake: Option<async_channel::Sender<()>>,
+    wake: Option<std::sync::Arc<super::RefreshState>>,
 }
 impl Global for State {}
 pub fn init(cx: &mut App) {
@@ -46,7 +46,7 @@ pub fn invalidate(cx: &mut App) {
         state.conflicts.clear();
         #[cfg(windows)]
         if let Some(wake) = &state.wake {
-            let _ = wake.try_send(());
+            let _ = wake.refresh(super::REFRESH_HOTKEYS);
         }
     });
 }
@@ -67,14 +67,14 @@ pub fn probe(binding: Binding, cx: &mut App) -> async_channel::Receiver<Result<(
     #[cfg(windows)]
     {
         let generation = cx.global::<State>().generation;
-        let request = super::Request::ProbeShortcut {
+        let request = super::Message::ProbeShortcut {
             generation,
             binding,
             reply: reply.clone(),
         };
-        let sent = cx
-            .try_global::<super::Controller>()
-            .is_some_and(|owner| !owner.quitting && owner.sender.try_send(request).is_ok());
+        let sent = cx.try_global::<super::Controller>().is_some_and(|owner| {
+            owner.phase != super::Phase::Quitting && owner.sender.try_send(request).is_ok()
+        });
         if !sent {
             let _ = reply.try_send(Err(Failure::Unavailable));
         }
@@ -88,7 +88,7 @@ pub fn probe(binding: Binding, cx: &mut App) -> async_channel::Receiver<Result<(
 }
 
 #[cfg(windows)]
-pub(super) fn connect(wake: async_channel::Sender<()>, cx: &mut App) -> Subscription {
+pub(super) fn connect(wake: std::sync::Arc<super::RefreshState>, cx: &mut App) -> Subscription {
     init(cx);
     cx.global_mut::<State>().wake = Some(wake);
     let preferences = cx.global::<Preferences>();

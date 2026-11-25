@@ -114,48 +114,35 @@ impl LikedView {
                 | crate::updates::TRACK
                 | crate::updates::COVERS,
         );
-        let updates_task = cx.spawn(async move |this, cx| {
-            while updates.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        if !this.active {
-                            return;
-                        }
-                        let likes = this.client.likes.snapshot();
-                        let catalog = this.client.catalog.lock().ok().map(|c| c.clone());
-                        let mut changed = this.likes.revision != likes.revision;
-                        this.likes = likes;
-                        let online = this.client.online_likes.snapshot();
-                        let online_changed = this.online_likes.user != online.user
-                            || this.online_likes.ready != online.ready
-                            || this.online_likes.revision != online.revision;
-                        this.online_likes = online;
-                        if let Some(catalog) = catalog {
-                            let replaced = !Arc::ptr_eq(&this.catalog.library, &catalog.library);
-                            if replaced && !this.online {
-                                reconcile_local_selection(
-                                    &mut this.selection,
-                                    &this.catalog,
-                                    &catalog,
-                                );
-                            }
-                            changed |= replaced;
-                            this.catalog = catalog;
-                        }
-                        if changed {
-                            this.rebuild_local(cx);
-                        }
-                        if this.active {
-                            if this.online && online_changed {
-                                this.sync_online(false, cx);
-                            }
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
+        let updates_task = crate::updates::observe(updates, cx, |this, cx| {
+            if !this.active {
+                return;
+            }
+            let likes = this.client.likes.snapshot();
+            let catalog = this.client.catalog.lock().ok().map(|c| c.clone());
+            let mut changed = this.likes.revision != likes.revision;
+            this.likes = likes;
+            let online = this.client.online_likes.snapshot();
+            let online_changed = this.online_likes.user != online.user
+                || this.online_likes.ready != online.ready
+                || this.online_likes.revision != online.revision;
+            this.online_likes = online;
+            if let Some(catalog) = catalog {
+                let replaced = !Arc::ptr_eq(&this.catalog.library, &catalog.library);
+                if replaced && !this.online {
+                    reconcile_local_selection(&mut this.selection, &this.catalog, &catalog);
                 }
+                changed |= replaced;
+                this.catalog = catalog;
+            }
+            if changed {
+                this.rebuild_local(cx);
+            }
+            if this.active {
+                if this.online && online_changed {
+                    this.sync_online(false, cx);
+                }
+                cx.notify();
             }
         });
         cx.on_release(|this, _| {
@@ -485,19 +472,14 @@ mod tests {
     use crate::selection::{Selection, SelectionKey};
     use std::sync::Arc;
 
-    fn catalog(rows: &[(u64, &str)]) -> Catalog {
-        let library = crate::model::Library {
-            tracks: rows
-                .iter()
-                .map(|(key, id)| {
-                    serde_json::from_value(serde_json::json!({
-                        "track_key": key, "media_id": id, "file_name": "fixture.wav"
-                    }))
-                    .expect("valid catalog fixture")
-                })
+    fn catalog(rows: &[(i64, &str)]) -> Catalog {
+        let library = crate::model::test_support::library(
+            rows.iter()
+                .map(|(key, id)| crate::model::test_support::track(*key, id, "fixture.wav"))
                 .collect(),
-            ..Default::default()
-        };
+            vec![],
+            vec![],
+        );
         Catalog {
             collections: Arc::new(crate::local_catalog::Collections::build(&library)),
             library: Arc::new(library),

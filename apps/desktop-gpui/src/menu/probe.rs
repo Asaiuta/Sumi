@@ -1,0 +1,51 @@
+//! Explicit native fixture and read-only receipts for the window menu host.
+use super::{Entry, Menu, MenuItem, Origin, host};
+use gpui_kit::{App, Window, point, px};
+use serde_json::{Value, json};
+
+pub(crate) fn snapshot(window: &Window, cx: &App) -> Value {
+    let entity = host(window, cx);
+    let host = entity.read(cx);
+    json!({
+        "host": format!("{:?}", entity.entity_id()),
+        "open": host.open,
+        "depth": host.navigation.depth,
+        "selected": host.navigation.selected,
+        "focused": host.focus.contains_focused(window, cx),
+        "labels": host.menu.entries.iter().filter_map(|entry| match entry {
+            Entry::Item(item) => Some(item.label.as_ref()),
+            Entry::Label(label) => Some(label.as_ref()),
+            Entry::Separator => None,
+        }).collect::<Vec<_>>(),
+    })
+}
+
+pub(crate) fn open(x: f32, y: f32, window: &mut Window, cx: &mut App) {
+    let leaf = Menu::default().item(MenuItem::new("Open another menu").on_click(
+        |_, window, cx| {
+            host(window, cx).update(cx, |host, cx| {
+                host.show(
+                    Menu::default().item(MenuItem::new("Callback completed")),
+                    Origin::Pointer(point(px(400.), px(300.))),
+                    window,
+                    cx,
+                );
+            });
+        },
+    ));
+    let child = Menu::default()
+        .label("Measured heading")
+        .separator()
+        .item(MenuItem::new("Disabled").disabled(true))
+        .item(MenuItem::new("Third level").submenu(leaf))
+        .item(MenuItem::new("Sibling"));
+    let menu = Menu::default()
+        .label("Native menu fixture")
+        .separator()
+        .item(MenuItem::new("Disabled").disabled(true))
+        .item(MenuItem::new("Second level").submenu(child))
+        .item(MenuItem::new("Root action"));
+    host(window, cx).update(cx, |host, cx| {
+        host.show(menu, Origin::Pointer(point(px(x), px(y))), window, cx)
+    });
+}

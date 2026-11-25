@@ -1,18 +1,16 @@
 //! Volume presentation and hover lifecycle, shared by the bar and full player.
+use crate::assets::Icon;
 use crate::theme::tokens;
 use crate::{
     client::{Client, Command},
-    controls::tint,
+    controls::{reveal, tint},
     theme::{app_font, circle},
     value_slider::{
         SliderKind, SliderStyle, ValueSlider, volume_gain as gain, volume_position as position,
     },
 };
 use gpui_kit::{
-    base::{
-        Popup,
-        motion::{Easing, Presence, Transition},
-    },
+    base::{Popup, motion::Presence},
     prelude::FluentBuilder,
     *,
 };
@@ -128,11 +126,11 @@ impl Render for VolumeControl {
         let full = self.full;
         let percent = (position(self.gain) * 100.).round();
         let icon = if percent == 0. {
-            "assets.mute"
+            Icon::VolumeX
         } else if percent < 50. {
-            "assets.low_volume"
+            Icon::Volume1
         } else {
-            "assets.open_volume_control"
+            Icon::Volume
         };
         self.slider.update(cx, |slider, cx| {
             slider.configure(
@@ -159,27 +157,13 @@ impl Render for VolumeControl {
         });
         let slider = self.slider.clone();
         let view = cx.entity().downgrade();
-        let transition = if self.open {
-            Transition::new(Duration::from_millis(200)).easing(Easing::CubicBezier {
-                x1: 0.16,
-                y1: 1.,
-                x2: 0.3,
-                y2: 1.,
-            })
-        } else {
-            Transition::new(Duration::from_millis(150)).easing(Easing::CubicBezier {
-                x1: 0.42,
-                y1: 0.,
-                x2: 1.,
-                y2: 1.,
-            })
-        };
         let presence = Presence::new("volume-reveal", self.open)
-            .transition(transition)
+            .transition(reveal(self.open))
             .sample(window, cx);
         let trigger = circle(
             "volume",
             "player.mute_or_restore_volume",
+            icon,
             40.,
             if full {
                 ink
@@ -187,7 +171,6 @@ impl Render for VolumeControl {
                 crate::theme::colors(cx).muted
             },
         )
-        .icon(icon)
         .glyph(20.)
         .content_opacity(if full { 0.5 } else { 1. })
         .hover_fill(if full { 0.1 } else { 0.08 })

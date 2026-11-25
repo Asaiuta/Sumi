@@ -1,5 +1,5 @@
 //! EQ presentation values and bounded service operations; persistence stays in sumi-app.
-use crate::settings::remote::Configuration;
+use crate::remote::Configuration;
 use anyhow::Result;
 use std::{
     convert::Infallible,

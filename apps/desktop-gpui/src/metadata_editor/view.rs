@@ -10,46 +10,37 @@ use gpui_kit::base::{
     input::{InputEditorStyle, Textarea},
 };
 
-const IDS: [&str; 8] = [
-    "tag-title",
-    "tag-artist",
-    "tag-album",
-    "tag-album-artist",
-    "tag-genre",
-    "tag-year",
-    "tag-track",
-    "tag-disc",
-];
-
-fn field_label(index: usize) -> &'static str {
-    crate::i18n::text(
-        [
-            "metadata_editor.title",
-            "metadata_editor.artist",
-            "metadata_editor.album",
-            "metadata_editor.album_artist",
-            "metadata_editor.genre",
-            "metadata_editor.year",
-            "metadata_editor.track",
-            "metadata_editor.disc",
-            "metadata_editor.lyrics",
-        ][index],
-    )
+fn field_key(field: Field) -> &'static str {
+    match field {
+        Field::Title => "metadata_editor.title",
+        Field::Artist => "metadata_editor.artist",
+        Field::Album => "metadata_editor.album",
+        Field::AlbumArtist => "metadata_editor.album_artist",
+        Field::Genre => "metadata_editor.genre",
+        Field::Year => "metadata_editor.year",
+        Field::Track => "metadata_editor.track",
+        Field::Disc => "metadata_editor.disc",
+        Field::Lyrics => "metadata_editor.lyrics",
+    }
+}
+fn field_label(field: Field) -> &'static str {
+    crate::i18n::text(field_key(field))
 }
 
 impl MetadataEditor {
     fn field(
         &self,
-        index: usize,
+        kind: Field,
         p: &Presentation,
         busy: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let colors = crate::theme::colors(cx);
-        let label = field_label(index);
+        let index = kind.index();
+        let label = field_label(kind);
         let input = field(
-            IDS[index],
+            field_key(kind),
             TextInput::new(&self.inputs[index]),
             busy,
             FieldSurface {
@@ -59,7 +50,7 @@ impl MetadataEditor {
             window,
             cx,
         );
-        let input = if index >= 5 {
+        let input = if let Some(maximum) = kind.number_limit() {
             let step = |increase: bool, cx: &mut Context<Self>| {
                 gpui_kit::base::Button::new((
                     if increase { "tag-plus" } else { "tag-minus" },
@@ -87,9 +78,7 @@ impl MetadataEditor {
                         .parse::<u32>()
                         .unwrap_or(0);
                     let next = if increase {
-                        value
-                            .saturating_add(1)
-                            .min(if index == 7 { 999 } else { 9999 })
+                        value.saturating_add(1).min(maximum)
                     } else {
                         value.saturating_sub(1)
                     };
@@ -155,7 +144,7 @@ impl MetadataEditor {
                             )
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    this.toggle_field(index, cx);
+                                    this.toggle_field(kind, cx);
                                 },
                             )),
                         )
@@ -246,7 +235,6 @@ impl Render for MetadataEditor {
                                         ActionButton::labeled(
                                             "tag-cover-replace",
                                             crate::tr!("metadata_editor.replace_cover"),
-                                            "",
                                             28.,
                                         )
                                         .disabled(disabled)
@@ -256,7 +244,6 @@ impl Render for MetadataEditor {
                                         ActionButton::labeled(
                                             "tag-cover-remove",
                                             crate::tr!("metadata_editor.remove_artwork"),
-                                            "",
                                             28.,
                                         )
                                         .disabled(disabled)
@@ -282,7 +269,7 @@ impl Render for MetadataEditor {
                     .items_center()
                     .gap(p.unit(8.))
                     .child(
-                        ActionButton::labeled("tag-prev", crate::tr!("assets.previous"), "", 28.)
+                        ActionButton::labeled("tag-prev", crate::tr!("assets.previous"), 28.)
                             .disabled(busy || current == 0)
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.select(current.saturating_sub(1), w, cx)
@@ -294,7 +281,7 @@ impl Render for MetadataEditor {
                         crate::tf!("metadata_editor.edit_this_track_only", a0 = current + 1, count = count)
                     }))
                     .child(
-                        ActionButton::labeled("tag-next", crate::tr!("assets.next"), "", 28.)
+                        ActionButton::labeled("tag-next", crate::tr!("assets.next"), 28.)
                             .disabled(busy || current + 1 == count)
                             .on_click(
                                 cx.listener(move |this, _, w, cx| this.select(current + 1, w, cx)),
@@ -303,8 +290,11 @@ impl Render for MetadataEditor {
             );
         }
         body = body.child(self.match_panel(&p, disabled, window, cx));
-        body = body.child(self.field(0, &p, disabled, window, cx));
-        for (a, b) in [(1, 3), (2, 4)] {
+        body = body.child(self.field(Field::Title, &p, disabled, window, cx));
+        for (a, b) in [
+            (Field::Artist, Field::AlbumArtist),
+            (Field::Album, Field::Genre),
+        ] {
             body = body.child(
                 div()
                     .flex()
@@ -317,15 +307,15 @@ impl Render for MetadataEditor {
             div()
                 .flex()
                 .gap(p.unit(16.))
-                .child(self.field(5, &p, disabled, window, cx))
+                .child(self.field(Field::Year, &p, disabled, window, cx))
                 .child(
                     div()
                         .flex()
                         .flex_1()
                         .min_w_0()
                         .gap(p.unit(8.))
-                        .child(self.field(6, &p, disabled, window, cx))
-                        .child(self.field(7, &p, disabled, window, cx)),
+                        .child(self.field(Field::Track, &p, disabled, window, cx))
+                        .child(self.field(Field::Disc, &p, disabled, window, cx)),
                 ),
         );
         self.lyrics.update(cx, |state, cx| {
@@ -352,14 +342,14 @@ impl Render for MetadataEditor {
                                 crate::controls::checkbox(
                                     "tag-lyrics-apply",
                                     crate::tr!("metadata_editor.lyrics"),
-                                    self.touched[8],
+                                    self.touched[Field::Lyrics.index()],
                                     false,
                                     window,
                                     cx,
                                 )
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.toggle_field(8, cx);
+                                        this.toggle_field(Field::Lyrics, cx);
                                     },
                                 )),
                             )
@@ -385,7 +375,6 @@ impl Render for MetadataEditor {
                     ActionButton::labeled(
                         "tag-reset",
                         crate::tr!("metadata_editor.discard_draft_changes"),
-                        "",
                         28.,
                     )
                     .disabled(disabled)
@@ -396,7 +385,6 @@ impl Render for MetadataEditor {
                         ActionButton::labeled(
                             "tag-repair",
                             crate::tr!("metadata_editor.retry_index_refresh"),
-                            "",
                             28.,
                         )
                         .disabled(busy)
@@ -412,7 +400,6 @@ impl Render for MetadataEditor {
                 } else {
                     crate::tr!("metadata_editor.preview_changes")
                 },
-                "",
                 28.,
             )
             .disabled(busy)
@@ -442,7 +429,7 @@ impl Render for MetadataEditor {
                             |s: &str| s.chars().take(100).collect::<String>().replace('\n', " ");
                         lines = lines.child(format!(
                             "{}：{} → {}",
-                            field_label(i),
+                            field_label(Field::ALL[i]),
                             short(draft.original.values()[i]),
                             if value.is_empty() {
                                 crate::tr!("metadata_editor.clear").into()
@@ -506,7 +493,6 @@ impl Render for MetadataEditor {
                                     } else {
                                         crate::tr!("media_sources.save")
                                     },
-                                    "",
                                     36.,
                                 )
                                 .solid(colors.accent, colors.on_accent)

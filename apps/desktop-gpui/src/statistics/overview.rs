@@ -1,5 +1,5 @@
 use super::StatisticsView;
-use crate::{assets::icon_path, controls::tint, typography::label};
+use crate::{controls::tint, typography::label};
 use crate::{
     navigation::{Navigate, Route},
     surface::{card, hover_card},
@@ -17,11 +17,11 @@ impl StatisticsView {
         let duration = self.summary.duration_minutes;
         let values = [
             (
-                self.library.total_count.to_string(),
+                self.library.stats.total_count.to_string(),
                 "",
                 None,
                 crate::tr!("library.songs"),
-                crate::tr!("assets.library"),
+                crate::assets::Icon::Music,
                 Some(Route::Library),
             ),
             (
@@ -32,7 +32,7 @@ impl StatisticsView {
                 "",
                 None,
                 crate::tr!("account.albums"),
-                crate::tr!("account.albums"),
+                crate::assets::Icon::Disc,
                 Some(Route::Albums),
             ),
             (
@@ -43,7 +43,7 @@ impl StatisticsView {
                 "",
                 None,
                 crate::tr!("assets.artists"),
-                crate::tr!("account.artists"),
+                crate::assets::Icon::UserRound,
                 Some(Route::Artists),
             ),
             (
@@ -51,15 +51,15 @@ impl StatisticsView {
                 "h",
                 Some((duration % 60).to_string()),
                 crate::tr!("assets.total_duration"),
-                crate::tr!("assets.total_duration"),
+                crate::assets::Icon::Clock,
                 None,
             ),
             (
-                crate::model::format_bytes(self.library.total_size_bytes),
+                crate::model::format_bytes(self.library.stats.total_size_bytes),
                 "",
                 None,
                 crate::tr!("statistics.total_size"),
-                crate::tr!("assets.library_size"),
+                crate::assets::Icon::HardDrive,
                 None,
             ),
         ];
@@ -94,7 +94,7 @@ impl StatisticsView {
                                 .bottom(px(-12.))
                                 .child(
                                     svg()
-                                        .path(icon_path(glyph).unwrap_or("icons/next/music.svg"))
+                                        .path(glyph.path())
                                         .size(px(72.))
                                         .text_color(rgb(crate::theme::colors(cx).accent))
                                         .with_transformation(Transformation::rotate(radians(

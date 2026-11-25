@@ -1,6 +1,7 @@
 //! Real embedded application tests using isolated local PCM, lyrics and SQLite.
 mod equalizer;
 use crate::client::{Client, Command};
+use crate::model::QueueEntryPresentation as _;
 use std::{
     fs, thread,
     time::{Duration, Instant},
@@ -255,7 +256,7 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() {
             client
                 .playback
                 .lock()
-                .is_ok_and(|p| p.current_queue_entry_id == Some(appended as i64))
+                .is_ok_and(|p| p.current_queue_entry_id == Some(appended))
         },
         "same-source duplicate advances the current queue identity",
     );

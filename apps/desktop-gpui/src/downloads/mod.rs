@@ -26,13 +26,7 @@ pub fn init(client: Arc<Client>, cx: &mut App) {
         let updates = client
             .updates
             .subscribe(crate::updates::SETTINGS | crate::updates::DOWNLOADS);
-        let task = cx.spawn(async move |this, cx| {
-            while updates.recv().await.is_ok() {
-                if this.update(cx, |s, cx| s.refresh(cx)).is_err() {
-                    break;
-                }
-            }
-        });
+        let task = crate::updates::observe(updates, cx, |state, cx| state.refresh(cx));
         State {
             client,
             settings: DownloadSettings::default(),

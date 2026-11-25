@@ -15,21 +15,54 @@ mod taskbar_preview;
 #[cfg(windows)]
 mod tray;
 
+#[cfg(windows)]
+pub(crate) use native::configure_borderless_popup;
+
 use crate::{actions, client::Client};
 use gpui_kit::*;
 use std::sync::Arc;
+#[cfg(windows)]
+use std::sync::atomic::{AtomicU8, Ordering};
+
+#[cfg(windows)]
+pub(crate) fn win32_window_handle(
+    window: &Window,
+) -> anyhow::Result<raw_window_handle::Win32WindowHandle> {
+    use raw_window_handle::RawWindowHandle;
+
+    let handle = raw_window_handle::HasWindowHandle::window_handle(window)
+        .map_err(|error| anyhow::anyhow!("Cannot borrow GPUI window handle: {error}"))?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(handle) => Ok(handle),
+        _ => anyhow::bail!("GPUI window does not expose a Win32 HWND"),
+    }
+}
 
 pub enum Request {
     Show(Option<actions::Action>),
     Hide,
     Quit,
-    RefreshTitle,
+}
+
+#[cfg(windows)]
+const REFRESH_TITLE: u8 = 1 << 0;
+#[cfg(windows)]
+const REFRESH_MEDIA: u8 = 1 << 1;
+#[cfg(windows)]
+const REFRESH_HOTKEYS: u8 = 1 << 2;
+#[cfg(windows)]
+const REFRESH_PREVIEW: u8 = 1 << 3;
+
+enum Message {
+    Request(Request),
     #[cfg(windows)]
-    RefreshMedia,
+    Native(native::Event),
     #[cfg(windows)]
-    RefreshCoverPreview(taskbar_preview::Update),
-    #[cfg(windows)]
-    RefreshHotkeys,
+    CoverDecoded {
+        generation: u64,
+        key: taskbar_preview::Key,
+        pixels: anyhow::Result<image::RgbaImage>,
+    },
     #[cfg(windows)]
     ProbeShortcut {
         generation: u64,
@@ -38,27 +71,116 @@ pub enum Request {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Starting,
+    Ready,
+    Quitting,
+}
+
+#[cfg(windows)]
+struct RefreshState {
+    dirty: AtomicU8,
+    wake: async_channel::Sender<()>,
+}
+
+#[cfg(windows)]
+impl RefreshState {
+    fn channel() -> (Arc<Self>, async_channel::Receiver<()>) {
+        let (wake, receiver) = async_channel::bounded(1);
+        (
+            Arc::new(Self {
+                dirty: AtomicU8::new(0),
+                wake,
+            }),
+            receiver,
+        )
+    }
+
+    fn refresh(&self, dirty: u8) -> bool {
+        // Publish before waking. A full wake queue already guarantees a future drain.
+        self.dirty.fetch_or(dirty, Ordering::Release);
+        match self.wake.try_send(()) {
+            Ok(()) | Err(async_channel::TrySendError::Full(_)) => true,
+            Err(async_channel::TrySendError::Closed(_)) => false,
+        }
+    }
+
+    fn take_refreshes(&self) -> u8 {
+        self.dirty.swap(0, Ordering::AcqRel)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod refresh_tests {
+    use super::{Message, REFRESH_HOTKEYS, REFRESH_MEDIA, REFRESH_TITLE, RefreshState, Request};
+
+    #[test]
+    fn refresh_flags_coalesce_into_one_bounded_wake() {
+        let (sender, refreshes) = RefreshState::channel();
+
+        assert!(sender.refresh(REFRESH_TITLE));
+        assert!(sender.refresh(REFRESH_MEDIA));
+        assert_eq!(refreshes.try_recv(), Ok(()));
+        assert_eq!(
+            refreshes.try_recv(),
+            Err(async_channel::TryRecvError::Empty)
+        );
+        assert_eq!(sender.take_refreshes(), REFRESH_TITLE | REFRESH_MEDIA);
+    }
+
+    #[test]
+    fn a_full_message_queue_does_not_block_a_refresh() {
+        let (requests, messages) = async_channel::bounded(1);
+        let (sender, refreshes) = RefreshState::channel();
+
+        requests.try_send(Message::Request(Request::Hide)).unwrap();
+        assert!(sender.refresh(REFRESH_HOTKEYS));
+        assert_eq!(refreshes.try_recv(), Ok(()));
+        assert_eq!(sender.take_refreshes(), REFRESH_HOTKEYS);
+        assert!(matches!(
+            messages.try_recv(),
+            Ok(Message::Request(Request::Hide))
+        ));
+    }
+
+    #[test]
+    fn refresh_arriving_during_consumption_leaves_a_wake() {
+        let (sender, refreshes) = RefreshState::channel();
+
+        assert!(sender.refresh(REFRESH_TITLE));
+        assert_eq!(refreshes.try_recv(), Ok(()));
+        assert!(sender.refresh(REFRESH_MEDIA));
+        assert_eq!(sender.take_refreshes(), REFRESH_TITLE | REFRESH_MEDIA);
+
+        assert!(sender.refresh(REFRESH_HOTKEYS));
+        assert_eq!(refreshes.try_recv(), Ok(()));
+        assert_eq!(sender.take_refreshes(), REFRESH_HOTKEYS);
+        assert_eq!(
+            refreshes.try_recv(),
+            Err(async_channel::TryRecvError::Empty)
+        );
+    }
+}
+
 struct Controller {
-    sender: async_channel::Sender<Request>,
-    ready: bool,
-    quitting: bool,
+    sender: async_channel::Sender<Message>,
+    #[cfg(windows)]
+    refresh: Arc<RefreshState>,
+    phase: Phase,
     focus: Option<FocusHandle>,
     _worker: Task<()>,
-    updates: Option<Task<()>>,
-    #[cfg(windows)]
-    preferences: Option<Subscription>,
-    #[cfg(windows)]
-    media_wake: async_channel::Sender<()>,
     #[cfg(windows)]
     media_generation: u64,
     #[cfg(windows)]
-    preview_wake: async_channel::Sender<()>,
-    #[cfg(windows)]
-    preview_updates: Option<async_channel::Receiver<()>>,
-    #[cfg(windows)]
-    preview_worker: Option<Task<()>>,
-    #[cfg(windows)]
-    hotkey_preferences: Option<Subscription>,
+    connection: Option<ClientConnection>,
+}
+
+#[cfg(windows)]
+struct ClientConnection {
+    _updates: Task<()>,
+    _preferences: Subscription,
+    _hotkeys: Subscription,
 }
 impl Global for Controller {}
 
@@ -69,10 +191,10 @@ pub fn request(request: Request, cx: &mut App) {
         }
         return;
     };
-    if controller.quitting {
+    if controller.phase == Phase::Quitting {
         return;
     }
-    if let Err(error) = controller.sender.try_send(request) {
+    if let Err(error) = controller.sender.try_send(Message::Request(request)) {
         log::error!("Cannot enqueue native window request: {error}");
         crate::feedback::show(
             crate::tm!("platform.this_window_action_is_temporarily_unavailable_try_again"),
@@ -82,225 +204,133 @@ pub fn request(request: Request, cx: &mut App) {
     }
 }
 
+#[cfg(windows)]
 pub fn connect(client: Arc<Client>, cx: &mut App) {
     let Some(controller) = cx.try_global::<Controller>() else {
         return;
     };
-    let sender = controller.sender.clone();
+    if controller.phase == Phase::Quitting || controller.connection.is_some() {
+        return;
+    }
+    let sender = controller.refresh.clone();
+    let mut enabled = cx
+        .global::<crate::preferences::Preferences>()
+        .system_media_controls;
+    let mut progress = cx
+        .global::<crate::preferences::Preferences>()
+        .taskbar_progress;
+    let mut cover_preview = cx
+        .global::<crate::preferences::Preferences>()
+        .taskbar_cover_preview;
+    let mut locale = crate::i18n::Locale::current();
+    let preference_sender = sender.clone();
+    let preferences = cx.observe_global::<crate::preferences::Preferences>(move |cx| {
+        let preferences = cx.global::<crate::preferences::Preferences>();
+        let next = preferences.system_media_controls;
+        let next_progress = preferences.taskbar_progress;
+        let next_cover_preview = preferences.taskbar_cover_preview;
+        let mut dirty = 0;
+        if preferences.locale != locale {
+            locale = preferences.locale;
+            dirty |= REFRESH_MEDIA;
+        }
+        if next_progress != progress {
+            progress = next_progress;
+            dirty |= REFRESH_MEDIA;
+        }
+        if next_cover_preview != cover_preview {
+            cover_preview = next_cover_preview;
+            dirty |= REFRESH_MEDIA | REFRESH_PREVIEW;
+        }
+        if next != enabled {
+            enabled = next;
+            let controller = cx.global_mut::<Controller>();
+            controller.media_generation = controller.media_generation.wrapping_add(1);
+            dirty |= REFRESH_MEDIA;
+        }
+        if dirty != 0 {
+            preference_sender.refresh(dirty);
+        }
+    });
+    let hotkeys = hotkeys::connect(sender.clone(), cx);
     let updates = client
         .updates
         .subscribe(crate::updates::PLAYBACK | crate::updates::ARTWORK | crate::updates::LIKES);
-    #[cfg(windows)]
-    let preview_client = client.clone();
-    #[cfg(windows)]
-    let media_wake = controller.media_wake.clone();
-    #[cfg(windows)]
-    let preview_wake = controller.preview_wake.clone();
-    #[cfg(windows)]
-    let preview_updates = cx.global_mut::<Controller>().preview_updates.take();
-    #[cfg(windows)]
-    let preview_sender = sender.clone();
-    #[cfg(windows)]
-    {
-        let preference_wake = media_wake.clone();
-        let cover_preview_wake = preview_wake.clone();
-        let mut enabled = cx
-            .global::<crate::preferences::Preferences>()
-            .system_media_controls;
-        let mut progress = cx
-            .global::<crate::preferences::Preferences>()
-            .taskbar_progress;
-        let mut cover_preview = cx
-            .global::<crate::preferences::Preferences>()
-            .taskbar_cover_preview;
-        let mut locale = crate::i18n::Locale::current();
-        let preferences = cx.observe_global::<crate::preferences::Preferences>(move |cx| {
-            let preferences = cx.global::<crate::preferences::Preferences>();
-            let next = preferences.system_media_controls;
-            let next_progress = preferences.taskbar_progress;
-            let next_cover_preview = preferences.taskbar_cover_preview;
-            if preferences.locale != locale {
-                locale = preferences.locale;
-                let _ = preference_wake.try_send(());
-            }
-            if next_progress != progress {
-                progress = next_progress;
-                let _ = preference_wake.try_send(());
-            }
-            if next_cover_preview != cover_preview {
-                cover_preview = next_cover_preview;
-                let _ = preference_wake.try_send(());
-                let _ = cover_preview_wake.try_send(());
-            }
-            if next != enabled {
-                enabled = next;
-                // Invalidate queued callbacks synchronously, including off/on
-                // edits coalesced before the native owner can consume its wake.
-                let controller = cx.global_mut::<Controller>();
-                controller.media_generation = controller.media_generation.wrapping_add(1);
-                // Capacity one coalesces edits; the owner samples latest preferences.
-                let _ = preference_wake.try_send(());
-            }
-        });
-        cx.global_mut::<Controller>().preferences = Some(preferences);
-    }
+    let worker_sender = sender.clone();
     let worker = cx.spawn(async move |cx| {
-        let mut previous = None;
-        #[cfg(windows)]
-        let mut media = smtc::RefreshGate::default();
-        #[cfg(windows)]
+        let mut previous_title = None;
         let mut previous_taskbar = None;
+        let mut previous_preview = None;
+        let mut media = smtc::RefreshGate::default();
         loop {
-            #[cfg(windows)]
-            let (media_enabled, taskbar_progress) = cx.update(|cx| {
+            let (media_enabled, taskbar_progress, preview_enabled) = cx.update(|cx| {
                 let preferences = cx.global::<crate::preferences::Preferences>();
                 (
                     preferences.system_media_controls,
                     preferences.taskbar_progress,
+                    preferences.taskbar_cover_preview,
                 )
             });
             {
                 let playback = client.playback.lock().expect("playback state poisoned");
-                if previous.as_ref() != Some(&playback.title)
-                    && sender.try_send(Request::RefreshTitle).is_ok()
-                {
-                    previous = Some(playback.title.clone());
+                if previous_title.as_ref() != Some(&playback.title) {
+                    if !worker_sender.refresh(REFRESH_TITLE) {
+                        break;
+                    }
+                    previous_title = Some(playback.title.clone());
                 }
-                #[cfg(windows)]
-                {
-                    let artwork = client
-                        .artwork
-                        .lock()
-                        .expect("artwork state poisoned")
-                        .revision;
-                    let now = std::time::Instant::now();
-                    if media_enabled && media.due(&playback, artwork, now) {
-                        let _ = media_wake.try_send(());
-                        media.sent(&playback, artwork, now);
+
+                let artwork = client
+                    .artwork
+                    .lock()
+                    .expect("artwork state poisoned")
+                    .clone();
+                let now = std::time::Instant::now();
+                if media_enabled && media.due(&playback, artwork.revision, now) {
+                    if !worker_sender.refresh(REFRESH_MEDIA) {
+                        break;
                     }
-                    let taskbar = taskbar::Snapshot::new(
-                        &playback,
-                        playback_liked(&client, &playback),
-                        taskbar_progress,
-                    );
-                    if previous_taskbar != Some(taskbar) {
-                        let _ = media_wake.try_send(());
-                        previous_taskbar = Some(taskbar);
+                    media.sent(&playback, artwork.revision, now);
+                }
+                let taskbar = taskbar::Snapshot::new(
+                    &playback,
+                    playback_liked(&client, &playback),
+                    taskbar_progress,
+                );
+                if previous_taskbar != Some(taskbar) {
+                    if !worker_sender.refresh(REFRESH_MEDIA) {
+                        break;
                     }
+                    previous_taskbar = Some(taskbar);
+                }
+                let preview = preview_enabled
+                    .then(|| taskbar_preview::Key::current(&playback, &artwork))
+                    .flatten();
+                if previous_preview.as_ref() != Some(&preview) {
+                    if !worker_sender.refresh(REFRESH_PREVIEW) {
+                        break;
+                    }
+                    previous_preview = Some(preview);
                 }
             }
-            if updates.recv().await.is_err() || sender.is_closed() {
+            if updates.recv().await.is_err() || worker_sender.wake.is_closed() {
                 break;
             }
-            if cx.update(|cx| cx.global::<Controller>().quitting) {
+            if cx.update(|cx| cx.global::<Controller>().phase == Phase::Quitting) {
                 break;
             }
         }
     });
-    cx.global_mut::<Controller>().updates = Some(worker);
-
-    #[cfg(windows)]
-    if let Some(preview_updates) = preview_updates {
-        let worker = cx.spawn(async move |cx| {
-            let mut previous: Option<Option<taskbar_preview::Key>> = None;
-            let updates = preview_client
-                .updates
-                .subscribe(crate::updates::PLAYBACK | crate::updates::ARTWORK);
-            loop {
-                let (enabled, playback, artwork) = cx.update(|cx| {
-                    let enabled = cx
-                        .global::<crate::preferences::Preferences>()
-                        .taskbar_cover_preview;
-                    let playback = preview_client
-                        .playback
-                        .lock()
-                        .expect("playback state poisoned")
-                        .clone();
-                    let artwork = preview_client
-                        .artwork
-                        .lock()
-                        .expect("artwork state poisoned")
-                        .clone();
-                    (enabled, playback, artwork)
-                });
-                let key = enabled
-                    .then(|| taskbar_preview::Key::current(&playback, &artwork))
-                    .flatten();
-                if previous.as_ref() != Some(&key) {
-                    previous = Some(key.clone());
-                    if let Some(key) = key {
-                        let bytes = artwork.bytes.clone();
-                        let decoded =
-                            cx.background_executor()
-                                .spawn(async move {
-                                    crate::image_decode::decode(&bytes, 640).map(Arc::new)
-                                })
-                                .await;
-                        let current = cx.update(|cx| {
-                            if !cx
-                                .global::<crate::preferences::Preferences>()
-                                .taskbar_cover_preview
-                            {
-                                return false;
-                            }
-                            let playback = preview_client
-                                .playback
-                                .lock()
-                                .expect("playback state poisoned");
-                            let artwork = preview_client
-                                .artwork
-                                .lock()
-                                .expect("artwork state poisoned");
-                            taskbar_preview::Key::current(&playback, &artwork).as_ref()
-                                == Some(&key)
-                        });
-                        if current {
-                            let pixels = match decoded {
-                                Ok(pixels) => Some(pixels),
-                                Err(error) => {
-                                    log::warn!("Cannot decode taskbar cover preview: {error:#}");
-                                    None
-                                }
-                            };
-                            if preview_sender
-                                .send(Request::RefreshCoverPreview(taskbar_preview::Update {
-                                    key: Some(key),
-                                    pixels,
-                                }))
-                                .await
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
-                    } else if preview_sender
-                        .send(Request::RefreshCoverPreview(taskbar_preview::Update {
-                            key: None,
-                            pixels: None,
-                        }))
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                enum Wake {
-                    Preference(Result<(), async_channel::RecvError>),
-                    Update(Result<(), async_channel::RecvError>),
-                }
-                let wake = futures_lite::future::race(
-                    async { Wake::Preference(preview_updates.recv().await) },
-                    async { Wake::Update(updates.recv().await) },
-                )
-                .await;
-                if matches!(wake, Wake::Preference(Err(_)) | Wake::Update(Err(_))) {
-                    break;
-                }
-            }
-        });
-        cx.global_mut::<Controller>().preview_worker = Some(worker);
-    }
+    let connection = ClientConnection {
+        _updates: worker,
+        _preferences: preferences,
+        _hotkeys: hotkeys,
+    };
+    cx.global_mut::<Controller>().connection = Some(connection);
 }
+
+#[cfg(not(windows))]
+pub fn connect(_: Arc<Client>, _: &mut App) {}
 
 #[cfg(windows)]
 pub fn install(
@@ -308,39 +338,37 @@ pub fn install(
     instance: Arc<instance::Instance>,
     cx: &mut App,
 ) -> anyhow::Result<()> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)
-        .map_err(|error| anyhow::anyhow!("Cannot borrow main window handle: {error}"))?
-        .as_raw()
-    else {
-        anyhow::bail!("The main window has no Win32 handle");
-    };
+    use anyhow::Context as _;
+    let handle = win32_window_handle(window).context("Cannot retrieve main window HWND")?;
     let hwnd = handle.hwnd.get();
     let main = window.window_handle();
-    let (sender, requests) = async_channel::bounded(32);
-    let (media_wake, media_updates) = async_channel::bounded(1);
-    let (preview_wake, preview_updates) = async_channel::bounded(1);
-    let (hotkey_wake, hotkey_updates) = async_channel::bounded(1);
-    let (events_sender, events) = async_channel::bounded(32);
+    let (sender, messages) = async_channel::bounded(32);
+    let (refresh, refreshes) = RefreshState::channel();
     window.on_window_should_close(cx, |_, cx| {
-        let controller = cx.global::<Controller>();
-        if controller.quitting {
+        let phase = cx.global::<Controller>().phase;
+        if phase == Phase::Quitting {
             return true;
         }
-        let next = if controller.ready {
-            Request::Hide
-        } else {
-            Request::Quit
-        };
-        request(next, cx);
+        request(
+            if phase == Phase::Ready {
+                Request::Hide
+            } else {
+                Request::Quit
+            },
+            cx,
+        );
         false
     });
+
+    let owner_sender = sender.clone();
+    let owner_refresh = refresh.clone();
     let worker = cx.spawn(async move |cx| {
-        let host = native::NativeHost::install(hwnd, instance.wake_message(), events_sender);
-        let mut host = match host.and_then(|host| {
-            instance.mark_ready(hwnd)?;
-            Ok(host)
-        }) {
+        let host = native::NativeHost::install(hwnd, instance.wake_message(), owner_sender.clone())
+            .and_then(|host| {
+                instance.mark_ready(hwnd)?;
+                Ok(host)
+            });
+        let host = match host {
             Ok(host) => host,
             Err(error) => {
                 log::error!("Cannot install native integration: {error:#}");
@@ -348,310 +376,428 @@ pub fn install(
                 return;
             }
         };
-        cx.update(|cx| cx.global_mut::<Controller>().ready = true);
-        enum Input {
-            Request(Result<Request, async_channel::RecvError>),
-            Native(Result<native::Event, async_channel::RecvError>),
-            Media(Result<(), async_channel::RecvError>),
-            Hotkeys(Result<(), async_channel::RecvError>),
+        cx.update(|cx| cx.global_mut::<Controller>().phase = Phase::Ready);
+        NativeOwner {
+            host,
+            main,
+            sender: owner_sender,
+            refresh_state: owner_refresh,
+            preview_key: None,
+            preview_task: None,
+            preview_requests: crate::latest_request::LatestRequest::default(),
         }
+        .run(messages, refreshes, cx)
+        .await;
+    });
+
+    cx.set_global(Controller {
+        sender,
+        refresh,
+        phase: Phase::Starting,
+        focus: None,
+        _worker: worker,
+        media_generation: 0,
+        connection: None,
+    });
+    Ok(())
+}
+
+#[cfg(windows)]
+struct NativeOwner {
+    host: native::NativeHost,
+    main: AnyWindowHandle,
+    sender: async_channel::Sender<Message>,
+    refresh_state: Arc<RefreshState>,
+    preview_key: Option<taskbar_preview::Key>,
+    preview_task: Option<Task<()>>,
+    preview_requests: crate::latest_request::LatestRequest<(taskbar_preview::Key, Arc<[u8]>)>,
+}
+
+#[cfg(windows)]
+impl NativeOwner {
+    async fn run(
+        mut self,
+        messages: async_channel::Receiver<Message>,
+        refreshes: async_channel::Receiver<()>,
+        cx: &mut AsyncApp,
+    ) {
         loop {
-            let input = futures_lite::future::race(
-                async { Input::Request(requests.recv().await) },
-                futures_lite::future::race(
-                    async { Input::Native(events.recv().await) },
-                    futures_lite::future::race(
-                        async { Input::Media(media_updates.recv().await) },
-                        async { Input::Hotkeys(hotkey_updates.recv().await) },
-                    ),
-                ),
-            )
-            .await;
-            let request = match input {
-                Input::Request(Ok(request)) => request,
-                Input::Media(Ok(())) => Request::RefreshMedia,
-                Input::Hotkeys(Ok(())) => Request::RefreshHotkeys,
-                Input::Native(Ok(native::Event::Hotkey {
-                    generation,
-                    action,
-                    combination,
-                })) => {
-                    if host.accepts_hotkey(generation, action, combination) {
-                        cx.update(|cx| {
-                            let state = cx.global::<hotkeys::State>();
-                            let preferences = cx.global::<crate::preferences::Preferences>();
-                            if generation == state.generation
-                                && !state.recording
-                                && preferences.global_enabled
-                            {
-                                actions::dispatch(actions::Action::Shortcut(action), cx);
-                            }
-                        });
-                    }
-                    continue;
-                }
-                Input::Native(Ok(native::Event::Show)) => Request::Show(None),
-                Input::Native(Ok(native::Event::TaskbarCreated)) => {
-                    if let Err(error) = host.recreate_tray() {
-                        log::error!("Cannot recreate tray icon: {error:#}");
-                    }
-                    continue;
-                }
-                Input::Native(Ok(native::Event::TaskbarButtonCreated)) => {
-                    host.reset_taskbar();
-                    Request::RefreshMedia
-                }
-                Input::Native(Ok(native::Event::ThemeChanged)) => {
-                    if let Err(error) = host.sync_tray_theme() {
-                        log::error!("Cannot update tray icon theme: {error:#}");
-                    }
-                    Request::RefreshMedia
-                }
-                Input::Native(Ok(native::Event::TaskbarClick(command))) => {
-                    if let Some(action) = taskbar::click(command) {
-                        cx.update(|cx| actions::dispatch(action, cx));
-                    }
-                    continue;
-                }
-                Input::Native(Ok(native::Event::Menu { x, y })) => {
-                    let state = cx.update(tray_snapshot);
-                    cx.update(|cx| popup::open(state, x, y, cx));
-                    continue;
-                }
-                Input::Native(Ok(native::Event::Media(event))) => {
-                    cx.update(|cx| {
-                        let enabled = cx
-                            .global::<crate::preferences::Preferences>()
-                            .system_media_controls;
-                        let generation = cx.global::<Controller>().media_generation;
-                        if let Some(action) = event.action(generation, enabled) {
-                            actions::dispatch(action, cx);
-                        }
-                    });
-                    continue;
-                }
-                Input::Request(Err(_))
-                | Input::Native(Err(_))
-                | Input::Media(Err(_))
-                | Input::Hotkeys(Err(_)) => break,
-            };
-            match request {
-                Request::Show(after) => {
-                    if let Err(error) = host.show() {
-                        log::error!("Cannot show main window: {error:#}");
-                        continue;
-                    }
-                    host.reset_taskbar();
-                    cx.update(|cx| {
-                        let _ = cx.global::<Controller>().media_wake.try_send(());
-                        crate::visibility::set(true, cx);
-                        let focus = cx.global_mut::<Controller>().focus.take();
-                        let _ = main.update(cx, |_, window, cx| {
-                            if let Some(focus) = focus {
-                                focus.focus(window, cx);
-                            }
-                        });
-                        cx.refresh_windows();
-                        if let Some(action) = after {
-                            actions::dispatch_view(action, cx);
-                        }
-                    });
-                }
-                Request::Hide => {
-                    if !cx.update(|cx| crate::visibility::is_shown(cx)) {
-                        continue;
-                    }
-                    cx.update(|cx| {
-                        let focus = main
-                            .update(cx, |_, window, cx| {
-                                crate::window_state::WindowState::capture(window, cx);
-                                let focus = window.focused(cx);
-                                cx.stop_active_drag(window);
-                                window.release_pointer();
-                                window.blur(cx);
-                                focus
-                            })
-                            .ok()
-                            .flatten();
-                        cx.global_mut::<Controller>().focus = focus;
-                        crate::visibility::set(false, cx);
-                    });
-                    if let Err(error) = host.hide() {
-                        log::error!("Cannot hide main window: {error:#}");
-                        cx.update(|cx| {
-                            crate::visibility::set(true, cx);
-                            let focus = cx.global_mut::<Controller>().focus.take();
-                            let _ = main.update(cx, |_, window, cx| {
-                                if let Some(focus) = focus {
-                                    focus.focus(window, cx);
-                                }
-                            });
-                            cx.refresh_windows();
-                        });
+            tokio::select! {
+                message = messages.recv() => {
+                    let Ok(message) = message else { return };
+                    if !self.handle(message, cx) {
+                        drop(self);
+                        cx.update(|cx| cx.quit());
+                        return;
                     }
                 }
-                Request::RefreshTitle => {
-                    let state = cx.update(tray_snapshot);
-                    if let Err(error) = host.update_title(&state.title) {
-                        log::error!("Cannot update tray title: {error:#}");
+                wake = refreshes.recv() => {
+                    if wake.is_err() {
+                        return;
                     }
-                }
-                Request::RefreshHotkeys => {
-                    let config = cx.update(hotkeys::config);
-                    match host.sync_hotkeys(&config) {
-                        Ok(effective) => {
-                            cx.update(|cx| hotkeys::publish(config.generation, effective, cx))
-                        }
-                        Err(error) => log::error!("Cannot synchronize global shortcuts: {error:#}"),
-                    }
-                }
-                Request::ProbeShortcut {
-                    generation,
-                    binding,
-                    reply,
-                } => {
-                    let current = cx.update(|cx| cx.global::<hotkeys::State>().generation);
-                    let result = if current == generation {
-                        host.probe_hotkey(&binding)
-                    } else {
-                        Err(hotkeys::Failure::Unavailable)
-                    };
-                    let _ = reply.try_send(result);
-                }
-                Request::RefreshCoverPreview(update) => {
-                    let current = cx.update(|cx| {
-                        let preferences = cx.global::<crate::preferences::Preferences>();
-                        let owner = cx.try_global::<actions::Controller>()?;
-                        let playback = owner
-                            .client
-                            .playback
-                            .lock()
-                            .expect("playback state poisoned");
-                        let artwork = owner.client.artwork.lock().expect("artwork state poisoned");
-                        Some(
-                            preferences
-                                .taskbar_cover_preview
-                                .then(|| taskbar_preview::Key::current(&playback, &artwork))
-                                .flatten(),
-                        )
-                    });
-                    if current.as_ref().and_then(|current| current.as_ref()) != update.key.as_ref()
-                    {
-                        continue;
-                    }
-                    if let Some(key) = update.key.as_ref() {
-                        if update.pixels.is_some() {
-                            if let Err(error) = host.sync_cover_preview(true, Some(key.clone())) {
-                                log::error!("Cannot enable taskbar cover preview: {error:#}");
-                                continue;
-                            }
-                            if let Err(error) = host.set_cover_preview(update) {
-                                log::error!("Cannot publish taskbar cover preview: {error:#}");
-                            }
-                        } else if let Err(error) = host.sync_cover_preview(false, None) {
-                            log::error!("Cannot clear failed taskbar cover preview: {error:#}");
-                        }
-                    } else {
-                        let enabled = cx.update(|cx| {
-                            cx.global::<crate::preferences::Preferences>()
-                                .taskbar_cover_preview
-                        });
-                        if let Err(error) = host.sync_cover_preview(enabled, None) {
-                            log::error!("Cannot clear taskbar cover preview: {error:#}");
-                        }
-                    }
-                }
-                Request::RefreshMedia => {
-                    let state = cx.update(|cx| {
-                        let owner = cx.try_global::<actions::Controller>()?;
-                        let playback = owner
-                            .client
-                            .playback
-                            .lock()
-                            .expect("playback state poisoned")
-                            .clone();
-                        let artwork = owner
-                            .client
-                            .artwork
-                            .lock()
-                            .expect("artwork state poisoned")
-                            .clone();
-                        let taskbar = taskbar::Snapshot::new(
-                            &playback,
-                            playback_liked(&owner.client, &playback),
-                            cx.global::<crate::preferences::Preferences>()
-                                .taskbar_progress,
-                        );
-                        Some((
-                            taskbar,
-                            cx.global::<Controller>().media_generation,
-                            cx.global::<crate::preferences::Preferences>()
-                                .system_media_controls,
-                            cx.global::<crate::preferences::Preferences>()
-                                .taskbar_cover_preview,
-                            playback,
-                            artwork,
-                        ))
-                    });
-                    if let Some((taskbar, generation, enabled, cover_preview, playback, artwork)) =
-                        state
-                    {
-                        if let Err(error) = host.sync_taskbar(taskbar) {
-                            log::error!("Cannot synchronize taskbar controls: {error:#}");
-                        }
-                        let key = cover_preview
-                            .then(|| taskbar_preview::Key::current(&playback, &artwork))
-                            .flatten();
-                        if let Err(error) = host.sync_cover_preview(cover_preview, key) {
-                            log::error!("Cannot synchronize taskbar cover preview: {error:#}");
-                        }
-                        if let Err(error) =
-                            host.sync_media(generation, enabled, &playback, &artwork)
-                        {
-                            log::error!("Cannot synchronize system media controls: {error:#}");
-                        }
-                    }
-                }
-                Request::Quit => {
-                    cx.update(|cx| {
-                        popup::close(cx);
-                        let controller = cx.global_mut::<Controller>();
-                        controller.quitting = true;
-                        controller.updates = None;
-                        controller.preview_worker = None;
-                        controller.preview_updates = None;
-                        controller.preferences = None;
-                        controller.hotkey_preferences = None;
-                        crate::visibility::set(false, cx);
-                        if cx.try_global::<actions::Controller>().is_some() {
-                            crate::desktop_lyrics::release(cx);
-                        }
-                    });
-                    drop(host);
-                    cx.update(|cx| cx.quit());
-                    return;
+                    self.refresh(self.refresh_state.take_refreshes(), cx);
                 }
             }
         }
-    });
-    cx.set_global(Controller {
-        sender,
-        ready: false,
-        quitting: false,
-        focus: None,
-        _worker: worker,
-        updates: None,
-        preferences: None,
-        media_wake,
-        media_generation: 0,
-        preview_wake,
-        preview_updates: Some(preview_updates),
-        preview_worker: None,
-        hotkey_preferences: None,
-    });
-    let subscription = hotkeys::connect(hotkey_wake, cx);
-    cx.global_mut::<Controller>().hotkey_preferences = Some(subscription);
-    Ok(())
+    }
+
+    fn handle(&mut self, message: Message, cx: &mut AsyncApp) -> bool {
+        match message {
+            Message::Request(Request::Show(after)) => self.show(after, cx),
+            Message::Request(Request::Hide) => self.hide(cx),
+            Message::Request(Request::Quit) => {
+                self.quit(cx);
+                return false;
+            }
+            Message::Native(event) => self.handle_native(event, cx),
+            Message::ProbeShortcut {
+                generation,
+                binding,
+                reply,
+            } => {
+                let current = cx.update(|cx| cx.global::<hotkeys::State>().generation);
+                let result = if current == generation {
+                    self.host.probe_hotkey(&binding)
+                } else {
+                    Err(hotkeys::Failure::Unavailable)
+                };
+                let _ = reply.try_send(result);
+            }
+            Message::CoverDecoded {
+                generation,
+                key,
+                pixels,
+            } => {
+                self.preview_task = None;
+                if self.preview_requests.finish(generation) {
+                    self.publish_preview(key, pixels, cx);
+                }
+                self.start_cover_preview(cx);
+            }
+        }
+        true
+    }
+
+    fn refresh(&mut self, dirty: u8, cx: &mut AsyncApp) {
+        if dirty & REFRESH_TITLE != 0 {
+            let state = cx.update(tray_snapshot);
+            if let Err(error) = self.host.update_title(&state.title) {
+                log::error!("Cannot update tray title: {error:#}");
+            }
+        }
+        if dirty & REFRESH_MEDIA != 0 {
+            self.refresh_media(cx);
+        }
+        if dirty & REFRESH_PREVIEW != 0 {
+            self.refresh_preview(cx);
+        }
+        if dirty & REFRESH_HOTKEYS != 0 {
+            let config = cx.update(hotkeys::config);
+            match self.host.sync_hotkeys(&config) {
+                Ok(effective) => cx.update(|cx| hotkeys::publish(config.generation, effective, cx)),
+                Err(error) => log::error!("Cannot synchronize global shortcuts: {error:#}"),
+            }
+        }
+    }
+
+    fn refresh_media(&mut self, cx: &mut AsyncApp) {
+        let state = cx.update(|cx| {
+            let owner = cx.try_global::<actions::Controller>()?;
+            let playback = owner
+                .client
+                .playback
+                .lock()
+                .expect("playback state poisoned")
+                .clone();
+            let artwork = owner
+                .client
+                .artwork
+                .lock()
+                .expect("artwork state poisoned")
+                .clone();
+            let preferences = cx.global::<crate::preferences::Preferences>();
+            let taskbar = taskbar::Snapshot::new(
+                &playback,
+                playback_liked(&owner.client, &playback),
+                preferences.taskbar_progress,
+            );
+            Some((
+                taskbar,
+                cx.global::<Controller>().media_generation,
+                preferences.system_media_controls,
+                playback,
+                artwork,
+            ))
+        });
+
+        let Some((taskbar, generation, media_enabled, playback, artwork)) = state else {
+            return;
+        };
+
+        if let Err(error) = self.host.sync_taskbar(taskbar) {
+            log::error!("Cannot synchronize taskbar controls: {error:#}");
+        }
+        if let Err(error) = self
+            .host
+            .sync_media(generation, media_enabled, &playback, &artwork)
+        {
+            log::error!("Cannot synchronize system media controls: {error:#}");
+        }
+    }
+
+    fn refresh_preview(&mut self, cx: &mut AsyncApp) {
+        let preview = cx.update(|cx| {
+            if !cx
+                .global::<crate::preferences::Preferences>()
+                .taskbar_cover_preview
+            {
+                return None;
+            }
+            let owner = cx.try_global::<actions::Controller>()?;
+            let playback = owner
+                .client
+                .playback
+                .lock()
+                .expect("playback state poisoned");
+            let artwork = owner.client.artwork.lock().expect("artwork state poisoned");
+            Some((
+                taskbar_preview::Key::current(&playback, &artwork)?,
+                artwork.bytes.clone(),
+            ))
+        });
+        self.refresh_cover_preview(preview, cx);
+    }
+
+    fn refresh_cover_preview(
+        &mut self,
+        preview: Option<(taskbar_preview::Key, Arc<[u8]>)>,
+        cx: &mut AsyncApp,
+    ) {
+        let key = preview.as_ref().map(|(key, _)| key);
+        if self.preview_key.as_ref() == key {
+            return;
+        }
+        self.preview_key = key.cloned();
+        if let Err(error) = self.host.set_cover_preview(None) {
+            log::error!("Cannot clear previous taskbar cover preview: {error:#}");
+        }
+        match preview {
+            Some(preview) => self.preview_requests.replace(preview),
+            None => self.preview_requests.invalidate(),
+        }
+        self.start_cover_preview(cx);
+    }
+
+    fn start_cover_preview(&mut self, cx: &mut AsyncApp) {
+        let Some((generation, (key, bytes))) = self.preview_requests.start() else {
+            return;
+        };
+        // Keep the running task through synchronous decode completion. Dropping
+        // its waiter cannot interrupt a decoder that is already executing.
+        let sender = self.sender.clone();
+        self.preview_task = Some(cx.spawn(async move |cx| {
+            let pixels = cx
+                .background_executor()
+                .spawn(
+                    async move { crate::image_decode::decode(&bytes, taskbar_preview::MAX_EDGE) },
+                )
+                .await;
+            let message = Message::CoverDecoded {
+                generation,
+                key,
+                pixels,
+            };
+            let _ = sender.send(message).await;
+        }));
+    }
+
+    fn preview_is_current(&self, key: &taskbar_preview::Key, cx: &mut AsyncApp) -> bool {
+        if self.preview_key.as_ref() != Some(key) {
+            return false;
+        }
+        cx.update(|cx| {
+            if !cx
+                .global::<crate::preferences::Preferences>()
+                .taskbar_cover_preview
+            {
+                return false;
+            }
+            let Some(owner) = cx.try_global::<actions::Controller>() else {
+                return false;
+            };
+            let playback = owner
+                .client
+                .playback
+                .lock()
+                .expect("playback state poisoned");
+            let artwork = owner.client.artwork.lock().expect("artwork state poisoned");
+            taskbar_preview::Key::current(&playback, &artwork).as_ref() == Some(key)
+        })
+    }
+
+    fn publish_preview(
+        &mut self,
+        key: taskbar_preview::Key,
+        pixels: anyhow::Result<image::RgbaImage>,
+        cx: &mut AsyncApp,
+    ) {
+        if !self.preview_is_current(&key, cx) {
+            return;
+        }
+        let pixels = match pixels {
+            Ok(pixels) => pixels,
+            Err(error) => {
+                log::warn!("Cannot decode taskbar cover preview: {error:#}");
+                return;
+            }
+        };
+        if let Err(error) = self.host.set_cover_preview(Some(pixels)) {
+            log::error!("Cannot publish taskbar cover preview: {error:#}");
+        }
+    }
+
+    fn handle_native(&mut self, event: native::Event, cx: &mut AsyncApp) {
+        match event {
+            native::Event::Show => self.show(None, cx),
+            native::Event::Menu { x, y } => {
+                let state = cx.update(tray_snapshot);
+                cx.update(|cx| popup::open(state, x, y, cx));
+            }
+            native::Event::TaskbarCreated => {
+                if let Err(error) = self.host.recreate_tray() {
+                    log::error!("Cannot recreate tray icon: {error:#}");
+                }
+            }
+            native::Event::TaskbarButtonCreated => {
+                self.host.reset_taskbar();
+                self.refresh(REFRESH_MEDIA, cx);
+            }
+            native::Event::TaskbarClick(command) => {
+                if let Some(action) = taskbar::click(command) {
+                    cx.update(|cx| actions::dispatch(action, cx));
+                }
+            }
+            native::Event::ThemeChanged => {
+                if let Err(error) = self.host.sync_tray_theme() {
+                    log::error!("Cannot update tray icon theme: {error:#}");
+                }
+                let taskbar = cx.update(|cx| {
+                    let owner = cx.try_global::<actions::Controller>()?;
+                    let playback = owner
+                        .client
+                        .playback
+                        .lock()
+                        .expect("playback state poisoned");
+                    Some(taskbar::Snapshot::new(
+                        &playback,
+                        playback_liked(&owner.client, &playback),
+                        cx.global::<crate::preferences::Preferences>()
+                            .taskbar_progress,
+                    ))
+                });
+                if let Some(taskbar) = taskbar
+                    && let Err(error) = self.host.sync_taskbar(taskbar)
+                {
+                    log::error!("Cannot update taskbar theme: {error:#}");
+                }
+            }
+            native::Event::Media(event) => {
+                cx.update(|cx| {
+                    let enabled = cx
+                        .global::<crate::preferences::Preferences>()
+                        .system_media_controls;
+                    let generation = cx.global::<Controller>().media_generation;
+                    if let Some(action) = event.action(generation, enabled) {
+                        actions::dispatch(action, cx);
+                    }
+                });
+            }
+            native::Event::Hotkey { generation, action } => {
+                cx.update(|cx| {
+                    let state = cx.global::<hotkeys::State>();
+                    let preferences = cx.global::<crate::preferences::Preferences>();
+                    if generation == state.generation
+                        && !state.recording
+                        && state.registered.contains_key(&action)
+                        && preferences.global_enabled
+                    {
+                        actions::dispatch(actions::Action::Shortcut(action), cx);
+                    }
+                });
+            }
+        }
+    }
+
+    fn show(&mut self, after: Option<actions::Action>, cx: &mut AsyncApp) {
+        if let Err(error) = self.host.show() {
+            log::error!("Cannot show main window: {error:#}");
+            return;
+        }
+        self.host.reset_taskbar();
+        cx.update(|cx| {
+            self.refresh_state.refresh(REFRESH_MEDIA);
+            crate::visibility::set(true, cx);
+            let focus = cx.global_mut::<Controller>().focus.take();
+            let _ = self.main.update(cx, |_, window, cx| {
+                if let Some(focus) = focus {
+                    focus.focus(window, cx);
+                }
+            });
+            cx.refresh_windows();
+            if let Some(action) = after {
+                actions::dispatch_view(action, cx);
+            }
+        });
+    }
+
+    fn hide(&mut self, cx: &mut AsyncApp) {
+        if !cx.update(|cx| crate::visibility::is_shown(cx)) {
+            return;
+        }
+        cx.update(|cx| {
+            let focus = self
+                .main
+                .update(cx, |_, window, cx| {
+                    crate::window_state::WindowState::capture(window, cx);
+                    let focus = window.focused(cx);
+                    cx.stop_active_drag(window);
+                    window.release_pointer();
+                    window.blur(cx);
+                    focus
+                })
+                .ok()
+                .flatten();
+            cx.global_mut::<Controller>().focus = focus;
+            crate::visibility::set(false, cx);
+        });
+        if let Err(error) = self.host.hide() {
+            log::error!("Cannot hide main window: {error:#}");
+            cx.update(|cx| {
+                crate::visibility::set(true, cx);
+                let focus = cx.global_mut::<Controller>().focus.take();
+                let _ = self.main.update(cx, |_, window, cx| {
+                    if let Some(focus) = focus {
+                        focus.focus(window, cx);
+                    }
+                });
+                cx.refresh_windows();
+            });
+        }
+    }
+
+    fn quit(&mut self, cx: &mut AsyncApp) {
+        cx.update(|cx| {
+            popup::close(cx);
+            let controller = cx.global_mut::<Controller>();
+            controller.phase = Phase::Quitting;
+            controller.connection = None;
+            crate::visibility::set(false, cx);
+            if cx.try_global::<actions::Controller>().is_some() {
+                crate::desktop_lyrics::release(cx);
+            }
+        });
+        self.preview_task = None;
+    }
 }
 
 #[cfg(windows)]
@@ -732,31 +878,28 @@ pub mod instance {
 #[cfg(not(windows))]
 pub fn install(window: &Window, _: Arc<instance::Instance>, cx: &mut App) -> anyhow::Result<()> {
     let main = window.window_handle();
-    let (sender, receiver) = async_channel::bounded(32);
+    let (sender, messages) = async_channel::bounded(32);
     let worker = cx.spawn(async move |cx| {
-        while let Ok(request) = receiver.recv().await {
-            cx.update(|cx| match request {
-                Request::Quit => cx.quit(),
-                Request::Hide => {
+        while let Ok(message) = messages.recv().await {
+            cx.update(|cx| match message {
+                Message::Request(Request::Quit) => cx.quit(),
+                Message::Request(Request::Hide) => {
                     let _ = main.update(cx, |_, window, _| window.minimize_window());
                 }
-                Request::Show(after) => {
+                Message::Request(Request::Show(after)) => {
                     let _ = main.update(cx, |_, window, _| window.activate_window());
                     if let Some(action) = after {
                         actions::dispatch_view(action, cx);
                     }
                 }
-                Request::RefreshTitle => {}
             });
         }
     });
     cx.set_global(Controller {
         sender,
-        ready: true,
-        quitting: false,
+        phase: Phase::Ready,
         focus: None,
         _worker: worker,
-        updates: None,
     });
     Ok(())
 }

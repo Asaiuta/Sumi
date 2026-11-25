@@ -264,7 +264,6 @@ impl Render for PlaylistEditor {
                                 ActionButton::labeled(
                                     "playlist-edit-confirm",
                                     crate::tr!("close.confirm"),
-                                    "",
                                     36.,
                                 )
                                 .solid(colors.accent, colors.on_accent)

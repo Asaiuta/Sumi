@@ -1,4 +1,5 @@
 use super::*;
+use crate::assets::Icon;
 use crate::theme::tokens;
 
 /// Responsive rules from the reference ClassicLayout; all geometry stays in logical pixels.
@@ -65,17 +66,8 @@ impl PlayerView {
             window,
             cx,
         );
-        let scene_alpha = if self.previous_scene.is_some() && !cx.reduce_motion() {
-            Easing::CubicBezier {
-                x1: 0.42,
-                y1: 0.,
-                x2: 0.58,
-                y2: 1.,
-            }
-            .sample((self.scene_changed.elapsed().as_secs_f32() / 0.5).min(1.))
-        } else {
-            1.
-        };
+        let images = self.images.read(cx).frame(cx.reduce_motion());
+        let scene_alpha = images.scene_alpha;
         if scene_alpha < 1. {
             window.request_animation_frame();
         }
@@ -103,8 +95,7 @@ impl PlayerView {
         };
         let solid = motion::transition(
             "solid-background",
-            crate::controls::RgbTransition(rgb(self
-                .artwork
+            crate::controls::RgbTransition(rgb(images
                 .color
                 .unwrap_or(tokens::player::FALLBACK_BACKGROUND))),
             ease(500),
@@ -157,16 +148,7 @@ impl PlayerView {
                         quality: self.quality(),
                         lyric_format: self.lyrics.format,
                     },
-                    images: [
-                        self.previous_scene
-                            .as_ref()
-                            .map(|scene| scene.background.clone()),
-                        self.scene.as_ref().map(|scene| scene.background.clone()),
-                        self.scene
-                            .as_ref()
-                            .and_then(|scene| scene.fullscreen_cover.clone()),
-                        self.artwork.pixels.clone(),
-                    ],
+                    images: images.images,
                     info_height: info_height.clone(),
                 },
                 cx,
@@ -230,16 +212,26 @@ impl PlayerView {
                     .opacity(controls_alpha)
                     .when(controls_alpha < 0.001, |el| el.invisible())
                     .child(
-                        circle("lyric-toggle", "assets.enter_lyrics_view", 40., ink)
-                            .glyph(20.)
-                            .hover_fill(0.1)
-                            .disabled(fullscreen_cover || self.lyrics.lines.is_empty())
-                            .opacity(if self.pure { 0.4 } else { 1. })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.pure = !this.pure;
-                                this.set_queue(false, window, cx);
-                                cx.notify();
-                            })),
+                        circle(
+                            "lyric-toggle",
+                            if self.pure {
+                                "player.show_lyrics"
+                            } else {
+                                "player.center_cover"
+                            },
+                            Icon::TextQuote,
+                            40.,
+                            ink,
+                        )
+                        .glyph(20.)
+                        .hover_fill(0.1)
+                        .disabled(fullscreen_cover || self.lyrics.lines.is_empty())
+                        .opacity(if self.pure { 0.4 } else { 1. })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.pure = !this.pure;
+                            this.set_queue(false, window, cx);
+                            cx.notify();
+                        })),
                     ),
             )
             .child(
@@ -253,25 +245,31 @@ impl PlayerView {
                     .flex()
                     .gap(px(12.))
                     .child(
-                        circle("full-fullscreen", "assets.enter_full_screen", 40., ink)
-                            .glyph(20.)
-                            .hover_fill(0.1)
-                            .on_click(|_, window, _| window.toggle_fullscreen()),
+                        circle(
+                            "full-fullscreen",
+                            "assets.enter_full_screen",
+                            Icon::Maximize,
+                            40.,
+                            ink,
+                        )
+                        .glyph(20.)
+                        .hover_fill(0.1)
+                        .on_click(|_, window, _| window.toggle_fullscreen()),
                     )
                     .child(
-                        circle("full-minimize", "assets.minimize", 40., ink)
+                        circle("full-minimize", "assets.minimize", Icon::Minus, 40., ink)
                             .glyph(16.)
                             .on_click(|_, window, _| window.minimize_window()),
                     )
                     .child(
-                        circle("full-maximize", "assets.maximize", 40., ink)
+                        circle("full-maximize", "assets.maximize", Icon::Square, 40., ink)
                             .glyph(16.)
                             .on_click(|_, window, _| {
                                 crate::window_chrome::toggle_maximize(window);
                             }),
                     )
                     .child(
-                        circle("full-close", "account.close", 40., ink)
+                        circle("full-close", "account.close", Icon::Close, 40., ink)
                             .glyph(20.)
                             .on_click(|_, _, cx| {
                                 cx.defer(|cx| {
@@ -337,8 +335,14 @@ impl PlayerView {
                     .flex()
                     .gap(px(8.))
                     .child(
-                        circle("close-player", "assets.close_full_player", 40., ink)
-                            .on_click(cx.listener(|this, _, _, cx| this.mode(false, cx))),
+                        circle(
+                            "close-player",
+                            "assets.close_full_player",
+                            Icon::ChevronDown,
+                            40.,
+                            ink,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.mode(false, cx))),
                     )
                     .child(crate::likes::for_track(
                         "full-like",
@@ -349,7 +353,14 @@ impl PlayerView {
                         ink,
                     ))
                     .child(
-                        circle("full-comment", "assets.comments", 40., ink).on_click(
+                        circle(
+                            "full-comment",
+                            "assets.comments",
+                            Icon::MessageCircle,
+                            40.,
+                            ink,
+                        )
+                        .on_click(
                             cx.listener(|this, _, window, cx| this.open_comments(window, cx)),
                         ),
                     )
@@ -358,29 +369,44 @@ impl PlayerView {
                             crate::downloads::playback_track(&self.playback),
                             |el, track| {
                                 el.child(
-                                    circle("full-download", "assets.download_song", 40., ink)
-                                        .dropdown_menu(move |menu, _, cx| {
+                                    circle(
+                                        "full-download",
+                                        "assets.download_song",
+                                        Icon::Download,
+                                        40.,
+                                        ink,
+                                    )
+                                    .dropdown_menu(
+                                        move |menu, _, cx| {
                                             if crate::downloads::enabled(cx) {
                                                 crate::downloads::quality_menu(track.clone())
                                             } else {
                                                 menu
                                             }
-                                        }),
+                                        },
+                                    ),
                                 )
                             },
                         )
                     })
                     .when_some(add_target, |el, target| {
                         el.child(
-                            circle("full-add", "assets.add_to_playlist", 40., ink).on_click(
-                                cx.listener(move |this, _, window, cx| {
+                            circle(
+                                "full-add",
+                                "assets.add_to_playlist",
+                                Icon::ListPlus,
+                                40.,
+                                ink,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
                                     this.dismiss_toolbox(window, cx);
                                     let user = this.client.online_likes.snapshot().user;
                                     this.playlist_picker.update(cx, |picker, cx| {
                                         picker.open(vec![target.clone()], user, window, cx);
                                     });
-                                }),
-                            ),
+                                },
+                            )),
                         )
                     }),
             )
@@ -609,21 +635,11 @@ impl VisualFrame {
                     }),
                 ),
             )
-            .child(self.metadata(
-                "assets.artists",
-                &self.key.artist,
-                info_size,
-                metadata_height,
-            ))
-            .child(self.metadata(
-                "account.albums",
-                &self.key.album,
-                info_size,
-                metadata_height,
-            ))
+            .child(self.metadata(Icon::Mic, &self.key.artist, info_size, metadata_height))
+            .child(self.metadata(Icon::Disc, &self.key.album, info_size, metadata_height))
     }
 
-    fn metadata(&self, glyph: &str, text: &str, font: f32, line_height: Pixels) -> Div {
+    fn metadata(&self, glyph: Icon, text: &str, font: f32, line_height: Pixels) -> Div {
         div()
             .h(line_height)
             .flex()

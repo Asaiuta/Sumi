@@ -2,7 +2,7 @@
 use crate::{
     client::Lyrics,
     model::{LyricLine, Playback, Word},
-    preferences::DesktopLyric,
+    preferences::{DesktopAlignment, DesktopLyric, LyricAlignment},
 };
 use std::{rc::Rc, sync::Arc};
 
@@ -20,7 +20,7 @@ pub(super) struct Item {
     pub line: Rc<LyricLine>,
     pub next: bool,
     pub placeholder: bool,
-    pub alignment: usize,
+    pub alignment: LyricAlignment,
 }
 
 impl Item {
@@ -39,7 +39,7 @@ impl Item {
 struct Layout {
     translation: bool,
     double_line: bool,
-    alignment: usize,
+    alignment: DesktopAlignment,
     auto_timing: bool,
 }
 impl From<&DesktopLyric> for Layout {
@@ -121,7 +121,7 @@ impl Projection {
     }
 }
 
-fn placeholder(key: Key, text: &str, next: bool, alignment: usize) -> Item {
+fn placeholder(key: Key, text: &str, next: bool, alignment: LyricAlignment) -> Item {
     Item {
         key,
         line: Rc::new(LyricLine {
@@ -134,7 +134,7 @@ fn placeholder(key: Key, text: &str, next: bool, alignment: usize) -> Item {
         }),
         next,
         placeholder: true,
-        alignment: alignment.min(2),
+        alignment,
     }
 }
 
@@ -146,12 +146,19 @@ fn items(
     previous: &[Item],
 ) -> Vec<Item> {
     let Some(index) = index else {
+        // Untimed song information has no lyric row to alternate against.
+        // Retain the explicit alignment, including the previous right fallback.
+        let alignment = match style.alignment {
+            DesktopAlignment::Left => LyricAlignment::Left,
+            DesktopAlignment::Center => LyricAlignment::Center,
+            DesktopAlignment::Right | DesktopAlignment::Alternating => LyricAlignment::Right,
+        };
         let title = if playback.title.is_empty() {
-            "Sumi Desktop Lyric"
+            super::WINDOW_TITLE
         } else {
             &playback.title
         };
-        let mut items = vec![placeholder(Key::Title, title, false, style.alignment)];
+        let mut items = vec![placeholder(Key::Title, title, false, alignment)];
         if style.double_line && !playback.title.is_empty() {
             items.push(placeholder(
                 Key::Artist,
@@ -161,18 +168,12 @@ fn items(
                     &playback.artist
                 },
                 true,
-                style.alignment,
+                alignment,
             ));
         }
         return items;
     };
-    let align = |i| {
-        if style.alignment == 3 {
-            if i % 2 == 0 { 0 } else { 2 }
-        } else {
-            style.alignment
-        }
-    };
+    let align = |i| style.alignment.for_line(i);
     let item = |i: usize, next| {
         if let Some(old) = previous.iter().find(|item| item.key == Key::Line(i)) {
             return Item {
@@ -233,7 +234,8 @@ fn primary_index(lines: &[LyricLine], position: f64) -> Option<usize> {
     }
 }
 
-pub(super) fn sweep(word: &Word, line_start: f64, position: f64) -> f32 {
+#[cfg(test)]
+fn sweep(word: &Word, line_start: f64, position: f64) -> f32 {
     let range = sweep_range(word, line_start);
     ((position - range.start) / (range.end - range.start)).clamp(0., 1.) as f32
 }
@@ -269,6 +271,41 @@ mod tests {
             words: vec![],
         }
     }
+    #[test]
+    fn review_regression_missing_lyrics_preserve_explicit_alignment() {
+        let playback = Playback {
+            file_path: Some("current.wav".into()),
+            title: "Title".into(),
+            artist: "Artist".into(),
+            ..Playback::default()
+        };
+        for (alignment, expected) in [
+            (DesktopAlignment::Left, LyricAlignment::Left),
+            (DesktopAlignment::Center, LyricAlignment::Center),
+            (DesktopAlignment::Right, LyricAlignment::Right),
+        ] {
+            let style = DesktopLyric {
+                alignment,
+                ..DesktopLyric::default()
+            };
+            for lyrics in [
+                Lyrics::default(),
+                Lyrics {
+                    track: Some("previous.wav".into()),
+                    lines: Arc::new(vec![line(0., "previous lyrics", None)]),
+                    ..Lyrics::default()
+                },
+            ] {
+                let mut projection = Projection::default();
+                let shown = projection.sync(&playback, &lyrics, 0., &style);
+                assert_eq!(shown.len(), 2);
+                assert!(matches!(shown[0].key, Key::Title));
+                assert!(matches!(shown[1].key, Key::Artist));
+                assert!(shown.iter().all(|item| item.alignment == expected));
+            }
+        }
+    }
+
     #[test]
     fn translation_takes_precedence_even_with_double_line_disabled() {
         let playback = Playback {
@@ -419,5 +456,34 @@ mod tests {
         assert_eq!(scroll_progress(2.4, 0., 0., 10.), 0.);
         assert_eq!(scroll_progress(8., 0., 0., 10.), 1.);
         assert_eq!(scroll_progress(7., 7., 0., 10.), 0.);
+    }
+    #[test]
+    fn long_line_hold_has_one_deadline_and_a_bounded_animation() {
+        let range = scroll_range(0., 0., 10.);
+        assert_eq!(
+            crate::lyric_timing::Wake::during(range.clone(), 0.),
+            crate::lyric_timing::Wake::At(2.4)
+        );
+        assert_eq!(
+            crate::lyric_timing::Wake::during(range.clone(), 2.4),
+            crate::lyric_timing::Wake::Frame
+        );
+        assert_eq!(
+            crate::lyric_timing::Wake::during(range, 8.),
+            crate::lyric_timing::Wake::Idle
+        );
+        let range = scroll_range(7., 0., 10.);
+        assert_eq!(
+            crate::lyric_timing::Wake::during(range.clone(), 7.),
+            crate::lyric_timing::Wake::At(range.start)
+        );
+        assert_eq!(
+            crate::lyric_timing::Wake::during(range.clone(), range.start),
+            crate::lyric_timing::Wake::Frame
+        );
+        assert_eq!(
+            crate::lyric_timing::Wake::during(range.clone(), range.end),
+            crate::lyric_timing::Wake::Idle
+        );
     }
 }

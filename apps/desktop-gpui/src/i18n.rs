@@ -68,6 +68,7 @@ pub enum Message {
     Literal(String),
     Diagnostic(String),
     Service(&'static str, String),
+    Joined(Vec<Message>, &'static str),
 }
 
 impl Default for Message {
@@ -89,6 +90,9 @@ impl gpui_kit::RenderOnce for Message {
 }
 
 impl Message {
+    pub fn joined(messages: Vec<Self>, separator: &'static str) -> Self {
+        Self::Joined(messages, separator)
+    }
     /// Keep a nested failure translatable instead of freezing it in a string.
     pub fn context(self, key: &'static str, parameter: &'static str) -> Self {
         Self::Formatted(key, vec![(parameter, self)])
@@ -96,6 +100,11 @@ impl Message {
 
     pub fn render(&self, locale: Locale) -> String {
         match self {
+            Self::Joined(messages, separator) => messages
+                .iter()
+                .map(|message| message.render(locale))
+                .collect::<Vec<_>>()
+                .join(separator),
             Self::Key(key) => text_in(key, locale).to_owned(),
             Self::Literal(value) => value.clone(),
             Self::Diagnostic(value) => diagnostic_text(value, locale),
@@ -238,6 +247,15 @@ pub fn diagnostic(value: &str) -> Message {
     Message::Diagnostic(diagnostic_detail(value))
 }
 
+pub fn fm_category(category: sumi_app::application::ncm::radio::SceneCategory) -> &'static str {
+    use sumi_app::application::ncm::radio::SceneCategory;
+    match category {
+        SceneCategory::Activities => crate::tr!("fm.category_activities"),
+        SceneCategory::Mood => crate::tr!("fm.category_mood"),
+        SceneCategory::Genres => crate::tr!("fm.category_genres"),
+    }
+}
+
 pub fn fm_scene(id: &str) -> Cow<'_, str> {
     crate::_rust_i18n_try_translate(Locale::current().code(), id).unwrap_or(Cow::Borrowed(id))
 }
@@ -340,6 +358,19 @@ macro_rules! tf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_service_scene_category_has_both_localized_labels() {
+        for key in [
+            "fm.category_activities",
+            "fm.category_mood",
+            "fm.category_genres",
+        ] {
+            for locale in [Locale::Chinese, Locale::English] {
+                assert_ne!(text_in(key, locale), key);
+            }
+        }
+    }
 
     #[test]
     fn locale_wire_values_and_unknown_values_are_stable() {

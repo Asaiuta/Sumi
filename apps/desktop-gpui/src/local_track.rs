@@ -1,11 +1,21 @@
 //! Local metadata/artwork construction shared by library and liked lists.
-use crate::{client::Client, model::Track, track_row::TrackRow};
+use crate::{
+    client::Client,
+    model::{Track, TrackPresentation as _},
+    track_row::TrackRow,
+};
 use gpui_kit::{prelude::FluentBuilder, *};
 pub struct Options {
     pub id: ElementId,
     pub number: usize,
     pub current: bool,
     pub size: bool,
+}
+
+/// GPUI's keyed elements use `u64`. Preserve the database ID's bits only at
+/// this rendering boundary while all queue and catalog operations keep `i64`.
+pub(crate) fn element_key(id: i64) -> u64 {
+    id as u64
 }
 pub fn presentation(
     track: &Track,
@@ -43,7 +53,7 @@ pub fn presentation(
         )
         .into_any_element(),
         like: crate::likes::button(
-            ("local-like", track.track_key),
+            ("local-like", element_key(track.track_key)),
             client,
             Some(&track.media_id),
             28.,

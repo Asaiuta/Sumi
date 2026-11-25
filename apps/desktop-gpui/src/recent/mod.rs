@@ -3,7 +3,7 @@ mod view;
 
 use crate::{
     client::{Client, Command},
-    model::Playback,
+    model::{Playback, TrackPresentation as _},
     paged_list::PagedList,
 };
 use data::Track;
@@ -70,36 +70,18 @@ impl RecentView {
             }
         });
         let changes = client.updates.subscribe(crate::updates::HISTORY);
-        let changes_task = cx.spawn(async move |this, cx| {
-            while changes.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        if this.active {
-                            this.reload(cx);
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        let changes_task = crate::updates::observe(changes, cx, |this, cx| {
+            if this.active {
+                this.reload(cx);
             }
         });
         let visuals = client
             .updates
             .subscribe(crate::updates::TRACK | crate::updates::COVERS | crate::updates::LIKES);
-        let visuals_task = cx.spawn(async move |this, cx| {
-            while visuals.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        if this.active {
-                            this.read_playback();
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        let visuals_task = crate::updates::observe(visuals, cx, |this, cx| {
+            if this.active {
+                this.read_playback();
+                cx.notify();
             }
         });
         Self {

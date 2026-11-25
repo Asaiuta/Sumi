@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    assets::icon,
+    assets::{Icon, icon},
     controls::{standard, tint},
     typography::label,
 };
@@ -13,14 +13,19 @@ impl AccountView {
     pub fn trigger(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = crate::theme::colors(cx);
         let Some(account) = data::active(&self.accounts) else {
-            return crate::theme::circle("account", &self.label(), 40., colors.ink)
-                .icon("account.current_account_signed_out")
-                .glyph(20.)
-                .fill(0.05)
-                .hover_fill(0.1)
-                .occlude()
-                .on_click(cx.listener(|this, _, window, cx| this.open(window, cx)))
-                .into_any_element();
+            return crate::theme::circle(
+                "account",
+                "account.current_account_signed_out",
+                Icon::User,
+                40.,
+                colors.ink,
+            )
+            .glyph(20.)
+            .fill(0.05)
+            .hover_fill(0.1)
+            .occlude()
+            .on_click(cx.listener(|this, _, window, cx| this.open(window, cx)))
+            .into_any_element();
         };
         let compact = crate::theme::narrow_sidebar(window.viewport_size().width.into());
         let hover = window.use_keyed_state("account-hover", cx, |_, _| false);
@@ -65,8 +70,7 @@ impl AccountView {
                     .justify_center()
                     .child(match avatar {
                         Some(image) => img(image).size_full().rounded_full().into_any_element(),
-                        None => icon("account.current_account_signed_out", 16., colors.muted)
-                            .into_any_element(),
+                        None => icon(Icon::User, 16., colors.muted).into_any_element(),
                     }),
             )
             .when(!compact, |el| {
@@ -85,7 +89,7 @@ impl AccountView {
                 )
                 .child(
                     svg()
-                        .path("icons/next/chevron-down.svg")
+                        .path(Icon::ChevronDown.path())
                         .size(px(12.))
                         .text_color(rgb(colors.muted)),
                 )

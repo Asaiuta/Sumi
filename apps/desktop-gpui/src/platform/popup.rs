@@ -8,7 +8,6 @@ use super::{
 use crate::theme::tokens;
 use anyhow::{Context as _, Result, ensure};
 use gpui_kit::{base::Button, prelude::FluentBuilder, *};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{collections::HashMap, sync::Arc};
 
 const ROOT_WIDTH: f32 = 184.;
@@ -78,13 +77,8 @@ fn close_if(id: WindowId, reason: &'static str, cx: &mut App) {
 }
 
 fn native_active(window: &Window) -> bool {
-    match HasWindowHandle::window_handle(window)
-        .ok()
-        .map(|handle| handle.as_raw())
-    {
-        Some(RawWindowHandle::Win32(handle)) => native::popup_is_foreground(handle.hwnd.get()),
-        _ => false,
-    }
+    super::win32_window_handle(window)
+        .is_ok_and(|handle| native::popup_is_foreground(handle.hwnd.get()))
 }
 
 fn open_inner(state: TrayState, x: i32, y: i32, cx: &mut App) -> Result<()> {
@@ -148,12 +142,8 @@ fn open_inner(state: TrayState, x: i32, y: i32, cx: &mut App) -> Result<()> {
     )?;
     cx.global_mut::<PopupController>().window = Some(handle);
     let (hwnd, rect) = handle.update(cx, |view, window, _| -> Result<_> {
-        let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)
-            .map_err(|error| anyhow::anyhow!("Cannot borrow popup HWND: {error}"))?
-            .as_raw()
-        else {
-            anyhow::bail!("tray popup has no Win32 HWND");
-        };
+        let handle = super::win32_window_handle(window)
+            .map_err(|error| anyhow::anyhow!("Cannot borrow popup HWND: {error:#}"))?;
         Ok((handle.hwnd.get(), view.layout.rect))
     })??;
     let mut app = cx.to_async();

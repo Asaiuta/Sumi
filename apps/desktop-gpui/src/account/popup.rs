@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    assets::icon,
+    assets::{Icon, icon},
     controls::{ActionButton, reveal, standard, tint},
     ncm::Kind,
     typography::label,
@@ -113,8 +113,7 @@ impl AccountView {
                     .justify_center()
                     .child(match image {
                         Some(image) => img(image).size_full().rounded_full().into_any_element(),
-                        None => icon("account.current_account_signed_out", 20., colors.muted)
-                            .into_any_element(),
+                        None => icon(Icon::User, 20., colors.muted).into_any_element(),
                     }),
             )
             .child(
@@ -133,24 +132,24 @@ impl AccountView {
                             Kind::Playlist,
                             crate::tr!("account.playlists"),
                             self.counts.playlists,
-                            "icons/next/list-music.svg",
+                            Icon::ListMusic,
                         ),
                         (
                             Kind::Album,
                             crate::tr!("account.albums"),
                             self.counts.albums,
-                            "icons/next/disc.svg",
+                            Icon::Disc,
                         ),
                         (
                             Kind::Artist,
                             crate::tr!("account.artists"),
                             self.counts.artists,
-                            "icons/next/user-round.svg",
+                            Icon::UserRound,
                         ),
                     ]
                     .into_iter()
                     .enumerate()
-                    .map(|(i, (kind, name, count, icon_path))| {
+                    .map(|(i, (kind, name, count, icon_kind))| {
                         let hover =
                             window.use_keyed_state(("account-stat", i), cx, |_, _| (false, false));
                         let (hovered, pressed) = *hover.read(cx);
@@ -227,7 +226,12 @@ impl AccountView {
                                     cx.notify();
                                 })
                             })
-                            .child(svg().path(icon_path).size(px(16.)).text_color(icon_color))
+                            .child(
+                                svg()
+                                    .path(icon_kind.path())
+                                    .size(px(16.))
+                                    .text_color(icon_color),
+                            )
                             .child(
                                 div()
                                     .line_height(px(14.))
@@ -246,24 +250,20 @@ impl AccountView {
             )
             .child(divider())
             .child(
-                ActionButton::labeled(
-                    "account-logout",
-                    crate::tr!("account.sign_out"),
-                    "account.sign_out",
-                    32.,
-                )
-                .w_full()
-                .disabled(self.busy)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if !this.popup_open {
-                        return;
-                    }
-                    this.close_popup(window, cx);
-                    this.logout_confirm = true;
-                    this.restore_focus = window.focused(cx);
-                    window.focus(&this.logout_focus, cx);
-                    cx.notify();
-                })),
+                ActionButton::labeled("account-logout", crate::tr!("account.sign_out"), 32.)
+                    .icon(Icon::LogOut)
+                    .w_full()
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if !this.popup_open {
+                            return;
+                        }
+                        this.close_popup(window, cx);
+                        this.logout_confirm = true;
+                        this.restore_focus = window.focused(cx);
+                        window.focus(&this.logout_focus, cx);
+                        cx.notify();
+                    })),
             )
     }
     pub(super) fn logout_dialog(

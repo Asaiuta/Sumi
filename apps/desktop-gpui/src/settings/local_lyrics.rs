@@ -1,4 +1,5 @@
 use super::*;
+use crate::assets::Icon;
 use crate::{client::Client, controls::ActionButton, modal::Presentation};
 use std::sync::Arc;
 
@@ -15,18 +16,9 @@ pub(super) struct RepositoryDialog {
 impl RepositoryDialog {
     pub fn new(client: Arc<Client>, cx: &mut Context<Self>) -> Self {
         let updates = client.updates.subscribe(crate::updates::LYRICS);
-        let lyrics = cx.spawn(async move |this, cx| {
-            while updates.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        if this.open {
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        let lyrics = crate::updates::observe(updates, cx, |this, cx| {
+            if this.open {
+                cx.notify();
             }
         });
         Self {
@@ -76,11 +68,32 @@ impl RepositoryDialog {
             let _ = this.update(cx, |this, cx| {
                 this.picker = None;
                 match result {
-                    Ok(Ok(Some(paths))) => preferences::change(cx, |p| {
-                        p.local_lyrics
-                            .directories
-                            .extend(paths.into_iter().map(|p| p.to_string_lossy().into_owned()));
-                    }),
+                    Ok(Ok(Some(paths))) => {
+                        let selected: Vec<_> = paths
+                            .into_iter()
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .collect();
+                        if !selected.is_empty() {
+                            let mut library = cx.global::<Preferences>().local_lyrics.clone();
+                            let addition = library.add_directories(selected);
+                            if addition.added > 0 {
+                                preferences::change(cx, |p| p.local_lyrics = library);
+                            }
+                            let rejected_all = addition.added == 0
+                                && (addition.invalid > 0 || addition.over_capacity > 0);
+                            crate::feedback::show(
+                                crate::tf!(
+                                    "settings.lyric_repository_added",
+                                    added = addition.added,
+                                    duplicates = addition.duplicates,
+                                    invalid = addition.invalid,
+                                    over_capacity = addition.over_capacity
+                                ),
+                                rejected_all,
+                                cx,
+                            );
+                        }
+                    }
                     Ok(Ok(None)) => {}
                     Ok(Err(error)) => crate::feedback::show(crate::i18n::error(&error), true, cx),
                     Err(error) => crate::feedback::show(crate::i18n::error(&error), true, cx),
@@ -136,7 +149,7 @@ impl Render for RepositoryDialog {
                     .bg(tint(colors.ink, 0.04))
                     .px(p.unit(12.))
                     .py(p.unit(8.))
-                    .child(icon("assets.folders", 16. * p.scale, colors.muted))
+                    .child(icon(Icon::Folder, 16. * p.scale, colors.muted))
                     .child(
                         div()
                             .flex_1()
@@ -160,10 +173,10 @@ impl Render for RepositoryDialog {
                         ActionButton::new(
                             ("remove-lyric-repository", index),
                             "settings.lyric_repository_remove",
+                            Icon::Trash,
                             28.,
                             colors.ink,
                         )
-                        .icon("assets.remove_music_folder")
                         .glyph(16.)
                         .fill(0.)
                         .scaled(p.scale)
@@ -219,9 +232,9 @@ impl Render for RepositoryDialog {
                                 ActionButton::labeled(
                                     "choose-lyric-repository",
                                     crate::tr!("settings.lyric_repository_choose"),
-                                    "assets.manage_music_folders",
                                     36.,
                                 )
+                                .icon(Icon::FolderPlus)
                                 .fill(0.05)
                                 .hover_fill(0.1)
                                 .scaled(p.scale)
@@ -236,9 +249,9 @@ impl Render for RepositoryDialog {
                             ActionButton::labeled(
                                 "refresh-lyric-repository",
                                 crate::tr!("settings.lyric_repository_refresh"),
-                                "assets.refresh",
                                 32.,
                             )
+                            .icon(Icon::Refresh)
                             .scaled(p.scale)
                             .disabled(empty)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -273,26 +286,28 @@ impl SettingsView {
                     window,
                     cx,
                 ),
-                self.row(
+                self.lazy_row(
                     "settings.lyric_repository_directories",
                     crate::tr!("settings.lyric_repository_description"),
-                    ActionButton::labeled(
-                        "configure-lyric-repository",
-                        crate::tr!("settings.configure"),
-                        "",
-                        32.,
-                    )
-                    .solid(
-                        crate::theme::colors(cx).accent,
-                        crate::theme::colors(cx).accent,
-                    )
-                    .fill(0.1)
-                    .hover_fill(0.16)
-                    .scaled(self.scale)
-                    .on_click(move |_, window, cx| {
-                        dialog.update(cx, |dialog, cx| dialog.open(window, cx))
-                    }),
+                    |_window, cx| {
+                        ActionButton::labeled(
+                            "configure-lyric-repository",
+                            crate::tr!("settings.configure"),
+                            32.,
+                        )
+                        .solid(
+                            crate::theme::colors(cx).accent,
+                            crate::theme::colors(cx).accent,
+                        )
+                        .fill(0.1)
+                        .hover_fill(0.16)
+                        .scaled(self.scale)
+                        .on_click(move |_, window, cx| {
+                            dialog.update(cx, |dialog, cx| dialog.open(window, cx))
+                        })
+                    },
                     cx,
+                    window,
                 ),
             ],
             cx,

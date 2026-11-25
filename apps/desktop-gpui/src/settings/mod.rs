@@ -1,6 +1,6 @@
 //! The settings dialog owns editing/focus; preferences own persisted presentation.
 use crate::{
-    assets::icon,
+    assets::{Icon, icon},
     controls::tint,
     preferences::{self, Preferences},
     theme::*,
@@ -16,7 +16,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
-use std::{cell::Cell, time::Instant};
+use std::{cell::Cell, rc::Rc, time::Instant};
 mod about;
 mod ai;
 mod appearance;
@@ -35,7 +35,6 @@ mod media_sources;
 mod navigation;
 mod online;
 mod playback;
-pub(crate) mod remote;
 mod search;
 #[cfg(windows)]
 mod services;
@@ -47,23 +46,75 @@ struct SettingRow {
     description: SharedString,
     content: Div,
     parent: Option<&'static str>,
-    visible: bool,
+    visibility: SettingVisibility,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingVisibility {
+    Always,
+    SpectrumEnabled,
+    CustomTheme,
+    ProgressTooltip,
+    DesktopLyricMask,
+}
+
+#[derive(Clone, Copy)]
+struct VisibilityState {
+    spectrum_enabled: bool,
+    custom_theme: bool,
+    progress_tooltip: bool,
+    desktop_lyric_mask: bool,
+}
+
+impl VisibilityState {
+    fn from_preferences(preferences: &Preferences) -> Self {
+        Self {
+            spectrum_enabled: preferences.spectrum_enabled,
+            custom_theme: preferences.theme_source == preferences::ThemeSource::Custom,
+            progress_tooltip: preferences.progress_tooltip,
+            desktop_lyric_mask: preferences.desktop_lyric.background_mask,
+        }
+    }
+}
+
+impl SettingVisibility {
+    fn is_visible(self, state: VisibilityState) -> bool {
+        match self {
+            Self::Always => true,
+            Self::SpectrumEnabled => state.spectrum_enabled,
+            Self::CustomTheme => state.custom_theme,
+            Self::ProgressTooltip => state.progress_tooltip,
+            Self::DesktopLyricMask => state.desktop_lyric_mask,
+        }
+    }
+}
+
 impl SettingRow {
     fn block(label: &'static str, content: Div) -> Self {
         Self {
             id: label,
-            label: crate::i18n::text(label),
+            label,
             description: crate::i18n::text(label).into(),
             content,
             parent: None,
-            visible: true,
+            visibility: SettingVisibility::Always,
         }
     }
 
-    fn child_of(mut self, parent: &'static str, visible: bool) -> Self {
+    fn search_metadata(label: &'static str, description: SharedString) -> Self {
+        Self {
+            id: label,
+            label,
+            description,
+            content: div(),
+            parent: None,
+            visibility: SettingVisibility::Always,
+        }
+    }
+
+    fn child_of(mut self, parent: &'static str, visibility: SettingVisibility) -> Self {
         self.parent = Some(parent);
-        self.visible = visible;
+        self.visibility = visibility;
         self
     }
     fn dimmed(mut self, dimmed: bool) -> Self {
@@ -73,34 +124,138 @@ impl SettingRow {
         self
     }
 }
+
+struct SearchMetadataMode {
+    enabled: Rc<Cell<bool>>,
+    previous: bool,
+}
+
+impl SearchMetadataMode {
+    fn set(enabled: &Rc<Cell<bool>>, value: bool) -> Self {
+        Self {
+            enabled: enabled.clone(),
+            previous: enabled.replace(value),
+        }
+    }
+}
+
+impl Drop for SearchMetadataMode {
+    fn drop(&mut self) {
+        self.enabled.set(self.previous);
+    }
+}
+
 struct Section {
     title: &'static str,
     beta: bool,
     rows: Vec<SettingRow>,
 }
 
-fn categories() -> [(&'static str, &'static str); 14] {
-    [
-        ("general", crate::tr!("settings.general_978")),
-        ("appearance", crate::tr!("settings.appearance")),
-        ("player", crate::tr!("settings.player")),
-        ("lyric", crate::tr!("assets.lyrics")),
-        ("externalLyric", crate::tr!("settings.external_lyrics")),
-        ("hotkeys", crate::tr!("settings.hotkey_settings")),
-        ("services", crate::tr!("settings.services")),
-        ("aiIntegration", crate::tr!("settings.ai_integration")),
-        ("mediaSource", crate::tr!("settings.media_sources")),
-        ("download", crate::tr!("settings.downloads")),
-        ("localCache", crate::tr!("settings.local_cache")),
-        ("plugins", crate::tr!("settings.plugin_manager")),
-        ("other", crate::tr!("settings.other")),
-        ("about", crate::tr!("settings.about")),
-    ]
+fn render_setting_content<T>(search_metadata_only: bool, build: impl FnOnce() -> T) -> Option<T> {
+    if search_metadata_only {
+        None
+    } else {
+        Some(build())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Category {
+    General,
+    Appearance,
+    Player,
+    Lyrics,
+    ExternalLyrics,
+    Hotkeys,
+    Services,
+    AiIntegration,
+    MediaSources,
+    Downloads,
+    LocalCache,
+    About,
+}
+
+impl Category {
+    const ALL: [Self; 12] = [
+        Self::General,
+        Self::Appearance,
+        Self::Player,
+        Self::Lyrics,
+        Self::ExternalLyrics,
+        Self::Hotkeys,
+        Self::Services,
+        Self::AiIntegration,
+        Self::MediaSources,
+        Self::Downloads,
+        Self::LocalCache,
+        Self::About,
+    ];
+
+    fn is_available(self) -> bool {
+        cfg!(windows) || !matches!(self, Self::Services | Self::AiIntegration)
+    }
+
+    pub(crate) fn index(self) -> usize {
+        Self::ALL
+            .into_iter()
+            .filter(|category| category.is_available())
+            .position(|category| category == self)
+            .expect("settings category is available")
+    }
+
+    #[cfg(any(test, all(windows, feature = "native-probe")))]
+    pub(crate) fn from_index(index: usize) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|category| category.is_available())
+            .nth(index)
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::General => Icon::SettingsGeneral,
+            Self::Appearance => Icon::SettingsAppearance,
+            Self::Player => Icon::SettingsPlayer,
+            Self::Lyrics => Icon::SettingsLyric,
+            Self::ExternalLyrics => Icon::SettingsExternalLyric,
+            Self::Hotkeys => Icon::SettingsHotkeys,
+            Self::Services => Icon::SettingsServices,
+            Self::AiIntegration => Icon::SettingsAiIntegration,
+            Self::MediaSources => Icon::SettingsMediaSource,
+            Self::Downloads => Icon::Download,
+            Self::LocalCache => Icon::SettingsLocalCache,
+            Self::About => Icon::SettingsAbout,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::General => crate::tr!("settings.general_978"),
+            Self::Appearance => crate::tr!("settings.appearance"),
+            Self::Player => crate::tr!("settings.player"),
+            Self::Lyrics => crate::tr!("assets.lyrics"),
+            Self::ExternalLyrics => crate::tr!("settings.external_lyrics"),
+            Self::Hotkeys => crate::tr!("settings.hotkey_settings"),
+            Self::Services => crate::tr!("settings.services"),
+            Self::AiIntegration => crate::tr!("settings.ai_integration"),
+            Self::MediaSources => crate::tr!("settings.media_sources"),
+            Self::Downloads => crate::tr!("settings.downloads"),
+            Self::LocalCache => crate::tr!("settings.local_cache"),
+            Self::About => crate::tr!("settings.about"),
+        }
+    }
+}
+
+fn categories() -> impl Iterator<Item = (Category, &'static str)> {
+    Category::ALL
+        .into_iter()
+        .filter(|category| category.is_available())
+        .map(|category| (category, category.label()))
 }
 
 #[cfg(all(windows, feature = "native-probe"))]
 pub(crate) fn category_count() -> usize {
-    categories().len()
+    categories().count()
 }
 
 pub struct SettingsView {
@@ -119,18 +274,19 @@ pub struct SettingsView {
     lyric_repository: Entity<local_lyrics::RepositoryDialog>,
     hotkeys: Entity<hotkeys::Hotkeys>,
     data_settings: Entity<general::DataSettings>,
-    pub sources: Entity<crate::media_sources::Sources>,
+    sources: Entity<crate::media_sources::Sources>,
     source_editor: Entity<crate::media_sources::editor::SourceEditor>,
     sidebar_scroll: ScrollHandle,
     content_scroll: ScrollHandle,
-    ratio: Entity<SliderState>,
+    ratio: slider::PreferenceSlider,
     cache_size: Entity<SliderState>,
-    usage: cache::Usage,
-    spectrum_width: Entity<SliderState>,
+    usage: Entity<cache::Usage>,
+    spectrum_width: slider::PreferenceSlider,
     cache_dragging: bool,
-    category: usize,
+    category: Category,
     search_rows: Vec<search::SearchRow>,
     search_locale: Option<usize>,
+    search_metadata_only: Rc<Cell<bool>>,
     lyric_ranges: lyrics::Ranges,
     external_fields: external_lyrics::Fields,
     audio: Entity<audio::AudioSettings>,
@@ -177,15 +333,15 @@ impl SettingsView {
     }
     pub fn new(
         client: std::sync::Arc<crate::client::Client>,
+        sources: Entity<crate::media_sources::Sources>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let audio = cx.new(|_| audio::AudioSettings::new(client.clone()));
         let ai = cx.new(|cx| ai::Ai::new(client.mcp.clone(), window, cx));
-        let sources = cx.new(|_| crate::media_sources::Sources::new(client.clone()));
         let source_editor = cx
             .new(|cx| crate::media_sources::editor::SourceEditor::new(sources.clone(), window, cx));
-        let usage = cache::Usage::new(client.services.clone(), cx.focus_handle());
+        let usage = cx.new(|cx| cache::Usage::new(client.services.clone(), cx));
         let download = cx.new(|_| download::Download::new(client.clone()));
         let online = cx.new(|_| online::OnlineSettings::new(client.clone()));
         let input =
@@ -195,13 +351,12 @@ impl SettingsView {
         let lyric_repository = cx.new(|cx| local_lyrics::RepositoryDialog::new(client.clone(), cx));
         let hotkeys = cx.new(|cx| hotkeys::Hotkeys::new(window, cx));
         let data_settings = cx.new(|cx| general::DataSettings::new(client.services.clone(), cx));
-        let ratio = cx.new(|cx| {
-            SliderState::new()
-                .min(0.3)
-                .max(0.6)
-                .step(0.05)
-                .default_value(cx.global::<Preferences>().cover_ratio)
-        });
+        let ratio = slider::PreferenceSlider::field(
+            cx,
+            [0.3, 0.6, 0.05],
+            |p| p.cover_ratio,
+            |p, value| p.cover_ratio = value,
+        );
         let cache_size = cx.new(|_| {
             SliderState::new()
                 .min(1.)
@@ -209,35 +364,21 @@ impl SettingsView {
                 .step(1.)
                 .default_value(4.)
         });
-        let spectrum_width = cx.new(|cx| {
-            SliderState::new()
-                .min(1.)
-                .max(12.)
-                .step(1.)
-                .default_value(cx.global::<Preferences>().spectrum_bar_width as f32)
-        });
-        let mut original_spectrum_width = None;
-        let mut original_ratio = None;
+        let spectrum_width = slider::PreferenceSlider::new(
+            cx,
+            [1., 12., 1.],
+            |p| p.spectrum_bar_width,
+            f32::from,
+            |p, edit| {
+                let value = match edit {
+                    slider::PreferenceSliderEdit::Preview(value)
+                    | slider::PreferenceSliderEdit::Commit(value) => value as u8,
+                    slider::PreferenceSliderEdit::Cancel(value) => value,
+                };
+                p.spectrum_bar_width = value;
+            },
+        );
         let subscriptions = vec![
-            cx.subscribe(&spectrum_width, move |_, _, event, cx| {
-                match event {
-                    SliderEvent::Change(value) => {
-                        original_spectrum_width
-                            .get_or_insert(cx.global::<Preferences>().spectrum_bar_width);
-                        preferences::preview(cx, |p| p.spectrum_bar_width = value.end() as u8);
-                    }
-                    SliderEvent::Release(value) => {
-                        original_spectrum_width = None;
-                        preferences::change(cx, |p| p.spectrum_bar_width = value.end() as u8);
-                    }
-                    SliderEvent::Cancel => {
-                        if let Some(value) = original_spectrum_width.take() {
-                            preferences::preview(cx, |p| p.spectrum_bar_width = value);
-                        }
-                    }
-                }
-                cx.notify();
-            }),
             cx.subscribe(&cache_size, |this, _, event, cx| {
                 match event {
                     SliderEvent::Change(_) => this.cache_dragging = true,
@@ -256,6 +397,7 @@ impl SettingsView {
                 }
                 cx.notify();
             }),
+            cx.observe(&usage, |_, _, cx| cx.notify()),
             cx.observe(&data_settings, |_, _, cx| cx.notify()),
             cx.observe(&sources, |_, _, cx| cx.notify()),
             cx.observe(&audio, |_, _, cx| cx.notify()),
@@ -266,24 +408,6 @@ impl SettingsView {
             cx.subscribe(&input, |this, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.search_scroll.set_offset(point(px(0.), px(0.)));
-                }
-                cx.notify();
-            }),
-            cx.subscribe(&ratio, move |_, _, event, cx| {
-                match event {
-                    SliderEvent::Change(value) => {
-                        original_ratio.get_or_insert(cx.global::<Preferences>().cover_ratio);
-                        preferences::preview(cx, |p| p.cover_ratio = value.end());
-                    }
-                    SliderEvent::Release(value) => {
-                        original_ratio = None;
-                        preferences::change(cx, |p| p.cover_ratio = value.end())
-                    }
-                    SliderEvent::Cancel => {
-                        if let Some(value) = original_ratio.take() {
-                            preferences::preview(cx, |p| p.cover_ratio = value);
-                        }
-                    }
                 }
                 cx.notify();
             }),
@@ -324,9 +448,10 @@ impl SettingsView {
             usage,
             spectrum_width,
             cache_dragging: false,
-            category: 1,
+            category: Category::Appearance,
             search_rows: Vec::new(),
             search_locale: None,
+            search_metadata_only: Rc::new(Cell::new(false)),
             lyric_ranges: lyrics::Ranges::new(cx),
             external_fields: external_lyrics::Fields::new(window, cx),
             audio,
@@ -343,7 +468,12 @@ impl SettingsView {
     }
     #[cfg(all(windows, feature = "native-probe"))]
     pub(crate) fn probe_category(&self) -> Option<usize> {
-        self.open.then_some(self.category)
+        self.open.then(|| self.category.index())
+    }
+
+    #[cfg(all(windows, feature = "native-probe"))]
+    pub(crate) fn probe_cache(&self, cx: &App) -> serde_json::Value {
+        self.usage.read(cx).probe_state()
     }
 
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -354,36 +484,43 @@ impl SettingsView {
         self.download.update(cx, |model, cx| model.refresh(cx));
         self.restore_focus = window.focused(cx);
         self.open = true;
-        if self.category == cache::CATEGORY {
-            self.refresh_cache_usage(cx);
+        if self.category == Category::LocalCache {
+            self.usage.update(cx, |usage, cx| usage.refresh(cx));
         }
         self.locate = None;
         self.entered = Instant::now();
         window.focus(&self.input.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
-    pub fn open_category(&mut self, category: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_category(
+        &mut self,
+        category: Category,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.category = category;
-        self.sidebar_scroll.scroll_to_item(category);
+        self.sidebar_scroll.scroll_to_item(category.index());
         self.content_scroll.set_offset(point(px(0.), px(0.)));
         self.input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.open(window, cx);
     }
-    fn select_category(&mut self, category: usize, cx: &mut Context<Self>) {
-        if self.category != category && category == cache::CATEGORY {
-            self.refresh_cache_usage(cx);
+    fn select_category(&mut self, category: Category, cx: &mut Context<Self>) {
+        if self.category != category && category == Category::LocalCache {
+            self.usage.update(cx, |usage, cx| usage.refresh(cx));
         }
         self.category = category;
         self.entered = Instant::now();
         self.content_scroll.set_offset(point(px(0.), px(0.)));
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.custom_color.update(cx, |field, cx| field.dismiss(cx));
+        self.external_fields.dismiss_color_pickers(cx);
         self.ai.update(cx, |model, cx| model.suspend(window, cx));
         self.download.update(cx, |model, _| model.suspend());
         self.download_picker = None;
         self.open = false;
-        self.usage.confirm = None;
+        self.usage.update(cx, |usage, cx| usage.dismiss(window, cx));
         self.hotkeys
             .update(cx, |editor, cx| editor.configure(self.scale, false, cx));
         if let Some(focus) = self.restore_focus.take() {
@@ -391,16 +528,63 @@ impl SettingsView {
         }
         cx.notify();
     }
-    fn row(
+    fn lazy_row<F, C>(
         &self,
         label: &'static str,
         description: impl Into<SharedString>,
-        control: impl IntoElement,
-        cx: &App,
-    ) -> SettingRow {
+        control: F,
+        cx: &mut App,
+        window: &mut Window,
+    ) -> SettingRow
+    where
+        F: FnOnce(&mut Window, &mut App) -> C,
+        C: IntoElement,
+    {
         let description = description.into();
-        let detail = crate::typography::label(description.clone());
+        let detail_description = description.clone();
+        self.lazy_row_with_detail(
+            label,
+            description,
+            move || crate::typography::label(detail_description),
+            control,
+            cx,
+            window,
+        )
+    }
+    fn lazy_row_with_detail<D, Detail, F, Control>(
+        &self,
+        label: &'static str,
+        description: SharedString,
+        detail: D,
+        control: F,
+        cx: &mut App,
+        window: &mut Window,
+    ) -> SettingRow
+    where
+        D: FnOnce() -> Detail,
+        Detail: IntoElement,
+        F: FnOnce(&mut Window, &mut App) -> Control,
+        Control: IntoElement,
+    {
+        let Some((detail, control)) =
+            render_setting_content(self.search_metadata_only.get(), || {
+                (detail(), control(window, cx))
+            })
+        else {
+            return SettingRow::search_metadata(label, description);
+        };
+        let detail = detail.into_any_element();
+        let control = control.into_any_element();
         self.row_with_detail(label, description, detail, control, cx)
+    }
+    fn block<F>(&self, label: &'static str, content: F) -> SettingRow
+    where
+        F: FnOnce() -> Div,
+    {
+        let Some(content) = render_setting_content(self.search_metadata_only.get(), content) else {
+            return SettingRow::search_metadata(label, crate::i18n::text(label).into());
+        };
+        SettingRow::block(label, content)
     }
     fn row_with_detail(
         &self,
@@ -452,11 +636,11 @@ impl SettingsView {
             );
         SettingRow {
             id: label,
-            label: crate::i18n::text(label),
+            label,
             description,
             content: row,
             parent: None,
-            visible: true,
+            visibility: SettingVisibility::Always,
         }
     }
     fn toggle(
@@ -469,19 +653,22 @@ impl SettingsView {
         cx: &mut App,
     ) -> SettingRow {
         let (label, description) = text;
-        self.row(
+        self.lazy_row(
             label,
             description,
-            crate::controls::toggle_scaled(
-                id,
-                crate::i18n::text(label),
-                read(cx.global::<Preferences>()),
-                self.scale,
-                window,
-                cx,
-            )
-            .on_change(move |value, _, _, cx| preferences::change(cx, |p| edit(p, value))),
+            |window, cx| {
+                crate::controls::toggle_scaled(
+                    id,
+                    crate::i18n::text(label),
+                    read(cx.global::<Preferences>()),
+                    self.scale,
+                    window,
+                    cx,
+                )
+                .on_change(move |value, _, _, cx| preferences::change(cx, |p| edit(p, value)))
+            },
             cx,
+            window,
         )
     }
     fn section(
@@ -499,42 +686,44 @@ impl SettingsView {
 
     fn category_sections(
         &mut self,
-        category: usize,
+        category: Category,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Section> {
         match category {
-            0 => self.general(window, cx),
-            1 => self.appearance(window, cx),
-            2 => self.playback(window, cx),
-            3 => self.lyrics(window, cx),
-            4 => self.external_lyrics(window, cx),
-            5 => self.hotkeys(cx),
+            Category::General => self.general(window, cx),
+            Category::Appearance => self.appearance(window, cx),
+            Category::Player => self.playback(window, cx),
+            Category::Lyrics => self.lyrics(window, cx),
+            Category::ExternalLyrics => self.external_lyrics(window, cx),
+            Category::Hotkeys => self.hotkeys(cx),
             #[cfg(windows)]
-            6 => self.services(window, cx),
-            7 => self.ai(window, cx),
-            8 => self.media_source_settings(window, cx),
-            9 => self.download_settings(window, cx),
-            cache::CATEGORY => self.cache(window, cx),
-            13 => self.about(cx),
-            _ => Vec::new(),
+            Category::Services => self.services(window, cx),
+            #[cfg(not(windows))]
+            Category::Services => Vec::new(),
+            Category::AiIntegration => self.ai(window, cx),
+            Category::MediaSources => self.media_source_settings(window, cx),
+            Category::Downloads => self.download_settings(window, cx),
+            Category::LocalCache => self.cache(window, cx),
+            Category::About => self.about(cx),
         }
     }
 
-    fn all_category_sections(
+    fn all_category_search_sections(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<(usize, Vec<Section>)> {
-        #[cfg(windows)]
-        let categories = [0, 1, 2, 3, 4, 5, 6, 8, 7, 9, cache::CATEGORY, 13];
-        #[cfg(not(windows))]
-        let categories = [0, 1, 2, 3, 4, 5, 8, 7, 9, cache::CATEGORY, 13];
-
-        categories
+    ) -> Vec<(Category, Vec<Section>)> {
+        let mut categories = Vec::new();
+        for category in Category::ALL
             .into_iter()
-            .map(|category| (category, self.category_sections(category, window, cx)))
-            .collect()
+            .filter(|category| category.is_available())
+        {
+            let _mode =
+                SearchMetadataMode::set(&self.search_metadata_only, category != self.category);
+            categories.push((category, self.category_sections(category, window, cx)));
+        }
+        categories
     }
 }
 impl Render for SettingsView {
@@ -542,7 +731,7 @@ impl Render for SettingsView {
         crate::render_probe::record(crate::render_probe::SETTINGS);
         let p = crate::modal::Presentation::sample("settings-dialog", self.open, window, cx);
         self.hotkeys.update(cx, |editor, cx| {
-            editor.configure(p.scale, self.open && self.category == 5, cx)
+            editor.configure(p.scale, self.open && self.category == Category::Hotkeys, cx)
         });
         if !p.visible {
             return div().absolute().into_any_element();
@@ -552,10 +741,7 @@ impl Render for SettingsView {
         self.lyric_ranges.sync(window, cx);
         self.external_fields.sync(p.scale, window, cx);
         let ratio = cx.global::<Preferences>().cover_ratio;
-        if self.ratio.read(cx).value().end() != ratio {
-            self.ratio
-                .update(cx, |state, cx| state.set_value(ratio, window, cx));
-        }
+        slider::sync(&self.ratio.state, ratio, window, cx);
         let hotkey_confirmation = self
             .hotkeys
             .update(cx, |editor, cx| editor.confirmation(cx));
@@ -569,21 +755,21 @@ impl Render for SettingsView {
         let search_active = self.search_active(window, cx);
         let refreshed_search_rows = search_active && self.search_locale != Some(locale);
         let sections = if refreshed_search_rows {
-            let categories = self.all_category_sections(window, cx);
+            let categories = self.all_category_search_sections(window, cx);
             self.search_rows = search::SearchRow::from_categories(&categories);
             self.search_locale = Some(locale);
             categories
                 .into_iter()
-                .find(|(id, _)| *id == self.category)
+                .find(|(category, _)| *category == self.category)
                 .map(|(_, sections)| sections)
                 .unwrap_or_default()
         } else {
             self.category_sections(self.category, window, cx)
         };
-        if self.search_locale == Some(locale) && !refreshed_search_rows {
-            search::SearchRow::replace_category(&mut self.search_rows, self.category, &sections);
+        if search_active && self.search_locale == Some(locale) && !refreshed_search_rows {
+            search::SearchRow::update_category(&mut self.search_rows, self.category, &sections);
         }
-        let search = self.search(&self.search_rows, height, window, cx);
+        let search = self.search(&self.search_rows, search_active, height, window, cx);
         let content = self.content(sections, window, cx);
         let duration = if cx.reduce_motion() {
             0.15
@@ -631,12 +817,8 @@ impl Render for SettingsView {
                         crate::text_input::TextInput::new(&self.input)
                             .clearable(true)
                             .prefix(
-                                icon(
-                                    "assets.search",
-                                    14. * p.scale,
-                                    crate::theme::colors(cx).muted,
-                                )
-                                .opacity(0.5),
+                                icon(Icon::Search, 14. * p.scale, crate::theme::colors(cx).muted)
+                                    .opacity(0.5),
                             ),
                         false,
                         crate::text_input::FieldSurface {
@@ -653,8 +835,8 @@ impl Render for SettingsView {
                     .min_h_0()
                     .mr(p.unit(-20.))
                     .relative()
-                    .child(nav.when(self.search_active(window, cx), |el| el.invisible()))
-                    .when(!self.search_active(window, cx), |el| {
+                    .child(nav.when(search_active, |el| el.invisible()))
+                    .when(!search_active, |el| {
                         el.child(crate::controls::scrollbar(
                             &self.sidebar_scroll,
                             crate::theme::colors(cx).ink,
@@ -735,6 +917,7 @@ impl Render for SettingsView {
                     circle(
                         "close-settings",
                         "account.close",
+                        Icon::Close,
                         32.,
                         crate::theme::colors(cx).ink,
                     )
@@ -751,7 +934,7 @@ impl Render for SettingsView {
                     .layer(
                         0,
                         hotkeys_topmost
-                            && self.usage.confirm.is_none()
+                            && !self.usage.read(cx).confirming()
                             && !self.ai.read(cx).is_open()
                             && !self.lyric_repository.read(cx).is_open(),
                     )
@@ -766,10 +949,25 @@ impl Render for SettingsView {
             .child(self.fonts.clone())
             .child(self.lyric_repository.clone())
             .child(self.audio_confirmation(cx))
-            .child(self.cache_confirmation(cx))
+            .child(self.usage.clone())
             .child(self.data_settings.clone())
             .child(self.ai.clone())
             .child(self.source_editor.clone())
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod category_mapping_tests {
+    use super::{Category, categories};
+
+    #[test]
+    fn visible_category_indices_round_trip_and_reject_the_end() {
+        let visible: Vec<_> = categories().map(|(category, _)| category).collect();
+        for (index, category) in visible.iter().copied().enumerate() {
+            assert_eq!(Category::from_index(index), Some(category));
+            assert_eq!(category.index(), index);
+        }
+        assert_eq!(Category::from_index(visible.len()), None);
     }
 }

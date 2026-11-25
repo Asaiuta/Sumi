@@ -1,6 +1,6 @@
 mod modes;
-pub use modes::{repeat_label_key, shuffle_label_key};
-use serde::{Deserialize, Serialize};
+pub use modes::{repeat_icon, repeat_label_key, shuffle_icon, shuffle_label_key};
+use serde::Serialize;
 use std::{
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -20,23 +20,15 @@ pub(crate) struct SeekIntent {
 /// of freezing on a target that will not arrive.
 const SEEK_INTENT_TIMEOUT: Duration = Duration::from_millis(2_000);
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-pub struct Word {
-    pub start_time: f64,
-    pub end_time: f64,
-    pub text: String,
-}
+pub type Word = sumi_app::application::lyrics::LyricWord;
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct LyricLine {
     pub time: f64,
     pub end_time: Option<f64>,
     pub text: String,
-    #[serde(default)]
     pub translated: Option<String>,
-    #[serde(default)]
     pub roman: Option<String>,
-    #[serde(default)]
     pub words: Vec<Word>,
 }
 
@@ -71,7 +63,6 @@ pub struct Playback {
     /// own projection of the same playback state, and they must agree on the
     /// target or one of them rewinds the others.
     pub(crate) seek_intent: Arc<Mutex<Option<SeekIntent>>>,
-    pub error: Option<crate::i18n::Message>,
 }
 
 impl Default for Playback {
@@ -102,7 +93,6 @@ impl Default for Playback {
             seek_revision: 0,
             ab_loop: Default::default(),
             seek_intent: Arc::new(Mutex::new(None)),
-            error: None,
         }
     }
 }
@@ -142,8 +132,12 @@ impl Playback {
         now: Instant,
     ) -> bool {
         let mut next = self.clone();
-        next.apply_snapshot(snapshot, now);
-        self.merge_reply(next, before, scope, now)
+        let confirmed_seek = next.project_snapshot(snapshot, now);
+        let accepted = self.merge_reply(next, before, scope, now);
+        if accepted && matches!(scope, ReplyScope::Snapshot) && confirmed_seek {
+            self.confirm_seek();
+        }
+        accepted
     }
 
     pub fn apply_snapshot(
@@ -151,6 +145,16 @@ impl Playback {
         state: &sumi_app::application::playback::PlaybackSnapshot,
         now: Instant,
     ) {
+        if self.project_snapshot(state, now) {
+            self.confirm_seek();
+        }
+    }
+
+    fn project_snapshot(
+        &mut self,
+        state: &sumi_app::application::playback::PlaybackSnapshot,
+        now: Instant,
+    ) -> bool {
         self.duration = state.duration.max(0.);
         self.position = state.current_time.clamp(0., self.duration);
         self.playing = state.is_playing;
@@ -160,9 +164,6 @@ impl Playback {
         // seek; that is the only signal that retires a pending target.
         let confirmed = state.seek_revision > self.seek_revision;
         self.seek_revision = self.seek_revision.max(state.seek_revision);
-        if confirmed {
-            self.confirm_seek();
-        }
         self.anchor = now;
         self.volume = f64::from(state.volume).clamp(0., 1.);
         self.repeat = state.repeat_mode;
@@ -182,6 +183,7 @@ impl Playback {
         self.artist = state.artist.clone().unwrap_or_default();
         self.album = state.album.clone().unwrap_or_default();
         self.has_cover_art = state.has_cover_art;
+        confirmed
     }
 
     fn merge_reply(
@@ -366,8 +368,7 @@ impl Playback {
                 self.transport_revision += u64::from(!matches!(event, Event::Position { .. }));
                 self.clock_revision += 1;
             }
-            Event::LoadError(error) => {
-                self.error = Some(crate::i18n::error(error));
+            Event::LoadError(_) => {
                 self.playing = false;
                 self.paused = false;
                 self.confirm_seek();
@@ -423,33 +424,15 @@ pub fn validate_lyrics(lines: &[LyricLine]) -> bool {
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Debug, Deserialize)]
-pub struct Track {
-    pub track_key: u64,
-    pub media_id: String,
-    pub file_name: String,
-    pub codec: Option<String>,
-    #[serde(default)]
-    pub folder_key: String,
-    pub title: Option<String>,
-    pub artist: Option<String>,
-    pub album: Option<String>,
-    pub duration_secs: Option<f64>,
-    pub size_bytes: Option<u64>,
-    pub sample_rate: Option<u32>,
-    pub bits_per_sample: Option<u32>,
-    pub bitrate_bps: Option<f64>,
-    #[serde(default)]
-    pub source_path: String,
-    pub track_number: Option<u32>,
-    pub disc_number: Option<u32>,
-    pub added_at: Option<u64>,
-    pub updated_at: Option<u64>,
-    pub modified_at: Option<f64>,
-    pub created_at: Option<f64>,
+pub type Track = sumi_app::app_database::LibraryTrackSummaryRecord;
+
+pub trait TrackPresentation {
+    fn quality(&self) -> Option<&'static str>;
+    fn label(&self) -> &str;
 }
-impl Track {
-    pub fn quality(&self) -> Option<&'static str> {
+
+impl TrackPresentation for Track {
+    fn quality(&self) -> Option<&'static str> {
         let extension = self
             .file_name
             .rsplit_once('.')
@@ -482,49 +465,33 @@ impl Track {
         })
     }
 
-    pub fn label(&self) -> &str {
+    fn label(&self) -> &str {
         self.title
             .as_deref()
             .filter(|s| !s.is_empty())
             .unwrap_or(&self.file_name)
     }
 }
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct Library {
-    pub revision: String,
-    pub total_count: usize,
-    pub total_size_bytes: u64,
-    pub tracks: Vec<Track>,
-    #[serde(default)]
-    pub folders: Vec<LibraryFolder>,
-    #[serde(default)]
-    pub roots: Vec<LibraryRoot>,
+pub type Library = sumi_app::app_database::LibraryCatalogRecord;
+
+pub type QueueEntry = sumi_app::app_database::QueueEntryRecord;
+
+#[cfg(test)]
+pub(crate) mod test_support;
+
+pub trait QueueEntryPresentation {
+    fn order_index(&self) -> i64;
+    fn label(&self) -> String;
+    fn is_current(&self, playback: &Playback) -> bool;
+    fn same_projection(&self, other: &Self) -> bool;
 }
-#[derive(Clone, Debug, Deserialize)]
-pub struct LibraryFolder {
-    pub key: String,
-    pub path: String,
-}
-#[derive(Clone, Debug, Deserialize)]
-pub struct LibraryRoot {
-    pub source_kind: String,
-    pub source_path: String,
-}
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct QueueEntry {
-    pub entry_id: u64,
-    pub order_index: i64,
-    pub source_path: String,
-    pub status: String,
-    pub title: Option<String>,
-    pub artist: Option<String>,
-    pub album: Option<String>,
-    pub media_id: Option<String>,
-    pub duration_secs: Option<f64>,
-    pub external_artwork_url: Option<String>,
-}
-impl QueueEntry {
-    pub fn label(&self) -> String {
+
+impl QueueEntryPresentation for QueueEntry {
+    fn order_index(&self) -> i64 {
+        self.shuffle_index.unwrap_or(self.position_index)
+    }
+
+    fn label(&self) -> String {
         self.title
             .as_ref()
             .filter(|s| !s.trim().is_empty())
@@ -537,12 +504,34 @@ impl QueueEntry {
                     .to_owned()
             })
     }
-    pub fn is_current(&self, playback: &Playback) -> bool {
-        playback
-            .current_queue_entry_id
-            .is_some_and(|current| u64::try_from(current).ok() == Some(self.entry_id))
+    fn is_current(&self, playback: &Playback) -> bool {
+        playback.current_queue_entry_id == Some(self.entry_id)
+    }
+
+    fn same_projection(&self, other: &Self) -> bool {
+        self.entry_id == other.entry_id
+            && self.order_index() == other.order_index()
+            && self.source_path == other.source_path
+            && self.title == other.title
+            && self.artist == other.artist
+            && self.media_id == other.media_id
+            && self.external_artwork_url == other.external_artwork_url
     }
 }
+
+pub fn empty_library() -> Library {
+    sumi_app::app_database::LibraryCatalogRecord {
+        stats: sumi_app::app_database::LibrarySummaryStatsRecord {
+            total_count: 0,
+            total_size_bytes: 0,
+            revision: String::new(),
+        },
+        tracks: Vec::new(),
+        folders: Vec::new(),
+        roots: Vec::new(),
+    }
+}
+
 pub fn format_bytes(bytes: u64) -> String {
     let units = ["B", "KB", "MB", "GB", "TB"];
     let mut value = bytes as f64;

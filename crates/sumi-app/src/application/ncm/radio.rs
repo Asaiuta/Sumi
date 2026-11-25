@@ -35,9 +35,16 @@ pub struct FmOptions {
     pub submode: Option<String>,
 }
 
-pub const SCENES: &[(&str, &[(&str, &str)])] = &[
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneCategory {
+    Activities,
+    Mood,
+    Genres,
+}
+
+pub const SCENES: &[(SceneCategory, &[(&str, &str)])] = &[
     (
-        "生活场景",
+        SceneCategory::Activities,
         &[
             ("EXERCISE", "运动"),
             ("FOCUS", "专注"),
@@ -49,7 +56,7 @@ pub const SCENES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
-        "心情氛围",
+        SceneCategory::Mood,
         &[
             ("RELAX", "放松"),
             ("CHEERFUL", "欢快"),
@@ -62,7 +69,7 @@ pub const SCENES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
-        "曲风流派",
+        SceneCategory::Genres,
         &[
             ("GUOFENG", "国风"),
             ("CHINESE", "华语"),

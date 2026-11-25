@@ -16,8 +16,9 @@ impl Next {
         workers: &crate::workers::Workers,
         state: Arc<Mutex<Playback>>,
         reads: reads::ReadService,
-        generation: Arc<AtomicU64>,
+        online_generation: Arc<AtomicU64>,
         stop: Arc<AtomicBool>,
+        feedback: crate::feedback::Inbox,
     ) -> Result<Self> {
         let (sender, receiver) = mpsc::sync_channel::<Option<Pending>>(1);
         let busy = Arc::new(AtomicBool::new(false));
@@ -35,7 +36,7 @@ impl Next {
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
-                if generation.load(Ordering::Acquire) == pending.generation {
+                if online_generation.load(Ordering::Acquire) == pending.generation {
                     if let Ok(mut p) = state.lock() {
                         match result {
                             Ok(value) => {
@@ -47,8 +48,7 @@ impl Next {
                                 );
                             }
                             Err(error) => {
-                                p.error = Some(crate::i18n::error(&error));
-                                p.revision += 1;
+                                feedback.report(crate::i18n::error(&error));
                             }
                         }
                     }
@@ -120,6 +120,7 @@ mod tests {
             client.reads.clone(),
             Arc::new(AtomicU64::new(0)),
             stop,
+            client.feedback.clone(),
         )
         .unwrap();
         let runtime = tokio::runtime::Runtime::new().unwrap();

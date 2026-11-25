@@ -109,15 +109,14 @@ mod tests {
     use super::*;
     #[test]
     fn playlist_order_survives_library_reordering_and_filtering() {
-        let library: crate::model::Library = serde_json::from_value(json!({
-            "revision":"1","total_count":3,"total_size_bytes":0,
-            "tracks":[
-                {"track_key":1,"media_id":"a","file_name":"a.wav","title":"Night A"},
-                {"track_key":2,"media_id":"b","file_name":"b.wav","title":"Day"},
-                {"track_key":3,"media_id":"c","file_name":"c.wav","title":"Night C"}
-            ]
-        }))
-        .unwrap();
+        let mut first = crate::model::test_support::track(1, "a", "a.wav");
+        first.title = Some("Night A".into());
+        let mut second = crate::model::test_support::track(2, "b", "b.wav");
+        second.title = Some("Day".into());
+        let mut third = crate::model::test_support::track(3, "c", "c.wav");
+        third.title = Some("Night C".into());
+        let library =
+            crate::model::test_support::library(vec![first, second, third], vec![], vec![]);
         let catalog = crate::client::Catalog {
             collections: std::sync::Arc::new(crate::local_catalog::Collections::build(&library)),
             library: std::sync::Arc::new(library),

@@ -1,5 +1,29 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LyricAlignment {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+impl LyricAlignment {
+    pub const ALL: [Self; 3] = [Self::Left, Self::Center, Self::Right];
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Left => 0,
+            Self::Center => 1,
+            Self::Right => 2,
+        }
+    }
+
+    pub fn from_index(index: usize) -> Option<Self> {
+        Self::ALL.get(index).copied()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct LyricStyle {
     pub adaptive_size: bool,
@@ -13,7 +37,7 @@ pub struct LyricStyle {
     pub word_highlight: bool,
     pub word_fade_width: f32,
     pub hide_played: bool,
-    pub alignment: usize,
+    pub alignment: LyricAlignment,
     pub align_position: f32,
     pub inactive_opacity: f32,
     pub spring_preset: usize,
@@ -35,7 +59,7 @@ impl Default for LyricStyle {
             word_highlight: true,
             word_fade_width: 0.5,
             hide_played: false,
-            alignment: 0,
+            alignment: LyricAlignment::Left,
             align_position: 0.35,
             inactive_opacity: 0.2,
             spring_preset: 0,
@@ -46,6 +70,7 @@ impl Default for LyricStyle {
     }
 }
 impl LyricStyle {
+    pub const CUSTOM_SPRING: usize = 6;
     pub fn normalize(&mut self) {
         let default = Self::default();
         for (value, min, max, fallback) in [
@@ -65,11 +90,10 @@ impl LyricStyle {
                 fallback
             };
         }
-        self.alignment = self.alignment.min(3);
-        self.spring_preset = self.spring_preset.min(6);
+        self.spring_preset = self.spring_preset.min(Self::CUSTOM_SPRING);
     }
     pub fn set_spring_preset(&mut self, index: usize) {
-        const PRESETS: [(f32, f32, f32); 6] = [
+        const PRESETS: [(f32, f32, f32); LyricStyle::CUSTOM_SPRING] = [
             (0.9, 15., 90.),
             (1.2, 22., 80.),
             (0.5, 18., 150.),
@@ -77,7 +101,7 @@ impl LyricStyle {
             (2., 25., 60.),
             (1., 30., 100.),
         ];
-        self.spring_preset = index.min(6);
+        self.spring_preset = index.min(Self::CUSTOM_SPRING);
         if let Some(&(mass, damping, stiffness)) = PRESETS.get(index) {
             self.mass = mass;
             self.damping = damping;

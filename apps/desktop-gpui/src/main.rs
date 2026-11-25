@@ -57,6 +57,7 @@ mod local_catalog;
 mod local_track;
 mod lyric_clock;
 mod lyric_content;
+mod lyric_timing;
 mod mcp;
 mod media_sources;
 mod menu;
@@ -82,7 +83,9 @@ mod preferences;
 mod progress;
 mod queue;
 mod recent;
+mod recognition;
 mod recommendations;
+mod remote;
 mod render_probe;
 mod runtime;
 mod search;
@@ -97,6 +100,7 @@ mod text_input;
 mod theme;
 mod tooltip;
 mod track_filter;
+mod track_menu;
 mod track_row;
 mod track_sort;
 mod typography;
@@ -113,7 +117,7 @@ use std::sync::Arc;
 struct Desktop {
     covers: Arc<cover_cache::CoverCache>,
     shell: Entity<shell::Shell>,
-    recognition: Entity<shell::recognition::RecognitionDialog>,
+    recognition: Entity<recognition::RecognitionDialog>,
     header: Entity<shell::WindowHeader>,
     player: Entity<player::PlayerView>,
     settings: Entity<settings::SettingsView>,
@@ -132,6 +136,7 @@ struct Desktop {
 }
 impl Desktop {
     fn new(client: Arc<client::Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        feedback::connect(client.feedback.clone(), window, cx);
         client.configure_lyrics(&cx.global::<preferences::Preferences>().local_lyrics);
         let lyric_client = client.clone();
         let lyric_library =
@@ -139,8 +144,11 @@ impl Desktop {
                 lyric_client
                     .configure_lyrics(&cx.global::<preferences::Preferences>().local_lyrics);
             });
-        let settings = cx.new(|cx| settings::SettingsView::new(client.clone(), window, cx));
-        let shell = cx.new(|cx| shell::Shell::new(client.clone(), settings.clone(), window, cx));
+        let sources = cx.new(|_| media_sources::Sources::new(client.clone()));
+        let settings =
+            cx.new(|cx| settings::SettingsView::new(client.clone(), sources.clone(), window, cx));
+        let shell =
+            cx.new(|cx| shell::Shell::new(client.clone(), settings.clone(), sources, window, cx));
         let recognition = shell.read(cx).recognition_dialog();
         let header = cx.new(|_| shell::WindowHeader::new(shell.downgrade()));
         let player =
@@ -175,13 +183,7 @@ impl Desktop {
             }
         });
         let updates = client.updates.subscribe(updates::COVERS);
-        let covers = cx.spawn(async move |this, cx| {
-            while updates.recv().await.is_ok() {
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
-                    break;
-                }
-            }
-        });
+        let covers = crate::updates::observe(updates, cx, |_, cx| cx.notify());
         let errors = cx.global::<window_state::WindowState>().errors();
         let placement_errors = cx.spawn(async move |this, cx| {
             while let Ok(message) = errors.recv().await {
@@ -379,6 +381,7 @@ fn run() -> anyhow::Result<()> {
         .with_assets(assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            menu::init(cx);
             cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
             preferences::init(preferences, cx);
             visibility::init(cx);

@@ -1,7 +1,7 @@
 //! Shared cover presentation for local and provider collections.
 use crate::theme::tokens;
 use crate::{
-    assets::icon,
+    assets::{Icon, icon},
     controls::{ease_out, standard, tint},
 };
 use gpui_kit::{base::motion, prelude::FluentBuilder, *};
@@ -90,11 +90,7 @@ impl CoverCard {
                                     .bg(tint(tokens::WHITE, 0.5))
                             })
                             .child(icon(
-                                if artist {
-                                    "account.current_account_signed_out"
-                                } else {
-                                    "assets.play"
-                                },
+                                if artist { Icon::User } else { Icon::Play },
                                 if artist { 32. } else { 18. },
                                 tokens::WHITE,
                             )),

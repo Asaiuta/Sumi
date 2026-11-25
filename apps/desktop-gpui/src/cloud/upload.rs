@@ -1,38 +1,103 @@
-use super::*;
+//! Upload dialog owns selection, progress subscription, receipts and focus.
+use super::take_focus_if_owned;
 use crate::{
+    assets::Icon,
     controls::{ActionButton, tint},
+    i18n::Message,
     modal::Presentation,
     theme::tokens,
     typography::label,
 };
-use gpui_kit::base::Dialog;
-use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
 use std::time::Duration;
-use sumi_app::application::cloud_upload::{Account, Action, Row, Stage};
+use sumi_app::application::{
+    AppError,
+    cloud_upload::{Account, Action, CloudUpload, Row, RowProgress, Stage},
+    jobs::Ticket,
+};
 
-impl CloudView {
-    #[cfg(all(windows, feature = "native-probe"))]
-    pub(crate) fn probe_upload_open(&self) -> bool {
-        self.upload_open
-    }
-
-    #[cfg(all(windows, feature = "native-probe"))]
-    pub(crate) fn probe_upload(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if open && !self.upload_open {
-            self.open_upload(window, cx);
-        } else if !open && self.upload_open {
-            self.close_upload(window, cx);
+#[derive(Default)]
+struct Snapshot {
+    rows: Vec<RowProgress>,
+    error: Option<Message>,
+}
+impl Snapshot {
+    fn apply(&mut self, result: Result<Vec<RowProgress>, AppError>) -> bool {
+        match result {
+            Ok(rows) => {
+                let changed = self.rows != rows || self.error.is_some();
+                self.rows = rows;
+                self.error = None;
+                changed
+            }
+            Err(error) => {
+                let error = crate::i18n::error(&error);
+                let changed = self.error.as_ref() != Some(&error);
+                self.error = Some(error);
+                changed
+            }
         }
     }
+    fn uploading(&self) -> bool {
+        self.rows
+            .iter()
+            .any(|progress| progress.row.stage == Stage::Uploading)
+    }
+}
 
-    pub(super) fn dismiss_upload(&mut self) {
-        self.upload_open = false;
-        self.upload_restore = None;
-        self.upload_poll = None;
+pub(super) struct UploadDialog {
+    service: CloudUpload,
+    account: Option<Account>,
+    open: bool,
+    snapshot: Snapshot,
+    operation_error: Option<Message>,
+    focus: FocusHandle,
+    restore: Option<FocusHandle>,
+    pending_restore: Option<FocusHandle>,
+    scroll: UniformListScrollHandle,
+    poll: Option<Task<()>>,
+    operation: Option<Task<()>>,
+    picker: Option<Task<()>>,
+}
+impl UploadDialog {
+    pub fn new(service: CloudUpload, cx: &mut Context<Self>) -> Self {
+        Self {
+            service,
+            account: None,
+            open: false,
+            snapshot: Snapshot::default(),
+            operation_error: None,
+            focus: cx.focus_handle(),
+            restore: None,
+            pending_restore: None,
+            scroll: UniformListScrollHandle::new(),
+            poll: None,
+            operation: None,
+            picker: None,
+        }
+    }
+    pub fn configure(&mut self, account: Option<Account>, cx: &mut Context<Self>) {
+        if self.account == account {
+            return;
+        }
+        self.dismiss(cx);
+        self.account = account;
+        self.snapshot = Snapshot::default();
+        self.operation_error = None;
+        // Dropping the receipt does not cancel a mutation already accepted by the service.
+        self.operation = None;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+    }
+    #[cfg(all(windows, feature = "native-probe"))]
+    pub fn is_open(&self) -> bool {
+        self.open
     }
 
-    pub(super) fn open_upload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.user.is_none() {
+    pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            return;
+        }
+        if self.account.is_none() {
             crate::feedback::show(
                 crate::tr!("actions.sign_in_to_your_music_service_first"),
                 true,
@@ -40,155 +105,176 @@ impl CloudView {
             );
             return;
         }
-        self.upload_restore = window.focused(cx);
-        self.upload_open = true;
-        self.upload_error = None;
-        self.refresh_upload_rows();
-        window.focus(&self.upload_focus, cx);
-        self.start_upload_poll(cx);
+        self.restore_pending_focus(window, cx);
+        self.restore = window.focused(cx);
+        self.open = true;
+        window.focus(&self.focus, cx);
+        self.operation_error = None;
+        self.start_poll(cx);
         cx.notify();
     }
-
-    fn close_upload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.upload_open = false;
-        self.upload_poll = None;
-        if let Some(focus) = self.upload_restore.take() {
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let restore =
+            take_focus_if_owned(&mut self.restore, self.focus.contains_focused(window, cx));
+        self.open = false;
+        self.poll = None;
+        self.picker = None;
+        self.pending_restore = None;
+        if let Some(focus) = restore {
             window.focus(&focus, cx);
         }
         cx.notify();
     }
-
-    fn account(&self) -> Option<Account> {
-        Some(Account {
-            user: self.user?,
-            revision: self.account_revision,
-        })
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) {
+        self.open = false;
+        self.poll = None;
+        self.picker = None;
+        if let Some(restore) = self.restore.take() {
+            self.pending_restore = Some(restore);
+        }
+        cx.notify();
     }
-
-    fn refresh_upload_rows(&mut self) {
-        let Some(account) = self.account() else {
-            self.upload_rows.clear();
-            self.upload_sent.clear();
-            return;
+    fn restore_pending_focus(&mut self, window: &mut Window, cx: &mut App) {
+        if let Some(restore) = take_focus_if_owned(
+            &mut self.pending_restore,
+            self.focus.contains_focused(window, cx),
+        ) {
+            window.focus(&restore, cx);
+        }
+    }
+    fn refresh(&mut self) -> bool {
+        let Some(account) = self.account else {
+            return false;
         };
-        let service = self.client.services.cloud_upload();
-        self.upload_rows = service.rows(account).unwrap_or_default();
-        self.upload_sent = self
-            .upload_rows
-            .iter()
-            .map(|row| (row.id, service.sent(row.id)))
-            .collect();
+        self.snapshot.apply(self.service.snapshot(account))
     }
-
-    fn start_upload_poll(&mut self, cx: &mut Context<Self>) {
-        if self.upload_poll.is_some() {
-            return;
-        }
-        let service = self.client.services.cloud_upload();
-        self.upload_poll = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(200))
-                    .await;
-                let keep_running = this
-                    .update(cx, |this, cx| {
-                        if !this.active || !this.upload_open {
-                            return false;
-                        }
-                        if let Some(account) = this.account() {
-                            this.upload_rows = service.rows(account).unwrap_or_default();
-                            this.upload_sent = this
-                                .upload_rows
-                                .iter()
-                                .map(|row| (row.id, service.sent(row.id)))
-                                .collect();
-                        }
-                        cx.notify();
-                        true
-                    })
-                    .unwrap_or(false);
-                if !keep_running {
-                    break;
-                }
-            }
-        }));
-    }
-
-    fn pick_upload_files(&mut self, cx: &mut Context<Self>) {
-        if self.upload_operation.is_some() {
-            return;
-        }
-        let paths = match picker::pick_audio_files() {
-            Ok(Some(paths)) => paths,
-            Ok(None) => return,
+    fn start_poll(&mut self, cx: &mut Context<Self>) {
+        let mut updates = match self.service.subscribe() {
+            Ok(updates) => updates,
             Err(error) => {
-                self.upload_error = Some(error);
-                cx.notify();
+                self.snapshot.apply(Err(error));
                 return;
             }
         };
-        let Some(account) = self.account() else {
-            return;
-        };
-        let ticket = self.client.services.cloud_upload().enqueue(account, paths);
-        self.upload_error = None;
-        self.watch_upload_operation(ticket, cx);
+        self.refresh();
+        let mut uploading = self.snapshot.uploading();
+        self.poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                if uploading {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(200))
+                        .await;
+                } else if updates.changed().await.is_err() {
+                    break;
+                }
+                let Some(next_uploading) = this
+                    .update(cx, |this, cx| {
+                        if !this.open {
+                            return None;
+                        }
+                        if this.refresh() {
+                            cx.notify();
+                        }
+                        Some(this.snapshot.uploading())
+                    })
+                    .unwrap_or(None)
+                else {
+                    break;
+                };
+                uploading = next_uploading;
+            }
+        }));
     }
-
-    fn submit_upload_action(&mut self, action: Action, cx: &mut Context<Self>) {
-        if self.upload_operation.is_some() {
+    fn choose_files(&mut self, cx: &mut Context<Self>) {
+        if self.operation.is_some() || self.picker.is_some() {
             return;
         }
-        let Some(account) = self.account() else {
+        let Some(account) = self.account else {
             return;
         };
-        let ticket = self.client.services.cloud_upload().action(account, action);
-        self.watch_upload_operation(ticket, cx);
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(crate::tr!("cloud.upload.select_file").into()),
+        });
+        self.operation_error = None;
+        self.picker = Some(cx.spawn(async move |this, cx| {
+            let result = picker.await;
+            let _ = this.update(cx, |this, cx| {
+                this.picker = None;
+                if !this.open || this.account != Some(account) {
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some(paths))) if !paths.is_empty() => {
+                        let ticket = this.service.enqueue(account, paths);
+                        this.watch_operation(account, ticket, cx);
+                    }
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => this.operation_error = Some(crate::i18n::error(&error)),
+                    Err(error) => this.operation_error = Some(crate::i18n::error(&error)),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
-
-    fn watch_upload_operation(
+    fn submit(&mut self, action: Action, cx: &mut Context<Self>) {
+        if self.operation.is_some() {
+            return;
+        }
+        let Some(account) = self.account else {
+            return;
+        };
+        self.operation_error = None;
+        let ticket = self.service.action(account, action);
+        self.watch_operation(account, ticket, cx);
+    }
+    fn watch_operation(
         &mut self,
-        ticket: Result<sumi_app::application::jobs::Ticket<()>, sumi_app::application::AppError>,
+        account: Account,
+        ticket: Result<Ticket<()>, AppError>,
         cx: &mut Context<Self>,
     ) {
         match ticket {
-            Err(error) => {
-                self.upload_error = Some(error.to_string());
-                cx.notify();
-            }
+            Err(error) => self.operation_error = Some(crate::i18n::error(&error)),
             Ok(ticket) => {
-                self.upload_operation = Some(cx.spawn(async move |this, cx| {
+                self.operation = Some(cx.spawn(async move |this, cx| {
                     let result = ticket.result().await;
                     let _ = this.update(cx, |this, cx| {
-                        this.upload_operation = None;
-                        this.upload_error = result.err().map(|error| error.to_string());
-                        this.refresh_upload_rows();
+                        this.operation = None;
+                        if this.account != Some(account) {
+                            return;
+                        }
+                        this.operation_error = result.err().map(|error| crate::i18n::error(&error));
+                        this.refresh();
                         cx.notify();
                     });
                 }));
             }
         }
+        cx.notify();
     }
-
-    pub(super) fn upload_dialog(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let presentation = Presentation::sample("cloud-upload", self.upload_open, window, cx);
+    fn dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let presentation = Presentation::sample("cloud-upload", self.open, window, cx);
         if !presentation.visible {
             return div().into_any_element();
         }
         let colors = crate::theme::colors(cx);
-        let has_finished = self.upload_rows.iter().any(|row| row.stage.terminal());
+        let has_finished = self
+            .snapshot
+            .rows
+            .iter()
+            .any(|progress| progress.row.stage.terminal());
         let select = ActionButton::labeled(
             "cloud-upload-select",
             crate::tr!("cloud.upload.select_file"),
-            "assets.file_plus_2",
             36.,
         )
-        .disabled(self.upload_operation.is_some())
-        .on_click(cx.listener(|this, _, _, cx| this.pick_upload_files(cx)));
+        .icon(Icon::FilePlus2)
+        .disabled(self.operation.is_some() || self.picker.is_some())
+        .on_click(cx.listener(|this, _, _, cx| this.choose_files(cx)));
         let controls = div()
             .flex()
             .items_center()
@@ -200,13 +286,11 @@ impl CloudView {
                     ActionButton::labeled(
                         "cloud-upload-clear-finished",
                         crate::tr!("cloud.upload.clear_finished"),
-                        "assets.clear",
                         32.,
                     )
-                    .disabled(self.upload_operation.is_some())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.submit_upload_action(Action::ClearFinished, cx)
-                    })),
+                    .icon(Icon::Trash)
+                    .disabled(self.operation.is_some() || self.picker.is_some())
+                    .on_click(cx.listener(|this, _, _, cx| this.submit(Action::ClearFinished, cx))),
                 )
             });
         let mut body = div()
@@ -227,7 +311,7 @@ impl CloudView {
                     .text_size(presentation.unit(12.))
                     .line_height(presentation.unit(19.5))
                     .text_color(rgb(colors.ink))
-                    .child(crate::assets::icon("assets.info", 16., colors.accent))
+                    .child(crate::assets::icon(Icon::Info, 16., colors.accent))
                     .child(
                         div()
                             .flex_1()
@@ -236,14 +320,18 @@ impl CloudView {
                     ),
             )
             .child(controls);
-        if let Some(error) = &self.upload_error {
+        if let Some(error) = self
+            .operation_error
+            .as_ref()
+            .or(self.snapshot.error.as_ref())
+        {
             body = body.child(
                 div()
                     .text_color(rgb(tokens::ERROR))
                     .child(label(error.clone())),
             );
         }
-        if self.upload_rows.is_empty() {
+        if self.snapshot.rows.is_empty() {
             body = body.child(
                 div()
                     .py(presentation.unit(48.))
@@ -252,26 +340,36 @@ impl CloudView {
                     .items_center()
                     .gap(presentation.unit(12.))
                     .text_color(tint(colors.muted, 0.55))
-                    .child(crate::assets::icon("assets.upload", 36., colors.muted).opacity(0.35))
+                    .child(crate::assets::icon(Icon::CloudUpload, 36., colors.muted).opacity(0.35))
                     .child(label(crate::tr!("cloud.upload.empty_hint"))),
             );
         } else {
-            let count = self.upload_rows.len();
-            self.upload_scroll.sync(count, 1, px(72.));
+            let count = self.snapshot.rows.len();
             let maximum = (window.viewport_size().height * 0.52).max(px(96.));
-            let list_height = px((count as f32 * 72. + 44.).min(f32::from(maximum)));
             let scale = presentation.scale;
-            body =
-                body.child(div().h(list_height).max_h(maximum).min_h_0().child(
-                    self.upload_scroll.render(
-                        "cloud-upload-rows",
-                        cx,
-                        move |this, index, _, cx| {
-                            this.upload_row(&this.upload_rows[index], scale, cx)
-                                .into_any_element()
-                        },
-                    ),
-                ));
+            let row_height = presentation.unit(72.);
+            let list_height = (row_height * count).min(maximum);
+            body = body.child(
+                uniform_list(
+                    "cloud-upload-rows",
+                    count,
+                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                        range
+                            .map(|index| {
+                                div().h(row_height).child(this.upload_row(
+                                    &this.snapshot.rows[index],
+                                    scale,
+                                    cx,
+                                ))
+                            })
+                            .collect()
+                    }),
+                )
+                .track_scroll(&self.scroll)
+                .h(list_height)
+                .max_h(maximum)
+                .min_h_0(),
+            );
         }
 
         let content = presentation
@@ -279,25 +377,24 @@ impl CloudView {
             .child(body);
         let view = cx.entity().downgrade();
         Dialog::new(cx)
-            .focus_handle(self.upload_focus.clone())
+            .focus_handle(self.focus.clone())
             .layer(3, true)
             .on_cancel(|_, _, _| true)
             .request_close(move |_, window, cx| {
-                let _ = view.update(cx, |this, cx| this.close_upload(window, cx));
+                let _ = view.update(cx, |this, cx| this.close(window, cx));
             })
             .backdrop(presentation.backdrop())
             .popup(content)
             .into_any_element()
     }
 
-    fn upload_row(&self, row: &Row, scale: f32, cx: &mut Context<Self>) -> Div {
+    fn upload_row(&self, progress: &RowProgress, scale: f32, cx: &mut Context<Self>) -> Div {
+        let row = &progress.row;
         let colors = crate::theme::colors(cx);
-        let terminal = row.stage.terminal();
-        let progress = self.upload_sent.get(&row.id).copied().unwrap_or_default();
         let percent = if row.size == 0 {
             0
         } else {
-            ((progress as f64 / row.size as f64) * 100.)
+            ((progress.sent as f64 / row.size as f64) * 100.)
                 .round()
                 .clamp(0., 100.) as u8
         };
@@ -306,7 +403,7 @@ impl CloudView {
             Stage::Checking => crate::tr!("cloud.upload.checking").to_string(),
             Stage::Uploading => format!("{percent}%"),
             Stage::Finishing => crate::tr!("cloud.upload.finishing").to_string(),
-            Stage::Done => crate::tr!("cloud.upload.done").to_string(),
+            Stage::Done => crate::tr!("downloads.completed").to_string(),
             Stage::Instant => crate::tr!("cloud.upload.instant").to_string(),
             Stage::Failed => row
                 .error
@@ -314,6 +411,11 @@ impl CloudView {
                 .unwrap_or(crate::tr!("cloud.upload.failed"))
                 .to_owned(),
             Stage::Cancelled => crate::tr!("cloud.upload.cancelled").to_string(),
+        };
+        let status = if row.size > 0 {
+            format!("{status} · {}", crate::model::format_bytes(row.size))
+        } else {
+            status
         };
         let status_color = if row.stage == Stage::Failed {
             tokens::ERROR
@@ -323,12 +425,12 @@ impl CloudView {
             colors.muted
         };
         let status_icon = match row.stage {
-            Stage::Queued | Stage::Checking => "assets.current_track_in_queue",
-            Stage::Uploading | Stage::Finishing => "assets.upload",
-            Stage::Done => "cloud.upload.done",
-            Stage::Instant => "assets.quick_search",
-            Stage::Failed => "assets.search-x",
-            Stage::Cancelled => "assets.remove_from_queue",
+            Stage::Queued | Stage::Checking => Icon::Music,
+            Stage::Uploading | Stage::Finishing => Icon::CloudUpload,
+            Stage::Done => Icon::Check,
+            Stage::Instant => Icon::Zap,
+            Stage::Failed => Icon::SearchX,
+            Stage::Cancelled => Icon::Close,
         };
         let unit = |value| px(value * scale);
         let mut item = div()
@@ -398,58 +500,106 @@ impl CloudView {
                             .child(status)
                     }),
             );
-        if row.stage == Stage::Queued
-            || row.stage == Stage::Checking
-            || row.stage == Stage::Uploading
-            || row.stage == Stage::Finishing
-        {
-            let id = row.id;
+        if let Some((id, label, icon, action)) = row_action(row) {
             item = item.child(
-                ActionButton::new(
-                    ("cloud-upload-cancel", id),
-                    "assets.remove_from_queue",
-                    28.,
-                    colors.ink,
-                )
-                .glyph(14.)
-                .hover_fill(0.12)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.submit_upload_action(Action::Cancel(id), cx)
-                })),
-            );
-        } else if row.retryable && row.stage == Stage::Failed {
-            let id = row.id;
-            item = item.child(
-                ActionButton::new(("cloud-upload-retry", id), "assets.reset", 28., colors.ink)
+                ActionButton::new((id, row.id), label, icon, 28., colors.ink)
                     .glyph(14.)
                     .hover_fill(0.12)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.submit_upload_action(Action::Retry(id), cx)
-                    })),
-            );
-        } else if terminal {
-            let id = row.id;
-            item = item.child(
-                ActionButton::new(
-                    ("cloud-upload-remove", id),
-                    "assets.remove_from_queue",
-                    28.,
-                    colors.ink,
-                )
-                .glyph(14.)
-                .hover_fill(0.12)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.submit_upload_action(Action::Remove(id), cx)
-                })),
-            );
-        } else if row.size > 0 {
-            item = item.child(
-                div()
-                    .text_size(unit(11.))
-                    .text_color(rgb(colors.muted))
-                    .child(crate::model::format_bytes(row.size)),
+                    .on_click(cx.listener(move |this, _, _, cx| this.submit(action, cx))),
             );
         }
         item
+    }
+}
+
+impl Render for UploadDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.restore_pending_focus(window, cx);
+        div().absolute().child(self.dialog(window, cx))
+    }
+}
+
+fn row_action(row: &Row) -> Option<(&'static str, &'static str, Icon, Action)> {
+    match row.stage {
+        Stage::Queued | Stage::Checking | Stage::Uploading | Stage::Finishing => Some((
+            "cloud-upload-cancel",
+            "assets.remove_from_queue",
+            Icon::Close,
+            Action::Cancel(row.id),
+        )),
+        Stage::Failed if row.retryable => Some((
+            "cloud-upload-retry",
+            "cloud.retry",
+            Icon::RotateCcw,
+            Action::Retry(row.id),
+        )),
+        Stage::Done | Stage::Instant | Stage::Failed | Stage::Cancelled => Some((
+            "cloud-upload-remove",
+            "assets.remove_from_queue",
+            Icon::Close,
+            Action::Remove(row.id),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Snapshot, row_action};
+    use std::sync::Arc;
+    use sumi_app::application::{
+        AppError,
+        cloud_upload::{Action, Row, RowProgress, Stage},
+    };
+
+    #[test]
+    fn snapshot_recovery_clears_read_error_even_when_rows_are_unchanged() {
+        let rows = vec![RowProgress {
+            row: row(Stage::Queued, false),
+            sent: 0,
+        }];
+        let mut snapshot = Snapshot::default();
+        assert!(snapshot.apply(Ok(rows.clone())));
+        assert!(snapshot.apply(Err(AppError::Busy)));
+        assert_eq!(snapshot.rows, rows);
+        assert!(snapshot.error.is_some());
+        assert!(snapshot.apply(Ok(rows.clone())));
+        assert!(snapshot.error.is_none());
+        assert!(!snapshot.apply(Ok(rows)));
+    }
+
+    fn row(stage: Stage, retryable: bool) -> Row {
+        Row {
+            id: 7,
+            name: Arc::from("song.flac"),
+            stage,
+            size: 1024,
+            error: None,
+            retryable,
+        }
+    }
+
+    #[test]
+    fn upload_rows_expose_one_action_for_each_stage() {
+        for stage in [
+            Stage::Queued,
+            Stage::Checking,
+            Stage::Uploading,
+            Stage::Finishing,
+        ] {
+            assert!(matches!(
+                row_action(&row(stage, false)),
+                Some(("cloud-upload-cancel", _, _, Action::Cancel(7)))
+            ));
+        }
+        assert!(matches!(
+            row_action(&row(Stage::Failed, true)),
+            Some(("cloud-upload-retry", _, _, Action::Retry(7)))
+        ));
+        for stage in [Stage::Done, Stage::Instant, Stage::Failed, Stage::Cancelled] {
+            assert!(matches!(
+                row_action(&row(stage, false)),
+                Some(("cloud-upload-remove", _, _, Action::Remove(7)))
+            ));
+        }
     }
 }

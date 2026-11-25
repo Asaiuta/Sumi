@@ -178,23 +178,7 @@ impl Render for SourceEditor {
             .id("source-form")
             .min_h_0()
             .overflow_y_scroll()
-            .px(p.unit(20.))
-            .child(
-                div()
-                    .mb(p.unit(6.))
-                    .child(label(crate::tr!("media_sources.type"))),
-            )
-            .child(
-                crate::select_field::SelectField::new(
-                    "source-type",
-                    crate::tr!("media_sources.type"),
-                    &["WebDAV"],
-                    0,
-                )
-                .width((f32::from(window.viewport_size().width) - 74.).min(478.))
-                .scaled(p.scale)
-                .disabled(true),
-            );
+            .px(p.unit(20.));
         for (i, name) in [
             crate::tr!("media_sources.name"),
             crate::tr!("media_sources.server_url"),
@@ -243,7 +227,7 @@ impl Render for SourceEditor {
             })
             .child(
                 p.footer().child(p.cancel(busy)).child(
-                    ActionButton::labeled("source-save", crate::tr!("media_sources.save"), "", 36.)
+                    ActionButton::labeled("source-save", crate::tr!("media_sources.save"), 36.)
                         .solid(colors.accent, colors.on_accent)
                         .scaled(p.scale)
                         .disabled(busy || !self.valid(cx))

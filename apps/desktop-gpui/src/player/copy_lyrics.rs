@@ -14,7 +14,27 @@ use gpui_kit::{
 use std::{rc::Rc, sync::Arc};
 
 mod selection;
-use selection::Selection;
+use selection::{CopyFilter, Selection};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TextMeasureProfile {
+    width: Pixels,
+    scale: f32,
+}
+
+fn text_measure_profile(width: Pixels, scale: f32, constrained: bool) -> TextMeasureProfile {
+    if constrained {
+        TextMeasureProfile {
+            width: width - px(42. * scale),
+            scale,
+        }
+    } else {
+        TextMeasureProfile {
+            width: px(456.),
+            scale: 1.,
+        }
+    }
+}
 
 pub(super) struct CopyLyrics {
     open: bool,
@@ -23,6 +43,7 @@ pub(super) struct CopyLyrics {
     selection: Selection,
     scroll: VirtualListScrollHandle,
     sizes: Rc<Vec<Size<Pixels>>>,
+    measured_heights: Rc<Vec<f32>>,
     layout: Option<(Pixels, f32, bool, bool)>,
     scale: f32,
 }
@@ -35,6 +56,7 @@ impl CopyLyrics {
             selection: Selection::default(),
             scroll: VirtualListScrollHandle::new(),
             sizes: Rc::new(Vec::new()),
+            measured_heights: Rc::new(Vec::new()),
             layout: None,
             scale: 1.,
         }
@@ -62,76 +84,80 @@ impl CopyLyrics {
         cx.notify();
     }
     fn copy(&self, cx: &mut App) {
-        let text = self.selection.text();
+        self.copy_text(self.selection.text(), cx);
+    }
+    fn copy_original(&self, cx: &mut App) {
+        self.copy_text(self.selection.source_text(), cx);
+    }
+    fn copy_text(&self, text: String, cx: &mut App) {
         if self.selection.count() > 0 && !text.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             crate::feedback::show(crate::tm!("player.copied_to_clipboard"), false, cx);
         }
     }
-    fn measure(&mut self, width: Pixels, scale: f32, window: &Window, cx: &App) {
+    fn measure(&mut self, width: Pixels, scale: f32, constrained: bool, window: &Window, cx: &App) {
+        let profile = text_measure_profile(width, scale, constrained);
         let key = (
-            width,
-            scale,
-            self.selection.filters[0],
-            self.selection.filters[1],
+            profile.width,
+            profile.scale,
+            self.selection.filters.translation,
+            self.selection.filters.romanization,
         );
-        if self.layout == Some(key) {
-            return;
+        if self.layout != Some(key) {
+            let measure = |text: &str, font_size: f32, line_height: f32| {
+                text.split('\n')
+                    .map(|text| {
+                        let runs = crate::typography::runs(
+                            text,
+                            crate::theme::app_font(cx),
+                            rgb(tokens::WHITE).into(),
+                        );
+                        window
+                            .text_system()
+                            .shape_text(
+                                text.to_owned().into(),
+                                px(font_size * profile.scale),
+                                &runs,
+                                Some(profile.width),
+                                None,
+                            )
+                            .map(|lines| {
+                                lines
+                                    .iter()
+                                    .map(|line| line.wrap_boundaries.len() + 1)
+                                    .sum::<usize>()
+                            })
+                            .unwrap_or(1) as f32
+                            * line_height
+                            * profile.scale
+                    })
+                    .sum::<f32>()
+            };
+            self.measured_heights = Rc::new(
+                self.selection
+                    .lines
+                    .iter()
+                    .map(|line| {
+                        let mut height = measure(&line.text, 14., 20.).max(18. * profile.scale);
+                        for (_, text) in crate::lyric_content::secondary_lines(
+                            line,
+                            self.selection.filters.translation,
+                            self.selection.filters.romanization,
+                        ) {
+                            height += 2. * profile.scale + measure(text, 12., 16.);
+                        }
+                        height + 12. * profile.scale
+                    })
+                    .collect(),
+            );
+            self.layout = Some(key);
         }
-        let measure = |text: &str, font_size: f32, line_height: f32| {
-            text.split('\n')
-                .map(|text| {
-                    let runs = crate::typography::runs(
-                        text,
-                        crate::theme::app_font(cx),
-                        rgb(tokens::WHITE).into(),
-                    );
-                    window
-                        .text_system()
-                        .shape_text(
-                            text.to_owned().into(),
-                            px(font_size * scale),
-                            &runs,
-                            Some(width - px(42. * scale)),
-                            None,
-                        )
-                        .map(|lines| {
-                            lines
-                                .iter()
-                                .map(|l| l.wrap_boundaries.len() + 1)
-                                .sum::<usize>()
-                        })
-                        .unwrap_or(1) as f32
-                        * line_height
-                        * scale
-                })
-                .sum::<f32>()
-        };
         self.sizes = Rc::new(
-            self.selection
-                .lines
+            self.measured_heights
                 .iter()
-                .map(|line| {
-                    let mut height = measure(&line.text, 14., 20.).max(18. * scale);
-                    for text in [
-                        self.selection.filters[0]
-                            .then_some(line.translated.as_deref())
-                            .flatten(),
-                        self.selection.filters[1]
-                            .then_some(line.roman.as_deref())
-                            .flatten(),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .filter(|s| !s.is_empty())
-                    {
-                        height += 2. * scale + measure(text, 12., 16.);
-                    }
-                    size(width, px(height + 12. * scale))
-                })
+                .map(|height| size(width, px(height * (scale / profile.scale))))
                 .collect(),
         );
-        self.layout = Some(key);
     }
     fn row(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let line = &self.selection.lines[index];
@@ -143,20 +169,20 @@ impl CopyLyrics {
                 .line_height(u(20.))
                 .child(label(line.text.clone())),
         );
-        for (value, enabled, italic) in [
-            (&line.translated, self.selection.filters[0], false),
-            (&line.roman, self.selection.filters[1], true),
-        ] {
-            if let Some(value) = value.as_ref().filter(|s| enabled && !s.is_empty()) {
-                text = text.child(
-                    div()
-                        .text_size(u(12.))
-                        .line_height(u(16.))
-                        .text_color(tint(colors.ink, if italic { 0.45 } else { 0.6 }))
-                        .when(italic, |el| el.italic())
-                        .child(label(value.clone())),
-                );
-            }
+        for (kind, value) in crate::lyric_content::secondary_lines(
+            line,
+            self.selection.filters.translation,
+            self.selection.filters.romanization,
+        ) {
+            let italic = kind == crate::lyric_content::SecondaryKind::Romanization;
+            text = text.child(
+                div()
+                    .text_size(u(12.))
+                    .line_height(u(16.))
+                    .text_color(tint(colors.ink, if italic { 0.45 } else { 0.6 }))
+                    .when(italic, |el| el.italic())
+                    .child(label(value.to_owned())),
+            );
         }
         let picked = self.selection.picked[index];
         let view = cx.entity().downgrade();
@@ -205,8 +231,11 @@ impl Render for CopyLyrics {
             return div().absolute();
         }
         self.scale = p.scale;
-        let width = p.unit(540.).min(window.viewport_size().width - px(32.)) - p.unit(42.);
-        self.measure(width, p.scale, window, cx);
+        let dialog_width = p.unit(540.);
+        let available_width = window.viewport_size().width - px(32.);
+        let constrained = dialog_width > available_width;
+        let width = dialog_width.min(available_width) - p.unit(42.);
+        self.measure(width, p.scale, constrained, window, cx);
         let total: Pixels = self.sizes.iter().map(|s| s.height).sum();
         let height = total
             .min(window.viewport_size().height * 0.46)
@@ -223,17 +252,9 @@ impl Render for CopyLyrics {
         let colors = crate::theme::colors(cx);
         let count = self.selection.count();
         let mut filters = div().flex().items_center().gap(p.unit(12.));
-        for (index, name) in [
-            crate::tr!("player.translation"),
-            crate::tr!("player.romaji"),
-            crate::tr!("player.blank_line"),
-            crate::tr!("player.title"),
-            crate::tr!("assets.artists"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let selected = self.selection.filters[index];
+        for (index, filter) in CopyFilter::ALL.into_iter().enumerate() {
+            let name = filter.label();
+            let selected = self.selection.filters.enabled(filter);
             let view = cx.entity().downgrade();
             filters = filters.child(
                 div()
@@ -243,7 +264,7 @@ impl Render for CopyLyrics {
                     .gap(p.unit(8.))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selection.filters[index] = !this.selection.filters[index];
+                        this.selection.filters.toggle(filter);
                         cx.notify();
                     }))
                     .child(
@@ -251,7 +272,7 @@ impl Render for CopyLyrics {
                             .size(p.unit(16.))
                             .on_change(move |_, _, _, cx| {
                                 let _ = view.update(cx, |this, cx| {
-                                    this.selection.filters[index] = !this.selection.filters[index];
+                                    this.selection.filters.toggle(filter);
                                     cx.notify();
                                 });
                                 cx.stop_propagation();
@@ -305,11 +326,11 @@ impl Render for CopyLyrics {
                                 ActionButton::labeled(
                                     "copy-raw-lyrics",
                                     crate::tr!("player.copy_original"),
-                                    "",
                                     24.,
                                 )
                                 .scaled(p.scale)
-                                .disabled(true),
+                                .disabled(count == 0)
+                                .on_click(cx.listener(|this, _, _, cx| this.copy_original(cx))),
                             ),
                     ),
             );
@@ -332,7 +353,6 @@ impl Render for CopyLyrics {
                     } else {
                         crate::tr!("player.select_all")
                     },
-                    "",
                     36.,
                 )
                 .scaled(p.scale)
@@ -342,7 +362,7 @@ impl Render for CopyLyrics {
                 })),
             )
             .child(
-                ActionButton::labeled("copy-lyrics-invert", crate::tr!("assets.invert"), "", 36.)
+                ActionButton::labeled("copy-lyrics-invert", crate::tr!("assets.invert"), 36.)
                     .scaled(p.scale)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.selection.invert();
@@ -350,17 +370,7 @@ impl Render for CopyLyrics {
                     })),
             )
             .child(
-                ActionButton::labeled(
-                    "export-lyric-image",
-                    crate::tr!("player.export_image"),
-                    "",
-                    36.,
-                )
-                .scaled(p.scale)
-                .disabled(true),
-            )
-            .child(
-                ActionButton::labeled("copy-lyrics-confirm", crate::tr!("player.copy"), "", 36.)
+                ActionButton::labeled("copy-lyrics-confirm", crate::tr!("player.copy"), 36.)
                     .scaled(p.scale)
                     .primary()
                     .disabled(count == 0)
@@ -383,5 +393,29 @@ impl Render for CopyLyrics {
                         .child(footer),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::text_measure_profile;
+    use gpui_kit::px;
+
+    #[test]
+    fn unconstrained_animation_reuses_logical_text_layout() {
+        let entering = text_measure_profile(px(498. * 0.96), 0.96, false);
+        let settled = text_measure_profile(px(498.), 1., false);
+
+        assert_eq!(entering, settled);
+        assert_eq!(entering.width, px(456.));
+    }
+
+    #[test]
+    fn constrained_layout_keeps_its_actual_width_and_scale() {
+        let row_width = px(278.4);
+        let profile = text_measure_profile(row_width, 0.96, true);
+
+        assert_eq!(profile.width, row_width - px(42. * 0.96));
+        assert_eq!(profile.scale, 0.96);
     }
 }

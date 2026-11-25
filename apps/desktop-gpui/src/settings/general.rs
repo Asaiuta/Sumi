@@ -45,8 +45,8 @@ impl DataSettings {
         let preferences = cx.global::<Preferences>().clone();
         let history = cx
             .global::<crate::search::history::HistoryStore>()
-            .values
-            .clone();
+            .values()
+            .to_vec();
         let services = self.services.clone();
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = async {
@@ -278,25 +278,26 @@ impl SettingsView {
         vec![
             self.section(
                 "settings.language",
-                [self.row(
+                [self.lazy_row(
                     "settings.interface_language",
                     crate::tr!("settings.application_display_language"),
-                    crate::select_field::SelectField::new("language", crate::tr!("settings.interface_language"), &crate::i18n::Locale::NAMES, cx.global::<Preferences>().locale.index())
+                    |_window, cx| { crate::select_field::SelectField::new("language", crate::tr!("settings.interface_language"), &crate::i18n::Locale::NAMES, cx.global::<Preferences>().locale.index())
                         .scaled(self.scale)
                         .on_change(|index, _, cx| {
                             preferences::change(cx, |p| p.locale = crate::i18n::Locale::ALL[index]);
-                        }),
+                        }) },
                     cx,
+                    window,
                 )],
                 cx,
             ),
             self.section(
                 "settings.system_883",
                 [
-                    self.row(
+                    self.lazy_row(
                         "settings.remember_window_state",
                         crate::tr!("settings.restore_window_size_position_and_maximized_state_on_next_launc"),
-                        crate::controls::toggle_scaled(
+                        |window, cx| { crate::controls::toggle_scaled(
                             "remember-window-state",
                             crate::tr!("settings.remember_window_state"),
                             cx.global::<Preferences>().remember_window_state,
@@ -309,8 +310,9 @@ impl SettingsView {
                             if value {
                                 crate::window_state::WindowState::capture(window, cx);
                             }
-                        }),
+                        }) },
                         cx,
+                        window,
                     ),
                     #[cfg(windows)]
                     self.toggle(
@@ -330,10 +332,10 @@ impl SettingsView {
                         window,
                         cx,
                     ),
-                    self.row(
+                    self.lazy_row(
                         "settings.close_button_action",
                         crate::tr!("settings.what_to_do_when_the_title_bar_close_button_is_clicked"),
-                        crate::select_field::SelectField::new(
+                        |_window, cx| { crate::select_field::SelectField::new(
                             "close-action",
                             crate::tr!("settings.close_button_action"),
                             &preferences::CloseAction::labels(),
@@ -344,13 +346,14 @@ impl SettingsView {
                             preferences::change(cx, |p| {
                                 p.close_action = preferences::CloseAction::ALL[index]
                             });
-                        }),
+                        }) },
                         cx,
+                        window,
                     ),
-                    self.row(
+                    self.lazy_row(
                         "settings.remember_close_choice",
                         crate::tr!("settings.when_off_asks_every_time_the_close_button_is_clicked"),
-                        crate::controls::toggle_scaled(
+                        |window, cx| { crate::controls::toggle_scaled(
                             "remember-close-choice",
                             crate::tr!("settings.remember_close_choice"),
                             cx.global::<Preferences>().remember_close_choice,
@@ -360,8 +363,9 @@ impl SettingsView {
                         )
                         .on_change(|value, _, _, cx| {
                             preferences::change(cx, |p| p.remember_close_choice = value);
-                        }),
+                        }) },
                         cx,
+                        window,
                     ),
                 ],
                 cx,
@@ -369,32 +373,34 @@ impl SettingsView {
             self.section(
                 "settings.backup_reset",
                 [
-                    self.row(
+                    self.lazy_row(
                         "settings.backup_settings",
                         crate::tr!("settings.export_desktop_audio_online_settings_and_search_history_to_a_b"),
-                        ActionButton::labeled("export-preferences", crate::tr!("settings.backup"), "", 32.)
+                        |_window, _cx| { ActionButton::labeled("export-preferences", crate::tr!("settings.backup"), 32.)
                             .scaled(self.scale)
                             .disabled(busy)
                             .on_click(move |_, _, cx| {
                                 export.update(cx, |data, cx| data.export(cx))
-                            }),
+                            }) },
                         cx,
+                        window,
                     ),
-                    self.row(
+                    self.lazy_row(
                         "settings.restore_settings",
                         crate::tr!("settings.import_settings_from_a_backup_file_current_settings_will_be_ov"),
-                        ActionButton::labeled("import-preferences", crate::tr!("settings.restore"), "", 32.)
+                        |_window, _cx| { ActionButton::labeled("import-preferences", crate::tr!("settings.restore"), 32.)
                             .scaled(self.scale)
                             .disabled(busy)
                             .on_click(move |_, window, cx| {
                                 import.update(cx, |data, cx| data.import(window, cx))
-                            }),
+                            }) },
                         cx,
+                        window,
                     ),
-                    self.row(
+                    self.lazy_row(
                         "settings.reset_settings",
                         crate::tr!("settings.restore_all_settings_to_defaults_playlists_and_local_library_a"),
-                        ActionButton::labeled("reset-preferences", crate::tr!("assets.reset"), "", 32.)
+                        |_window, _cx| { ActionButton::labeled("reset-preferences", crate::tr!("assets.reset"), 32.)
                             .scaled(self.scale)
                             .disabled(busy)
                             .solid(tokens::ERROR, tokens::ERROR)
@@ -402,21 +408,23 @@ impl SettingsView {
                             .hover_fill(0.16)
                             .on_click(move |_, window, cx| {
                                 data.update(cx, |data, cx| data.confirm(Pending::Reset, window, cx))
-                            }),
+                            }) },
                         cx,
+                        window,
                     ),
-                    self.row(
+                    self.lazy_row(
                         "settings.clear_all_data_903",
                         crate::tr!("settings.wipe_all_playlists_sign_in_state_and_caches_then_reset_setting"),
-                        ActionButton::labeled("clear-all-data", crate::tr!("player.clear"), "", 32.)
+                        |_window, _cx| { ActionButton::labeled("clear-all-data", crate::tr!("player.clear"), 32.)
                             .tonal(tokens::ERROR)
                             .scaled(self.scale)
                             .disabled(busy)
                             .on_click(move |_, window, cx| {
                                 clear
                                     .update(cx, |data, cx| data.confirm(Pending::Clear, window, cx))
-                            }),
+                            }) },
                         cx,
+                        window,
                     ),
                 ],
                 cx,

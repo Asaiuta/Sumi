@@ -3,9 +3,9 @@ use crate::theme::tokens;
 use crate::{
     client::Client,
     controls::{ActionButton, tint, toggle_scaled},
-    modal::Presentation,
+    modal::{FocusRestore, Presentation},
     preferences::{self, Preferences},
-    settings::remote::{Configuration, Remote},
+    remote::{Configuration, Remote},
     typography::label,
     value_slider::{NumericSlider, NumericSliderEvent, SliderFill, SliderStyle},
 };
@@ -68,7 +68,7 @@ pub(super) struct SleepTimerDialog {
     dismissed: bool,
     applying: bool,
     focus: FocusHandle,
-    restore: Option<FocusHandle>,
+    restore: FocusRestore,
     remote: Entity<Remote<TimerData>>,
     slider: Entity<NumericSlider>,
     minutes: u16,
@@ -125,7 +125,7 @@ impl SleepTimerDialog {
             dismissed: false,
             applying: false,
             focus: cx.focus_handle(),
-            restore: None,
+            restore: FocusRestore::default(),
             remote,
             slider,
             minutes: 30,
@@ -147,7 +147,7 @@ impl SleepTimerDialog {
         self.dismissed = false;
         self.applying = false;
         self.visible = crate::visibility::is_visible(window, cx);
-        self.restore = window.focused(cx);
+        self.restore.capture(window, cx);
         self.focus.focus(window, cx);
         self.slider
             .update(cx, |slider, cx| slider.set_active(true, cx));
@@ -165,9 +165,7 @@ impl SleepTimerDialog {
         self.open = false;
         self.applying = false;
         self.suspend(cx);
-        if let Some(restore) = self.restore.take().filter(|_| self.visible) {
-            restore.focus(window, cx);
-        }
+        self.restore.restore_if(self.visible, window, cx);
         cx.notify();
     }
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -283,7 +281,6 @@ impl SleepTimerDialog {
                     ActionButton::labeled(
                         ("timer-preset", usize::from(minutes)),
                         &minutes.to_string(),
-                        "",
                         32.,
                     )
                     .scaled(p.scale)
@@ -445,7 +442,7 @@ impl Render for SleepTimerDialog {
             .footer()
             .when(failed, |el| {
                 el.child(
-                    ActionButton::labeled("timer-retry", crate::tr!("cloud.retry"), "", 36.)
+                    ActionButton::labeled("timer-retry", crate::tr!("cloud.retry"), 36.)
                         .scaled(p.scale)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.remote.update(cx, |remote, cx| remote.refresh(cx))
@@ -454,7 +451,7 @@ impl Render for SleepTimerDialog {
             })
             .when(enabled, |el| {
                 el.child(
-                    ActionButton::labeled("timer-cancel", crate::tr!("player.turn_off"), "", 36.)
+                    ActionButton::labeled("timer-cancel", crate::tr!("player.turn_off"), 36.)
                         .scaled(p.scale)
                         .tonal(tokens::ERROR)
                         .fill(0.08)
@@ -471,7 +468,6 @@ impl Render for SleepTimerDialog {
                     } else {
                         crate::tr!("player.enable")
                     },
-                    "",
                     36.,
                 )
                 .scaled(p.scale)

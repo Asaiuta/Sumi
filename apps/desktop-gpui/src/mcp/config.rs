@@ -9,7 +9,41 @@ use std::{
 const LIMIT: u64 = 1024 * 1024;
 
 #[derive(Clone)]
+pub struct Connection {
+    pub url: String,
+    pub key: String,
+}
+
+impl Connection {
+    pub fn copy_text(&self) -> Result<String> {
+        Ok(serde_json::to_string_pretty(&serde_json::json!({
+            "mcpServers": { "sumi": self.entry(false) }
+        }))?)
+    }
+
+    fn entry(&self, antigravity: bool) -> Value {
+        let headers = serde_json::json!({"X-MCP-Key": self.key});
+        if antigravity {
+            serde_json::json!({"serverUrl": self.url, "headers": headers})
+        } else {
+            serde_json::json!({"type": "http", "url": self.url, "headers": headers})
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AgentKind {
+    Codex,
+    ClaudeCode,
+    Cursor,
+    CodeBuddy,
+    Antigravity,
+    ClaudeDesktop,
+}
+
+#[derive(Clone)]
 pub struct Agent {
+    kind: AgentKind,
     pub name: &'static str,
     pub path: PathBuf,
     toml: bool,
@@ -23,17 +57,43 @@ pub struct Plan {
 }
 pub fn agents(home: &Path) -> Vec<Agent> {
     [
-        ("Codex", ".codex/config.toml", ".codex", true),
-        ("Claude Code", ".claude.json", ".claude", false),
-        ("Cursor", ".cursor/mcp.json", ".cursor", false),
-        ("CodeBuddy", ".codebuddy/mcp.json", ".codebuddy", false),
         (
+            AgentKind::Codex,
+            "Codex",
+            ".codex/config.toml",
+            ".codex",
+            true,
+        ),
+        (
+            AgentKind::ClaudeCode,
+            "Claude Code",
+            ".claude.json",
+            ".claude",
+            false,
+        ),
+        (
+            AgentKind::Cursor,
+            "Cursor",
+            ".cursor/mcp.json",
+            ".cursor",
+            false,
+        ),
+        (
+            AgentKind::CodeBuddy,
+            "CodeBuddy",
+            ".codebuddy/mcp.json",
+            ".codebuddy",
+            false,
+        ),
+        (
+            AgentKind::Antigravity,
             "Antigravity",
             ".gemini/config/mcp_config.json",
             ".gemini/antigravity",
             false,
         ),
         (
+            AgentKind::ClaudeDesktop,
             "Claude Desktop",
             "AppData/Roaming/Claude/claude_desktop_config.json",
             "AppData/Roaming/Claude",
@@ -41,12 +101,13 @@ pub fn agents(home: &Path) -> Vec<Agent> {
         ),
     ]
     .into_iter()
-    .filter(|(_, path, marker, _)| home.join(path).is_file() || home.join(marker).is_dir())
-    .map(|(name, path, _, toml)| Agent {
+    .filter(|(_, _, path, marker, _)| home.join(path).is_file() || home.join(marker).is_dir())
+    .map(|(kind, name, path, _, toml)| Agent {
+        kind,
         name,
         path: home.join(path),
         toml,
-        injectable: name != "Claude Desktop",
+        injectable: kind != AgentKind::ClaudeDesktop,
         configured: false,
     })
     .map(|mut agent| {
@@ -97,14 +158,12 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 impl Plan {
-    pub fn prepare(agent: Agent, config: &str) -> Result<Self> {
+    pub fn prepare(agent: Agent, connection: &Connection) -> Result<Self> {
         ensure!(
             agent.injectable,
             crate::tr!("mcp.this_client_does_not_support_direct_http_configuration_yet")
         );
         let before = read(&agent.path)?;
-        let value: Value = serde_json::from_str(config)?;
-        let entry = &value["mcpServers"]["sumi"];
         let after = if agent.toml {
             let mut document: toml_edit::DocumentMut =
                 std::str::from_utf8(before.as_deref().unwrap_or_default())?.parse()?;
@@ -116,13 +175,9 @@ impl Plan {
                 crate::tr!("mcp.a_sumi_entry_already_exists_review_it_manually_to_avoid_overwr")
             );
             let mut table = toml_edit::Table::new();
-            table["url"] = toml_edit::value(entry["url"].as_str().context("Missing URL")?);
+            table["url"] = toml_edit::value(&connection.url);
             let mut headers = toml_edit::Table::new();
-            headers["X-MCP-Key"] = toml_edit::value(
-                entry["headers"]["X-MCP-Key"]
-                    .as_str()
-                    .context("Missing key")?,
-            );
+            headers["X-MCP-Key"] = toml_edit::value(&connection.key);
             table["http_headers"] = toml_edit::Item::Table(headers);
             if document.get("mcp_servers").is_none() {
                 document["mcp_servers"] = toml_edit::Item::Table(toml_edit::Table::new());
@@ -149,19 +204,10 @@ impl Plan {
                 !servers.contains_key("sumi"),
                 crate::tr!("mcp.a_sumi_entry_already_exists_review_it_manually_to_avoid_overwr")
             );
-            let mut entry = entry.clone();
-            if agent.name == "Antigravity" {
-                entry["serverUrl"] = entry["url"].take();
-                entry
-                    .as_object_mut()
-                    .context("Invalid entry")?
-                    .remove("url");
-                entry
-                    .as_object_mut()
-                    .context("Invalid entry")?
-                    .remove("type");
-            }
-            servers.insert("sumi".into(), entry);
+            servers.insert(
+                "sumi".into(),
+                connection.entry(agent.kind == AgentKind::Antigravity),
+            );
             serde_json::to_vec_pretty(&document)?
         };
         ensure!(
@@ -235,7 +281,10 @@ mod tests {
             br#"{"other":42,"mcpServers":{"existing":{"url":"retained"}}}"#,
         )
         .unwrap();
-        let config = r#"{"mcpServers":{"sumi":{"type":"http","url":"http://127.0.0.1:14559/mcp","headers":{"X-MCP-Key":"fixture"}}}}"#;
+        let config = &Connection {
+            url: "http://127.0.0.1:14559/mcp".into(),
+            key: "fixture".into(),
+        };
         let plan = Plan::prepare(agent.clone(), config).unwrap();
         let merged: Value = serde_json::from_slice(&plan.after).unwrap();
         assert_eq!(merged["other"], 42);
@@ -282,11 +331,11 @@ mod tests {
             .into_iter()
             .filter(|agent| !agent.configured)
         {
-            if agent.name == "Claude Desktop" {
+            if agent.kind == AgentKind::ClaudeDesktop {
                 assert!(Plan::prepare(agent, config).is_err());
                 continue;
             }
-            let expected_url = if agent.name == "Antigravity" {
+            let expected_url = if agent.kind == AgentKind::Antigravity {
                 "serverUrl"
             } else {
                 "url"

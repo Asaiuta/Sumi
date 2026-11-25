@@ -104,7 +104,7 @@ impl RenderOnce for Confirmation {
                             .footer()
                             .child(presentation.cancel(busy).fill(0.12).hover_fill(0.18))
                             .child(
-                                ActionButton::labeled("confirm", &self.confirm_label, "", 36.)
+                                ActionButton::labeled("confirm", &self.confirm_label, 36.)
                                     .solid(self.accent, tokens::WHITE)
                                     .scaled(presentation.scale)
                                     .disabled(busy)

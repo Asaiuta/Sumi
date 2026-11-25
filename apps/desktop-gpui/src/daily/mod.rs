@@ -12,12 +12,36 @@ use gpui_kit::*;
 use std::sync::Arc;
 use sumi_app::application::ncm::daily::{DailyRecommendations, DailyRequest};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DailyIdentity {
+    user_id: Option<u64>,
+    revision: u64,
+}
+
+#[derive(Clone, Debug)]
+struct DailySnapshot {
+    identity: DailyIdentity,
+    data: Arc<DailyRecommendations>,
+}
+
+impl DailySnapshot {
+    fn is_current_data(&self, identity: DailyIdentity, data: &Arc<DailyRecommendations>) -> bool {
+        self.identity == identity && Arc::ptr_eq(&self.data, data)
+    }
+
+    fn is_current(&self, view: &DailyView) -> bool {
+        view.data
+            .as_ref()
+            .is_some_and(|data| self.is_current_data(view.identity, data))
+    }
+}
+
 pub struct DailyView {
     client: Arc<Client>,
     account: Entity<AccountView>,
-    identity: (Option<u64>, u64),
+    identity: DailyIdentity,
     active: bool,
-    data: Option<DailyRecommendations>,
+    data: Option<Arc<DailyRecommendations>>,
     error: Option<crate::i18n::Message>,
     loading: bool,
     lane: LatestRequest<DailyRequest>,
@@ -51,18 +75,9 @@ impl DailyView {
         let updates = client
             .updates
             .subscribe(crate::updates::COVERS | crate::updates::TRACK | crate::updates::LIKES);
-        let task = cx.spawn(async move |this, cx| {
-            while updates.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        if this.active {
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        let task = crate::updates::observe(updates, cx, |this, cx| {
+            if this.active {
+                cx.notify();
             }
         });
         let picker =
@@ -71,7 +86,10 @@ impl DailyView {
             _downloads: cx.observe(&crate::downloads::owner(cx), |_, _, cx| cx.notify()),
             client,
             account,
-            identity: (None, 0),
+            identity: DailyIdentity {
+                user_id: None,
+                revision: 0,
+            },
             active: false,
             data: None,
             error: None,
@@ -105,7 +123,10 @@ impl DailyView {
     }
     fn sync_account(&mut self, cx: &mut Context<Self>) {
         let account = self.account.read(cx);
-        let identity = (account.active_user_id(), account.revision());
+        let identity = DailyIdentity {
+            user_id: account.active_user_id(),
+            revision: account.revision(),
+        };
         if identity != self.identity {
             self.identity = identity;
             self.lane.invalidate();
@@ -120,12 +141,12 @@ impl DailyView {
         }
     }
     fn load(&mut self, day: Option<String>, refresh: bool, cx: &mut Context<Self>) {
-        let Some(user_id) = self.identity.0 else {
+        let Some(user_id) = self.identity.user_id else {
             return;
         };
         self.lane.replace(DailyRequest {
             user_id,
-            account_revision: self.identity.1,
+            account_revision: self.identity.revision,
             day,
             refresh,
         });
@@ -155,7 +176,7 @@ impl DailyView {
                     this.loading = false;
                     match result {
                         Ok(data) => {
-                            this.data = Some(data);
+                            this.data = Some(Arc::new(data));
                             this.error = None;
                             this.scroll.reset();
                         }
@@ -175,6 +196,12 @@ impl DailyView {
             .filter(|id| !selected || self.selection.contains(*id))
             .map(TrackRef::Online)
             .collect()
+    }
+    fn snapshot(&self) -> Option<DailySnapshot> {
+        Some(DailySnapshot {
+            identity: self.identity,
+            data: self.data.as_ref()?.clone(),
+        })
     }
     fn play(
         &mut self,
@@ -203,15 +230,17 @@ impl DailyView {
         if self.action.is_some() {
             return;
         }
-        let Some(user) = self.identity.0 else {
+        let Some(snapshot) = self.snapshot() else {
+            return;
+        };
+        let Some(user) = snapshot.identity.user_id else {
             return;
         };
         if tracks.is_empty() {
             return;
         }
         let client = self.client.clone();
-        let revision = self.identity.1;
-        let day = self.data.as_ref().map(|d| d.day.clone());
+        let revision = snapshot.identity.revision;
         self.action = crate::online_playback::queue_task(
             client,
             tracks,
@@ -220,9 +249,7 @@ impl DailyView {
             cx,
             move |this, result, cx| {
                 this.action = None;
-                if this.identity == (Some(user), revision)
-                    && this.data.as_ref().map(|d| &d.day) == day.as_ref()
-                {
+                if snapshot.is_current(this) {
                     match result {
                         Ok(Some(())) => this.selection.exit(),
                         Ok(None) => {}
@@ -258,7 +285,7 @@ impl DailyView {
             Action::AddToPlaylist => {
                 let ids = self.ids(true);
                 self.picker.update(cx, |picker, cx| {
-                    picker.open(ids, self.identity.0, window, cx)
+                    picker.open(ids, self.identity.user_id, window, cx)
                 });
             }
             Action::Exit => self.selection.exit(),
@@ -280,5 +307,54 @@ impl DailyView {
             Action::Delete | Action::RemoveLibrary | Action::RemovePlaylist | Action::EditTags => {}
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{DailyIdentity, DailySnapshot};
+    use sumi_app::application::ncm::daily::DailyRecommendations;
+
+    #[test]
+    fn daily_snapshot_requires_the_same_account_revision_and_day() {
+        let identity = DailyIdentity {
+            user_id: Some(42),
+            revision: 7,
+        };
+        let data = Arc::new(DailyRecommendations {
+            today: "2026-11-24".into(),
+            day: "2026-11-24".into(),
+            days: Vec::new(),
+            tracks: Vec::new(),
+        });
+        let snapshot = DailySnapshot {
+            identity,
+            data: data.clone(),
+        };
+
+        assert!(snapshot.is_current_data(identity, &data));
+        assert!(!snapshot.is_current_data(
+            DailyIdentity {
+                revision: 8,
+                ..identity
+            },
+            &data
+        ));
+        assert!(!snapshot.is_current_data(
+            DailyIdentity {
+                user_id: Some(43),
+                ..identity
+            },
+            &data
+        ));
+        let refreshed_data = Arc::new(DailyRecommendations {
+            today: "2026-11-24".into(),
+            day: "2026-11-24".into(),
+            days: Vec::new(),
+            tracks: Vec::new(),
+        });
+        assert!(!snapshot.is_current_data(identity, &refreshed_data));
     }
 }

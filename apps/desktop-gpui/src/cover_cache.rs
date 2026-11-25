@@ -100,7 +100,7 @@ pub struct CoverCache {
 }
 impl CoverCache {
     pub fn new(
-        load: impl Fn(&str) -> anyhow::Result<Option<Vec<u8>>> + Send + 'static,
+        load: impl Fn(&str) -> anyhow::Result<Option<Arc<[u8]>>> + Send + 'static,
         updates: crate::updates::Updates,
     ) -> anyhow::Result<Self> {
         let state = Arc::new(Mutex::new(State::default()));

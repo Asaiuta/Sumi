@@ -1,5 +1,6 @@
 //! Account-bound likes shared by all online rows and player surfaces.
 //! Reads and mutations are ordered; changing account invalidates pending publication.
+use crate::assets::Icon;
 use crate::updates::{self, Updates};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -44,7 +45,7 @@ impl OnlineLikes {
         workers: &crate::workers::Workers,
         updates: Updates,
         stop: Arc<AtomicBool>,
-        playback: Arc<Mutex<crate::model::Playback>>,
+        feedback: crate::feedback::Inbox,
     ) -> Result<Self> {
         let state = Arc::new(Mutex::new(State::default()));
         let (wake, receiver) = mpsc::sync_channel(1);
@@ -90,11 +91,7 @@ impl OnlineLikes {
                                 })
                             }
                             Err(error) => {
-                                if let Ok(mut p) = playback.lock() {
-                                    p.error = Some(crate::i18n::error(&error));
-                                    p.revision += 1;
-                                }
-                                events.publish(updates::PLAYBACK);
+                                feedback.report(crate::i18n::error(&error));
                             }
                         }
                         drop(state);
@@ -209,6 +206,11 @@ pub fn button(
     crate::theme::circle(
         id,
         if liked { "assets.liked" } else { "assets.like" },
+        if liked {
+            Icon::HeartFilled
+        } else {
+            Icon::Heart
+        },
         edge,
         ink,
     )

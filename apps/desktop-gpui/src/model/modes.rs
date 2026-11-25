@@ -8,6 +8,20 @@ pub fn repeat_label_key(mode: RepeatMode) -> &'static str {
     }
 }
 
+pub const fn repeat_icon(mode: RepeatMode) -> crate::assets::Icon {
+    match mode {
+        RepeatMode::Off | RepeatMode::All => crate::assets::Icon::Repeat,
+        RepeatMode::One => crate::assets::Icon::Repeat1,
+    }
+}
+
+pub const fn shuffle_icon(mode: ShuffleMode) -> crate::assets::Icon {
+    match mode {
+        ShuffleMode::Off => crate::assets::Icon::PlayOrder,
+        ShuffleMode::On => crate::assets::Icon::Shuffle,
+    }
+}
+
 pub fn shuffle_label_key(mode: ShuffleMode) -> &'static str {
     match mode {
         ShuffleMode::Off => "assets.shuffle_off",

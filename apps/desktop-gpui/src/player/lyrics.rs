@@ -2,7 +2,7 @@ use super::{
     lyric_motion::{LineMotion, MotionFrame, Row, row_positions},
     *,
 };
-use crate::desktop_lyrics::timing::Wake;
+use crate::lyric_timing::Wake;
 use crate::model::LyricLine;
 use crate::theme::tokens;
 
@@ -35,6 +35,7 @@ struct Layout {
     karaoke: super::lyric_text::Cache,
     plain: Vec<[super::lyric_text::PlainCache; 3]>,
     font_revision: u64,
+    measured_sizes: (f32, f32),
 }
 
 impl Layout {
@@ -58,18 +59,17 @@ impl Layout {
     }
 
     fn retarget(&mut self, active: Option<usize>, immediate: bool) {
-        let targets = row_positions(&self.rows, active, self.height, self.scroll);
+        let targets = row_positions(
+            &self.rows,
+            active,
+            self.height * self.style.align_position,
+            self.scroll,
+        );
         let mut delay = 0.;
         let mut step = if self.scrolled.is_some() { 0. } else { 0.05 };
         for (i, (motion, y)) in self.motion.iter_mut().zip(targets).enumerate() {
-            let y = y + self.height * (self.style.align_position - 0.35);
             if immediate {
-                *motion = LineMotion::new(y, active == Some(i));
-                motion.alpha = if active == Some(i) {
-                    1.
-                } else {
-                    self.style.inactive_opacity
-                };
+                *motion = LineMotion::new(y, active == Some(i), self.style.inactive_opacity);
             } else {
                 motion.retarget(y, active == Some(i), delay);
             }
@@ -304,7 +304,10 @@ impl LyricView {
         );
         let changed = !Arc::ptr_eq(&layout.read(cx).lines, &self.lyrics.lines)
             || layout.read(cx).width != text_width
-            || layout.read(cx).style != style
+            || layout.read(cx).measured_sizes != (font_size, secondary_size)
+            || layout.read(cx).style.weight != style.weight
+            || layout.read(cx).style.translation != style.translation
+            || layout.read(cx).style.romanization != style.romanization
             || layout.read(cx).font_revision != font_revision;
         if changed {
             let rows = layout_rows(
@@ -321,7 +324,10 @@ impl LyricView {
                     lines: self.lyrics.lines.clone(),
                     width: text_width,
                     height: panel_height,
-                    motion: rows.iter().map(|_| LineMotion::new(0., false)).collect(),
+                    motion: rows
+                        .iter()
+                        .map(|_| LineMotion::new(0., false, 0.2))
+                        .collect(),
                     plain: rows.iter().map(|_| Default::default()).collect(),
                     rows,
                     position,
@@ -329,12 +335,17 @@ impl LyricView {
                     seek_revision: self.playback.seek_revision,
                     style,
                     font_revision,
+                    measured_sizes: (font_size, secondary_size),
                     ..Default::default()
                 };
                 layout.retarget(active, true);
             });
         }
         let samples = layout.update(cx, |layout, cx| {
+            if layout.style != style {
+                layout.dirty = true;
+                layout.style = style;
+            }
             let now = Instant::now();
             let dt = layout
                 .frame
@@ -397,9 +408,9 @@ impl LyricView {
             let line = &self.lyrics.lines[index];
             let content_width = layout.read(cx).rows[index].width;
             let anchor = match style.alignment {
-                2 => 0.5,
-                3 => 1.,
-                _ => 0.,
+                crate::preferences::LyricAlignment::Left => 0.,
+                crate::preferences::LyricAlignment::Center => 0.5,
+                crate::preferences::LyricAlignment::Right => 1.,
             };
             let hover = window.use_keyed_state(("lyric-hover", index), cx, |_, _| Hover::default());
             let hover_alpha = motion::transition(
@@ -443,8 +454,14 @@ impl LyricView {
             let text = div()
                 .relative()
                 .w(px(content_width * scale))
-                .when(style.alignment == 2, |el| el.text_center())
-                .when(style.alignment == 3, |el| el.text_right())
+                .when(
+                    style.alignment == crate::preferences::LyricAlignment::Center,
+                    |el| el.text_center(),
+                )
+                .when(
+                    style.alignment == crate::preferences::LyricAlignment::Right,
+                    |el| el.text_right(),
+                )
                 .child(
                     div()
                         .absolute()
@@ -497,7 +514,7 @@ impl LyricView {
                         style.romanization,
                     )
                     .enumerate()
-                    .map(|(secondary, text)| {
+                    .map(|(secondary, (_, text))| {
                         layout.update(cx, |layout, _| {
                             super::lyric_text::plain(
                                 &mut layout.plain[index][secondary + 1],
@@ -526,8 +543,14 @@ impl LyricView {
                     .line_height(px(font_size * 1.25 * scale))
                     .font_weight(FontWeight(style.weight))
                     .flex()
-                    .when(style.alignment == 2, |el| el.justify_center())
-                    .when(style.alignment == 3, |el| el.justify_end())
+                    .when(
+                        style.alignment == crate::preferences::LyricAlignment::Center,
+                        |el| el.justify_center(),
+                    )
+                    .when(
+                        style.alignment == crate::preferences::LyricAlignment::Right,
+                        |el| el.justify_end(),
+                    )
                     .items_start()
                     .child(
                         div()
@@ -691,7 +714,7 @@ fn layout_rows(
         .map(|line| {
             let (mut width, mut height) = measure(&line.text, font_size, 1.25);
             height += font_size * 0.8;
-            for text in
+            for (_, text) in
                 crate::lyric_content::secondary_lines(line, style.translation, style.romanization)
             {
                 let (secondary_width, secondary_height) = measure(text, secondary_size, 1.5);
@@ -712,7 +735,7 @@ mod tests {
     use super::{Layout, LineMotion, LyricLine, Row, row_positions};
     #[test]
     fn plain_line_deadlines_handle_intro_pause_end_and_backward_seek() {
-        use crate::desktop_lyrics::timing::Wake;
+        use crate::lyric_timing::Wake;
         let lines = [2., 5., 8.].map(|time| LyricLine {
             time,
             end_time: None,
@@ -755,7 +778,9 @@ mod tests {
                     width: 400.,
                 })
                 .collect(),
-            motion: (0..count).map(|_| LineMotion::new(0., false)).collect(),
+            motion: (0..count)
+                .map(|_| LineMotion::new(0., false, 0.2))
+                .collect(),
             height: 600.,
             ..Default::default()
         };
@@ -772,10 +797,10 @@ mod tests {
         let mut expected: Vec<_> = layout
             .motion
             .iter()
-            .map(|m| LineMotion::new(m.y(), m.scale() == 1.))
+            .map(|m| LineMotion::new(m.y(), m.scale() == 1., 0.2))
             .collect();
         layout.retarget(Some(6), false);
-        let targets = row_positions(&layout.rows, Some(6), layout.height, 0.);
+        let targets = row_positions(&layout.rows, Some(6), layout.height * 0.35, 0.);
         let (mut delay, mut step) = (0., 0.05);
         for (i, (motion, y)) in expected.iter_mut().zip(targets).enumerate() {
             motion.retarget(y, i == 6, delay);
@@ -839,7 +864,10 @@ mod tests {
                     width: 400.,
                 },
             ],
-            motion: vec![LineMotion::new(0., false), LineMotion::new(0., false)],
+            motion: vec![
+                LineMotion::new(0., false, 0.2),
+                LineMotion::new(0., false, 0.2),
+            ],
             height: 600.,
             ..Default::default()
         };

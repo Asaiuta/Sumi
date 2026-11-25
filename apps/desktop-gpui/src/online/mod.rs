@@ -26,7 +26,7 @@ enum Response {
 
 pub struct OnlineView {
     row_actions: Entity<crate::list_actions::ListActions>,
-    pub active: bool,
+    active: bool,
     selection: crate::selection::Selection<sumi_app::TrackId>,
     picker: Entity<crate::playlist_picker::PlaylistPicker>,
     edit_open: bool,
@@ -73,6 +73,13 @@ probe_content!(OnlineView, |view| (
     view.detail.is_some()
 ));
 impl OnlineView {
+    pub(crate) fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.active != active {
+            self.active = active;
+            cx.notify();
+        }
+    }
+
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|_| crate::track_filter::TrackFilter::default());
         let filter_subscription = cx.subscribe(
@@ -96,60 +103,41 @@ impl OnlineView {
         let updates = client
             .updates
             .subscribe(crate::updates::TRACK | crate::updates::COVERS | crate::updates::LIKES);
-        let updates_task = cx.spawn(async move |this, cx| {
-            while updates.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        let cover_revision = this.client.covers.revision();
-                        let likes_revision = this.client.online_likes.snapshot().revision;
-                        let current_song =
-                            this.client.playback.lock().ok().and_then(|p| p.track_id);
-                        if this.cover_revision != cover_revision
-                            || this.likes_revision != likes_revision
-                            || this.current_song != current_song
-                        {
-                            this.cover_revision = cover_revision;
-                            this.likes_revision = likes_revision;
-                            this.current_song = current_song;
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        let updates_task = crate::updates::observe(updates, cx, |this, cx| {
+            let cover_revision = this.client.covers.revision();
+            let likes_revision = this.client.online_likes.snapshot().revision;
+            let current_song = this.client.playback.lock().ok().and_then(|p| p.track_id);
+            if this.cover_revision != cover_revision
+                || this.likes_revision != likes_revision
+                || this.current_song != current_song
+            {
+                this.cover_revision = cover_revision;
+                this.likes_revision = likes_revision;
+                this.current_song = current_song;
+                cx.notify();
             }
         });
         let providers = client
             .updates
             .subscribe(crate::updates::PROVIDERS | crate::updates::ACCOUNTS);
         let _ = providers.try_recv();
-        let providers_task = cx.spawn(async move |this, cx| {
-            while providers.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        this.requests.invalidate();
-                        // Ownership is hidden until the refreshed account-bound detail arrives.
-                        if let Some(detail) = &mut this.detail {
-                            detail.account = None;
-                        }
-                        this.edit_open = false;
-                        this.selection.exit();
-                        if this.edit_work.is_some() {
-                            // The edit completion owns reload/navigation. A delete
-                            // must not start a detail read for the removed playlist.
-                            this.loading = false;
-                        } else if this.active {
-                            this.reload(cx);
-                        } else {
-                            this.detail = None;
-                            this.loading = false;
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        let providers_task = crate::updates::observe(providers, cx, |this, cx| {
+            this.requests.invalidate();
+            // Ownership is hidden until the refreshed account-bound detail arrives.
+            if let Some(detail) = &mut this.detail {
+                detail.account = None;
+            }
+            this.edit_open = false;
+            this.selection.exit();
+            if this.edit_work.is_some() {
+                // The edit completion owns reload/navigation. A delete
+                // must not start a detail read for the removed playlist.
+                this.loading = false;
+            } else if this.active {
+                this.reload(cx);
+            } else {
+                this.detail = None;
+                this.loading = false;
             }
         });
         let edit_name = cx.new(|cx| InputState::new(window, cx));
@@ -446,10 +434,8 @@ impl OnlineView {
                         .detail
                         .as_ref()
                         .is_some_and(|detail| detail.account == account);
-                if still_showing_collection {
-                    if let Err(error) = result {
-                        crate::feedback::show(crate::i18n::error(&error), true, cx);
-                    }
+                if still_showing_collection && let Err(error) = result {
+                    crate::feedback::show(crate::i18n::error(&error), true, cx);
                 }
                 cx.notify();
             },

@@ -1,5 +1,5 @@
 //! SPlayer-Next control geometry and interaction timing, shared by native surfaces.
-use crate::assets::icon;
+use crate::assets::{Icon, icon};
 use crate::theme::tokens;
 use gpui_kit::{
     base::{
@@ -135,9 +135,9 @@ pub fn checkbox(
             el.child(
                 svg()
                     .path(if partial {
-                        "icons/next/minus.svg"
+                        Icon::Minus.path()
                     } else {
-                        "icons/next/check.svg"
+                        Icon::Check.path()
                     })
                     .size(px(12.))
                     .text_color(rgb(colors.on_accent))
@@ -308,9 +308,9 @@ struct Interaction {
 pub struct ActionButton {
     id: ElementId,
     base: Button,
-    icon: String,
+    icon: Option<crate::assets::Icon>,
     label: Option<SharedString>,
-    trailing_icon: Option<&'static str>,
+    trailing_icon: Option<crate::assets::Icon>,
     edge: f32,
     glyph: f32,
     ink: u32,
@@ -344,17 +344,34 @@ fn button_padding(height: f32) -> f32 {
 }
 
 impl ActionButton {
-    pub fn new(id: impl Into<ElementId>, label: &str, edge: f32, ink: u32) -> Self {
+    pub fn new(
+        id: impl Into<ElementId>,
+        label: &str,
+        icon: crate::assets::Icon,
+        edge: f32,
+        ink: u32,
+    ) -> Self {
+        let accessibility_label = crate::i18n::control_label(label).into_owned().into();
+        Self::with_icon(id, accessibility_label, Some(icon), edge, ink)
+    }
+
+    fn with_icon(
+        id: impl Into<ElementId>,
+        accessibility_label: SharedString,
+        icon: Option<crate::assets::Icon>,
+        edge: f32,
+        ink: u32,
+    ) -> Self {
         let id = id.into();
         Self {
             base: Button::new(id.clone())
-                .accessibility_label(crate::i18n::control_label(label).into_owned())
+                .accessibility_label(accessibility_label)
                 .size(px(edge))
                 .flex_shrink_0()
                 .relative()
                 .cursor_pointer(),
             id,
-            icon: label.into(),
+            icon,
             label: None,
             trailing_icon: None,
             edge,
@@ -375,11 +392,11 @@ impl ActionButton {
     }
     /// Text and icon actions use the same pointer state, timing and ripple as
     /// circular controls. The hidden content reserves the unscaled hit box.
-    pub fn labeled(id: impl Into<ElementId>, label: &str, glyph: &str, height: f32) -> Self {
-        let mut button = Self::new(id, label, height, 0);
+    pub fn labeled(id: impl Into<ElementId>, label: &str, height: f32) -> Self {
+        let mut button = Self::with_icon(id, label.to_owned().into(), None, height, 0);
         button.color = ActionColor::Foreground;
         button.base = button.base.w_auto().px(px(button_padding(height)));
-        button.icon = glyph.into();
+        button.icon = None;
         button.label = Some(label.to_owned().into());
         button.glyph = 16.;
         button.radius = 6.;
@@ -437,11 +454,11 @@ impl ActionButton {
         self
     }
     /// Select a state-dependent glyph without changing the accessible action.
-    pub fn icon(mut self, icon: &str) -> Self {
-        self.icon = icon.into();
+    pub fn icon(mut self, icon: crate::assets::Icon) -> Self {
+        self.icon = Some(icon);
         self
     }
-    pub fn trailing_icon(mut self, icon: &'static str) -> Self {
+    pub fn trailing_icon(mut self, icon: crate::assets::Icon) -> Self {
         self.trailing_icon = Some(icon);
         self
     }
@@ -569,8 +586,8 @@ impl RenderOnce for ActionButton {
                     * self.text_scale))
                 .text_color(rgb(self.ink))
                 .opacity(self.content_opacity)
-                .when(!self.icon.is_empty(), |el| {
-                    el.child(icon(&self.icon, self.glyph * scale, self.ink))
+                .when_some(self.icon, |el, icon_kind| {
+                    el.child(icon(icon_kind, self.glyph * scale, self.ink))
                 })
                 .when_some(self.label.clone(), |el, label| {
                     el.child(crate::typography::label(label))
@@ -612,16 +629,18 @@ impl RenderOnce for ActionButton {
                     cx.notify();
                 })
             })
-            .child(
-                canvas(
-                    move |bounds, _, cx| {
-                        bounds_state.update(cx, |state, _| state.bounds = bounds);
-                    },
-                    |_, _, _, _| {},
+            .when(enabled, |button| {
+                button.child(
+                    canvas(
+                        move |bounds, _, cx| {
+                            bounds_state.update(cx, |state, _| state.bounds = bounds);
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
                 )
-                .absolute()
-                .size_full(),
-            )
+            })
             .child(
                 div()
                     .absolute()

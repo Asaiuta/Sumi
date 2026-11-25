@@ -1,11 +1,6 @@
 use super::{RankingKind, StatisticsView};
-use crate::{
-    assets::icon,
-    controls::{standard, tint},
-    surface::card,
-    typography::label,
-};
-use gpui_kit::{base::motion, prelude::FluentBuilder, *};
+use crate::{assets::icon, controls::tint, surface::card, typography::label};
+use gpui_kit::{prelude::FluentBuilder, *};
 
 fn group_rows<'a>(
     groups: &'a [sumi_app::app_database::ListeningGroup],
@@ -163,11 +158,12 @@ impl StatisticsView {
     ) -> Stateful<Div> {
         let colors = crate::theme::colors(cx);
         let id = ElementId::Name(format!("statistics-{kind:?}-{index}").into());
-        let hover = window.use_keyed_state((id.clone(), "hover"), cx, |_, _| false);
-        let amount = motion::transition(
-            (id.clone(), "fill"),
-            if *hover.read(cx) { 1. } else { 0. },
-            standard(200),
+        let (hover, amount) = crate::surface::hover_progress(
+            (id.clone(), "hover").into(),
+            (id.clone(), "fill").into(),
+            0. ..=1.,
+            None,
+            200,
             window,
             cx,
         );
@@ -260,12 +256,7 @@ impl StatisticsView {
             ))
             .when(index == 1, |el| el.mt(px(8.)))
             .when(item.enabled, |el| el.cursor_pointer())
-            .on_hover(move |value, _, cx| {
-                hover.update(cx, |hover, cx| {
-                    *hover = *value;
-                    cx.notify();
-                })
-            });
+            .on_hover(move |value, _, cx| crate::surface::set_hover(&hover, *value, cx));
         if first {
             row = row.child(image).child(
                 div()

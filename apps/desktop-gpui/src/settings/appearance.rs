@@ -5,58 +5,67 @@ impl SettingsView {
         use preferences::ColorMode;
         let mode = cx.global::<Preferences>().color_mode;
         let modes = [ColorMode::Light, ColorMode::Dark, ColorMode::System];
-        let selector = crate::select_field::SelectField::new(
-            "theme-mode",
-            crate::tr!("settings.theme_mode"),
-            &[
-                crate::tr!("settings.light"),
-                crate::tr!("settings.dark"),
-                crate::tr!("settings.system"),
-            ],
-            modes.iter().position(|value| *value == mode).unwrap_or(2),
-        )
-        .scaled(self.scale)
-        .on_change(move |index, _, cx| preferences::change(cx, |p| p.color_mode = modes[index]));
-        let source = crate::select_field::SelectField::new(
-            "theme-source",
-            crate::tr!("settings.theme_color_source"),
-            &[
-                crate::tr!("settings.default_color"),
-                crate::tr!("settings.custom_color"),
-                crate::tr!("settings.from_cover_background"),
-                crate::tr!("settings.no_theme_color"),
-            ],
-            cx.global::<Preferences>().theme_source.index(),
-        )
-        .scaled(self.scale)
-        .on_change(|i, _, cx| {
-            preferences::change(cx, |p| p.theme_source = preferences::ThemeSource::ALL[i])
-        });
         let custom = self
-            .row(
+            .lazy_row(
                 "settings.custom_theme_color",
                 crate::tr!("settings.primary_color_used_by_the_custom_source"),
-                self.custom_color.clone(),
+                |_, _| self.custom_color.clone(),
                 cx,
+                window,
             )
             .child_of(
                 "settings.theme_color_source",
-                cx.global::<Preferences>().theme_source == preferences::ThemeSource::Custom,
+                SettingVisibility::CustomTheme,
             );
         let theme = self.section(
             "settings.theme",
             [
-                self.row(
+                self.lazy_row(
                     "settings.theme_mode",
                     crate::tr!("settings.application_color_theme"),
-                    selector,
+                    |_window, _cx| {
+                        crate::select_field::SelectField::new(
+                            "theme-mode",
+                            crate::tr!("settings.theme_mode"),
+                            &[
+                                crate::tr!("settings.light"),
+                                crate::tr!("settings.dark"),
+                                crate::tr!("settings.system"),
+                            ],
+                            modes.iter().position(|value| *value == mode).unwrap_or(2),
+                        )
+                        .scaled(self.scale)
+                        .on_change(move |index, _, cx| {
+                            preferences::change(cx, |p| p.color_mode = modes[index])
+                        })
+                    },
                     cx,
+                    window,
                 ),
-                self.row(
+                self.lazy_row(
                     "settings.theme_color_source",
                     crate::tr!("settings.how_the_theme_color_is_determined"),
-                    source,
+                    |_window, cx| {
+                        crate::select_field::SelectField::new(
+                            "theme-source",
+                            crate::tr!("settings.theme_color_source"),
+                            &[
+                                crate::tr!("settings.default_color"),
+                                crate::tr!("settings.custom_color"),
+                                crate::tr!("settings.from_cover_background"),
+                                crate::tr!("settings.no_theme_color"),
+                            ],
+                            cx.global::<Preferences>().theme_source.index(),
+                        )
+                        .scaled(self.scale)
+                        .on_change(|i, _, cx| {
+                            preferences::change(cx, |p| {
+                                p.theme_source = preferences::ThemeSource::ALL[i]
+                            })
+                        })
+                    },
                     cx,
+                    window,
                 ),
                 custom,
                 self.toggle(
@@ -76,51 +85,56 @@ impl SettingsView {
         let fonts = self.fonts.clone();
         let font = self.section(
             "settings.fonts",
-            [self.row(
+            [self.lazy_row(
                 "settings.font_settings",
                 crate::tr!(
                     "settings.configure_fonts_for_the_app_lyrics_and_external_lyric_windows"
                 ),
-                crate::controls::ActionButton::labeled(
-                    "configure-fonts",
-                    crate::tr!("settings.configure"),
-                    "",
-                    32.,
-                )
-                .solid(
-                    crate::theme::colors(cx).accent,
-                    crate::theme::colors(cx).accent,
-                )
-                .fill(0.1)
-                .hover_fill(0.16)
-                .scaled(self.scale)
-                .on_click(move |_, window, cx| {
-                    fonts.update(cx, |fonts, cx| fonts.open(window, cx))
-                }),
+                |_window, cx| {
+                    crate::controls::ActionButton::labeled(
+                        "configure-fonts",
+                        crate::tr!("settings.configure"),
+                        32.,
+                    )
+                    .solid(
+                        crate::theme::colors(cx).accent,
+                        crate::theme::colors(cx).accent,
+                    )
+                    .fill(0.1)
+                    .hover_fill(0.16)
+                    .scaled(self.scale)
+                    .on_click(move |_, window, cx| {
+                        fonts.update(cx, |fonts, cx| fonts.open(window, cx))
+                    })
+                },
                 cx,
+                window,
             )],
             cx,
         );
         let layout = self.section(
             "settings.layout",
             [
-                self.row(
+                self.lazy_row(
                     "settings.song_list_style",
                     crate::tr!("settings.display_density_of_song_lists"),
-                    crate::select_field::SelectField::new(
-                        "track-density",
-                        crate::tr!("settings.song_list_style"),
-                        &[
-                            crate::tr!("settings.comfortable"),
-                            crate::tr!("settings.compact"),
-                        ],
-                        usize::from(cx.global::<Preferences>().compact_tracks),
-                    )
-                    .scaled(self.scale)
-                    .on_change(|index, _, cx| {
-                        preferences::change(cx, |p| p.compact_tracks = index == 1)
-                    }),
+                    |_window, cx| {
+                        crate::select_field::SelectField::new(
+                            "track-density",
+                            crate::tr!("settings.song_list_style"),
+                            &[
+                                crate::tr!("settings.comfortable"),
+                                crate::tr!("settings.compact"),
+                            ],
+                            usize::from(cx.global::<Preferences>().compact_tracks),
+                        )
+                        .scaled(self.scale)
+                        .on_change(|index, _, cx| {
+                            preferences::change(cx, |p| p.compact_tracks = index == 1)
+                        })
+                    },
                     cx,
+                    window,
                 ),
                 self.toggle(
                     "collapsed-sidebar",
@@ -161,35 +175,40 @@ impl SettingsView {
             cx,
         );
         let fade = cx.global::<Preferences>().route_fade;
-        let select = crate::select_field::SelectField::new(
-            "route-transition",
-            crate::tr!("settings.page_transition"),
-            &[crate::tr!("settings.none"), crate::tr!("settings.fade")],
-            usize::from(fade),
-        )
-        .scaled(self.scale)
-        .on_change(|index, _, cx| preferences::change(cx, |p| p.route_fade = index == 1));
-        let route = self.row(
+        let route = self.lazy_row(
             "settings.page_transition",
             crate::tr!("settings.animation_effect_when_switching_pages"),
-            select,
+            |_window, _cx| {
+                crate::select_field::SelectField::new(
+                    "route-transition",
+                    crate::tr!("settings.page_transition"),
+                    &[crate::tr!("settings.none"), crate::tr!("settings.fade")],
+                    usize::from(fade),
+                )
+                .scaled(self.scale)
+                .on_change(|index, _, cx| preferences::change(cx, |p| p.route_fade = index == 1))
+            },
             cx,
+            window,
         );
         let motion = self.section("settings.transitions_animations", [reduce, route], cx);
-        let time = self.row(
+        let time = self.lazy_row(
             "settings.time_display_format",
             crate::tr!("settings.how_to_display_time_in_the_player_bar_and_full_player_click_to"),
-            crate::select_field::SelectField::new(
-                "time-format",
-                crate::tr!("settings.time_display_format"),
-                &preferences::TimeFormat::labels(),
-                cx.global::<Preferences>().time_format.index(),
-            )
-            .scaled(self.scale)
-            .on_change(|index, _, cx| {
-                preferences::change(cx, |p| p.time_format = preferences::TimeFormat::ALL[index])
-            }),
+            |_window, cx| {
+                crate::select_field::SelectField::new(
+                    "time-format",
+                    crate::tr!("settings.time_display_format"),
+                    &preferences::TimeFormat::labels(),
+                    cx.global::<Preferences>().time_format.index(),
+                )
+                .scaled(self.scale)
+                .on_change(|index, _, cx| {
+                    preferences::change(cx, |p| p.time_format = preferences::TimeFormat::ALL[index])
+                })
+            },
             cx,
+            window,
         );
         let progress_lyrics = self
             .toggle(
@@ -205,7 +224,7 @@ impl SettingsView {
             )
             .child_of(
                 "settings.show_progress_tooltip",
-                cx.global::<Preferences>().progress_tooltip,
+                SettingVisibility::ProgressTooltip,
             );
         let bar = self.section(
             "settings.player_bar",
@@ -239,56 +258,64 @@ impl SettingsView {
             ],
             cx,
         );
-        let slider = super::slider::SettingSlider::new(
-            &self.ratio,
-            crate::tr!("settings.cover_lyrics_ratio"),
-            &[0.3, 0.45, 0.6],
-        )
-        .percent()
-        .scaled(self.scale);
-        let ratio = self.row(
+        let ratio = self.lazy_row(
             "settings.cover_lyrics_ratio",
             crate::tr!("settings.width_ratio_of_artwork_and_lyrics_in_the_player"),
-            slider,
+            |_window, _cx| {
+                super::slider::SettingSlider::new(
+                    &self.ratio.state,
+                    crate::tr!("settings.cover_lyrics_ratio"),
+                    &[0.3, 0.45, 0.6],
+                )
+                .percent()
+                .scaled(self.scale)
+            },
             cx,
+            window,
         );
         let full = self.section(
             "settings.player_view",
             [
-                self.row(
+                self.lazy_row(
                     "settings.player_background",
                     crate::tr!("settings.background_type_of_the_full_screen_player"),
-                    crate::select_field::SelectField::new(
-                        "player-background",
-                        crate::tr!("settings.player_background"),
-                        &preferences::PlayerBackground::labels(),
-                        cx.global::<Preferences>().player_background.index(),
-                    )
-                    .scaled(self.scale)
-                    .on_change(|index, _, cx| {
-                        preferences::change(cx, |p| {
-                            p.player_background = preferences::PlayerBackground::ALL[index]
+                    |_window, cx| {
+                        crate::select_field::SelectField::new(
+                            "player-background",
+                            crate::tr!("settings.player_background"),
+                            &preferences::PlayerBackground::labels(),
+                            cx.global::<Preferences>().player_background.index(),
+                        )
+                        .scaled(self.scale)
+                        .on_change(|index, _, cx| {
+                            preferences::change(cx, |p| {
+                                p.player_background = preferences::PlayerBackground::ALL[index]
+                            })
                         })
-                    }),
+                    },
                     cx,
+                    window,
                 ),
-                self.row(
+                self.lazy_row(
                     "settings.artwork_layout",
                     crate::tr!("settings.how_artwork_appears_in_the_full_player"),
-                    crate::select_field::SelectField::new(
-                        "cover-layout",
-                        crate::tr!("settings.artwork_layout"),
-                        &[
-                            crate::tr!("collections.default"),
-                            crate::tr!("settings.fullscreen_cover"),
-                        ],
-                        usize::from(cx.global::<Preferences>().fullscreen_cover),
-                    )
-                    .scaled(self.scale)
-                    .on_change(|index, _, cx| {
-                        preferences::change(cx, |p| p.fullscreen_cover = index == 1)
-                    }),
+                    |_window, cx| {
+                        crate::select_field::SelectField::new(
+                            "cover-layout",
+                            crate::tr!("settings.artwork_layout"),
+                            &[
+                                crate::tr!("collections.default"),
+                                crate::tr!("settings.fullscreen_cover"),
+                            ],
+                            usize::from(cx.global::<Preferences>().fullscreen_cover),
+                        )
+                        .scaled(self.scale)
+                        .on_change(|index, _, cx| {
+                            preferences::change(cx, |p| p.fullscreen_cover = index == 1)
+                        })
+                    },
                     cx,
+                    window,
                 ),
                 ratio,
                 self.toggle(

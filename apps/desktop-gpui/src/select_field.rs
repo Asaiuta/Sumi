@@ -1,5 +1,6 @@
 //! Controlled native choice field. GPUI owns accessibility/focus; this module
 //! owns the reference's trigger, option geometry and reversible motion.
+use crate::assets::Icon;
 use crate::controls::{standard, tint};
 use gpui_kit::{
     base::{
@@ -54,17 +55,14 @@ impl SelectField {
     pub fn new(
         id: &'static str,
         label: &'static str,
-        options: &[impl AsRef<str>],
+        options: &[impl Clone + Into<SharedString>],
         selected: usize,
     ) -> Self {
         assert!(!options.is_empty());
         Self {
             id,
             label,
-            options: options
-                .iter()
-                .map(|text| SharedString::from(text.as_ref().to_owned()))
-                .collect(),
+            options: options.iter().map(|text| text.clone().into()).collect(),
             selected: selected.min(options.len() - 1),
             scale: 1.,
             width: 200.,
@@ -200,7 +198,7 @@ impl RenderOnce for SelectField {
             )
             .child(
                 svg()
-                    .path("icons/next/chevron-down.svg")
+                    .path(Icon::ChevronDown.path())
                     .size(unit(14.))
                     .text_color(tint(colors.muted, 0.5))
                     .with_transformation(Transformation::rotate(percentage(rotation))),
@@ -333,7 +331,7 @@ impl RenderOnce for SelectField {
                         .when(index == selected, |el| {
                             el.child(
                                 svg()
-                                    .path("icons/next/check.svg")
+                                    .path(Icon::Check.path())
                                     .size(unit(14.))
                                     .text_color(rgb(colors.accent)),
                             )

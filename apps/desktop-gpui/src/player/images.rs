@@ -1,16 +1,296 @@
 //! Player-owned decoded artwork. Cleanup never starts a GPUI asset load.
-use gpui_kit::{App, Image, ImageFormat, RenderImage, Task};
+use gpui_kit::base::motion::Easing;
+use gpui_kit::{App, Context, Image, ImageFormat, RenderImage, Task};
 use std::io::Cursor;
 use std::sync::Arc;
 
 #[derive(Default)]
-pub(super) struct ArtworkImage {
-    pub pending: Option<Arc<Vec<u8>>>,
-    pub source: Option<Arc<Image>>,
-    pub color: Option<u32>,
-    pub pixels: Option<Arc<RenderImage>>,
-    pub decode: Option<Task<()>>,
+struct ArtworkImage {
+    pending: Option<Arc<[u8]>>,
+    source: Option<Arc<Image>>,
+    color: Option<u32>,
+    pixels: Option<Arc<RenderImage>>,
+    decode: Option<Task<()>>,
 }
+
+/// Owns decoded foreground pixels and every scene derived from the same artwork revision.
+pub(super) struct Pipeline {
+    artwork: ArtworkImage,
+    revision: u64,
+    scene: Option<crate::background::ArtworkScene>,
+    previous_scene: Option<crate::background::ArtworkScene>,
+    scene_changed: std::time::Instant,
+    background: BackgroundRequests,
+    background_task: Option<Task<()>>,
+    fade_timer: Option<Task<()>>,
+    viewport: Option<(u32, u32, bool)>,
+}
+
+pub(super) struct Frame {
+    pub color: Option<u32>,
+    pub images: [Option<Arc<RenderImage>>; 4],
+    pub scene_alpha: f32,
+}
+
+#[derive(Default)]
+struct BackgroundRequests {
+    desired: crate::background::SceneKey,
+    running: Option<crate::background::SceneKey>,
+    ready: Option<crate::background::SceneKey>,
+    failed: Option<crate::background::SceneKey>,
+}
+
+impl BackgroundRequests {
+    pub fn request(&mut self, key: crate::background::SceneKey) -> bool {
+        self.desired = key;
+        if self.running.is_some() || self.ready == Some(key) || self.failed == Some(key) {
+            return false;
+        }
+        self.running = Some(key);
+        true
+    }
+
+    pub fn finish(
+        &mut self,
+        key: crate::background::SceneKey,
+        succeeded: bool,
+        can_commit: bool,
+    ) -> bool {
+        if self.running != Some(key) {
+            return false;
+        }
+        self.running = None;
+        if self.desired != key {
+            return false;
+        }
+        if !succeeded {
+            self.failed = Some(key);
+            return false;
+        }
+        if !can_commit {
+            return false;
+        }
+        self.ready = Some(key);
+        self.failed = None;
+        true
+    }
+
+    pub fn invalidate(&mut self) {
+        self.desired = crate::background::SceneKey::default();
+        self.ready = None;
+        self.failed = None;
+    }
+}
+
+pub(super) const FADE_DURATION: std::time::Duration = std::time::Duration::from_millis(500);
+
+impl Default for Pipeline {
+    fn default() -> Self {
+        Self {
+            artwork: ArtworkImage::default(),
+            revision: 0,
+            scene: None,
+            previous_scene: None,
+            scene_changed: std::time::Instant::now(),
+            background: BackgroundRequests::default(),
+            background_task: None,
+            fade_timer: None,
+            viewport: None,
+        }
+    }
+}
+
+impl Pipeline {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        cx.on_release(|this, cx| {
+            this.artwork.clear(cx);
+            this.clear_background(cx);
+        })
+        .detach();
+        Self::default()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn color(&self) -> Option<u32> {
+        self.artwork.color
+    }
+    pub fn pixels(&self) -> Option<&Arc<RenderImage>> {
+        self.artwork.pixels.as_ref()
+    }
+
+    pub fn replace_artwork(
+        &mut self,
+        revision: u64,
+        bytes: Arc<[u8]>,
+        keep_background: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.revision = revision;
+        self.artwork.clear(cx);
+        crate::theme::update_cover(None, cx);
+        if !keep_background {
+            self.clear_background(cx);
+        }
+        self.artwork.pending = (!bytes.is_empty()).then_some(bytes);
+        self.decode_artwork(cx);
+    }
+
+    fn decode_artwork(&mut self, cx: &mut Context<Self>) {
+        if self.artwork.decode.is_some() {
+            return;
+        }
+        let Some(bytes) = self.artwork.pending.clone() else {
+            return;
+        };
+        let revision = self.revision;
+        let work = cx
+            .background_executor()
+            .spawn(async move { decode(&bytes) });
+        self.artwork.decode = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.artwork.decode = None;
+                if this.revision != revision {
+                    this.decode_artwork(cx);
+                    return;
+                }
+                this.artwork.pending = None;
+                match result {
+                    Ok(artwork) => {
+                        this.artwork.color = artwork.color;
+                        crate::theme::update_cover(artwork.color, cx);
+                        this.artwork.pixels = Some(artwork.pixels);
+                    }
+                    Err(error) => log::error!("Cannot decode player artwork: {error}"),
+                }
+                this.prepare_background(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    pub fn clear_background(&mut self, cx: &mut App) {
+        self.viewport = None;
+        self.fade_timer = None;
+        for scene in [self.scene.take(), self.previous_scene.take()]
+            .into_iter()
+            .flatten()
+        {
+            scene.release(cx);
+        }
+        self.artwork.source = None;
+        self.background.invalidate();
+    }
+
+    pub fn request_background(
+        &mut self,
+        width: f32,
+        height: f32,
+        fullscreen_cover: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.viewport = Some((
+            width.round() as u32,
+            height.round() as u32,
+            fullscreen_cover,
+        ));
+        self.prepare_background(cx);
+    }
+
+    fn prepare_background(&mut self, cx: &mut Context<Self>) {
+        let Some((width, height, fullscreen_cover)) = self.viewport else {
+            return;
+        };
+        if self.artwork.pending.is_some() {
+            return;
+        }
+        let key = crate::background::SceneKey {
+            width,
+            height,
+            revision: self.revision,
+            fullscreen_cover,
+        };
+        if !self.background.request(key) {
+            return;
+        }
+        let source = self.artwork.source.clone();
+        let pixels = self.artwork.pixels.clone();
+        let renderer = cx.svg_renderer();
+        let prepare = cx.background_executor().spawn(async move {
+            let source = match source {
+                Some(source) => Some(source),
+                None => pixels.as_deref().map(encode_source).transpose()?,
+            };
+            crate::background::prepare_scene(source.clone(), key, renderer)
+                .map(|scene| (scene, source))
+        });
+        self.background_task = Some(cx.spawn(async move |this, cx| {
+            let image = prepare.await;
+            let _ = this.update(cx, |this, cx| {
+                this.background_task = None;
+                let can_commit = this.viewport
+                    == Some((key.width, key.height, key.fullscreen_cover))
+                    && this.revision == key.revision;
+                let current = this.background.finish(key, image.is_ok(), can_commit);
+                match image {
+                    Ok((scene, source)) if current => {
+                        this.artwork.source = source;
+                        if let Some(retired) = this.previous_scene.take() {
+                            retired.release(cx);
+                        }
+                        this.previous_scene = this.scene.take();
+                        this.scene_changed = std::time::Instant::now();
+                        this.scene = Some(scene);
+                        this.fade_timer = Some(cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(FADE_DURATION).await;
+                            let _ = this.update(cx, |this, cx| {
+                                if let Some(retired) = this.previous_scene.take() {
+                                    retired.release(cx);
+                                }
+                                this.fade_timer = None;
+                                cx.notify();
+                            });
+                        }));
+                    }
+                    Ok((scene, _)) => scene.release(cx),
+                    Err(error) => log::error!("Cannot render artwork background: {error}"),
+                }
+                // Start only the latest viewport/artwork after actual completion.
+                this.prepare_background(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    pub fn frame(&self, reduce_motion: bool) -> Frame {
+        let scene_alpha = if self.previous_scene.is_some() && !reduce_motion {
+            Easing::CubicBezier {
+                x1: 0.42,
+                y1: 0.,
+                x2: 0.58,
+                y2: 1.,
+            }
+            .sample(
+                (self.scene_changed.elapsed().as_secs_f32() / FADE_DURATION.as_secs_f32()).min(1.),
+            )
+        } else {
+            1.
+        };
+        Frame {
+            color: self.artwork.color,
+            images: [
+                self.previous_scene.as_ref().map(|s| s.background.clone()),
+                self.scene.as_ref().map(|s| s.background.clone()),
+                self.scene.as_ref().and_then(|s| s.fullscreen_cover.clone()),
+                self.artwork.pixels.clone(),
+            ],
+            scene_alpha,
+        }
+    }
+}
+
 impl ArtworkImage {
     pub fn clear(&mut self, cx: &mut App) {
         // Keep an in-flight decoder until completion; its owner starts only the latest source.
@@ -64,8 +344,59 @@ pub(super) fn encode_source(pixels: &RenderImage) -> anyhow::Result<Arc<Image>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn palette_reuses_rgba_with_identical_legacy_sampling_and_color() {
+    fn newer_background_request_supersedes_in_flight_scene() {
+        let key = |width| crate::background::SceneKey {
+            width,
+            height: 720,
+            revision: 1,
+            fullscreen_cover: false,
+        };
+        let (a, b) = (key(1280), key(1440));
+        let mut requests = BackgroundRequests::default();
+
+        assert!(requests.request(a));
+        assert!(!requests.request(b));
+        assert!(!requests.finish(a, true, true));
+        assert!(requests.request(b));
+        assert!(requests.finish(b, true, true));
+        assert!(!requests.request(b));
+    }
+
+    #[test]
+    fn failed_background_key_is_not_retried_until_key_changes() {
+        let key = crate::background::SceneKey {
+            width: 1280,
+            height: 720,
+            revision: 1,
+            fullscreen_cover: false,
+        };
+        let mut requests = BackgroundRequests::default();
+
+        assert!(requests.request(key));
+        assert!(!requests.finish(key, false, false));
+        assert!(!requests.request(key));
+        assert!(requests.request(crate::background::SceneKey { revision: 2, ..key }));
+    }
+
+    #[test]
+    fn successful_background_without_commit_can_be_requested_again() {
+        let key = crate::background::SceneKey {
+            width: 1280,
+            height: 720,
+            revision: 1,
+            fullscreen_cover: false,
+        };
+        let mut requests = BackgroundRequests::default();
+
+        assert!(requests.request(key));
+        assert!(!requests.finish(key, true, false));
+        assert!(requests.request(key));
+    }
+
+    #[test]
+    fn palette_matches_color_from_encoded_rgba_input() {
         for (width, height) in [(32, 64), (97, 31), (1024, 1024), (2048, 64)] {
             let pixels = image::RgbaImage::from_fn(width, height, |x, y| {
                 image::Rgba([
@@ -77,21 +408,19 @@ mod tests {
             });
             let mut png = Cursor::new(Vec::new());
             pixels.write_to(&mut png, image::ImageFormat::Png).unwrap();
-            let legacy = image::load_from_memory(png.get_ref())
+            let decoded_resize = image::load_from_memory(png.get_ref())
                 .unwrap()
                 .resize_exact(64, 64, image::imageops::FilterType::Triangle)
                 .to_rgba8();
             let direct =
                 image::imageops::resize(&pixels, 64, 64, image::imageops::FilterType::Triangle);
-            assert_eq!(legacy, direct, "RGBA sampling changed for {width}x{height}");
+            assert_eq!(
+                decoded_resize, direct,
+                "RGBA sampling changed for {width}x{height}"
+            );
             assert_eq!(
                 crate::palette::from_pixels(&pixels),
                 crate::palette::from_artwork(png.get_ref()).unwrap()
-            );
-            eprintln!(
-                "palette eliminated full decode: {width}x{height}, {} RGBA bytes; shared source PNG {} bytes retained",
-                pixels.as_raw().len(),
-                png.get_ref().len()
             );
         }
     }

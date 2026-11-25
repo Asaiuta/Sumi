@@ -1,6 +1,7 @@
 //! One ordered local-collection lane shared by rows, player and the liked page.
 //! Reads cannot overtake writes; repeated clicks resolve against the last
 //! acknowledged state, and failures preserve the visible collection.
+use crate::assets::Icon;
 use crate::{
     model::Playback,
     updates::{self, Updates},
@@ -44,7 +45,7 @@ impl Likes {
         workers: &crate::workers::Workers,
         updates: Updates,
         stop: Arc<AtomicBool>,
-        playback: Arc<Mutex<Playback>>,
+        feedback: crate::feedback::Inbox,
     ) -> Result<Self> {
         let snapshot = Arc::new(Mutex::new(Arc::new(Snapshot::default())));
         let refresh_pending = Arc::new(AtomicBool::new(false));
@@ -76,7 +77,7 @@ impl Likes {
                             Job::Toggle(id) => {
                                 anyhow::ensure!(
                                     previous.ready,
-                                    crate::tr!(
+                                    crate::tm!(
                                         "likes.the_liked_list_has_not_loaded_yet_try_again_shortly"
                                     )
                                 );
@@ -102,11 +103,7 @@ impl Likes {
                             next.members = previous.members.clone();
                             next.ordered = previous.ordered.clone();
                             next.error = Some(crate::i18n::error(&error));
-                            if let Ok(mut player) = playback.lock() {
-                                player.error = next.error.clone();
-                                player.revision += 1;
-                            }
-                            updates.publish(updates::PLAYBACK);
+                            feedback.report(crate::i18n::error(&error));
                         }
                     }
                     if let Ok(mut state) = state.lock() {
@@ -159,6 +156,11 @@ pub fn button(
     crate::theme::circle(
         id,
         if liked { "assets.liked" } else { "assets.like" },
+        if liked {
+            Icon::HeartFilled
+        } else {
+            Icon::Heart
+        },
         edge,
         ink,
     )
@@ -169,11 +171,7 @@ pub fn button(
         if let Some(id) = &media_id
             && let Err(error) = client.likes.toggle(id.clone())
         {
-            if let Ok(mut p) = client.playback.lock() {
-                p.error = Some(crate::i18n::error(&error));
-                p.revision += 1;
-            }
-            client.updates.publish(updates::PLAYBACK);
+            crate::feedback::show(crate::i18n::error(&error), true, cx);
         }
     })
 }

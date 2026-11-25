@@ -156,7 +156,13 @@ pub(crate) fn dispatch_view(action: Action, cx: &mut App) {
         owner.close.clone(),
     );
     if let Err(error) = main.update(cx, |_, window, cx| {
+        #[cfg(all(windows, feature = "native-probe"))]
+        if let Action::Probe(request) = action {
+            crate::native_probe::run_ui(request, &shell, &settings, &player, window, cx);
+            return;
+        }
         let _ = player.update(cx, |player, cx| player.dismiss_toolbox(window, cx));
+        crate::menu::dismiss(window, cx);
         match action {
             Action::RequestClose => {
                 let _ = close.update(cx, |close, cx| close.open(window, cx));
@@ -181,10 +187,6 @@ pub(crate) fn dispatch_view(action: Action, cx: &mut App) {
                 }
                 _ => unreachable!("window-free shortcut already dispatched"),
             },
-            #[cfg(all(windows, feature = "native-probe"))]
-            Action::Probe(request) => {
-                crate::native_probe::run_ui(request, &shell, &settings, &player, window, cx)
-            }
             _ => unreachable!("window-free action already dispatched"),
         }
     }) {

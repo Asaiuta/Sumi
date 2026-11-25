@@ -1,21 +1,62 @@
 //! Font configuration is a draft: Save publishes one preference change; Cancel
 //! discards all edits. Enumerating installed fonts runs outside the UI thread.
 use super::*;
+use crate::assets::Icon;
 use crate::{controls::ActionButton, modal::Presentation, preferences::fonts::FontPreferences};
 use gpui_kit::component::{ActiveTheme, ThemeMode};
 use std::sync::Arc;
 
-fn fields() -> [(&'static str, &'static str); 9] {
+// Each editor owns its persisted field, label and group; no parallel positional tables.
+struct Field {
+    label: &'static str,
+    placeholder: &'static str,
+    group: Option<&'static str>,
+    value: fn(&mut FontPreferences) -> &mut String,
+}
+fn fields() -> [Field; 7] {
     [
-        ("settings.application_font", "settings.system_default"),
-        ("settings.lyric_font", "settings.follow_global"),
-        ("settings.chinese_lyric_font", "settings.follow_lyric"),
-        ("settings.japanese_lyric_font", "settings.follow_lyric"),
-        ("settings.korean_lyric_font", "settings.follow_lyric"),
-        ("settings.english_latin_lyric_font", "settings.follow_lyric"),
-        ("settings.desktop_lyric_font", "settings.follow_global"),
-        ("settings.taskbar_lyric_font", "settings.follow_global"),
-        ("settings.island_lyric_font", "settings.follow_global"),
+        Field {
+            label: "settings.application_font",
+            placeholder: "settings.system_default",
+            group: Some("settings.general"),
+            value: |p| &mut p.global,
+        },
+        Field {
+            label: "settings.lyric_font",
+            placeholder: "settings.follow_global",
+            group: Some("settings.lyric_font"),
+            value: |p| &mut p.lyric,
+        },
+        Field {
+            label: "settings.chinese_lyric_font",
+            placeholder: "settings.follow_lyric",
+            group: None,
+            value: |p| &mut p.chinese,
+        },
+        Field {
+            label: "settings.japanese_lyric_font",
+            placeholder: "settings.follow_lyric",
+            group: None,
+            value: |p| &mut p.japanese,
+        },
+        Field {
+            label: "settings.korean_lyric_font",
+            placeholder: "settings.follow_lyric",
+            group: None,
+            value: |p| &mut p.korean,
+        },
+        Field {
+            label: "settings.english_latin_lyric_font",
+            placeholder: "settings.follow_lyric",
+            group: None,
+            value: |p| &mut p.latin,
+        },
+        Field {
+            label: "settings.desktop_lyric_font",
+            placeholder: "settings.follow_global",
+            group: Some("settings.external_lyric_windows"),
+            value: |p| &mut p.desktop_lyric,
+        },
     ]
 }
 
@@ -25,7 +66,7 @@ pub(super) struct FontDialog {
     focus: FocusHandle,
     restore: Option<FocusHandle>,
     scroll: ScrollHandle,
-    fields: Vec<Entity<super::font_field::FontField>>,
+    fields: Vec<(Field, Entity<super::font_field::FontField>)>,
     fonts: Arc<Vec<String>>,
     loading: Option<Task<()>>,
 }
@@ -33,8 +74,10 @@ impl FontDialog {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let fields = fields()
             .into_iter()
-            .map(|(_, placeholder)| {
-                cx.new(|cx| super::font_field::FontField::new(placeholder, window, cx))
+            .map(|field| {
+                let editor =
+                    cx.new(|cx| super::font_field::FontField::new(field.placeholder, window, cx));
+                (field, editor)
             })
             .collect();
         Self {
@@ -50,19 +93,9 @@ impl FontDialog {
     }
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.restore = window.focused(cx);
-        let fonts = cx.global::<Preferences>().fonts.clone();
-        let values = [
-            fonts.global,
-            fonts.lyric,
-            fonts.chinese,
-            fonts.japanese,
-            fonts.korean,
-            fonts.latin,
-            fonts.desktop_lyric,
-            fonts.taskbar_lyric,
-            fonts.dynamic_island,
-        ];
-        for (field, value) in self.fields.iter().zip(values) {
+        let mut fonts = cx.global::<Preferences>().fonts.clone();
+        for (binding, field) in &self.fields {
+            let value = std::mem::take((binding.value)(&mut fonts));
             field.update(cx, |field, cx| field.set_value(value, window, cx));
         }
         self.open = true;
@@ -92,18 +125,10 @@ impl FontDialog {
     }
     fn close(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
         if save {
-            let mut values = self.fields.iter().map(|field| field.read(cx).value(cx));
-            let fonts = FontPreferences {
-                global: values.next().unwrap_or_default(),
-                lyric: values.next().unwrap_or_default(),
-                chinese: values.next().unwrap_or_default(),
-                japanese: values.next().unwrap_or_default(),
-                korean: values.next().unwrap_or_default(),
-                latin: values.next().unwrap_or_default(),
-                desktop_lyric: values.next().unwrap_or_default(),
-                taskbar_lyric: values.next().unwrap_or_default(),
-                dynamic_island: values.next().unwrap_or_default(),
-            };
+            let mut fonts = FontPreferences::default();
+            for (binding, field) in &self.fields {
+                *(binding.value)(&mut fonts) = field.read(cx).value(cx);
+            }
             preferences::change(cx, |p| p.fonts = fonts);
         }
         self.open = false;
@@ -190,8 +215,9 @@ impl Render for FontDialog {
                     ),
             );
         let mut groups = Vec::new();
-        let mut group = div();
-        for (index, ((label, _), field)) in fields().into_iter().zip(&self.fields).enumerate() {
+        let mut group = None;
+        for (binding, field) in &self.fields {
+            let label = binding.label;
             field.update(cx, |field, cx| {
                 field.configure(
                     p.scale,
@@ -202,86 +228,92 @@ impl Render for FontDialog {
                     cx,
                 )
             });
-            if matches!(index, 0 | 1 | 6) {
-                if index > 0 {
-                    groups.push(group);
+            if let Some(title) = binding.group {
+                if let Some(previous) = group.take() {
+                    groups.push(previous);
                 }
-                group = div()
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_col()
-                    .gap(p.unit(10.))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .px(p.unit(4.))
-                            .flex()
-                            .items_center()
-                            .gap(p.unit(8.))
-                            .child(
-                                div()
-                                    .w(p.unit(4.))
-                                    .h(p.unit(16.))
-                                    .rounded_full()
-                                    .bg(rgb(colors.accent)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(p.unit(16.))
-                                    .line_height(p.unit(24.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child(crate::typography::label(if index == 0 {
-                                        crate::tr!("settings.general")
-                                    } else if index == 1 {
-                                        crate::tr!("settings.lyric_font")
-                                    } else {
-                                        crate::tr!("settings.external_lyric_windows")
-                                    })),
-                            ),
-                    );
+                group = Some(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_col()
+                        .gap(p.unit(10.))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .px(p.unit(4.))
+                                .flex()
+                                .items_center()
+                                .gap(p.unit(8.))
+                                .child(
+                                    div()
+                                        .w(p.unit(4.))
+                                        .h(p.unit(16.))
+                                        .rounded_full()
+                                        .bg(rgb(colors.accent)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(p.unit(16.))
+                                        .line_height(p.unit(24.))
+                                        .font_weight(FontWeight::BOLD)
+                                        .child(crate::typography::label(crate::i18n::text(title))),
+                                ),
+                        ),
+                );
             }
             let reset = field.clone();
             let empty = field.read(cx).value(cx).is_empty();
-            group = group.child(
-                card()
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_col()
-                    .gap(p.unit(10.))
+            group = Some(
+                group
+                    .take()
+                    .expect("font groups start with a heading")
                     .child(
-                        div()
+                        card()
+                            .flex_shrink_0()
                             .flex()
-                            .items_center()
-                            .gap(p.unit(12.))
-                            .h(p.unit(32.))
+                            .flex_col()
+                            .gap(p.unit(10.))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .text_size(p.unit(16.))
-                                    .line_height(p.unit(24.))
-                                    .child(crate::typography::label(crate::i18n::text(label))),
+                                    .flex()
+                                    .items_center()
+                                    .gap(p.unit(12.))
+                                    .h(p.unit(32.))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .text_size(p.unit(16.))
+                                            .line_height(p.unit(24.))
+                                            .child(crate::typography::label(crate::i18n::text(
+                                                label,
+                                            ))),
+                                    )
+                                    .child(
+                                        crate::theme::circle(
+                                            ("font-reset", field.entity_id()),
+                                            "assets.reset",
+                                            Icon::RotateCcw,
+                                            32.,
+                                            colors.ink,
+                                        )
+                                        .glyph(16.)
+                                        .scaled(p.scale)
+                                        .disabled(empty)
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                reset.update(cx, |field, cx| {
+                                                    field.set_value(String::new(), window, cx)
+                                                })
+                                            },
+                                        ),
+                                    ),
                             )
-                            .child(
-                                crate::theme::circle(
-                                    ("font-reset", index),
-                                    "assets.reset",
-                                    32.,
-                                    colors.ink,
-                                )
-                                .glyph(16.)
-                                .scaled(p.scale)
-                                .disabled(empty)
-                                .on_click(move |_, window, cx| {
-                                    reset.update(cx, |field, cx| {
-                                        field.set_value(String::new(), window, cx)
-                                    })
-                                }),
-                            ),
-                    )
-                    .child(field.clone()),
+                            .child(field.clone()),
+                    ),
             );
         }
-        groups.push(group);
+        groups.extend(group);
         content = content.children(groups);
         let view = cx.entity().downgrade();
         div().absolute().child(
@@ -292,7 +324,7 @@ impl Render for FontDialog {
                 })
                 .backdrop(p.backdrop())
                 .popup(
-                    p.frame("settings.font_settings", 620., false, window, cx)
+                    p.frame(crate::tr!("settings.font_settings"), 620., false, window, cx)
                         .h(p.unit(f32::from(window.viewport_size().height) * 0.85))
                         .child(
                             div()
@@ -316,7 +348,7 @@ impl Render for FontDialog {
                         )
                         .child(
                             p.footer().child(p.cancel(false)).child(
-                                ActionButton::labeled("font-save", crate::tr!("media_sources.save"), "", 36.)
+                                ActionButton::labeled("font-save", crate::tr!("media_sources.save"), 36.)
                                     .primary()
                                     .scaled(p.scale)
                                     .on_click(cx.listener(|this, _, window, cx| {

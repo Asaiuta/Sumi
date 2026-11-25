@@ -44,37 +44,19 @@ impl FavoritesView {
             this.sync_account(cx);
         });
         let updates = client.updates.subscribe(crate::updates::COVERS);
-        let covers = cx.spawn(async move |this, cx| {
-            while updates.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        if this.active {
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        let covers = crate::updates::observe(updates, cx, |this, cx| {
+            if this.active {
+                cx.notify();
             }
         });
         let providers = client.updates.subscribe(crate::updates::PROVIDERS);
         let _ = providers.try_recv();
-        let providers_task = cx.spawn(async move |this, cx| {
-            while providers.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        this.reset();
-                        if this.active {
-                            this.load_more(cx);
-                        }
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        let providers_task = crate::updates::observe(providers, cx, |this, cx| {
+            this.reset();
+            if this.active {
+                this.load_more(cx);
             }
+            cx.notify();
         });
         Self {
             client,

@@ -1,12 +1,12 @@
 use super::*;
-use crate::menu::{ContextMenuExt, DropdownMenu, MenuItem};
+use crate::menu::{ContextMenuExt, MenuItem};
 use crate::model::format_bytes;
 use crate::{
-    assets::icon,
+    assets::{Icon, icon},
     controls::{ActionButton, tint},
     typography::label,
 };
-use gpui_kit::{component::Icon, prelude::FluentBuilder};
+use gpui_kit::prelude::FluentBuilder;
 impl CloudView {
     fn heading(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::colors(cx);
@@ -42,63 +42,63 @@ impl CloudView {
                     .items_center()
                     .gap(px(12.))
                     .child(
-                        ActionButton::labeled(
-                            "cloud-play",
-                            crate::tr!("cloud.play_all"),
-                            "assets.play",
-                            36.,
-                        )
-                        .tonal(colors.accent)
-                        .round()
-                        .glyph(18.)
-                        .disabled(
-                            self.tracks.is_empty()
-                                || self.loading
-                                || self.more
-                                || self.prepare.is_some(),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.play_all(cx))),
-                    )
-                    .child(
-                        ActionButton::labeled(
-                            "cloud-upload",
-                            crate::tr!("assets.upload"),
-                            "assets.upload",
-                            36.,
-                        )
-                        .round()
-                        .glyph(18.)
-                        .disabled(self.user.is_none())
-                        .on_click(cx.listener(|this, _, window, cx| this.open_upload(window, cx))),
-                    )
-                    .child(
-                        crate::theme::circle("cloud-more", "assets.more", 36., colors.ink)
+                        ActionButton::labeled("cloud-play", crate::tr!("cloud.play_all"), 36.)
+                            .icon(Icon::Play)
+                            .tonal(colors.accent)
+                            .round()
                             .glyph(18.)
-                            .fill(0.12)
-                            .hover_fill(0.18)
+                            .disabled(
+                                self.tracks.is_empty()
+                                    || self.loading
+                                    || self.more
+                                    || self.prepare.is_some(),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.play_all(cx))),
+                    )
+                    .child(
+                        ActionButton::labeled("cloud-upload", crate::tr!("assets.upload"), 36.)
+                            .icon(Icon::CloudUpload)
+                            .round()
+                            .glyph(18.)
                             .disabled(self.user.is_none())
-                            .dropdown_menu(move |menu, _, _| {
-                                let view = view.clone();
-                                let batch = view.clone();
-                                menu.item(
-                                    MenuItem::new(crate::tr!("cloud.refresh_cache"))
-                                        .icon(Icon::empty().path("icons/next/refresh.svg"))
-                                        .on_click(move |_, _, cx| {
-                                            let _ = view.update(cx, |this, cx| this.refresh(cx));
-                                        }),
-                                )
-                                .item(
-                                    MenuItem::new(crate::tr!("cloud.batch_manage"))
-                                        .disabled(batch_disabled)
-                                        .icon(Icon::empty().path("icons/next/list-checks.svg"))
-                                        .on_click(move |_, _, cx| {
-                                            let _ = batch.update(cx, |this, cx| {
-                                                this.selection.enter();
-                                                cx.notify();
-                                            });
-                                        }),
-                                )
-                            }),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_upload(window, cx)),
+                            ),
+                    )
+                    .child(
+                        crate::theme::circle(
+                            "cloud-more",
+                            "assets.more",
+                            Icon::MoreHorizontal,
+                            36.,
+                            colors.ink,
+                        )
+                        .glyph(18.)
+                        .fill(0.12)
+                        .hover_fill(0.18)
+                        .disabled(self.user.is_none())
+                        .dropdown_menu(move |menu, _, _| {
+                            let view = view.clone();
+                            let batch = view.clone();
+                            menu.item(
+                                MenuItem::new(crate::tr!("cloud.refresh_cache"))
+                                    .icon(Icon::Refresh)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = view.update(cx, |this, cx| this.refresh(cx));
+                                    }),
+                            )
+                            .item(
+                                MenuItem::new(crate::tr!("cloud.batch_manage"))
+                                    .disabled(batch_disabled)
+                                    .icon(Icon::ListChecks)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = batch.update(cx, |this, cx| {
+                                            this.selection.enter();
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                        }),
                     )
                     .child(div().flex_1())
                     .child(crate::filter_input::filter_input(
@@ -120,12 +120,12 @@ impl CloudView {
             .text_size(px(14.))
             .line_height(px(20.))
             .text_color(tint(colors.muted, 0.5))
-            .child(icon("assets.my_cloud", 14., colors.muted).opacity(0.5))
+            .child(icon(Icon::Cloud, 14., colors.muted).opacity(0.5))
             .child(label(crate::tf!("cloud.tracks", a0 = self.count)))
             .when(self.capacity > 0, |el| {
                 el.child(
                     svg()
-                        .path("icons/next/hard-drive.svg")
+                        .path(Icon::HardDrive.path())
                         .size(px(14.))
                         .ml(px(12.))
                         .mr(px(4.))
@@ -171,21 +171,18 @@ impl CloudView {
         let failed = self.error.is_some();
         let content = div().child(label(message)).when(failed, |el| {
             el.child(
-                ActionButton::labeled(
-                    "cloud-retry",
-                    crate::tr!("cloud.retry"),
-                    "assets.refresh",
-                    32.,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
+                ActionButton::labeled("cloud-retry", crate::tr!("cloud.retry"), 32.)
+                    .icon(Icon::Refresh)
+                    .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
             )
         });
-        crate::surface::state(Some("assets.my_cloud"), content, failed, cx)
+        crate::surface::state(Some(Icon::Cloud), content, failed, cx)
     }
 }
 
 impl Render for CloudView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.deletion.restore_pending_focus(window, cx);
         let page = div()
             .size_full()
             .min_h_0()
@@ -195,7 +192,7 @@ impl Render for CloudView {
             .child(self.row_actions.clone())
             .child(self.picker.clone())
             .child(self.deletion_dialog(cx))
-            .child(self.upload_dialog(window, cx))
+            .child(self.upload.clone())
             .child(self.match_dialog(window, cx));
         if self.visible.is_empty() {
             return page.child(self.empty(cx));
@@ -319,9 +316,11 @@ impl Render for CloudView {
                                             if this.account.read(cx).revision() == revision
                                                 && let Some(id) = id
                                             {
-                                                this.confirm = vec![(id, title.clone())];
-                                                this.restore_focus = window.focused(cx);
-                                                window.focus(&this.confirm_focus, cx);
+                                                this.deletion.open(
+                                                    vec![(id, title.clone())],
+                                                    window,
+                                                    cx,
+                                                );
                                                 cx.notify();
                                             }
                                         });

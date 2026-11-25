@@ -8,6 +8,14 @@ use std::{cell::Cell, rc::Rc};
 pub(crate) struct TriggerBounds(Rc<Cell<Bounds<Pixels>>>);
 
 impl TriggerBounds {
+    pub fn shared(&self) -> Rc<Cell<Bounds<Pixels>>> {
+        self.0.clone()
+    }
+
+    pub fn same_trigger(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
     pub fn get(&self) -> Bounds<Pixels> {
         self.0.get()
     }

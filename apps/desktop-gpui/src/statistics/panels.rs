@@ -1,4 +1,5 @@
 use super::{StatisticsView, charts, data};
+use crate::assets::Icon;
 use crate::{controls::tint, surface::card, typography::label};
 use chrono::Datelike;
 use gpui_kit::{prelude::FluentBuilder, *};
@@ -105,10 +106,12 @@ impl StatisticsView {
                             ))
                             .when(date.is_none(), |el| el.opacity(0.));
                         if let Some(date) = date {
-                            crate::tooltip::hint(
+                            crate::tooltip::hint_lazy(
                                 ("stat-day-hint", date.num_days_from_ce().unsigned_abs()),
                                 cell,
-                                crate::tf!("statistics.plays", d = date, count = count),
+                                move || {
+                                    crate::tf!("statistics.plays", d = date, count = count).into()
+                                },
                                 gpui_kit::base::Placement::Top,
                                 window,
                                 cx,
@@ -312,7 +315,7 @@ impl StatisticsView {
                     .justify_center()
                     .gap(px(8.))
                     .text_color(tint(colors.muted, 0.4))
-                    .child(crate::assets::icon("assets.library", 28., colors.muted).opacity(0.4))
+                    .child(crate::assets::icon(Icon::Music, 28., colors.muted).opacity(0.4))
                     .child(div().text_size(px(14.)).child(label(crate::tr!(
                         "statistics.no_data_yet_go_listen_to_some_songs"
                     )))),

@@ -1,4 +1,5 @@
 use super::*;
+use crate::assets::Icon;
 
 impl LibraryView {
     pub(super) fn edit_playlist(
@@ -113,12 +114,12 @@ impl LibraryView {
         let duration = self.playlist_duration;
         let colors = crate::theme::colors(cx);
         let mut fields = vec![(
-            "account.play_queue",
+            Icon::ListMusic,
             crate::tf!("cloud.tracks", a0 = playlist.map_or(0, |p| p.track_count)),
         )];
         if duration > 0. {
             fields.push((
-                "assets.duration",
+                Icon::Hourglass,
                 crate::tf!("library.about", a0 = timestamp(duration)),
             ));
         }
@@ -127,7 +128,7 @@ impl LibraryView {
             .filter(|d| d.timestamp() > 0)
         {
             fields.push((
-                "assets.updated",
+                Icon::CalendarDays,
                 date.with_timezone(&chrono::Local)
                     .format("%Y/%-m/%-d")
                     .to_string(),
@@ -158,7 +159,7 @@ impl LibraryView {
             ),
             metadata: crate::detail_header::metadata(fields, cx).into_any_element(),
             badges: Some(
-                crate::detail_header::badges("assets.local", "account.play_queue", cx)
+                crate::detail_header::badges(Icon::HardDrive, Icon::ListMusic, cx)
                     .into_any_element(),
             ),
             actions: self.actions(window, cx).into_any_element(),

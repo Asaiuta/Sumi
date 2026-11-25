@@ -4,7 +4,7 @@ use crate::theme::tokens;
 use gpui_kit::{base::motion, prelude::FluentBuilder, *};
 
 /// Shared page-state frame. Route views own state selection and content.
-pub fn state(icon: Option<&str>, content: Div, failed: bool, cx: &App) -> Div {
+pub fn state(icon: Option<crate::assets::Icon>, content: Div, failed: bool, cx: &App) -> Div {
     let muted = crate::theme::colors(cx).muted;
     let color = if failed { tokens::ERROR } else { muted };
     div()
@@ -41,7 +41,7 @@ pub fn state(icon: Option<&str>, content: Div, failed: bool, cx: &App) -> Div {
 /// Song-list filtering has the same empty presentation on every destination.
 pub fn no_matching_songs(cx: &App) -> Div {
     state(
-        Some("assets.no_matching_songs"),
+        Some(crate::assets::Icon::SearchX),
         div().child(crate::typography::label(crate::tr!(
             "assets.no_matching_songs"
         ))),
@@ -52,7 +52,7 @@ pub fn no_matching_songs(cx: &App) -> Div {
 
 pub fn no_songs(loading: bool, cx: &App) -> Div {
     state(
-        Some("assets.tracks"),
+        Some(crate::assets::Icon::Music),
         div().child(if loading {
             crate::tr!("account.loading")
         } else {
@@ -72,6 +72,37 @@ pub fn card(cx: &App) -> Div {
         .bg(rgb(crate::theme::colors(cx).panel))
 }
 
+pub fn hover_target(hovered: bool, rest: f32, active: f32, selected: Option<f32>) -> f32 {
+    selected.unwrap_or(if hovered { active } else { rest })
+}
+
+pub fn hover_progress(
+    state_id: ElementId,
+    transition_id: ElementId,
+    values: std::ops::RangeInclusive<f32>,
+    selected: Option<f32>,
+    milliseconds: u64,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Entity<bool>, f32) {
+    let hover = window.use_keyed_state(state_id, cx, |_, _| false);
+    let amount = motion::transition(
+        transition_id,
+        hover_target(*hover.read(cx), *values.start(), *values.end(), selected),
+        standard(milliseconds),
+        window,
+        cx,
+    );
+    (hover, amount)
+}
+
+pub fn set_hover(hover: &Entity<bool>, value: bool, cx: &mut App) {
+    hover.update(cx, |hover, cx| {
+        *hover = value;
+        cx.notify();
+    });
+}
+
 /// Next's hoverable SCard changes only its shadow. Share its progress with
 /// the listening artwork overlay so the card owns exactly one hover listener.
 pub fn hover_card(
@@ -80,11 +111,12 @@ pub fn hover_card(
     cx: &mut App,
 ) -> (Stateful<Div>, f32) {
     let id = id.into();
-    let hover = window.use_keyed_state((id.clone(), "hover"), cx, |_, _| false);
-    let amount = motion::transition(
-        (id.clone(), "hover-fill"),
-        if *hover.read(cx) { 1. } else { 0. },
-        standard(200),
+    let (hover, amount) = hover_progress(
+        (id.clone(), "hover").into(),
+        (id.clone(), "hover-fill").into(),
+        0. ..=1.,
+        None,
+        200,
         window,
         cx,
     );
@@ -108,11 +140,19 @@ pub fn hover_card(
         ])
         .relative()
         .cursor_pointer()
-        .on_hover(move |value, _, cx| {
-            hover.update(cx, |hover, cx| {
-                *hover = *value;
-                cx.notify()
-            })
-        });
+        .on_hover(move |value, _, cx| set_hover(&hover, *value, cx));
     (element, amount)
+}
+
+#[cfg(test)]
+mod hover_tests {
+    use super::hover_target;
+
+    #[test]
+    fn selected_value_takes_priority_over_transient_hover() {
+        assert_eq!(hover_target(false, 0., 0.05, Some(0.1)), 0.1);
+        assert_eq!(hover_target(true, 0., 0.05, Some(0.1)), 0.1);
+        assert_eq!(hover_target(true, 0., 0.05, None), 0.05);
+        assert_eq!(hover_target(false, 0., 0.05, None), 0.);
+    }
 }

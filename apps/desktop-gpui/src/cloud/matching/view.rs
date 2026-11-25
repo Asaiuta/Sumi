@@ -14,7 +14,7 @@ impl CloudView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if let Some(focus) = self.match_restore.take() {
+        if let Some(focus) = self.match_exit.take_focus(window, cx) {
             window.focus(&focus, cx);
         }
         let Some(dialog) = &self.matching else {
@@ -59,7 +59,6 @@ impl CloudView {
                         ActionButton::labeled(
                             "cloud-match-search",
                             crate::tr!("assets.search"),
-                            "",
                             36.,
                         )
                         .scaled(p.scale)
@@ -129,7 +128,6 @@ impl CloudView {
                         } else {
                             crate::tr!("cloud.confirm_match")
                         },
-                        "",
                         36.,
                     )
                     .solid(colors.accent, colors.on_accent)

@@ -12,15 +12,6 @@ impl Drop for ConfigurationGuard {
     }
 }
 
-#[cfg(target_os = "windows")]
-pub(super) fn handle(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
-        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as _),
-        _ => None,
-    }
-}
-
 pub(super) fn configure(
     window: &mut Window,
     top: bool,
@@ -33,57 +24,13 @@ pub(super) fn configure(
         // Dropping the queued operation also ends suppression if ownership was
         // lost before execution or a native step reports a failure.
         let completed = ConfigurationGuard(ready.clone());
-        use windows_sys::Win32::UI::WindowsAndMessaging::*;
         let scale = window.scale_factor();
         queue_native(window, cx, move |hwnd| {
             let _completed = completed;
-            // SAFETY: ownership was validated on the foreground executor, and no
-            // GPUI borrow survives into this transaction's synchronous callbacks.
-            unsafe {
-                // GPUI's PopUp uses style=0, which Windows expands to WS_CAPTION.
-                let old = GetWindowLongPtrW(hwnd, GWL_STYLE);
-                let next = (old & !(WS_CAPTION as isize)) | WS_POPUP as isize;
-                if old != next {
-                    SetWindowLongPtrW(hwnd, GWL_STYLE, next);
-                }
-                let border = 0xfffffffeu32;
-                let corners = 1u32;
-                windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
-                    hwnd,
-                    34,
-                    &border as *const _ as _,
-                    4,
-                );
-                windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
-                    hwnd,
-                    33,
-                    &corners as *const _ as _,
-                    4,
-                );
-                let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                SetWindowLongPtrW(
-                    hwnd,
-                    GWL_EXSTYLE,
-                    (style | WS_EX_TOOLWINDOW as isize | WS_EX_LAYERED as isize)
-                        & !(WS_EX_APPWINDOW as isize),
-                );
-                // Layered windows also pass hit testing through when locked.
-                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
-                if SetWindowPos(
-                    hwnd,
-                    if top { HWND_TOPMOST } else { HWND_NOTOPMOST },
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                ) == 0
-                {
-                    log::warn!(
-                        "Cannot configure desktop lyric window: {}",
-                        std::io::Error::last_os_error()
-                    );
-                }
+            if let Err(error) =
+                crate::platform::configure_borderless_popup(hwnd as isize, None, top)
+            {
+                log::warn!("Cannot configure desktop lyric window: {error:#}");
             }
             if let Some((target, origin)) = initial {
                 // Measure residual borders only after applying the new styles.
@@ -110,9 +57,12 @@ fn queue_native(
     cx: &App,
     operation: impl FnOnce(windows_sys::Win32::Foundation::HWND) + 'static,
 ) {
-    let Some(hwnd) = handle(window) else {
-        log::warn!("Cannot configure desktop lyric window: native HWND is unavailable");
-        return;
+    let hwnd = match crate::platform::win32_window_handle(window) {
+        Ok(handle) => handle.hwnd.get() as _,
+        Err(error) => {
+            log::warn!("Cannot configure desktop lyric window: {error:#}");
+            return;
+        }
     };
     let owner = window.window_handle();
     let mut app = cx.to_async();
@@ -241,7 +191,8 @@ pub(super) struct Drag {
 
 pub(super) fn begin_drag(window: &Window, kind: DragKind) -> Option<Drag> {
     #[cfg(target_os = "windows")]
-    if let Some(hwnd) = handle(window) {
+    if let Ok(handle) = crate::platform::win32_window_handle(window) {
+        let hwnd = handle.hwnd.get() as _;
         use windows_sys::Win32::Foundation::{POINT, RECT};
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
         let mut cursor = POINT::default();
@@ -269,7 +220,7 @@ pub(super) fn begin_drag(window: &Window, kind: DragKind) -> Option<Drag> {
 impl Drag {
     pub(super) fn update(&self, window: &Window, limit_bounds: bool, cx: &App) {
         #[cfg(target_os = "windows")]
-        if handle(window).is_some() {
+        if crate::platform::win32_window_handle(window).is_ok() {
             use windows_sys::Win32::{
                 Foundation::POINT,
                 Graphics::Gdi::{
@@ -286,8 +237,12 @@ impl Drag {
                 let dx = cursor.x - self.cursor.x;
                 let dy = cursor.y - self.cursor.y;
                 let mut rect = self.bounds;
-                let min = (400. * window.scale_factor()).round() as i32;
-                let max = (10_000. * window.scale_factor()).round() as i32;
+                let min = (crate::preferences::DesktopLyricPlacement::MIN_WIDTH
+                    * window.scale_factor())
+                .round() as i32;
+                let max = (crate::preferences::DesktopLyricPlacement::MAX_WIDTH
+                    * window.scale_factor())
+                .round() as i32;
                 match self.kind {
                     DragKind::Move => {
                         rect.left += dx;
@@ -340,7 +295,8 @@ pub(super) fn cursor_inside(
     unlock_bounds: Option<Bounds<Pixels>>,
 ) -> bool {
     #[cfg(target_os = "windows")]
-    if let Some(hwnd) = handle(window) {
+    if let Ok(handle) = crate::platform::win32_window_handle(window) {
+        let hwnd = handle.hwnd.get() as _;
         use windows_sys::Win32::{
             Foundation::{POINT, RECT},
             Graphics::Gdi::ScreenToClient,

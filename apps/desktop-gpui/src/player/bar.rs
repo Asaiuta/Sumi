@@ -1,5 +1,6 @@
 use super::full::SeekRail;
 use super::*;
+use crate::assets::Icon;
 
 impl PlayerView {
     fn bar_track_info(&self, compact: bool, cx: &mut Context<Self>) -> Div {
@@ -18,7 +19,7 @@ impl PlayerView {
                     .rounded(px(8.))
                     .overflow_hidden()
                     .cursor_pointer()
-                    .child(self.artwork(edge, 8.))
+                    .child(self.artwork(edge, 8., cx))
                     .hover(|el| el.opacity(0.8))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.mode(true, cx);
@@ -68,6 +69,7 @@ impl PlayerView {
                 crate::theme::circle(
                     "bar-more",
                     "assets.more_77",
+                    Icon::MoreHorizontal,
                     if compact { 24. } else { 28. },
                     crate::theme::colors(cx).muted,
                 )
@@ -83,6 +85,10 @@ impl PlayerView {
                     }
                     let owner = owner.clone();
                     let path = context.local_path.clone();
+                    let delete_media_id = context.media_id.clone();
+                    let delete_title = context.title.clone();
+                    let copy_title = context.title.clone();
+                    let track_id = context.track_id;
                     super::track_menu::build(
                         menu.min_w(px(220.)).label(context.title.clone()),
                         context.clone(),
@@ -112,16 +118,15 @@ impl PlayerView {
                                         crate::feedback::show(crate::i18n::error(&error), true, cx);
                                     }
                                 }
-                                super::track_menu::Action::CopyTitle => {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        this.playback.title.clone(),
-                                    ));
-                                }
-                                super::track_menu::Action::CopyId => {
-                                    if let Some(id) = this.playback.track_id {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            id.local().to_string(),
-                                        ));
+                                super::track_menu::Action::CopyTitle
+                                | super::track_menu::Action::CopyId
+                                | super::track_menu::Action::Share => {
+                                    if let Some(value) = super::track_menu::clipboard_value(
+                                        action,
+                                        &copy_title,
+                                        track_id,
+                                    ) {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(value));
                                     }
                                 }
                                 super::track_menu::Action::SearchSame => {
@@ -132,19 +137,9 @@ impl PlayerView {
                                         ),
                                     ));
                                 }
-                                super::track_menu::Action::Share => {
-                                    if let Some(id) = this.playback.track_id.and_then(|id| id.ncm())
-                                    {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            crate::online_playback::ncm_share_url(id),
-                                        ));
-                                    }
-                                }
                                 super::track_menu::Action::OpenLocation => {
-                                    if let Some(path) = &path
-                                        && let Err(error) = super::track_menu::open_location(path)
-                                    {
-                                        crate::feedback::show(crate::i18n::error(&error), true, cx);
+                                    if let Some(path) = &path {
+                                        cx.reveal_path(std::path::Path::new(path));
                                     }
                                 }
                                 super::track_menu::Action::CopyPath => {
@@ -155,7 +150,13 @@ impl PlayerView {
                                     }
                                 }
                                 super::track_menu::Action::DeleteFile => {
-                                    this.confirm_delete_file(cx);
+                                    this.confirm_delete_file(
+                                        delete_media_id.clone(),
+                                        path.clone(),
+                                        delete_title.clone(),
+                                        window,
+                                        cx,
+                                    );
                                 }
                             });
                         },

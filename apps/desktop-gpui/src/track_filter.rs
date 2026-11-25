@@ -47,12 +47,10 @@ impl SearchIndex {
     }
     #[cfg(test)]
     pub fn sorted_order(&self, sort: Sort) -> Vec<usize> {
-        self.sorted_order_inner(sort, None).unwrap_or_default()
+        self.sorted_order_cancellable(sort, &AtomicBool::new(false))
+            .unwrap_or_default()
     }
     fn sorted_order_cancellable(&self, sort: Sort, cancelled: &AtomicBool) -> Option<Vec<usize>> {
-        self.sorted_order_inner(sort, Some(cancelled))
-    }
-    fn sorted_order_inner(&self, sort: Sort, cancelled: Option<&AtomicBool>) -> Option<Vec<usize>> {
         let base = self.matching_inner("", cancelled)?;
         if sort.field == Field::Default {
             let mut result = base;
@@ -103,7 +101,7 @@ impl SearchIndex {
     }
     #[cfg(test)]
     pub fn matching_order(&self, query: &str, order: &[usize]) -> Vec<usize> {
-        self.matching_order_inner(query, order, None)
+        self.matching_order_cancellable(query, order, &AtomicBool::new(false))
             .unwrap_or_default()
     }
     fn matching_order_cancellable(
@@ -111,14 +109,6 @@ impl SearchIndex {
         query: &str,
         order: &[usize],
         cancelled: &AtomicBool,
-    ) -> Option<Vec<usize>> {
-        self.matching_order_inner(query, order, Some(cancelled))
-    }
-    fn matching_order_inner(
-        &self,
-        query: &str,
-        order: &[usize],
-        cancelled: Option<&AtomicBool>,
     ) -> Option<Vec<usize>> {
         if query.is_empty() {
             return (!is_cancelled(cancelled)).then(|| order.to_vec());
@@ -191,27 +181,12 @@ impl SearchIndex {
     }
     #[cfg(test)]
     pub fn matching(&self, query: &str) -> Vec<usize> {
-        self.matching_inner(query, None).unwrap_or_default()
+        self.matching_inner(query, &AtomicBool::new(false))
+            .unwrap_or_default()
     }
-    fn matching_inner(&self, query: &str, cancelled: Option<&AtomicBool>) -> Option<Vec<usize>> {
+    fn matching_inner(&self, query: &str, cancelled: &AtomicBool) -> Option<Vec<usize>> {
         if let Some(order) = &self.order {
-            if query.is_empty() {
-                return (!is_cancelled(cancelled)).then(|| order.as_ref().clone());
-            }
-            let matching: std::collections::HashSet<_> = self
-                .collect_matches(query, cancelled)?
-                .into_iter()
-                .collect();
-            let mut rows = Vec::with_capacity(order.len().min(matching.len()));
-            for index in order.iter().copied() {
-                if is_cancelled(cancelled) {
-                    return None;
-                }
-                if matching.contains(&index) {
-                    rows.push(index);
-                }
-            }
-            return Some(rows);
+            return self.matching_order_cancellable(query, order, cancelled);
         }
         let rows = self.collect_matches(query, cancelled)?;
         let rows = match &self.local {
@@ -220,7 +195,7 @@ impl SearchIndex {
         };
         (!is_cancelled(cancelled)).then_some(rows)
     }
-    fn collect_matches(&self, query: &str, cancelled: Option<&AtomicBool>) -> Option<Vec<usize>> {
+    fn collect_matches(&self, query: &str, cancelled: &AtomicBool) -> Option<Vec<usize>> {
         let mut rows = Vec::new();
         for page in &self.pages {
             for (index, text, _) in page.iter() {
@@ -241,8 +216,8 @@ impl SearchIndex {
     }
 }
 
-fn is_cancelled(cancelled: Option<&AtomicBool>) -> bool {
-    cancelled.is_some_and(|flag| flag.load(AtomicOrdering::Acquire))
+fn is_cancelled(cancelled: &AtomicBool) -> bool {
+    cancelled.load(AtomicOrdering::Acquire)
 }
 
 pub struct Changed;
@@ -256,7 +231,6 @@ pub struct TrackFilter {
     pub album: Arc<album::Layout>,
     requests: LatestRequest<(Arc<SearchIndex>, String, Sort)>,
     task: Option<Task<()>>,
-    task_generation: Option<u64>,
     cancel: Option<Arc<AtomicBool>>,
 }
 impl EventEmitter<Changed> for TrackFilter {}
@@ -278,13 +252,9 @@ impl TrackFilter {
         if replaced || self.sort != sort {
             self.ordered = None;
         }
-        if replaced {
-            if let Some(cancel) = self.cancel.take() {
-                cancel.store(true, AtomicOrdering::Release);
-            }
-            self.task.take();
-            self.task_generation = None;
-            self.requests.abandon_running();
+        // Keep the lane occupied until the synchronous CPU work acknowledges cancellation.
+        if replaced && let Some(cancel) = &self.cancel {
+            cancel.store(true, AtomicOrdering::Release);
         }
         self.sort = sort;
         self.source = source;
@@ -324,15 +294,11 @@ impl TrackFilter {
             Some((index, sort, ordered, visible, album))
         });
         self.cancel = Some(cancel);
-        self.task_generation = Some(generation);
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
-                if this.task_generation == Some(generation) {
-                    this.task = None;
-                    this.task_generation = None;
-                    this.cancel = None;
-                }
+                this.task = None;
+                this.cancel = None;
                 let current = this.requests.finish(generation);
                 if let Some((index, sort, ordered, visible, album)) = result {
                     // Even an obsolete query may warm the order for the next keystroke.

@@ -44,10 +44,13 @@ impl DesktopLyric {
 
     pub(super) fn observe_placement(&mut self, window: &Window, cx: &mut Context<Self>) {
         let origin = window.bounds().origin;
-        let placement = preferences::DesktopLyricPlacement {
+        let Some(placement) = (preferences::DesktopLyricPlacement {
             x: origin.x.into(),
             y: origin.y.into(),
             width: window.viewport_size().width.into(),
+        })
+        .constrained() else {
+            return;
         };
         if self.placement == Some(placement) {
             return;

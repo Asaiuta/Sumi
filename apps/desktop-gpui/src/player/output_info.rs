@@ -2,8 +2,8 @@
 use crate::{
     client::Client,
     controls::{ActionButton, tint},
-    modal::Presentation,
-    settings::remote::{Configuration, Remote},
+    modal::{FocusRestore, Presentation},
+    remote::{Configuration, Remote},
     typography::label,
 };
 use anyhow::Result;
@@ -29,7 +29,7 @@ pub(super) struct OutputDialog {
     open: bool,
     dismissed: bool,
     focus: FocusHandle,
-    restore: Option<FocusHandle>,
+    restore: FocusRestore,
     remote: Option<Entity<Remote<OutputData>>>,
     observation: Option<Subscription>,
     value: Option<OutputData>,
@@ -51,7 +51,7 @@ impl OutputDialog {
             open: false,
             dismissed: false,
             focus: cx.focus_handle(),
-            restore: None,
+            restore: FocusRestore::default(),
             remote: None,
             observation: None,
             value: None,
@@ -65,7 +65,7 @@ impl OutputDialog {
         }
         self.value = None;
         self.error = None;
-        self.restore = window.focused(cx);
+        self.restore.capture(window, cx);
         self.focus.focus(window, cx);
         self.subscribe(cx);
         self.open = true;
@@ -89,9 +89,7 @@ impl OutputDialog {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
         self.stop_reading();
-        if let Some(restore) = self.restore.take() {
-            restore.focus(window, cx);
-        }
+        self.restore.restore(window, cx);
         cx.notify();
     }
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -342,7 +340,7 @@ impl Render for OutputDialog {
             .footer()
             .when(self.error.is_some(), |footer| {
                 footer.child(
-                    ActionButton::labeled("output-info-retry", crate::tr!("cloud.retry"), "", 36.)
+                    ActionButton::labeled("output-info-retry", crate::tr!("cloud.retry"), 36.)
                         .scaled(p.scale)
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(remote) = &this.remote {
@@ -352,7 +350,7 @@ impl Render for OutputDialog {
                 )
             })
             .child(
-                ActionButton::labeled("output-info-close", crate::tr!("account.close"), "", 36.)
+                ActionButton::labeled("output-info-close", crate::tr!("account.close"), 36.)
                     .scaled(p.scale)
                     .fill(0.12)
                     .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),

@@ -1,10 +1,71 @@
 use crate::model::{LyricLine, Playback};
 use std::sync::Arc;
 
+#[derive(Clone, Copy)]
+pub(super) enum CopyFilter {
+    Translation,
+    Romanization,
+    BlankLines,
+    Title,
+    Artist,
+}
+
+impl CopyFilter {
+    pub(super) const ALL: [Self; 5] = [
+        Self::Translation,
+        Self::Romanization,
+        Self::BlankLines,
+        Self::Title,
+        Self::Artist,
+    ];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Translation => crate::tr!("player.translation"),
+            Self::Romanization => crate::tr!("player.romaji"),
+            Self::BlankLines => crate::tr!("player.blank_line"),
+            Self::Title => crate::tr!("player.title"),
+            Self::Artist => crate::tr!("assets.artists"),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct CopyFilters {
+    pub translation: bool,
+    pub romanization: bool,
+    pub blank_lines: bool,
+    pub title: bool,
+    pub artist: bool,
+}
+
+impl CopyFilters {
+    pub(super) fn enabled(self, filter: CopyFilter) -> bool {
+        match filter {
+            CopyFilter::Translation => self.translation,
+            CopyFilter::Romanization => self.romanization,
+            CopyFilter::BlankLines => self.blank_lines,
+            CopyFilter::Title => self.title,
+            CopyFilter::Artist => self.artist,
+        }
+    }
+
+    pub(super) fn toggle(&mut self, filter: CopyFilter) {
+        let enabled = match filter {
+            CopyFilter::Translation => &mut self.translation,
+            CopyFilter::Romanization => &mut self.romanization,
+            CopyFilter::BlankLines => &mut self.blank_lines,
+            CopyFilter::Title => &mut self.title,
+            CopyFilter::Artist => &mut self.artist,
+        };
+        *enabled = !*enabled;
+    }
+}
+
 pub(super) struct Selection {
     pub lines: Arc<Vec<LyricLine>>,
     pub picked: Vec<bool>,
-    pub filters: [bool; 5],
+    pub filters: CopyFilters,
     count: usize,
     title: String,
     artist: String,
@@ -14,7 +75,13 @@ impl Default for Selection {
         Self {
             lines: Arc::default(),
             picked: Vec::new(),
-            filters: [true, true, false, true, true],
+            filters: CopyFilters {
+                translation: true,
+                romanization: true,
+                blank_lines: false,
+                title: true,
+                artist: true,
+            },
             count: 0,
             title: String::new(),
             artist: String::new(),
@@ -52,7 +119,7 @@ impl Selection {
         self.count = self.lines.len() - self.count;
     }
     pub fn suffix(&self) -> String {
-        match (self.filters[3], self.filters[4]) {
+        match (self.filters.title, self.filters.artist) {
             (true, true) => format!("——《{}》 - {}", self.title, self.artist),
             (true, false) => format!("——《{}》", self.title),
             (false, true) => format!("—— {}", self.artist),
@@ -60,25 +127,29 @@ impl Selection {
         }
     }
     pub fn text(&self) -> String {
-        let separator = if self.filters[2] { "\n\n" } else { "\n" };
+        let separator = if self.filters.blank_lines {
+            "\n\n"
+        } else {
+            "\n"
+        };
         let mut rows: Vec<String> = self
             .lines
             .iter()
             .zip(&self.picked)
             .filter(|(_, picked)| **picked)
             .map(|(line, _)| {
-                [
-                    Some(line.text.as_str()),
-                    self.filters[0]
-                        .then_some(line.translated.as_deref())
-                        .flatten(),
-                    self.filters[1].then_some(line.roman.as_deref()).flatten(),
-                ]
-                .into_iter()
-                .flatten()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n")
+                std::iter::once(line.text.as_str())
+                    .chain(
+                        crate::lyric_content::secondary_lines(
+                            line,
+                            self.filters.translation,
+                            self.filters.romanization,
+                        )
+                        .map(|(_, text)| text),
+                    )
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n")
             })
             .filter(|s| !s.is_empty())
             .collect();
@@ -87,6 +158,21 @@ impl Selection {
             rows.push(suffix);
         }
         rows.join(separator)
+    }
+
+    pub fn source_text(&self) -> String {
+        self.lines
+            .iter()
+            .zip(&self.picked)
+            .filter(|(_, picked)| **picked)
+            .map(|(line, _)| line.text.as_str())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(if self.filters.blank_lines {
+                "\n\n"
+            } else {
+                "\n"
+            })
     }
 }
 #[cfg(test)]
@@ -114,11 +200,23 @@ mod tests {
         );
         selection.reset(&p, lines);
         selection.toggle(1);
-        selection.filters = [true, false, true, true, false];
+        selection.filters = CopyFilters {
+            translation: true,
+            romanization: false,
+            blank_lines: true,
+            title: true,
+            artist: false,
+        };
         assert_eq!(selection.text(), "第0行\n翻译\n\n第2行\n翻译\n\n——《曲名》");
         selection.invert();
         assert_eq!(selection.count(), 1);
-        selection.filters = [false, true, false, false, false];
+        selection.filters = CopyFilters {
+            translation: false,
+            romanization: true,
+            blank_lines: false,
+            title: false,
+            artist: false,
+        };
         assert_eq!(selection.text(), "第1行\nromaji");
         selection.select_all();
         assert_eq!(selection.count(), 3);

@@ -216,6 +216,10 @@ enum VisualAction {
     CloudUpload { open: bool },
     LikedOnline,
     Settings { category: usize },
+    Locale { locale: crate::i18n::Locale },
+    MenuFixture { x: f32, y: f32 },
+    FeedbackFixture { index: u8 },
+    WindowVisibility { shown: bool },
     Queue { open: bool },
     FullPlayer { open: bool },
     DesktopLyrics { open: bool },
@@ -279,12 +283,19 @@ fn visual(
     let shell = shell.upgrade().context("Shell is closed")?;
     let settings = settings.upgrade().context("Settings are closed")?;
     let player = player.upgrade().context("Player is closed")?;
+    // Inspection must preserve the very surfaces being measured.
+    if !matches!(action, VisualAction::Inspect { .. }) {
+        player.update(cx, |view, cx| view.dismiss_toolbox(window, cx));
+    }
     let (account, cloud, liked) = shell.read(cx).probe_views();
     match action {
         VisualAction::Inspect { route } => {
             let mut state = shell.read(cx).probe_state(route, cx);
             let (full, queue) = player.read(cx).probe_surfaces();
             state["settings_category"] = settings.read(cx).probe_category().into();
+            state["settings_cache"] = settings.read(cx).probe_cache(cx);
+            state["menu"] = crate::menu::probe::snapshot(window, cx);
+            state["feedback"] = crate::feedback::probe_snapshot(cx);
             state["full_player"] = full.into();
             state["queue"] = queue.into();
             state["desktop_lyrics_hwnd"] = crate::desktop_lyrics::probe_window(cx).into();
@@ -316,8 +327,23 @@ fn visual(
                 category < crate::settings::category_count(),
                 "Unknown settings category"
             );
+            let category = crate::settings::Category::from_index(category)
+                .context("Unknown settings category")?;
             settings.update(cx, |view, cx| view.open_category(category, window, cx))
         }
+        VisualAction::Locale { locale } => {
+            crate::preferences::change(cx, |preferences| preferences.locale = locale);
+        }
+        VisualAction::MenuFixture { x, y } => crate::menu::probe::open(x, y, window, cx),
+        VisualAction::FeedbackFixture { index } => crate::feedback::probe_report(index, cx),
+        VisualAction::WindowVisibility { shown } => crate::actions::dispatch(
+            if shown {
+                crate::actions::Action::ShowWindow
+            } else {
+                crate::actions::Action::HideWindow
+            },
+            cx,
+        ),
         VisualAction::Queue { open } => player.update(cx, |view, cx| {
             if view.probe_surfaces().1 != open {
                 view.toggle_queue(window, cx);
@@ -523,7 +549,7 @@ fn execute(
             let accounts = app.accounts();
             let account = if signed_in {
                 let snapshot = accounts.snapshot()?.blocking_result()?;
-                if snapshot.accounts.is_empty() {
+                if snapshot.active_user_id.is_none() {
                     accounts
                         .save(sumi_app::app_database::NcmAccountUpsert {
                             user_id: 7,

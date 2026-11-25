@@ -10,14 +10,24 @@ pub enum Scope {
     LyricLibrary,
 }
 
+impl Scope {
+    const ALL: [Self; 5] = [
+        Self::Shell,
+        Self::Player,
+        Self::DesktopLyrics,
+        Self::Shortcuts,
+        Self::LyricLibrary,
+    ];
+}
+
 #[derive(Default)]
-pub(super) struct Revisions([u64; 5]);
+pub(super) struct Revisions([u64; Scope::ALL.len()]);
 impl Global for Revisions {}
 
 pub(super) struct Changes {
     pub refresh: bool,
     pub theme: bool,
-    scopes: [bool; 5],
+    scopes: [bool; Scope::ALL.len()],
 }
 
 impl Changes {
@@ -35,53 +45,62 @@ impl Changes {
         Self {
             refresh: theme || fonts || motion || locale,
             theme,
-            scopes: [
-                locale
-                    || a.route_fade != b.route_fade
-                    || a.collapsed_sidebar != b.collapsed_sidebar
-                    || a.media_sources_enabled != b.media_sources_enabled
-                    || a.online_playlists != b.online_playlists
-                    || a.sidebar_playlist_cover != b.sidebar_playlist_cover
-                    || a.compact_tracks != b.compact_tracks,
-                locale
-                    || fonts
-                    || motion
-                    || theme
-                    || a.follow_cover_color != b.follow_cover_color
-                    || a.bar_lyrics != b.bar_lyrics
-                    || a.progress_tooltip != b.progress_tooltip
-                    || a.progress_lyrics != b.progress_lyrics
-                    || a.snap_to_lyric != b.snap_to_lyric
-                    || a.time_format != b.time_format
-                    || a.auto_center_cover != b.auto_center_cover
-                    || a.auto_immersive != b.auto_immersive
-                    || a.spectrum_enabled != b.spectrum_enabled
-                    || a.spectrum_bar_width != b.spectrum_bar_width
-                    || a.spectrum_reverse != b.spectrum_reverse
-                    || a.player_background != b.player_background
-                    || a.fullscreen_cover != b.fullscreen_cover
-                    || a.cover_ratio != b.cover_ratio
-                    || a.lyrics != b.lyrics
-                    || a.lyric_offsets != b.lyric_offsets
-                    || a.desktop_lyric.enabled != b.desktop_lyric.enabled,
-                locale
-                    || fonts
-                    || motion
-                    || a.desktop_lyric != b.desktop_lyric
-                    || a.lyric_offsets != b.lyric_offsets,
-                locale
-                    || a.shortcuts != b.shortcuts
-                    || a.global_shortcuts != b.global_shortcuts
-                    || a.global_enabled != b.global_enabled,
-                a.local_lyrics != b.local_lyrics,
-            ],
+            scopes: Scope::ALL.map(|scope| match scope {
+                Scope::Shell => {
+                    locale
+                        || a.route_fade != b.route_fade
+                        || a.collapsed_sidebar != b.collapsed_sidebar
+                        || a.media_sources_enabled != b.media_sources_enabled
+                        || a.online_playlists != b.online_playlists
+                        || a.sidebar_playlist_cover != b.sidebar_playlist_cover
+                        || a.compact_tracks != b.compact_tracks
+                }
+                Scope::Player => {
+                    locale
+                        || fonts
+                        || motion
+                        || theme
+                        || a.follow_cover_color != b.follow_cover_color
+                        || a.bar_lyrics != b.bar_lyrics
+                        || a.progress_tooltip != b.progress_tooltip
+                        || a.progress_lyrics != b.progress_lyrics
+                        || a.snap_to_lyric != b.snap_to_lyric
+                        || a.time_format != b.time_format
+                        || a.auto_center_cover != b.auto_center_cover
+                        || a.auto_immersive != b.auto_immersive
+                        || a.spectrum_enabled != b.spectrum_enabled
+                        || a.spectrum_bar_width != b.spectrum_bar_width
+                        || a.spectrum_reverse != b.spectrum_reverse
+                        || a.player_background != b.player_background
+                        || a.fullscreen_cover != b.fullscreen_cover
+                        || a.cover_ratio != b.cover_ratio
+                        || a.lyrics != b.lyrics
+                        || a.lyric_offsets != b.lyric_offsets
+                        || a.desktop_lyric.enabled != b.desktop_lyric.enabled
+                }
+                Scope::DesktopLyrics => {
+                    locale
+                        || fonts
+                        || motion
+                        || a.desktop_lyric != b.desktop_lyric
+                        || a.lyric_offsets != b.lyric_offsets
+                }
+                Scope::Shortcuts => {
+                    locale
+                        || a.shortcuts != b.shortcuts
+                        || a.global_shortcuts != b.global_shortcuts
+                        || a.global_enabled != b.global_enabled
+                }
+                Scope::LyricLibrary => a.local_lyrics != b.local_lyrics,
+            }),
         }
     }
 
     pub fn publish(&self, cx: &mut App) {
         if self.scopes.iter().any(|changed| *changed) {
             cx.update_global::<Revisions, _>(|revisions, _| {
-                for (revision, changed) in revisions.0.iter_mut().zip(self.scopes) {
+                for (scope, changed) in Scope::ALL.into_iter().zip(self.scopes) {
+                    let revision = &mut revisions.0[scope as usize];
                     *revision = revision.wrapping_add(u64::from(changed));
                 }
             });

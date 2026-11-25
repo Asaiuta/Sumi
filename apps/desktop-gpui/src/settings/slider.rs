@@ -3,6 +3,92 @@ use super::*;
 use crate::value_slider::{SliderStyle, primitive};
 use gpui_kit::base::{Placement, Positioner};
 
+pub(super) struct PreferenceSlider {
+    pub state: Entity<SliderState>,
+    _subscription: Subscription,
+}
+
+pub(super) enum PreferenceSliderEdit<T> {
+    Preview(f32),
+    Commit(f32),
+    Cancel(T),
+}
+
+impl PreferenceSlider {
+    pub fn field(
+        cx: &mut Context<SettingsView>,
+        range: [f32; 3],
+        read: impl Fn(&Preferences) -> f32 + 'static,
+        write: impl Fn(&mut Preferences, f32) + 'static,
+    ) -> Self {
+        Self::new(
+            cx,
+            range,
+            read,
+            |value| value,
+            move |p, edit| {
+                let value = match edit {
+                    PreferenceSliderEdit::Preview(value) | PreferenceSliderEdit::Commit(value) => {
+                        value
+                    }
+                    PreferenceSliderEdit::Cancel(value) => value,
+                };
+                write(p, value);
+            },
+        )
+    }
+
+    pub fn new<T: Copy + 'static>(
+        cx: &mut Context<SettingsView>,
+        [min, max, step]: [f32; 3],
+        read: impl Fn(&Preferences) -> T + 'static,
+        to_slider: impl Fn(T) -> f32,
+        apply: impl Fn(&mut Preferences, PreferenceSliderEdit<T>) + 'static,
+    ) -> Self {
+        let value = to_slider(read(cx.global::<Preferences>()));
+        let state = cx.new(|_| {
+            SliderState::new()
+                .min(min)
+                .max(max)
+                .step(step)
+                .default_value(value)
+        });
+        let mut original = None;
+        let subscription = cx.subscribe(&state, move |_, _, event, cx| {
+            match event {
+                SliderEvent::Change(value) => {
+                    original.get_or_insert_with(|| read(cx.global::<Preferences>()));
+                    preferences::preview(cx, |p| {
+                        apply(p, PreferenceSliderEdit::Preview(value.end()))
+                    });
+                }
+                SliderEvent::Release(value) => {
+                    original = None;
+                    preferences::change(cx, |p| {
+                        apply(p, PreferenceSliderEdit::Commit(value.end()))
+                    });
+                }
+                SliderEvent::Cancel => {
+                    if let Some(value) = original.take() {
+                        preferences::preview(cx, |p| apply(p, PreferenceSliderEdit::Cancel(value)));
+                    }
+                }
+            }
+            cx.notify();
+        });
+        Self {
+            state,
+            _subscription: subscription,
+        }
+    }
+}
+
+pub(super) fn sync(state: &Entity<SliderState>, value: f32, window: &mut Window, cx: &mut App) {
+    if state.read(cx).value().end() != value {
+        state.update(cx, |state, cx| state.set_value(value, window, cx));
+    }
+}
+
 struct Interaction {
     hovered: bool,
     dragging: bool,

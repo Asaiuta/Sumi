@@ -167,7 +167,6 @@ impl Render for CloseDialog {
                                 ActionButton::labeled(
                                     "confirm-close",
                                     crate::tr!("close.confirm"),
-                                    "",
                                     36.,
                                 )
                                 .solid(colors.ink, colors.bright)

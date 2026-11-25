@@ -1,4 +1,5 @@
 //! Track-local lyric timing editor. Input commits on Enter/blur; +/- publish immediately.
+use crate::assets::Icon;
 use crate::theme::tokens;
 use crate::{
     controls::{ActionButton, standard, tint},
@@ -23,7 +24,7 @@ pub(super) struct OffsetControl {
     hovered: bool,
     trigger: FocusHandle,
     focus: FocusHandle,
-    bounds: Bounds<Pixels>,
+    bounds: crate::popup::TriggerBounds,
     input: Entity<InputState>,
     _input: Subscription,
 }
@@ -43,7 +44,7 @@ impl OffsetControl {
             hovered: false,
             trigger: cx.focus_handle(),
             focus: cx.focus_handle(),
-            bounds: Bounds::default(),
+            bounds: Default::default(),
             input,
             _input: subscription,
         }
@@ -119,7 +120,6 @@ impl Render for OffsetControl {
             window,
             cx,
         );
-        let measure = cx.entity().downgrade();
         let trigger = Button::new("lyric-offset-trigger")
             .accessibility_label(crate::tr!("player.lyric_offset"))
             .track_focus(&self.trigger)
@@ -149,16 +149,7 @@ impl Render for OffsetControl {
                     .text_color(tint(ink, 0.6))
                     .child("s"),
             )
-            .child(
-                canvas(
-                    move |bounds, _, cx| {
-                        let _ = measure.update(cx, |this, _| this.bounds = bounds);
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
+            .child(self.bounds.measure())
             .on_hover(cx.listener(|this, value, _, cx| {
                 this.hovered = *value;
                 cx.notify();
@@ -180,7 +171,7 @@ impl Render for OffsetControl {
             .anchor(Anchor::RightCenter)
             .offset(px(8.));
         if presence.should_render() {
-            let step = |id, glyph, label: SharedString, delta| {
+            let step = |id, glyph: Icon, label: SharedString, delta| {
                 Button::new(id)
                     .accessibility_label(label)
                     .w(px(28.))
@@ -216,7 +207,7 @@ impl Render for OffsetControl {
                 .shadow_lg()
                 .opacity(presence.progress)
                 .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    if this.open && !this.bounds.contains(&event.position) {
+                    if this.open && !this.bounds.contains(event.position) {
                         this.close(window, cx);
                     }
                 }))
@@ -256,7 +247,7 @@ impl Render for OffsetControl {
                         .overflow_hidden()
                         .child(step(
                             "offset-decrement",
-                            "assets.lyrics_500_ms",
+                            Icon::Minus,
                             crate::tr!("player.offset_minus_100_ms").into(),
                             -100,
                         ))
@@ -280,13 +271,13 @@ impl Render for OffsetControl {
                         )
                         .child(step(
                             "offset-increment",
-                            "assets.lyrics_500_ms_105",
+                            Icon::Plus,
                             crate::tr!("player.offset_plus_100_ms").into(),
                             100,
                         )),
                 )
                 .child(
-                    ActionButton::labeled("offset-reset", crate::tr!("assets.reset"), "", 24.)
+                    ActionButton::labeled("offset-reset", crate::tr!("assets.reset"), 24.)
                         .tonal(ink)
                         .w_full()
                         .disabled(self.value == 0)

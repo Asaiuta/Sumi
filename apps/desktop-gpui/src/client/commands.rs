@@ -17,6 +17,16 @@ const MAX_PENDING_REPLIES: usize = 33;
 
 type ReplyWork = Box<dyn FnOnce() -> Result<Option<PlaybackSnapshot>, AppError> + Send + 'static>;
 
+pub(super) struct CommandInputs {
+    pub(super) app: AppServices,
+    pub(super) state: Arc<Mutex<Playback>>,
+    pub(super) reader: reads::ReadService,
+    pub(super) next_track: next::Next,
+    pub(super) online_generation: Arc<AtomicU64>,
+    pub(super) stop: Arc<AtomicBool>,
+    pub(super) feedback: crate::feedback::Inbox,
+}
+
 enum Message {
     Reply {
         scope: crate::model::ReplyScope,
@@ -42,28 +52,29 @@ pub(super) struct CommandSender {
     next_track: next::Next,
     online_generation: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
-    updates: crate::updates::Updates,
+    feedback: crate::feedback::Inbox,
     replies: SyncSender<Message>,
     pending_replies: Arc<AtomicUsize>,
     admission: Arc<Mutex<()>>,
 }
 
 impl CommandSender {
-    pub fn start(
-        workers: &crate::workers::Workers,
-        app: AppServices,
-        state: Arc<Mutex<Playback>>,
-        reader: reads::ReadService,
-        next_track: next::Next,
-        online_generation: Arc<AtomicU64>,
-        stop: Arc<AtomicBool>,
-        updates: crate::updates::Updates,
-    ) -> Result<Self> {
+    pub fn start(workers: &crate::workers::Workers, inputs: CommandInputs) -> Result<Self> {
+        let CommandInputs {
+            app,
+            state,
+            reader,
+            next_track,
+            online_generation,
+            stop,
+            feedback,
+        } = inputs;
         let (replies, receiver) = mpsc::sync_channel(MAX_PENDING_REPLIES);
         let pending_replies = Arc::new(AtomicUsize::new(0));
         let worker_state = state.clone();
         let worker_reader = reader.clone();
         let worker_stop = stop.clone();
+        let worker_feedback = feedback.clone();
         workers
             .spawn("sumi-command-replies", move || {
                 while let Ok(message) = receiver.recv() {
@@ -95,12 +106,11 @@ impl CommandSender {
                                                 Instant::now(),
                                             );
                                         }
-                                        playback.error = None;
                                         playback.revision += 1;
                                     }
                                 }
                                 Err(error) => {
-                                    Self::set_error(&worker_state, Self::error_message(&error));
+                                    worker_feedback.report(Self::error_message(&error));
                                 }
                             }
                             worker_reader.playback_changed();
@@ -124,7 +134,7 @@ impl CommandSender {
             next_track,
             online_generation,
             stop,
-            updates,
+            feedback,
             replies,
             pending_replies,
             admission: Arc::new(Mutex::new(())),
@@ -253,7 +263,7 @@ impl CommandSender {
                 placement,
             } => self.submit_reply(
                 crate::model::ReplyScope::Snapshot,
-                move |app| app.queue().move_entry(entry_id as i64, placement),
+                move |app| app.queue().move_entry(entry_id, placement),
                 |result| result.map(|_| None),
             ),
             Command::Previous => self.submit_reply(
@@ -263,12 +273,12 @@ impl CommandSender {
             ),
             Command::PlayQueue(entry) => self.submit_reply(
                 crate::model::ReplyScope::Snapshot,
-                move |app| app.queue().play(Some(entry as i64), None),
+                move |app| app.queue().play(Some(entry), None),
                 |result| result.map(Some),
             ),
             Command::RemoveQueue(entry) => self.submit_reply(
                 crate::model::ReplyScope::Snapshot,
-                move |app| app.queue().remove(entry as i64),
+                move |app| app.queue().remove(entry),
                 |result| result.map(|_| None),
             ),
             Command::ClearQueue => self.submit_reply(
@@ -366,15 +376,11 @@ impl CommandSender {
 
         if let Err(error) = result {
             self.report_error(error);
-        } else {
-            self.updates.publish(crate::updates::PLAYBACK);
         }
     }
 
     pub fn report_message(&self, message: crate::i18n::Message) {
-        Self::set_error(&self.state, message);
-        self.updates.publish(crate::updates::PLAYBACK);
-        self.reader.playback_changed();
+        self.feedback.report(message);
     }
 
     pub fn begin_online_preparation(&self) -> u64 {
@@ -417,9 +423,7 @@ impl CommandSender {
     }
 
     fn report_error(&self, error: AppError) {
-        Self::set_error(&self.state, Self::error_message(&error));
-        self.updates.publish(crate::updates::PLAYBACK);
-        self.reader.playback_changed();
+        self.feedback.report(Self::error_message(&error));
     }
 
     fn error_message(error: &AppError) -> crate::i18n::Message {
@@ -430,30 +434,30 @@ impl CommandSender {
         }
     }
 
-    fn set_error(state: &Arc<Mutex<Playback>>, error: crate::i18n::Message) {
-        if let Ok(mut playback) = state.lock() {
-            playback.error = Some(error);
-            playback.revision += 1;
-        }
-    }
-
     fn invalidates_online_preparation(command: &Command) -> bool {
-        matches!(
-            command,
+        match command {
             Command::Load { .. }
-                | Command::TogglePlay
-                | Command::SetPlaying(_)
-                | Command::PlayLibrary { .. }
-                | Command::PlayQueue(_)
-                | Command::Next
-                | Command::Previous
-                | Command::Seek(_)
-                | Command::ClearQueue
-                | Command::RemoveQueue(_)
-                | Command::MoveQueue { .. }
-                | Command::EnqueueMedia(_)
-                | Command::EnqueueNextMedia(_)
-        )
+            | Command::TogglePlay
+            | Command::SetPlaying(_)
+            | Command::PlayLibrary { .. }
+            | Command::PlayQueue(_)
+            | Command::Next
+            | Command::Previous
+            | Command::Seek(_)
+            | Command::ClearQueue
+            | Command::RemoveQueue(_)
+            | Command::MoveQueue { .. }
+            | Command::EnqueueMedia(_)
+            | Command::EnqueueNextMedia(_) => true,
+            Command::PreparedOnline { .. }
+            | Command::Volume(_)
+            | Command::CycleRepeat
+            | Command::ToggleShuffle
+            | Command::Repeat(_)
+            | Command::Shuffle(_)
+            | Command::Refresh
+            | Command::Library => false,
+        }
     }
 }
 
@@ -477,13 +481,15 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let sender = CommandSender::start(
             &workers,
-            services,
-            state.clone(),
-            client.reads.clone(),
-            client.commands.next_track.clone(),
-            Arc::new(AtomicU64::new(0)),
-            stop,
-            client.updates.clone(),
+            CommandInputs {
+                app: services,
+                state: state.clone(),
+                reader: client.reads.clone(),
+                next_track: client.commands.next_track.clone(),
+                online_generation: Arc::new(AtomicU64::new(0)),
+                stop,
+                feedback: client.feedback.clone(),
+            },
         )
         .unwrap();
 

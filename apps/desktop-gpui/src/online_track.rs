@@ -1,4 +1,5 @@
 //! Shared online track presentation for search and provider detail views.
+use crate::assets::Icon;
 use crate::theme::tokens;
 use crate::{
     client::Client,
@@ -138,7 +139,7 @@ pub fn presentation<T: EventEmitter<Navigate> + 'static>(
             )
             .when(entry.cloud, |el| {
                 el.child(
-                    crate::assets::icon("assets.my_cloud", 14., crate::theme::colors(cx).muted)
+                    crate::assets::icon(Icon::Cloud, 14., crate::theme::colors(cx).muted)
                         .opacity(0.6)
                         .flex_shrink_0()
                         .self_center(),

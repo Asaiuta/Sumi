@@ -1,4 +1,5 @@
 use super::*;
+use crate::assets::Icon;
 use crate::theme::tokens;
 use crate::{
     controls::{ActionButton, tint},
@@ -34,7 +35,7 @@ impl AccountView {
                     .gap(px(8.))
                     .child(
                         svg()
-                            .path("icons/sumi.svg")
+                            .path(Icon::Sumi.path())
                             .size(px(48.))
                             .text_color(rgb(colors.accent)),
                     )
@@ -107,34 +108,12 @@ impl AccountView {
                 )
             })
             .child(
-                div()
-                    .pt(px(4.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        ActionButton::labeled(
-                            "login-browser",
-                            crate::tr!("account.auto_fetch"),
-                            "",
-                            32.,
-                        )
-                        .fill(0.)
-                        .hover_fill(0.08)
-                        .disabled(true),
-                    )
-                    .child(div().w(px(1.)).h(px(12.)).bg(tint(colors.border, 0.4)))
-                    .child(
-                        ActionButton::labeled(
-                            "login-manual",
-                            crate::tr!("account.manual_cookie"),
-                            "",
-                            32.,
-                        )
+                div().pt(px(4.)).flex().items_center().gap(px(8.)).child(
+                    ActionButton::labeled("login-manual", crate::tr!("account.manual_cookie"), 32.)
                         .fill(0.)
                         .hover_fill(0.08)
                         .on_click(cx.listener(|this, _, window, cx| this.manual(true, window, cx))),
-                    ),
+                ),
             )
     }
 
@@ -224,7 +203,7 @@ impl AccountView {
                             .justify_end()
                             .gap(px(8.))
                             .child(
-                                ActionButton::labeled("manual-cancel", crate::tr!("account.cancel"), "", 36.)
+                                ActionButton::labeled("manual-cancel", crate::tr!("account.cancel"), 36.)
                                     .fill(0.05)
                                     .hover_fill(0.1)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -235,7 +214,6 @@ impl AccountView {
                                 ActionButton::labeled(
                                     "manual-submit",
                                     if self.busy { crate::tr!("account.signing_in") } else { crate::tr!("account.sign_in") },
-                                    "",
                                     36.,
                                 )
                                 .primary()
@@ -245,7 +223,7 @@ impl AccountView {
                     )
                     .child(
                         div().absolute().right(px(12.)).top(px(12.)).child(
-                            theme::circle("manual-close", "account.close", 32., colors.ink)
+                            theme::circle("manual-close", "account.close", Icon::Close, 32., colors.ink)
                                 .glyph(16.)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.manual(false, window, cx)
@@ -313,9 +291,9 @@ impl Render for AccountView {
                                 ActionButton::labeled(
                                     "account-cancel",
                                     crate::tr!("account.cancel"),
-                                    "account.close",
                                     36.,
                                 )
+                                .icon(Icon::Close)
                                 .fill(0.05)
                                 .hover_fill(0.1)
                                 .on_click(|_, window, cx| {

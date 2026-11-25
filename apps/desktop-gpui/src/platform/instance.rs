@@ -2,7 +2,10 @@
 //! handoff. Acquisition happens before Runtime::launch and creates no threads.
 use std::{
     fs::{self, OpenOptions},
-    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+    os::windows::{
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
     path::Path,
     sync::atomic::{AtomicU32, AtomicU64, Ordering},
 };
@@ -11,8 +14,8 @@ use anyhow::{Context, Result, bail, ensure};
 use windows::{
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, HWND,
-            INVALID_HANDLE_VALUE, LPARAM, SetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
+            ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, HWND, INVALID_HANDLE_VALUE,
+            LPARAM, SetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
         },
         Storage::FileSystem::{
             FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
@@ -74,13 +77,17 @@ impl Instance {
             let handle = CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr()))
                 .context("create instance mutex")?;
             let existed = GetLastError() == ERROR_ALREADY_EXISTS;
-            (OwnedHandle::new(handle), !existed)
+            (OwnedHandle::from_raw_handle(handle.0), !existed)
         };
         let ready_name = wide(&format!("{name}-ready"));
-        let ready = OwnedHandle::new(
-            unsafe { CreateEventW(None, true, false, PCWSTR(ready_name.as_ptr())) }
-                .context("create instance readiness event")?,
-        );
+        // SAFETY: successful CreateEventW transfers a new, uniquely owned kernel handle.
+        let ready = unsafe {
+            OwnedHandle::from_raw_handle(
+                CreateEventW(None, true, false, PCWSTR(ready_name.as_ptr()))
+                    .context("create instance readiness event")?
+                    .0,
+            )
+        };
         let shared = SharedMapping::new(&format!("{name}-state"))?;
         let message_name = wide(&format!("Sumi-{key}-show-v1"));
         let wake_message = unsafe { RegisterWindowMessageW(PCWSTR(message_name.as_ptr())) };
@@ -96,7 +103,8 @@ impl Instance {
             _mutex: mutex,
         };
         if primary {
-            unsafe { ResetEvent(instance.ready.get()) }.context("reset instance readiness")?;
+            unsafe { ResetEvent(HANDLE(instance.ready.as_raw_handle())) }
+                .context("reset instance readiness")?;
             let state = instance.shared.get();
             state.hwnd.store(0, Ordering::Release);
             state.version.store(SHARED_VERSION, Ordering::Release);
@@ -134,7 +142,7 @@ impl Instance {
         }
         let state = self.shared.get();
         state.hwnd.store(hwnd.0 as usize as u64, Ordering::Release);
-        if let Err(error) = unsafe { SetEvent(self.ready.get()) } {
+        if let Err(error) = unsafe { SetEvent(HANDLE(self.ready.as_raw_handle())) } {
             state.hwnd.store(0, Ordering::Release);
             return Err(error).context("publish instance readiness");
         }
@@ -144,7 +152,7 @@ impl Instance {
     fn wake_existing(&self, ready_timeout_ms: u32) -> Result<()> {
         // This wait runs only in the short-lived second process, before GPUI
         // starts. Timeout is an error, never a falsely acknowledged wakeup.
-        match unsafe { WaitForSingleObject(self.ready.get(), ready_timeout_ms) } {
+        match unsafe { WaitForSingleObject(HANDLE(self.ready.as_raw_handle()), ready_timeout_ms) } {
             WAIT_OBJECT_0 => {}
             WAIT_TIMEOUT => bail!(
                 "the existing instance did not publish its window within {ready_timeout_ms} ms"
@@ -208,28 +216,9 @@ impl Instance {
 impl Drop for Instance {
     fn drop(&mut self) {
         if self.primary {
-            let _ = unsafe { ResetEvent(self.ready.get()) };
+            let _ = unsafe { ResetEvent(HANDLE(self.ready.as_raw_handle())) };
             self.shared.get().hwnd.store(0, Ordering::Release);
             self.shared.get().pid.store(0, Ordering::Release);
-        }
-    }
-}
-
-// Store kernel handles as integer tokens so ownership can move across threads.
-// No waiter or view outlives its Instance/SharedMapping owner.
-struct OwnedHandle(usize);
-impl OwnedHandle {
-    fn new(handle: HANDLE) -> Self {
-        Self(handle.0 as usize)
-    }
-    fn get(&self) -> HANDLE {
-        HANDLE(self.0 as _)
-    }
-}
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = CloseHandle(self.get());
         }
     }
 }
@@ -241,8 +230,9 @@ struct SharedMapping {
 impl SharedMapping {
     fn new(name: &str) -> Result<Self> {
         let name = wide(name);
-        let mapping = OwnedHandle::new(
-            unsafe {
+        // SAFETY: successful CreateFileMappingW returns a new kernel handle owned here.
+        let mapping = unsafe {
+            OwnedHandle::from_raw_handle(
                 CreateFileMappingW(
                     INVALID_HANDLE_VALUE,
                     None,
@@ -251,12 +241,13 @@ impl SharedMapping {
                     size_of::<Shared>() as u32,
                     PCWSTR(name.as_ptr()),
                 )
-            }
-            .context("create instance rendezvous mapping")?,
-        );
+                .context("create instance rendezvous mapping")?
+                .0,
+            )
+        };
         let view = unsafe {
             MapViewOfFile(
-                mapping.get(),
+                HANDLE(mapping.as_raw_handle()),
                 FILE_MAP_ALL_ACCESS,
                 0,
                 0,

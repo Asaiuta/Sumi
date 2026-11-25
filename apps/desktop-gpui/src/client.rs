@@ -48,23 +48,34 @@ pub enum Command {
         ids: Vec<String>,
         start: String,
     },
-    PlayQueue(u64),
-    RemoveQueue(u64),
+    PlayQueue(i64),
+    RemoveQueue(i64),
     MoveQueue {
-        entry_id: u64,
+        entry_id: i64,
         placement: sumi_app::app_database::QueueMovePlacement,
     },
     ClearQueue,
     EnqueueMedia(Vec<String>),
     EnqueueNextMedia(Vec<String>),
 }
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Catalog {
     pub(crate) status: CatalogStatus,
     pub library: Arc<Library>,
     pub collections: Arc<Collections>,
     pub queue: Arc<Vec<Arc<QueueEntry>>>,
     pub revision: u64,
+}
+impl Default for Catalog {
+    fn default() -> Self {
+        Self {
+            status: CatalogStatus::default(),
+            library: Arc::new(crate::model::empty_library()),
+            collections: Arc::new(Collections::default()),
+            queue: Arc::new(Vec::new()),
+            revision: 0,
+        }
+    }
 }
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct CatalogStatus {
@@ -133,11 +144,11 @@ pub struct Lyrics {
 #[derive(Clone, Default)]
 pub struct Artwork {
     pub media_id: Option<String>,
-    pub bytes: Arc<Vec<u8>>,
-    pub mime: String,
+    pub bytes: Arc<[u8]>,
     pub revision: u64,
 }
 pub struct Client {
+    pub feedback: crate::feedback::Inbox,
     pub mcp: Arc<crate::mcp::Mcp>,
     pub likes: crate::likes::Likes,
     pub online_likes: crate::online_likes::OnlineLikes,
@@ -191,6 +202,7 @@ impl Client {
         let mut events = services.playback().events()?;
         let event_cancel = Cancellation::default();
         let updates = crate::updates::Updates::default();
+        let feedback = crate::feedback::Inbox::new(updates.clone());
         let playback = Arc::new(Mutex::new(Playback::default()));
         let catalog = Arc::new(Mutex::new(Catalog::default()));
         let lyrics = Arc::new(Mutex::new(Lyrics::default()));
@@ -209,14 +221,14 @@ impl Client {
             &workers,
             updates.clone(),
             stop.clone(),
-            playback.clone(),
+            feedback.clone(),
         )?;
         let online_likes = crate::online_likes::OnlineLikes::start(
             app.clone(),
             &workers,
             updates.clone(),
             stop.clone(),
-            playback.clone(),
+            feedback.clone(),
         )?;
         let thumbnail_app = services.clone();
         let covers = Arc::new(crate::cover_cache::CoverCache::new(
@@ -226,9 +238,9 @@ impl Client {
                         .assets()
                         .remote_cover(id.to_owned())?
                         .blocking_result()?;
-                    Ok(cover.map(|cover| cover.bytes.to_vec()))
+                    Ok(cover.map(|cover| cover.bytes))
                 } else {
-                    fetch_artwork(&thumbnail_app, id).map(|image| image.map(|(bytes, _)| bytes))
+                    fetch_artwork(&thumbnail_app, id)
                 }
             },
             updates.clone(),
@@ -253,16 +265,19 @@ impl Client {
             reads.clone(),
             online_generation.clone(),
             stop.clone(),
+            feedback.clone(),
         )?;
         let command_sender = commands::CommandSender::start(
             &workers,
-            app.clone(),
-            playback.clone(),
-            reads.clone(),
-            next_track.clone(),
-            online_generation.clone(),
-            stop.clone(),
-            updates.clone(),
+            commands::CommandInputs {
+                app: app.clone(),
+                state: playback.clone(),
+                reader: reads.clone(),
+                next_track: next_track.clone(),
+                online_generation: online_generation.clone(),
+                stop: stop.clone(),
+                feedback: feedback.clone(),
+            },
         )?;
         let online = online::OnlineResolver::start(
             app,
@@ -278,6 +293,7 @@ impl Client {
         let event_likes = likes.clone();
         let event_online_likes = online_likes.clone();
         let cancelled = event_cancel.clone();
+        let event_feedback = feedback.clone();
         workers.spawn("sumi-events", move || futures_lite::future::block_on(async move {
             let mut revisions = subscription.initial;
             loop {
@@ -302,6 +318,9 @@ impl Client {
                     }
                     event = events.recv() => match event {
                         Ok(event) => {
+                            if let sumi_app::application::messages::Event::LoadError(error) = &event {
+                                event_feedback.report(crate::i18n::error(error));
+                            }
                             let changed = state.lock().expect("playback state poisoned").apply_application_event(&event, Instant::now());
                             if changed { event_reads.playback_changed(); }
                         }
@@ -312,6 +331,7 @@ impl Client {
             }
         }))?;
         let client = Self {
+            feedback,
             mcp: Arc::new(crate::mcp::Mcp::new(services.clone())),
             likes,
             online_likes,

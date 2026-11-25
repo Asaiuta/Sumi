@@ -1,5 +1,6 @@
 //! Stable transport controls have their own cache and input/motion owner.
 use super::*;
+use crate::assets::Icon;
 use crate::model::{RepeatMode, ShuffleMode};
 use crate::{actions, shortcuts::Action};
 use gpui_kit::base::Selectable;
@@ -68,8 +69,8 @@ impl Transport {
         let skip_edge = if compact { 34. } else { edge };
         let play_edge = if full || compact { 40. } else { 44. };
         let prefix = if full { "full" } else { "bar" };
-        let command = |id: &'static str, label: &str, size: f32, action: Action| {
-            circle((ElementId::from(prefix), id), label, size, color)
+        let command = |id: &'static str, label: &str, icon: Icon, size: f32, action: Action| {
+            circle((ElementId::from(prefix), id), label, icon, size, color)
                 .glyph(size / 2.)
                 .ripple(!full)
                 .hover_fill(0.1)
@@ -94,6 +95,7 @@ impl Transport {
                     } else {
                         "assets.heart_mode"
                     },
+                    if fm { Icon::HeartOff } else { Icon::HeartMode },
                     edge,
                     color,
                 )
@@ -113,14 +115,21 @@ impl Transport {
                 command(
                     "shuffle",
                     crate::model::shuffle_label_key(self.state.shuffle),
+                    crate::model::shuffle_icon(self.state.shuffle),
                     edge,
                     Action::Shuffle,
                 )
                 .selected(self.state.shuffle == crate::model::ShuffleMode::On)
             })
             .child(
-                command("previous", "assets.previous", skip_edge, Action::Previous)
-                    .disabled(self.state.fm),
+                command(
+                    "previous",
+                    "assets.previous",
+                    Icon::SkipBack,
+                    skip_edge,
+                    Action::Previous,
+                )
+                .disabled(self.state.fm),
             )
             .child(
                 command(
@@ -129,6 +138,11 @@ impl Transport {
                         "assets.pause"
                     } else {
                         "assets.play"
+                    },
+                    if self.state.playing {
+                        Icon::Pause
+                    } else {
+                        Icon::Play
                     },
                     play_edge,
                     Action::TogglePlay,
@@ -143,7 +157,13 @@ impl Transport {
                 .fill(0.16)
                 .hover_fill(0.22),
             )
-            .child(command("next", "assets.next", skip_edge, Action::Next))
+            .child(command(
+                "next",
+                "assets.next",
+                Icon::SkipForward,
+                skip_edge,
+                Action::Next,
+            ))
             .child(
                 command(
                     "repeat",
@@ -151,6 +171,11 @@ impl Transport {
                         "assets.endless_recommendations"
                     } else {
                         crate::model::repeat_label_key(self.state.repeat)
+                    },
+                    if self.state.fm {
+                        Icon::Infinity
+                    } else {
+                        crate::model::repeat_icon(self.state.repeat)
                     },
                     edge,
                     Action::Repeat,

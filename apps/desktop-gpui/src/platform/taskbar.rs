@@ -60,7 +60,6 @@ impl Snapshot {
         let loaded = playback.file_path.is_some();
         let progress = if !progress_enabled
             || !loaded
-            || playback.error.is_some()
             || !playback.duration.is_finite()
             || playback.duration <= 0.
             || !playback.position.is_finite()
@@ -278,7 +277,10 @@ mod tests {
             Progress::None
         );
         playback.playing = true;
-        playback.error = Some("output unavailable".into());
+        playback.apply_application_event(
+            &sumi_app::application::messages::Event::LoadError("output unavailable".into()),
+            std::time::Instant::now(),
+        );
         assert_eq!(
             Snapshot::new(&playback, false, true).progress,
             Progress::None

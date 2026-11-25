@@ -88,7 +88,7 @@ impl DetailHeader {
     }
 }
 
-pub fn metadata(items: impl IntoIterator<Item = (&'static str, String)>, cx: &App) -> Div {
+pub fn metadata(items: impl IntoIterator<Item = (crate::assets::Icon, String)>, cx: &App) -> Div {
     div()
         .flex_shrink_0()
         .flex()
@@ -107,7 +107,7 @@ pub fn metadata(items: impl IntoIterator<Item = (&'static str, String)>, cx: &Ap
         }))
 }
 
-pub fn badges(source: &'static str, kind: &'static str, cx: &App) -> Div {
+pub fn badges(source: crate::assets::Icon, kind: crate::assets::Icon, cx: &App) -> Div {
     let colors = crate::theme::colors(cx);
     div()
         .flex_shrink_0()

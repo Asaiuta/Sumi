@@ -1,5 +1,6 @@
 use super::*;
-use crate::menu::{DropdownMenu, MenuItem};
+use crate::assets::Icon;
+use crate::menu::MenuItem;
 use crate::theme::tokens;
 use crate::{
     controls::{ActionButton, standard, tint},
@@ -34,9 +35,9 @@ impl OnlineView {
                     } else {
                         crate::tr!("cloud.play_all")
                     },
-                    "assets.play",
                     36.,
                 )
+                .icon(Icon::Play)
                 .tonal(crate::theme::colors(cx).accent)
                 .round()
                 .glyph(18.)
@@ -55,9 +56,9 @@ impl OnlineView {
                     } else {
                         crate::tr!("online.subscribe")
                     },
-                    "assets.like",
                     36.,
                 )
+                .icon(Icon::Heart)
                 .round()
                 .glyph(18.)
                 .disabled(self.subscription.is_some())
@@ -67,6 +68,7 @@ impl OnlineView {
                 circle(
                     "online-more",
                     "assets.more",
+                    Icon::MoreHorizontal,
                     36.,
                     crate::theme::colors(cx).ink,
                 )
@@ -160,22 +162,22 @@ impl OnlineView {
         let artist = self.route.is_some_and(|r| r.kind == CollectionKind::Artist);
         let mut fields = Vec::new();
         if !artist && !detail.entry.artist.is_empty() {
-            fields.push(("account.artists", detail.entry.artist.clone()));
+            fields.push((Icon::Mic, detail.entry.artist.clone()));
         }
         fields.push((
-            "account.play_queue",
+            Icon::ListMusic,
             crate::tf!("cloud.tracks", a0 = detail.tracks.len()),
         ));
         if artist {
             fields.push((
-                "account.albums",
+                Icon::Disc,
                 crate::tf!("library.albums", a0 = detail.albums.len()),
             ));
         }
         let duration = detail.duration;
         if duration > 0. {
             fields.push((
-                "assets.duration",
+                Icon::Hourglass,
                 crate::tf!("library.about", a0 = crate::model::timestamp(duration)),
             ));
         }
@@ -208,11 +210,11 @@ impl OnlineView {
         });
         let badges = (!artist).then(|| {
             crate::detail_header::badges(
-                "assets.online",
+                Icon::Globe,
                 if self.route.is_some_and(|r| r.kind == CollectionKind::Album) {
-                    "account.albums"
+                    Icon::Disc
                 } else {
-                    "account.play_queue"
+                    Icon::ListMusic
                 },
                 cx,
             )
@@ -256,7 +258,7 @@ impl OnlineView {
                 ]
                 .into_iter()
                 .map(|(label, tab)| {
-                    Button::new(label)
+                    Button::new(("online-artist-tab", usize::from(tab)))
                         .w(px(60.))
                         .h(px(40.))
                         .flex()
@@ -462,16 +464,12 @@ impl OnlineView {
             .child(crate::typography::label(message))
             .when(failed, |el| {
                 el.child(
-                    ActionButton::labeled(
-                        "retry-collection",
-                        crate::tr!("cloud.retry"),
-                        "assets.refresh",
-                        32.,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                    ActionButton::labeled("retry-collection", crate::tr!("cloud.retry"), 32.)
+                        .icon(Icon::Refresh)
+                        .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                 )
             });
-        crate::surface::state(Some("assets.online"), content, failed, cx)
+        crate::surface::state(Some(Icon::Globe), content, failed, cx)
     }
     fn description(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if !self.description_open {
@@ -528,6 +526,7 @@ impl OnlineView {
                             circle(
                                 "close-description",
                                 "account.close",
+                                Icon::Close,
                                 28.,
                                 crate::theme::colors(cx).ink,
                             )

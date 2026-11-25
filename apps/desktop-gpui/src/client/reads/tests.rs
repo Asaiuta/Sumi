@@ -25,22 +25,13 @@ fn queue_record(entry_id: i64, order_index: i64) -> sumi_app::app_database::Queu
     }
 }
 
-fn queue_projection(entries: &[(u64, i64)]) -> Vec<Arc<QueueEntry>> {
+fn queue_projection(entries: &[(i64, i64)]) -> Vec<Arc<QueueEntry>> {
     entries
         .iter()
         .map(|(entry_id, order_index)| {
-            Arc::new(QueueEntry {
-                external_artwork_url: None,
-                entry_id: *entry_id,
-                order_index: *order_index,
-                source_path: format!("track-{entry_id}.flac"),
-                status: "queued".into(),
-                title: None,
-                artist: None,
-                album: None,
-                media_id: None,
-                duration_secs: None,
-            })
+            let mut entry = queue_record(*entry_id, *order_index);
+            entry.source_path = format!("track-{entry_id}.flac");
+            Arc::new(entry)
         })
         .collect()
 }
@@ -80,6 +71,39 @@ fn multi_row_queue_delta_inserts_in_order_and_reuses_retained_rows() {
         [1, 4, 2, 5, 3]
     );
     assert!(Arc::ptr_eq(&merged[2], &retained));
+}
+
+#[test]
+fn queue_projection_preserves_extreme_identity_and_duplicate_track_order() {
+    let record = |entry_id, position_index, shuffle_index, track_id| {
+        let mut entry = queue_record(entry_id, position_index);
+        entry.shuffle_index = shuffle_index;
+        entry.source_path = "same-track.flac".into();
+        entry.track_id = Some(track_id);
+        entry
+    };
+    let entries = merge_queue_entries(
+        &[],
+        vec![
+            record(i64::MAX, 4, Some(-3), sumi_app::TrackId::Ncm(42)),
+            record(i64::MIN, 7, None, sumi_app::TrackId::Qq(*b"001qvvgF38HVc4")),
+        ],
+    );
+    let playback = Playback {
+        current_queue_entry_id: Some(i64::MIN),
+        ..Default::default()
+    };
+
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].order_index(), -3);
+    assert_eq!(entries[1].order_index(), 7);
+    assert!(entries[1].is_current(&playback));
+    assert!(!entries[0].is_current(&playback));
+    assert_eq!(entries[0].track_id, Some(sumi_app::TrackId::Ncm(42)));
+    assert_eq!(
+        entries[1].track_id,
+        Some(sumi_app::TrackId::Qq(*b"001qvvgF38HVc4"))
+    );
 }
 
 #[test]

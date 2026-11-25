@@ -63,30 +63,15 @@ impl PlaylistSidebar {
             }),
         ];
         let updates = client.updates.subscribe(crate::updates::PLAYLISTS);
-        let updates_task = cx.spawn(async move |this, cx| {
-            while updates.recv().await.is_ok() {
-                if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
-                    break;
-                }
-            }
-        });
+        let updates_task = crate::updates::observe(updates, cx, Self::refresh);
         let covers = client.updates.subscribe(crate::updates::COVERS);
-        let cover_task = cx.spawn(async move |this, cx| {
-            while covers.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        if cx
-                            .global::<crate::preferences::Preferences>()
-                            .sidebar_playlist_cover
-                            && this.cover_refresh_due()
-                        {
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        let cover_task = crate::updates::observe(covers, cx, |this, cx| {
+            if cx
+                .global::<crate::preferences::Preferences>()
+                .sidebar_playlist_cover
+                && this.cover_refresh_due()
+            {
+                cx.notify();
             }
         });
         Self {

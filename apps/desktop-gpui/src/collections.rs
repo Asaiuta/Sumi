@@ -1,7 +1,7 @@
 //! Virtual artist/album grids shared by local destinations and artist details.
 use crate::theme::tokens;
 use crate::{
-    assets::icon,
+    assets::{Icon, icon},
     client::Client,
     controls::tint,
     local_catalog::Collection,
@@ -60,34 +60,27 @@ impl CollectionsView {
             let catalog = client.catalog.lock().expect("catalog state poisoned");
             (catalog.collections.clone(), catalog.status.clone())
         };
-        let updates_task = cx.spawn(async move |this, cx| {
-            while updates.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        let next =
-                            this.client.catalog.lock().ok().map(|catalog| {
-                                (catalog.collections.clone(), catalog.status.clone())
-                            });
-                        let revision = this.client.covers.revision();
-                        let mut changed = revision != this.cover_revision;
-                        this.cover_revision = revision;
-                        if let Some((collections, status)) = next {
-                            if !Arc::ptr_eq(&collections, &this.collections) {
-                                this.collections = collections;
-                                this.reindex(cx);
-                                changed = true;
-                            }
-                            changed |= status != this.status;
-                            this.status = status;
-                        }
-                        if changed {
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
+        let updates_task = crate::updates::observe(updates, cx, |this, cx| {
+            let next = this
+                .client
+                .catalog
+                .lock()
+                .ok()
+                .map(|catalog| (catalog.collections.clone(), catalog.status.clone()));
+            let revision = this.client.covers.revision();
+            let mut changed = revision != this.cover_revision;
+            this.cover_revision = revision;
+            if let Some((collections, status)) = next {
+                if !Arc::ptr_eq(&collections, &this.collections) {
+                    this.collections = collections;
+                    this.reindex(cx);
+                    changed = true;
                 }
+                changed |= status != this.status;
+                this.status = status;
+            }
+            if changed {
+                cx.notify();
             }
         });
         let mut this = Self {
@@ -245,11 +238,7 @@ impl CollectionsView {
                         .text_color(tint(crate::theme::colors(cx).muted, 0.5))
                         .child(
                             icon(
-                                if artist {
-                                    "assets.artists_31"
-                                } else {
-                                    "account.albums"
-                                },
+                                if artist { Icon::Users } else { Icon::Disc },
                                 14.,
                                 crate::theme::colors(cx).muted,
                             )
@@ -269,10 +258,7 @@ impl CollectionsView {
                         .items_center()
                         .gap(px(8.))
                         .text_color(tint(crate::theme::colors(cx).muted, 0.7))
-                        .child(
-                            icon("assets.sort_mode", 14., crate::theme::colors(cx).muted)
-                                .opacity(0.7),
-                        )
+                        .child(icon(Icon::Sort, 14., crate::theme::colors(cx).muted).opacity(0.7))
                         .child(crate::tr!("assets.sort_mode")),
                 )
                 .child(
@@ -312,9 +298,9 @@ impl Render for CollectionsView {
         let empty_surface = if rows == 0 {
             let failure = self.status.error.clone();
             let glyph = if self.artists() {
-                "assets.artists"
+                Icon::Users
             } else {
-                "account.albums"
+                Icon::Disc
             };
             let failed = failure.is_some();
             let content = if let Some(error) = failure {

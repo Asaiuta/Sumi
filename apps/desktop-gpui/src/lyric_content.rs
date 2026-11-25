@@ -3,17 +3,34 @@
 use crate::model::{LyricLine, Word};
 
 /// The renderer and its measured row geometry consume the same secondary rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecondaryKind {
+    Translation,
+    Romanization,
+}
+
 pub fn secondary_lines(
     line: &LyricLine,
     translation: bool,
     romanization: bool,
-) -> impl Iterator<Item = &str> {
+) -> impl Iterator<Item = (SecondaryKind, &str)> {
     [
-        (translation, line.translated.as_deref()),
-        (romanization, line.roman.as_deref()),
+        (
+            SecondaryKind::Translation,
+            translation,
+            line.translated.as_deref(),
+        ),
+        (
+            SecondaryKind::Romanization,
+            romanization,
+            line.roman.as_deref(),
+        ),
     ]
     .into_iter()
-    .filter_map(|(visible, text)| text.filter(|text| visible && !text.is_empty()))
+    .filter_map(|(kind, visible, text)| {
+        text.filter(|text| visible && !text.is_empty())
+            .map(|text| (kind, text))
+    })
 }
 
 fn cjk(ch: char) -> bool {
@@ -42,6 +59,18 @@ pub fn prepare(lines: Vec<LyricLine>) -> Vec<LyricLine> {
             line
         })
         .collect()
+}
+
+/// Published timed text is the concatenation of its normalized words. Derive
+/// UTF-8 offsets once without searching repeated text or cloning Word strings.
+pub fn word_spans(line: &LyricLine) -> impl Iterator<Item = (std::ops::Range<usize>, &Word)> {
+    let mut offset = 0;
+    line.words.iter().filter_map(move |word| {
+        let start = offset;
+        offset += word.text.len();
+        debug_assert_eq!(line.text.get(start..offset), Some(word.text.as_str()));
+        (start != offset).then_some((start..offset, word))
+    })
 }
 
 fn split(word: &Word) -> Vec<Word> {
@@ -144,15 +173,21 @@ mod tests {
             roman: Some("Yoru".into()),
         };
         assert_eq!(
-            secondary_lines(&line, true, true).collect::<Vec<_>>(),
+            secondary_lines(&line, true, true)
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>(),
             ["Night", "Yoru"]
         );
         assert_eq!(
-            secondary_lines(&line, false, true).collect::<Vec<_>>(),
+            secondary_lines(&line, false, true)
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>(),
             ["Yoru"]
         );
         assert_eq!(
-            secondary_lines(&line, true, false).collect::<Vec<_>>(),
+            secondary_lines(&line, true, false)
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>(),
             ["Night"]
         );
         assert_eq!(secondary_lines(&line, false, false).count(), 0);

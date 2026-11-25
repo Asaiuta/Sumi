@@ -45,7 +45,7 @@ impl Stage {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub id: u64,
     pub name: Arc<str>,
@@ -53,6 +53,12 @@ pub struct Row {
     pub size: u64,
     pub error: Option<Arc<str>>,
     pub retryable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowProgress {
+    pub row: Row,
+    pub sent: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -98,6 +104,22 @@ struct Active {
 }
 
 impl Queue {
+    fn snapshot(&self, account: Account) -> Vec<RowProgress> {
+        let queue = self.state.lock();
+        let active = queue.active.as_ref();
+        queue
+            .rows
+            .iter()
+            .filter(|entry| entry.account == account)
+            .map(|entry| RowProgress {
+                row: entry.row.clone(),
+                sent: active
+                    .filter(|active| active.id == entry.row.id)
+                    .map_or(0, |active| active.sent.load(Ordering::Relaxed)),
+            })
+            .collect()
+    }
+
     fn publish(&self) {
         self.changed
             .send_modify(|revision| *revision = revision.wrapping_add(1));
@@ -183,33 +205,9 @@ impl CloudUpload {
         Ok(())
     }
 
-    pub fn rows(&self, account: Account) -> Result<Vec<Row>, AppError> {
+    pub fn snapshot(&self, account: Account) -> Result<Vec<RowProgress>, AppError> {
         let state = self.0.state()?;
-        let queue = state.online.uploads.state.lock();
-        Ok(queue
-            .rows
-            .iter()
-            .filter(|entry| entry.account == account)
-            .map(|entry| entry.row.clone())
-            .collect())
-    }
-
-    pub fn sent(&self, id: u64) -> u64 {
-        self.0
-            .state()
-            .ok()
-            .and_then(|state| {
-                state
-                    .online
-                    .uploads
-                    .state
-                    .lock()
-                    .active
-                    .as_ref()
-                    .filter(|active| active.id == id)
-                    .map(|active| active.sent.load(Ordering::Relaxed))
-            })
-            .unwrap_or_default()
+        Ok(state.online.uploads.snapshot(account))
     }
 
     /// Calling this method is the file selection confirmation. Paths can only
@@ -541,6 +539,37 @@ mod tests {
         assert_eq!(state.rows[0].row.stage, Stage::Failed);
         assert_eq!(state.rows[1].row.stage, Stage::Uploading);
         assert!(!active_cancel.is_cancelled());
+    }
+
+    #[test]
+    fn snapshot_reads_progress_with_account_scoped_rows() {
+        let queue = Queue::default();
+        let other = Account {
+            user: 18,
+            revision: 4,
+        };
+        let active_sent = Arc::new(AtomicU64::new(64));
+        {
+            let mut state = queue.state.lock();
+            let mut active_row = queued(ACCOUNT);
+            active_row.row.id = 2;
+            active_row.row.stage = Stage::Uploading;
+            active_row.row.size = 128;
+            state.rows = vec![queued(ACCOUNT), active_row, queued(other)];
+            state.active = Some(Active {
+                id: 2,
+                cancel: Cancellation::default(),
+                sent: active_sent,
+            });
+        }
+
+        let snapshot = queue.snapshot(ACCOUNT);
+        assert_eq!(snapshot.len(), 2);
+        assert_eq!(snapshot[0].row.id, 1);
+        assert_eq!(snapshot[0].sent, 0);
+        assert_eq!(snapshot[1].row.id, 2);
+        assert_eq!(snapshot[1].sent, 64);
+        assert!(queue.snapshot(other).iter().all(|row| row.row.id != 2));
     }
 
     const ACCOUNT: Account = Account {

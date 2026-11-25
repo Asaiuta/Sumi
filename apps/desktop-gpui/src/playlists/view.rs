@@ -1,4 +1,5 @@
 use super::*;
+use crate::assets::Icon;
 use crate::{
     controls::{ActionButton, standard, tint},
     navigation::{PlaylistKey, Route, SidebarSelection},
@@ -43,9 +44,9 @@ impl PlaylistSidebar {
             Row::Retry => ActionButton::labeled(
                 "playlist-retry",
                 crate::tr!("cloud.could_not_load_click_to_retry"),
-                "assets.refresh",
                 32.,
             )
+            .icon(Icon::Refresh)
             .mx(px(12.))
             .disabled(self.task.is_some())
             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
@@ -83,11 +84,17 @@ impl PlaylistSidebar {
                 }),
             )
             .child(
-                ActionButton::new("sidebar-create", "assets.create_playlist", 26., colors.ink)
-                    .glyph(14.)
-                    .fill(0.05)
-                    .hover_fill(0.1)
-                    .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
+                ActionButton::new(
+                    "sidebar-create",
+                    "assets.create_playlist",
+                    Icon::Plus,
+                    26.,
+                    colors.ink,
+                )
+                .glyph(14.)
+                .fill(0.05)
+                .hover_fill(0.1)
+                .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
             )
     }
     fn saved_heading(&self, expanded: f32, cx: &App) -> Div {
@@ -226,7 +233,7 @@ impl PlaylistSidebar {
             .when(!show_cover, |el| {
                 el.child(
                     crate::assets::icon(
-                        "account.play_queue",
+                        Icon::ListMusic,
                         22. - 2. * expanded,
                         if selected { colors.accent } else { colors.ink },
                     )

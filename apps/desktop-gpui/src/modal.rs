@@ -1,4 +1,5 @@
 //! Shared Next modal geometry and presentation; callers own content and decisions.
+use crate::assets::Icon;
 use crate::controls::{ActionButton, reveal, tint};
 use crate::theme::tokens;
 use gpui_kit::{
@@ -9,6 +10,29 @@ use gpui_kit::{
     *,
 };
 use std::time::Duration;
+
+#[derive(Default)]
+pub struct FocusRestore(Option<FocusHandle>);
+
+impl FocusRestore {
+    pub fn capture(&mut self, window: &Window, cx: &App) {
+        self.0 = window.focused(cx);
+    }
+
+    pub fn restore(&mut self, window: &mut Window, cx: &mut App) {
+        self.restore_if(true, window, cx);
+    }
+
+    pub fn restore_if(&mut self, condition: bool, window: &mut Window, cx: &mut App) {
+        if condition {
+            if let Some(focus) = self.0.take() {
+                window.focus(&focus, cx);
+            }
+        } else {
+            self.0 = None;
+        }
+    }
+}
 
 pub struct Presentation {
     pub visible: bool,
@@ -120,11 +144,17 @@ impl Presentation {
             )
             .child(
                 div().absolute().right(unit(12.)).top(unit(12.)).child(
-                    crate::theme::circle("modal-dismiss", "account.close", 32., colors.ink)
-                        .glyph(16.)
-                        .scaled(self.scale)
-                        .disabled(busy)
-                        .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx)),
+                    crate::theme::circle(
+                        "modal-dismiss",
+                        "account.close",
+                        Icon::Close,
+                        32.,
+                        colors.ink,
+                    )
+                    .glyph(16.)
+                    .scaled(self.scale)
+                    .disabled(busy)
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx)),
                 ),
             )
     }
@@ -139,7 +169,7 @@ impl Presentation {
             .gap(self.unit(8.))
     }
     pub fn cancel(&self, busy: bool) -> ActionButton {
-        ActionButton::labeled("modal-cancel", crate::tr!("account.cancel"), "", 36.)
+        ActionButton::labeled("modal-cancel", crate::tr!("account.cancel"), 36.)
             .fill(0.05)
             .hover_fill(0.1)
             .scaled(self.scale)

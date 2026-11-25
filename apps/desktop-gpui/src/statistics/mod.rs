@@ -25,11 +25,11 @@ enum RankingKind {
 impl RankingKind {
     const ALL: [Self; 3] = [Self::Tracks, Self::Albums, Self::Artists];
 
-    const fn icon(self) -> &'static str {
+    const fn icon(self) -> crate::assets::Icon {
         match self {
-            Self::Tracks => "assets.library",
-            Self::Albums => "account.albums",
-            Self::Artists => "account.artists",
+            Self::Tracks => crate::assets::Icon::Music,
+            Self::Albums => crate::assets::Icon::Disc,
+            Self::Artists => crate::assets::Icon::UserRound,
         }
     }
 
@@ -63,41 +63,23 @@ impl StatisticsView {
         let updates = client
             .updates
             .subscribe(crate::updates::CATALOG | crate::updates::COVERS);
-        let task = cx.spawn(async move |this, cx| {
-            while updates.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        if this.active {
-                            this.sync_library(cx);
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        let task = crate::updates::observe(updates, cx, |this, cx| {
+            if this.active {
+                this.sync_library(cx);
+                cx.notify();
             }
         });
         let history = client.updates.subscribe(crate::updates::HISTORY);
-        let history_task = cx.spawn(async move |this, cx| {
-            while history.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        if this.active {
-                            this.requests.replace(());
-                            this.load(cx);
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        let history_task = crate::updates::observe(history, cx, |this, cx| {
+            if this.active {
+                this.requests.replace(());
+                this.load(cx);
             }
         });
         Self {
             client,
             active: false,
-            library: Arc::new(Library::default()),
+            library: Arc::new(crate::model::empty_library()),
             summary: Default::default(),
             derivations: Default::default(),
             derivation: None,
@@ -149,7 +131,7 @@ impl StatisticsView {
             self.load(cx);
         } else {
             self.derivations.invalidate();
-            self.library = Arc::default();
+            self.library = Arc::new(crate::model::empty_library());
             self.summary = Default::default();
         }
     }

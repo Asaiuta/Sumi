@@ -10,13 +10,14 @@ use crate::{
 use gpui_kit::{base::motion, prelude::FluentBuilder, *};
 use std::sync::Arc;
 mod header;
-pub(crate) mod recognition;
+use crate::recognition;
 mod sidebar;
 pub use header::WindowHeader;
 use sidebar::Sidebar;
 
 pub struct Shell {
     client: Arc<Client>,
+    sources: Entity<crate::media_sources::Sources>,
     home: Entity<crate::home::HomeView>,
     statistics: Entity<crate::statistics::StatisticsView>,
     recent: Entity<crate::recent::RecentView>,
@@ -34,9 +35,8 @@ pub struct Shell {
     library: Entity<LibraryView>,
     collections: Entity<CollectionsView>,
     playlists: Entity<crate::playlists::PlaylistSidebar>,
-    history: History,
+    history: Entity<History>,
     displayed_route: Route,
-    leaving_route: bool,
     sidebar: Entity<Sidebar>,
     _navigation: Vec<Subscription>,
     _preferences: Subscription,
@@ -68,11 +68,11 @@ impl Shell {
         serde_json::json!({
             "route": format!("{:?}", self.displayed_route),
             "route_matches": route.is_none_or(|route| self.displayed_route == Route::from(route))
-                && !self.leaving_route,
+                && self.displayed_route == self.history.read(cx).current,
             "account_id": account.active_user_id(),
             "login_dialog": login,
             "account_menu": menu,
-            "cloud_upload_dialog": self.cloud.read(cx).probe_upload_open(),
+            "cloud_upload_dialog": self.cloud.read(cx).probe_upload_open(cx),
             "liked_online": self.liked.read(cx).probe_online(),
             "content": content,
             "settings_open": self.settings.read(cx).probe_category().is_some(),
@@ -101,13 +101,15 @@ impl Shell {
         self.recognition.clone()
     }
     pub fn open_external_lyrics(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings
-            .update(cx, |settings, cx| settings.open_category(4, window, cx));
+        self.settings.update(cx, |settings, cx| {
+            settings.open_category(crate::settings::Category::ExternalLyrics, window, cx)
+        });
         cx.notify();
     }
     pub fn new(
         client: Arc<Client>,
         settings: Entity<crate::settings::SettingsView>,
+        sources: Entity<crate::media_sources::Sources>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -135,45 +137,27 @@ impl Shell {
         let cloud =
             cx.new(|cx| crate::cloud::CloudView::new(client.clone(), account.clone(), window, cx));
         let online = cx.new(|cx| crate::online::OnlineView::new(client.clone(), window, cx));
-        let sources = settings.read(cx).sources.clone();
-        let media_sources = cx.new(|cx| crate::media_sources::MediaSourcesView::new(sources, cx));
-        let sidebar = cx.new(|cx| Sidebar::new(playlists.clone(), window, cx));
+        let media_sources =
+            cx.new(|cx| crate::media_sources::MediaSourcesView::new(sources.clone(), cx));
+        let history = cx.new(|_| History::default());
+        let sidebar = cx.new(|cx| Sidebar::new(playlists.clone(), history.clone(), window, cx));
         let navigation = vec![
-            cx.subscribe_in(&daily, window, |this, _, event: &Navigate, window, cx| {
-                this.navigate(event.0.clone(), window, cx)
-            }),
-            cx.subscribe_in(&sidebar, window, |this, _, event: &Navigate, window, cx| {
-                this.navigate(event.0.clone(), window, cx)
-            }),
+            Self::subscribe_navigation(&daily, window, cx),
+            Self::subscribe_navigation(&sidebar, window, cx),
             cx.subscribe_in(
                 &media_sources,
                 window,
                 |this, _, _: &crate::media_sources::view::OpenSettings, window, cx| {
-                    this.settings
-                        .update(cx, |settings, cx| settings.open_category(8, window, cx));
+                    this.settings.update(cx, |settings, cx| {
+                        settings.open_category(crate::settings::Category::MediaSources, window, cx)
+                    });
                 },
             ),
-            cx.subscribe_in(
-                &playlists,
-                window,
-                |this, _, event: &Navigate, window, cx| this.navigate(event.0.clone(), window, cx),
-            ),
-            cx.subscribe_in(&cloud, window, |this, _, event: &Navigate, window, cx| {
-                this.navigate(event.0.clone(), window, cx)
-            }),
-            cx.subscribe_in(
-                &favorites,
-                window,
-                |this, _, event: &Navigate, window, cx| this.navigate(event.0.clone(), window, cx),
-            ),
-            cx.subscribe_in(&liked, window, |this, _, event: &Navigate, window, cx| {
-                this.navigate(event.0.clone(), window, cx)
-            }),
-            cx.subscribe_in(
-                &statistics,
-                window,
-                |this, _, event: &Navigate, window, cx| this.navigate(event.0.clone(), window, cx),
-            ),
+            Self::subscribe_navigation(&playlists, window, cx),
+            Self::subscribe_navigation(&cloud, window, cx),
+            Self::subscribe_navigation(&favorites, window, cx),
+            Self::subscribe_navigation(&liked, window, cx),
+            Self::subscribe_navigation(&statistics, window, cx),
             cx.subscribe(&account, |_, _, _: &crate::account::Changed, cx| {
                 cx.notify();
             }),
@@ -186,31 +170,16 @@ impl Shell {
                     this.navigate(Route::Favorites, window, cx);
                 },
             ),
-            cx.subscribe_in(&home, window, |this, _, event: &Navigate, window, cx| {
-                this.navigate(event.0.clone(), window, cx)
-            }),
-            cx.subscribe_in(&online, window, |this, _, event: &Navigate, window, cx| {
-                this.navigate(event.0.clone(), window, cx)
-            }),
-            cx.subscribe_in(&search, window, |this, _, event: &Navigate, window, cx| {
-                this.navigate(event.0.clone(), window, cx)
-            }),
-            cx.subscribe_in(
-                &recognition,
-                window,
-                |this, _, event: &Navigate, window, cx| this.navigate(event.0.clone(), window, cx),
-            ),
-            cx.subscribe_in(
-                &collections,
-                window,
-                |this, _, event: &Navigate, window, cx| this.navigate(event.0.clone(), window, cx),
-            ),
-            cx.subscribe_in(&library, window, |this, _, event: &Navigate, window, cx| {
-                this.navigate(event.0.clone(), window, cx)
-            }),
+            Self::subscribe_navigation(&home, window, cx),
+            Self::subscribe_navigation(&online, window, cx),
+            Self::subscribe_navigation(&search, window, cx),
+            Self::subscribe_navigation(&recognition, window, cx),
+            Self::subscribe_navigation(&collections, window, cx),
+            Self::subscribe_navigation(&library, window, cx),
         ];
         Self {
             client,
+            sources,
             home,
             statistics,
             recent,
@@ -228,9 +197,8 @@ impl Shell {
             library,
             collections,
             playlists,
-            history: History::default(),
+            history,
             displayed_route: Route::default(),
-            leaving_route: false,
             sidebar,
             _navigation: navigation,
             _preferences: crate::preferences::observe(
@@ -258,64 +226,110 @@ impl Shell {
         self.library.update(cx, |_, cx| cx.notify());
     }
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let route = self.history.current.clone();
-        *self = Self::new(self.client.clone(), self.settings.clone(), window, cx);
-        self.history.current = route.clone();
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.select(&route, cx));
-        self.commit_route(window, cx);
+        let route = self.history.read(cx).current.clone();
+        *self = Self::new(
+            self.client.clone(),
+            self.settings.clone(),
+            self.sources.clone(),
+            window,
+            cx,
+        );
+        self.history.update(cx, |history, cx| {
+            history.current = route.clone();
+            cx.notify();
+        });
+        self.begin_route_transition(&route, false, window, cx);
         self.client.send(crate::client::Command::Library);
         self.client.send(crate::client::Command::Refresh);
     }
+    fn subscribe_navigation<T: EventEmitter<Navigate> + 'static>(
+        view: &Entity<T>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(view, window, |this, _, event: &Navigate, window, cx| {
+            this.navigate(event.0.clone(), window, cx);
+        })
+    }
     pub(super) fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
-        if self.history.push(route) {
+        self.change_history(|history| history.push(route), window, cx);
+    }
+    fn change_history(
+        &mut self,
+        change: impl FnOnce(&mut History) -> bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.history.update(cx, |history, cx| {
+            let changed = change(history);
+            if changed {
+                cx.notify();
+            }
+            changed
+        });
+        if changed {
             self.apply_route(window, cx);
         }
     }
     fn apply_route(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let route = self.history.current.clone();
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.select(&route, cx));
-        self.leaving_route = self.displayed_route != self.history.current;
-        if cx.reduce_motion() || !cx.global::<crate::preferences::Preferences>().route_fade {
+        let route = self.history.read(cx).current.clone();
+        let animate =
+            !cx.reduce_motion() && cx.global::<crate::preferences::Preferences>().route_fade;
+        self.begin_route_transition(&route, animate, window, cx);
+    }
+    fn begin_route_transition(
+        &mut self,
+        route: &Route,
+        animate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        crate::menu::dismiss(window, cx);
+        if !animate || self.displayed_route == *route {
             self.commit_route(window, cx);
         }
         cx.notify();
     }
-    fn commit_route(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let route = self.history.current.clone();
-        let page = route.page();
-        self.displayed_route = route.clone();
-        self.leaving_route = false;
-        self.home
-            .update(cx, |home, cx| home.activate(page == Page::Home, cx));
-        self.statistics
-            .update(cx, |view, cx| view.activate(page == Page::Statistics, cx));
-        self.recent
-            .update(cx, |view, cx| view.activate(page == Page::Recent, cx));
-        self.daily
-            .update(cx, |view, cx| view.activate(page == Page::Daily, cx));
-        self.liked
-            .update(cx, |view, cx| view.activate(page == Page::Liked, cx));
-        self.favorites
-            .update(cx, |view, cx| view.activate(page == Page::Favorites, cx));
-        self.media_sources
-            .update(cx, |view, cx| view.activate(page == Page::MediaSources, cx));
-        self.cloud
-            .update(cx, |view, cx| view.activate(page == Page::Cloud, cx));
-        self.downloads
-            .update(cx, |view, cx| view.activate(page == Page::Downloads, cx));
-        self.search.update(cx, |search, cx| {
-            search.active = page == Page::Search;
-            cx.notify();
-        });
-        self.online.update(cx, |online, cx| {
-            online.active = page == Page::Online;
-            cx.notify();
-        });
-        if page != Page::Library {
-            self.library.update(cx, |view, cx| view.deactivate(cx));
+    // Only the outgoing and incoming page cross lifecycle boundaries. Page
+    // activation is a projection of the committed route, never a routing input.
+    fn activate_page(&mut self, page: Page, active: bool, cx: &mut Context<Self>) {
+        match page {
+            Page::Home => self.home.update(cx, |view, cx| view.activate(active, cx)),
+            Page::Statistics => self
+                .statistics
+                .update(cx, |view, cx| view.activate(active, cx)),
+            Page::Recent => self.recent.update(cx, |view, cx| view.activate(active, cx)),
+            Page::Daily => self.daily.update(cx, |view, cx| view.activate(active, cx)),
+            Page::Liked => self.liked.update(cx, |view, cx| view.activate(active, cx)),
+            Page::Favorites => self
+                .favorites
+                .update(cx, |view, cx| view.activate(active, cx)),
+            Page::MediaSources => self
+                .media_sources
+                .update(cx, |view, cx| view.activate(active, cx)),
+            Page::Cloud => self.cloud.update(cx, |view, cx| view.activate(active, cx)),
+            Page::Downloads => self
+                .downloads
+                .update(cx, |view, cx| view.activate(active, cx)),
+            Page::Search => self.search.update(cx, |view, cx| view.activate(active, cx)),
+            Page::Online => self.online.update(cx, |view, cx| view.activate(active, cx)),
+            Page::Library => {
+                if !active {
+                    self.library.update(cx, |view, cx| view.deactivate(cx));
+                }
+            }
+            Page::Collections => {}
         }
+    }
+    fn commit_route(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let route = self.history.read(cx).current.clone();
+        let page = route.page();
+        let previous = self.displayed_route.page();
+        if previous != page {
+            self.activate_page(previous, false, cx);
+        }
+        self.activate_page(page, true, cx);
+        self.displayed_route = route.clone();
         match route {
             Route::Home => {}
             Route::Statistics => {}
@@ -335,7 +349,12 @@ impl Shell {
             Route::Artists | Route::Albums => self
                 .collections
                 .update(cx, |view, cx| view.configure(route, cx)),
-            _ => self
+            Route::Library
+            | Route::Folders
+            | Route::Artist(_)
+            | Route::ArtistAlbums(_)
+            | Route::Album(_)
+            | Route::Playlist(_) => self
                 .library
                 .update(cx, |view, cx| view.configure(route, window, cx)),
         }
@@ -346,14 +365,15 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::render_probe::record(crate::render_probe::SHELL);
+        let leaving_route = self.displayed_route != self.history.read(cx).current;
         let opacity = motion::transition_with_status(
             "route-opacity",
-            if self.leaving_route { 0. } else { 1. },
-            crate::controls::ease(if self.leaving_route { 100 } else { 150 }),
+            if leaving_route { 0. } else { 1. },
+            crate::controls::ease(if leaving_route { 100 } else { 150 }),
             window,
             cx,
         );
-        if self.leaving_route
+        if leaving_route
             && matches!(
                 opacity.status,
                 motion::MotionStatus::Idle | motion::MotionStatus::Finished
@@ -441,11 +461,13 @@ impl Render for Shell {
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element(),
                         })
-                        .child(self.search.clone().cached(if self.search.read(cx).active {
-                            StyleRefinement::default().size_full()
-                        } else {
-                            StyleRefinement::default().absolute().w_0().h_0()
-                        })),
+                        .child(self.search.clone().cached(
+                            if self.displayed_route.page() == Page::Search {
+                                StyleRefinement::default().size_full()
+                            } else {
+                                StyleRefinement::default().absolute().w_0().h_0()
+                            },
+                        )),
                 ),
             )
             .child(self.account.clone())

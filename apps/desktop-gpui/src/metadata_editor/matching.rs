@@ -72,7 +72,6 @@ impl MetadataEditor {
                             } else {
                                 crate::tr!("metadata_editor.match_online")
                             },
-                            "",
                             32.,
                         )
                         .disabled(disabled)
@@ -197,16 +196,13 @@ impl MetadataEditor {
                     let cancel = cancel_for_queries.clone();
                     async move {
                         if let Err(error) = cancel.check() {
-                            return (index, Err(error));
+                            return (index, Err(anyhow::Error::from(error)));
                         }
-                        let query = format!("{} {}", fields[0], fields[1]).trim().to_owned();
+                        let query = format!("{} {}", fields[Field::Title.index()], fields[Field::Artist.index()]).trim().to_owned();
                         if query.is_empty() {
                             return (
                                 index,
-                                Err(sumi_app::application::AppError::InvalidInput(
-                                    crate::tr!("metadata_editor.enter_a_title_or_artist_first")
-                                        .into(),
-                                )),
+                                Err(anyhow::anyhow!(crate::tm!("metadata_editor.enter_a_title_or_artist_first"))),
                             );
                         }
                         let ticket = match app.ncm().search_catalog_with_cancellation(
@@ -216,16 +212,16 @@ impl MetadataEditor {
                             cancel.clone(),
                         ) {
                             Ok(ticket) => ticket,
-                            Err(error) => return (index, Err(error)),
+                            Err(error) => return (index, Err(anyhow::Error::from(error))),
                         };
                         let mut page = tokio::select! {
                             biased;
                             _ = cancel.cancelled() => {
-                                return (index, Err(sumi_app::application::AppError::Cancelled));
+                                return (index, Err(sumi_app::application::AppError::Cancelled.into()));
                             }
                             result = ticket.result() => match result {
                                 Ok(page) => page,
-                                Err(error) => return (index, Err(error)),
+                                Err(error) => return (index, Err(anyhow::Error::from(error))),
                             },
                         };
                         page.items
@@ -245,7 +241,7 @@ impl MetadataEditor {
             while let Some((index, result)) = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => {
-                    return Err(sumi_app::application::AppError::Cancelled);
+                    return Err(sumi_app::application::AppError::Cancelled.into());
                 }
                 result = searches.next() => result,
             } {
@@ -262,23 +258,16 @@ impl MetadataEditor {
                             .sum::<usize>(),
                     );
                     if retained > 4 * 1024 * 1024 {
-                        return Err(sumi_app::application::AppError::InvalidInput(
-                            crate::tr!(
-                                "metadata_editor.candidates_exceed_4_mib_select_fewer_tracks"
-                            )
-                            .into(),
-                        ));
+                        anyhow::bail!(crate::tm!("metadata_editor.candidates_exceed_4_mib_select_fewer_tracks"));
                     }
                 }
                 results.push((index, result));
             }
             results.sort_unstable_by_key(|(index, _)| *index);
             if app.accounts().snapshot()?.result().await?.revision != account {
-                return Err(sumi_app::application::AppError::Conflict(
-                    crate::tr!("metadata_editor.the_account_changed_match_again").into(),
-                ));
+                anyhow::bail!(crate::tm!("metadata_editor.the_account_changed_match_again"));
             }
-            Ok((account, results))
+            Ok::<_, anyhow::Error>((account, results))
         });
         self.task = Some(cx.spawn(async move |this, cx| {
             let results = work.await;
@@ -293,9 +282,8 @@ impl MetadataEditor {
                             if let Some(draft) = this.drafts.get_mut(index) {
                                 match result {
                                     Ok(entries) => {
-                                        draft.error = entries.is_empty().then(|| {
-                                            crate::tr!("metadata_editor.no_matching_candidates")
-                                                .into()
+                                        draft.error = entries.is_empty().then_some({
+                                            crate::tm!("metadata_editor.no_matching_candidates")
                                         });
                                         draft.candidates = entries;
                                         draft.account = Some(account);
@@ -449,7 +437,7 @@ where
     let account = app.accounts().snapshot()?.result().await?.revision;
     anyhow::ensure!(
         Some(account) == expected_account,
-        crate::tr!("metadata_editor.the_account_changed_match_again")
+        crate::tm!("metadata_editor.the_account_changed_match_again")
     );
     let (lyrics, artwork) = fetch(candidate.id, candidate.cover).await?;
     cancel.check()?;
@@ -468,9 +456,9 @@ where
     }
     cancel.check()?;
     let mut patch = Patch::default();
-    patch.fields[0] = Some(candidate.name);
-    patch.fields[1] = Some(candidate.artist);
-    patch.fields[2] = Some(candidate.album);
+    patch.fields[Field::Title.index()] = Some(candidate.name);
+    patch.fields[Field::Artist.index()] = Some(candidate.artist);
+    patch.fields[Field::Album.index()] = Some(candidate.album);
     if !lyrics.lyrics.is_empty() {
         let mut text = String::new();
         use std::fmt::Write;
@@ -485,11 +473,11 @@ where
                 line.text
             )?;
             anyhow::ensure!(
-                text.len() <= 256 * 1024,
-                crate::tr!("metadata_editor.lyrics_exceed_256_kib")
+                text.len() <= Field::Lyrics.text_limit(),
+                crate::tm!("metadata_editor.lyrics_exceed_256_kib")
             );
         }
-        patch.fields[8] = Some(text);
+        patch.fields[Field::Lyrics.index()] = Some(text);
     }
     let preview = artwork.map(|(bytes, image)| {
         patch.cover = CoverChange::Replace(bytes);
@@ -540,6 +528,7 @@ fn rank(
 #[cfg(test)]
 mod tests {
     use super::{far, normalize, rank};
+    use sumi_app::metadata::editor::Field;
     use sumi_app::{TrackId, application::ncm::browse::Entry};
 
     #[test]
@@ -591,9 +580,18 @@ mod tests {
             |_, _| async { Ok((assets(), None)) },
         ))
         .unwrap();
-        assert_eq!(patch.fields[0].as_deref(), Some("Matched title"));
-        assert_eq!(patch.fields[1].as_deref(), Some("Matched artist"));
-        assert_eq!(patch.fields[2].as_deref(), Some("Matched album"));
+        assert_eq!(
+            patch.fields[Field::Title.index()].as_deref(),
+            Some("Matched title")
+        );
+        assert_eq!(
+            patch.fields[Field::Artist.index()].as_deref(),
+            Some("Matched artist")
+        );
+        assert_eq!(
+            patch.fields[Field::Album.index()].as_deref(),
+            Some("Matched album")
+        );
         assert!(patch.fields[3..].iter().all(Option::is_none));
         assert!(matches!(patch.cover, super::CoverChange::Keep));
         assert!(preview.is_none());
@@ -617,7 +615,7 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(
-            with_assets.fields[8].as_deref(),
+            with_assets.fields[Field::Lyrics.index()].as_deref(),
             Some("[00:01.23]Test line\n")
         );
         assert!(

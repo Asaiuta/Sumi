@@ -1,7 +1,7 @@
 use super::*;
 use crate::theme::tokens;
 use crate::{
-    assets::icon,
+    assets::{Icon, icon},
     controls::{ActionButton, standard, tint},
     modal::Presentation,
     typography::label,
@@ -104,7 +104,7 @@ impl PlaylistPicker {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(icon("assets.create_playlist", 20. * scale, colors.accent)),
+                        .child(icon(Icon::Plus, 20. * scale, colors.accent)),
                 )
                 .child(label(crate::tr!("playlist_picker.new_playlist")))
                 .on_click(cx.listener(|this, _, window, cx| this.begin_create(window, cx)))
@@ -215,7 +215,7 @@ impl PlaylistPicker {
                     (crate::tr!("playlist_picker.online_playlists"), true),
                 ]
                 .map(|(title, value)| {
-                    Button::new(title)
+                    Button::new(("playlist-kind-tab", usize::from(value)))
                         .role(Role::Tab)
                         .disabled(busy)
                         .flex_1()
@@ -306,18 +306,13 @@ impl PlaylistPicker {
         .child(self.errors(p))
         .child(
             p.footer().child(p.cancel(busy)).child(
-                ActionButton::labeled(
-                    "picker-create-confirm",
-                    crate::tr!("close.confirm"),
-                    "",
-                    36.,
-                )
-                .solid(colors.accent, colors.on_accent)
-                .scaled(p.scale)
-                .disabled(busy || self.name.read(cx).value().trim().is_empty())
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(Confirm { secondary: false }), cx)
-                }),
+                ActionButton::labeled("picker-create-confirm", crate::tr!("close.confirm"), 36.)
+                    .solid(colors.accent, colors.on_accent)
+                    .scaled(p.scale)
+                    .disabled(busy || self.name.read(cx).value().trim().is_empty())
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(Confirm { secondary: false }), cx)
+                    }),
             ),
         )
     }

@@ -1,4 +1,4 @@
-use super::remote::{Configuration, Remote};
+use crate::remote::{Configuration, Remote};
 use anyhow::Result;
 use sumi_app::application::{AppServices, online::OnlineSettings as DomainSettings};
 pub(super) type Values = DomainSettings;

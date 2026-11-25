@@ -1,6 +1,15 @@
 //! UI presentation helpers for NetEase Cloud Music browse data.
 use sumi_app::TrackId;
-pub use sumi_app::application::ncm::browse::{Entry, HotWord, Id, Kind, Page};
+pub use sumi_app::application::ncm::browse::{Entry, HotWord, Id, Kind};
+
+pub const fn kind_icon(kind: Kind) -> crate::assets::Icon {
+    match kind {
+        Kind::Song => crate::assets::Icon::Music,
+        Kind::Album => crate::assets::Icon::Disc,
+        Kind::Artist => crate::assets::Icon::UserRound,
+        Kind::Playlist => crate::assets::Icon::ListMusic,
+    }
+}
 
 pub fn kind_label(kind: Kind) -> &'static str {
     match kind {
@@ -8,15 +17,6 @@ pub fn kind_label(kind: Kind) -> &'static str {
         Kind::Album => crate::tr!("account.albums"),
         Kind::Artist => crate::tr!("assets.artists"),
         Kind::Playlist => crate::tr!("account.playlists"),
-    }
-}
-
-pub fn kind_icon(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Song => "assets.tracks",
-        Kind::Album => "account.albums",
-        Kind::Artist => "account.artists",
-        Kind::Playlist => "account.play_queue",
     }
 }
 

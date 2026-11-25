@@ -1,7 +1,7 @@
 use super::*;
 use crate::theme::tokens;
 use crate::{
-    assets::icon,
+    assets::{Icon, icon},
     controls::{standard, tint},
     theme::*,
 };
@@ -11,7 +11,7 @@ use gpui_kit::base::{
 };
 
 impl SearchView {
-    fn section(title: &'static str, glyph: &'static str, cx: &App) -> Div {
+    fn section(title: &'static str, glyph: Icon, cx: &App) -> Div {
         div()
             .px(px(8.))
             .flex()
@@ -111,9 +111,11 @@ impl SearchView {
         let query = self.input.read(cx).value().trim().to_owned();
         let mut body = div().flex().flex_col().gap(px(16.)).px(px(16.)).pb(px(16.));
         if query.is_empty() {
-            if !self.history.is_empty() {
+            let history_len = cx.global::<history::HistoryStore>().values().len();
+            if history_len > 0 {
                 let mut chips = div().flex().flex_wrap().gap(px(6.));
-                for (i, word) in self.history.clone().into_iter().enumerate() {
+                for i in 0..history_len {
+                    let word = cx.global::<history::HistoryStore>().values()[i].clone();
                     let remove = word.clone();
                     chips = chips.child(
                         self.option(("search-history", i).into(), i, (0.12, 0.20), window, cx)
@@ -130,14 +132,14 @@ impl SearchView {
                                 circle(
                                     ("remove-history", i),
                                     "account.close",
+                                    Icon::Close,
                                     16.,
                                     crate::theme::colors(cx).ink,
                                 )
                                 .glyph(11.)
                                 .on_click(cx.listener(
                                     move |this, _, window, cx| {
-                                        this.history.retain(|word| word != &remove);
-                                        this.save_history(cx);
+                                        cx.global_mut::<history::HistoryStore>().remove(&remove);
                                         this.selected = None;
                                         window.focus(&this.input.read(cx).focus_handle(cx), cx);
                                         cx.stop_propagation();
@@ -162,21 +164,21 @@ impl SearchView {
                                 .justify_between()
                                 .child(Self::section(
                                     crate::tr!("search.recent_searches"),
-                                    "assets.play_history",
+                                    Icon::History,
                                     cx,
                                 ))
                                 .child(
                                     circle(
                                         "clear-search-history",
                                         "assets.clear",
+                                        Icon::Trash,
                                         24.,
                                         crate::theme::colors(cx).ink,
                                     )
                                     .glyph(14.)
                                     .on_click(cx.listener(
                                         |this, _, window, cx| {
-                                            this.history.clear();
-                                            this.save_history(cx);
+                                            cx.global_mut::<history::HistoryStore>().clear();
                                             this.selected = None;
                                             window.focus(&this.input.read(cx).focus_handle(cx), cx);
                                             cx.notify();
@@ -187,15 +189,15 @@ impl SearchView {
                         .child(chips),
                 );
             }
-            if !self.hot.is_empty() {
+            if !self.hot_words().is_empty() {
                 let mut grid = div().grid().grid_cols(2).gap_x(px(8.)).gap_y(px(2.));
-                for (i, word) in self.hot.clone().into_iter().enumerate() {
+                for (i, word) in self.hot_words().iter().cloned().enumerate() {
                     let score =
                         crate::i18n::compact_count(word.score, crate::i18n::Locale::current());
                     grid = grid.child(
                         self.option(
                             ("search-hot", i).into(),
-                            self.history.len() + i,
+                            history_len + i,
                             (0., 0.05),
                             window,
                             cx,
@@ -238,7 +240,7 @@ impl SearchView {
                         .gap(px(8.))
                         .child(Self::section(
                             crate::tr!("assets.trending_searches"),
-                            "assets.trending_searches",
+                            Icon::Flame,
                             cx,
                         ))
                         .child(grid),
@@ -251,11 +253,7 @@ impl SearchView {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(Self::section(
-                        crate::tr!("search.quick"),
-                        "assets.quick_search",
-                        cx,
-                    ))
+                    .child(Self::section(crate::tr!("search.quick"), Icon::Zap, cx))
                     .child(
                         self.option("search-quick".into(), 0, (0., 0.05), window, cx)
                             .child(
@@ -265,7 +263,11 @@ impl SearchView {
                                     .truncate()
                                     .child(crate::tf!("search.search_for", query = query)),
                             )
-                            .child(icon("assets.forward", 16., crate::theme::colors(cx).muted))
+                            .child(icon(
+                                Icon::ChevronRight,
+                                16.,
+                                crate::theme::colors(cx).muted,
+                            ))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.submit(keyword.clone(), Kind::Song, window, cx)
                             })),
@@ -380,7 +382,7 @@ impl SearchView {
                 let down = event.keystroke.key == "down";
                 if down || event.keystroke.key == "up" {
                     let count = if this.input.read(cx).value().trim().is_empty() {
-                        this.history.len() + this.hot.len()
+                        cx.global::<history::HistoryStore>().values().len() + this.hot_words().len()
                     } else {
                         1 + this.suggestions.len()
                     };
@@ -435,7 +437,7 @@ impl SearchView {
                                     spread_radius: px(2.),
                                 }])
                                 .prefix(
-                                    icon("assets.search", 16., crate::theme::colors(cx).muted)
+                                    icon(Icon::Search, 16., crate::theme::colors(cx).muted)
                                         .opacity(0.5),
                                 ),
                         ),
@@ -473,7 +475,7 @@ impl SearchView {
             .request_close(move |confirmed, window, cx| {
                 let _ = view.update(cx, |this, cx| {
                     if confirmed {
-                        this.activate(window, cx);
+                        this.submit_search(window, cx);
                     } else {
                         this.close(window, cx);
                     }

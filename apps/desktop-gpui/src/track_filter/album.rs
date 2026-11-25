@@ -1,4 +1,5 @@
 //! Multi-disc headings share the song's virtual row, preserving action indices.
+use crate::assets::Icon;
 use crate::{navigation::Route, track_sort::Sort};
 use std::collections::{BTreeMap, HashMap};
 
@@ -16,7 +17,14 @@ impl Layout {
         order: &[usize],
         visible: &[usize],
     ) -> Self {
-        Self::build_inner(index, sort, order, visible, None).unwrap_or_default()
+        Self::build_cancellable(
+            index,
+            sort,
+            order,
+            visible,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap_or_default()
     }
     pub(super) fn build_cancellable(
         index: &super::SearchIndex,
@@ -24,15 +32,6 @@ impl Layout {
         order: &[usize],
         visible: &[usize],
         cancelled: &std::sync::atomic::AtomicBool,
-    ) -> Option<Self> {
-        Self::build_inner(index, sort, order, visible, Some(cancelled))
-    }
-    fn build_inner(
-        index: &super::SearchIndex,
-        sort: Sort,
-        order: &[usize],
-        visible: &[usize],
-        cancelled: Option<&std::sync::atomic::AtomicBool>,
     ) -> Option<Self> {
         if sort != Sort::default() {
             return Some(Self::default());
@@ -61,12 +60,12 @@ impl Layout {
         order: &[usize],
         visible: &[usize],
         disc: impl Fn(usize) -> u32,
-        cancelled: Option<&std::sync::atomic::AtomicBool>,
+        cancelled: &std::sync::atomic::AtomicBool,
     ) -> Option<Self> {
         let mut counts = BTreeMap::new();
         let mut numbers = HashMap::with_capacity(order.len());
         for &i in order {
-            if cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+            if cancelled.load(std::sync::atomic::Ordering::Acquire) {
                 return None;
             }
             let count = counts.entry(disc(i)).or_insert(0);
@@ -79,7 +78,7 @@ impl Layout {
         let mut result = Self::default();
         let mut previous = None;
         for (row, &i) in visible.iter().enumerate() {
-            if cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+            if cancelled.load(std::sync::atomic::Ordering::Acquire) {
                 return None;
             }
             let d = disc(i);
@@ -113,7 +112,7 @@ impl Layout {
                     .gap(px(12.))
                     .text_color(rgb(colors.muted))
                     .text_size(px(14.))
-                    .child(crate::assets::icon("account.albums", 16., colors.accent))
+                    .child(crate::assets::icon(Icon::Disc, 16., colors.accent))
                     .child(
                         div()
                             .flex_1()
@@ -136,20 +135,31 @@ impl Layout {
 mod tests {
     use crate::{
         local_catalog::{Collections, TrackFilter},
-        model::Library,
         navigation::Route,
         track_sort::{Field, Sort},
     };
     use std::sync::Arc;
     #[test]
     fn album_disc_counts_and_numbers_survive_filter_and_explicit_sort_flattens() {
-        let library: Library = serde_json::from_value(serde_json::json!({
-            "revision":"1","total_count":4,"total_size_bytes":0,"tracks":[
-                {"track_key":1,"media_id":"a","file_name":"a.wav","title":"Alpha","album":"Double","disc_number":2,"track_number":2},
-                {"track_key":2,"media_id":"b","file_name":"b.wav","title":"Beta","album":"Double","disc_number":1,"track_number":2},
-                {"track_key":3,"media_id":"c","file_name":"c.wav","title":"First","album":"Double","track_number":1},
-                {"track_key":4,"media_id":"d","file_name":"d.wav","title":"Delta","album":"Double","disc_number":2,"track_number":1}
-            ]})).unwrap();
+        let rows = [
+            (1, "Alpha", Some(2), Some(2)),
+            (2, "Beta", Some(1), Some(2)),
+            (3, "First", None, Some(1)),
+            (4, "Delta", Some(2), Some(1)),
+        ];
+        let tracks = rows
+            .into_iter()
+            .map(|(key, title, disc, number)| {
+                let mut track =
+                    crate::model::test_support::track(key, &key.to_string(), "fixture.wav");
+                track.title = Some(title.into());
+                track.album = Some("Double".into());
+                track.disc_number = disc;
+                track.track_number = number;
+                track
+            })
+            .collect();
+        let library = crate::model::test_support::library(tracks, vec![], vec![]);
         let library = Arc::new(library);
         let index = Collections::build(&library).search.scoped(
             library,

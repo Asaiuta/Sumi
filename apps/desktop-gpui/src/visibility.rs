@@ -30,11 +30,8 @@ pub fn is_visible(window: &Window, cx: &App) -> bool {
 pub(crate) fn window_visible(window: &Window) -> bool {
     #[cfg(target_os = "windows")]
     {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
-        if let Ok(handle) = HasWindowHandle::window_handle(window)
-            && let RawWindowHandle::Win32(handle) = handle.as_raw()
-        {
+        if let Ok(handle) = crate::platform::win32_window_handle(window) {
             // SAFETY: the native handle is borrowed from this live GPUI window.
             let hwnd = handle.hwnd.get() as _;
             return unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 };

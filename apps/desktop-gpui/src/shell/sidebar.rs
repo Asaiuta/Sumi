@@ -1,9 +1,11 @@
 use super::*;
+use crate::assets::Icon;
 use crate::playlists::layout::navigation_height;
 use gpui_kit::base::v_virtual_list;
 pub(super) struct Sidebar {
     playlists: Entity<crate::playlists::PlaylistSidebar>,
-    selection: Option<SidebarSelection>,
+    history: Entity<History>,
+    _history: Subscription,
     expansion: motion::TransitionState<f32>,
     scroll: gpui_kit::base::VirtualListScrollHandle,
     _playlists: Subscription,
@@ -16,6 +18,7 @@ impl EventEmitter<Navigate> for Sidebar {}
 impl Sidebar {
     pub(super) fn new(
         playlists: Entity<crate::playlists::PlaylistSidebar>,
+        history: Entity<History>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -32,16 +35,10 @@ impl Sidebar {
             ),
             _bounds: cx.observe_window_bounds(window, |_, _, cx| cx.notify()),
             playlists,
-            selection: Some(SidebarSelection::Navigation(SidebarItem::Library)),
+            _history: cx.observe(&history, |_, _, cx| cx.notify()),
+            history,
             expansion: motion::TransitionState::default(),
             scroll: gpui_kit::base::VirtualListScrollHandle::new(),
-        }
-    }
-    pub(super) fn select(&mut self, route: &Route, cx: &mut Context<Self>) {
-        let selection = route.sidebar_selection();
-        if self.selection != selection {
-            self.selection = selection;
-            cx.notify();
         }
     }
     // Header and body share one retained timeline, independent of their element IDs.
@@ -64,11 +61,12 @@ impl Sidebar {
         let sizes = self
             .playlists
             .update(cx, |view, cx| view.sidebar_sizes(expanded, cx));
+        let selection = self.history.read(cx).current.sidebar_selection();
         let list = v_virtual_list(
             cx.entity(),
             "sidebar-items",
             sizes,
-            |this, range, window, cx| {
+            move |this, range, window, cx| {
                 range
                     .map(|index| {
                         if index == 0 {
@@ -76,13 +74,7 @@ impl Sidebar {
                         } else {
                             let expanded = this.expansion(window, cx);
                             this.playlists.update(cx, |view, cx| {
-                                view.sidebar_row(
-                                    index,
-                                    this.selection.as_ref(),
-                                    expanded,
-                                    window,
-                                    cx,
-                                )
+                                view.sidebar_row(index, selection.as_ref(), expanded, window, cx)
                             })
                         }
                     })
@@ -124,6 +116,7 @@ impl Sidebar {
             )))
             .flex()
             .flex_col();
+        let selection = self.history.read(cx).current.sidebar_selection();
         for item in SidebarItem::ORDERED {
             let label = item.label();
             if item == SidebarItem::Downloads && !crate::downloads::enabled(cx) {
@@ -132,7 +125,7 @@ impl Sidebar {
             if item == SidebarItem::MediaSources && !sources_enabled {
                 continue;
             }
-            let selected = self.selection == Some(SidebarSelection::Navigation(item));
+            let selected = selection == Some(SidebarSelection::Navigation(item));
             if item == SidebarItem::Liked {
                 items = items.child(
                     div()
@@ -144,24 +137,14 @@ impl Sidebar {
                         .bg(rgb(crate::theme::colors(cx).border)),
                 );
             }
-            let hover = window.use_keyed_state(
-                ElementId::from((ElementId::Name("nav-hover".into()), label)),
-                cx,
-                |_, _| false,
-            );
-            let alpha = motion::transition(
-                (
-                    ElementId::from((ElementId::Name("nav-fill".into()), label)),
-                    "value",
-                ),
-                if selected {
-                    0.1
-                } else if *hover.read(cx) {
-                    0.05
-                } else {
-                    0.
-                },
-                standard(250),
+            let hover_key = ElementId::from((ElementId::Name("nav-hover".into()), label));
+            let fill_key = ElementId::from((ElementId::Name("nav-fill".into()), label));
+            let (hover, alpha) = crate::surface::hover_progress(
+                hover_key,
+                (fill_key, "value").into(),
+                0. ..=0.05,
+                selected.then_some(0.1),
+                250,
                 window,
                 cx,
             );
@@ -202,7 +185,7 @@ impl Sidebar {
                         )
                     })
                     .child(icon(
-                        label,
+                        item.icon(),
                         22. - 2. * expanded,
                         if selected {
                             crate::theme::colors(cx).accent
@@ -222,6 +205,7 @@ impl Sidebar {
                             circle(
                                 "heart-mode",
                                 "assets.heart_mode",
+                                Icon::HeartMode,
                                 26.,
                                 if crate::recommendations::heartbeat_active(cx) {
                                     crate::theme::colors(cx).accent
@@ -258,10 +242,7 @@ impl Sidebar {
                     .when(!collapsed, |row| {
                         let hover = hover.clone();
                         row.on_hover(move |value, _, cx| {
-                            hover.update(cx, |hover, cx| {
-                                *hover = *value;
-                                cx.notify();
-                            })
+                            crate::surface::set_hover(&hover, *value, cx)
                         })
                     })
                     .when(collapsed, |row| {
@@ -276,10 +257,7 @@ impl Sidebar {
                                     .absolute()
                                     .inset_0()
                                     .on_hover(move |value, _, cx| {
-                                        hover.update(cx, |hover, cx| {
-                                            *hover = *value;
-                                            cx.notify();
-                                        })
+                                        crate::surface::set_hover(&hover, *value, cx)
                                     }),
                             ),
                             label,

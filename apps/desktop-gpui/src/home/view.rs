@@ -1,8 +1,9 @@
 use super::{HomeView, data};
+use crate::model::TrackPresentation as _;
 use crate::surface::{card, hover_card};
 use crate::theme::tokens;
 use crate::{
-    assets::icon,
+    assets::{Icon, icon},
     controls::{ActionButton, tint},
     navigation::{Navigate, Route},
     online::data::{CollectionKind, DetailRoute},
@@ -232,9 +233,9 @@ impl HomeView {
                                     ActionButton::labeled(
                                         "hero-play",
                                         crate::tr!("daily.play_now"),
-                                        "assets.play",
                                         32.,
                                     )
+                                    .icon(Icon::Play)
                                     .primary()
                                     .round()
                                     .on_click(cx.listener(
@@ -248,9 +249,9 @@ impl HomeView {
                                     ActionButton::labeled(
                                         "hero-append",
                                         crate::tr!("daily.add_to_queue"),
-                                        "assets.create_playlist",
                                         32.,
                                     )
+                                    .icon(Icon::Plus)
                                     .round()
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
@@ -325,22 +326,22 @@ impl HomeView {
                 (
                     crate::tr!("assets.feeling_lucky"),
                     crate::tr!("home.play_a_random_track"),
-                    "assets.feeling_lucky",
+                    Icon::Dices,
                 ),
                 (
                     crate::tr!("assets.daily_picks"),
                     crate::tr!("home.fresh_picks_every_day"),
-                    "assets.daily_picks",
+                    Icon::CalendarDays,
                 ),
                 (
                     crate::tr!("assets.heart_mode"),
                     crate::tr!("home.smart_play_by_your_taste"),
-                    "assets.heart_mode",
+                    Icon::HeartMode,
                 ),
                 (
                     crate::tr!("assets.personal_fm"),
                     crate::tr!("home.endless_recommendations"),
-                    "assets.personal_fm",
+                    Icon::Radio,
                 ),
             ]
             .into_iter()
@@ -449,14 +450,7 @@ impl HomeView {
                     .items_center()
                     .gap(px(8.))
                     .text_color(tint(crate::theme::colors(cx).muted, 0.4))
-                    .child(
-                        icon(
-                            "assets.listening_history",
-                            28.,
-                            crate::theme::colors(cx).muted,
-                        )
-                        .opacity(0.4),
-                    )
+                    .child(icon(Icon::Headphones, 28., crate::theme::colors(cx).muted).opacity(0.4))
                     .child(if self.stats_task.is_some() {
                         crate::tr!("home.reading_listening_history")
                     } else {
@@ -500,7 +494,7 @@ impl HomeView {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .child(icon("assets.play", 20., tokens::WHITE)),
+                                        .child(icon(Icon::Play, 20., tokens::WHITE)),
                                 ),
                         )
                         .child(

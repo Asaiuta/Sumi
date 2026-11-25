@@ -11,17 +11,17 @@ impl LibraryView {
         let mut fields = Vec::new();
         if !artist {
             fields.push((
-                "account.artists",
+                Icon::Mic,
                 collection.map(|c| c.artist.clone()).unwrap_or_default(),
             ));
         }
         fields.push((
-            "account.play_queue",
+            Icon::ListMusic,
             crate::tf!("cloud.tracks", a0 = collection.map_or(0, |c| c.count)),
         ));
         if artist {
             fields.push((
-                "account.albums",
+                Icon::Disc,
                 crate::tf!(
                     "library.albums",
                     a0 = collection.map_or(0, |c| c.albums.len())
@@ -29,7 +29,7 @@ impl LibraryView {
             ));
         }
         fields.push((
-            "assets.duration",
+            Icon::Hourglass,
             crate::tf!(
                 "library.about",
                 a0 = timestamp(collection.map_or(0., |c| c.duration))
@@ -75,7 +75,7 @@ impl LibraryView {
                         ]
                         .map(|(label, albums)| {
                             let selected = self.show_albums() == albums;
-                            gpui_kit::base::Button::new(label)
+                            gpui_kit::base::Button::new(("library-artist-tab", usize::from(albums)))
                                 .w(px(60.))
                                 .h(px(40.))
                                 .flex()

@@ -162,10 +162,10 @@ impl Stage {
         let width = f32::from(window.viewport_size().width);
         let mut stage = div()
             .absolute()
-            .top(px(56.))
+            .top(px(super::TOOLBAR_HEIGHT))
             .left_0()
             .w_full()
-            .h(px(style.height() - 56.));
+            .h(px(style.height() - super::TOOLBAR_HEIGHT));
         for row in &self.rows {
             let mut pose = row.from.mix(row.target, progress);
             // Bound the glyph atlas's font-size identities during repeated
@@ -177,9 +177,9 @@ impl Stage {
                 continue;
             }
             let anchor = match row.item.alignment {
-                0 => 24.,
-                2 => width - 24.,
-                _ => width / 2.,
+                preferences::LyricAlignment::Left => 24.,
+                preferences::LyricAlignment::Center => width / 2.,
+                preferences::LyricAlignment::Right => width - 24.,
             };
             let left = anchor * (1. - pose.scale) + 24. * pose.scale;
             let available = (width - 48.).max(0.);
@@ -207,9 +207,9 @@ impl Stage {
                     )
             } else {
                 match row.item.alignment {
-                    0 => 0.,
-                    2 => available - row.geometry.width,
-                    _ => (available - row.geometry.width) / 2.,
+                    preferences::LyricAlignment::Left => 0.,
+                    preferences::LyricAlignment::Center => (available - row.geometry.width) / 2.,
+                    preferences::LyricAlignment::Right => available - row.geometry.width,
                 }
             };
             let geometry = row.geometry.clone();

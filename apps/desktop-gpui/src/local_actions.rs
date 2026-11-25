@@ -12,6 +12,17 @@ pub struct Outcome {
     pub failures: Vec<String>,
 }
 
+pub async fn execute_and_refresh(
+    client: &crate::client::Client,
+    operation: Operation,
+    targets: Vec<(String, String)>,
+) -> Outcome {
+    let outcome = execute(&client.services, operation, targets).await;
+    client.send(crate::client::Command::Library);
+    client.likes.refresh();
+    outcome
+}
+
 pub async fn execute(
     app: &AppServices,
     operation: Operation,

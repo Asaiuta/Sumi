@@ -24,7 +24,7 @@ pub enum Changed {
     Updated,
 }
 pub struct Sources {
-    pub client: Arc<Client>,
+    client: Arc<Client>,
     pub items: Vec<WebDavSourceRecord>,
     pub revision: u64,
     pub error: Option<crate::i18n::Message>,
@@ -55,13 +55,7 @@ impl Sources {
         if self.subscription.is_none() {
             let updates = self.client.updates.subscribe(crate::updates::PROVIDERS);
             let _ = updates.try_recv();
-            self.subscription = Some(cx.spawn(async move |this, cx| {
-                while updates.recv().await.is_ok() {
-                    if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
-                        break;
-                    }
-                }
-            }));
+            self.subscription = Some(crate::updates::observe(updates, cx, Self::refresh));
         }
         if self.busy() {
             self.refresh_pending = true;

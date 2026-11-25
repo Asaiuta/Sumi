@@ -180,10 +180,20 @@ impl Folders {
             .filter(|root| root.source_kind == "local")
             .map(|root| normalize(&root.source_path))
             .collect();
+        let mut counts = HashMap::<&str, usize>::new();
+        let mut folder_order = Vec::new();
+        for track in &library.tracks {
+            let count = counts.entry(&track.folder_key).or_default();
+            if *count == 0 {
+                folder_order.push(track.folder_key.as_str());
+            }
+            *count += 1;
+        }
         let mut nodes = BTreeMap::<String, Folder>::new();
         let mut track_count = 0;
-        for track in &library.tracks {
-            let Some(path) = paths.get(track.folder_key.as_str()) else {
+        for key in folder_order {
+            let count = counts[key];
+            let Some(path) = paths.get(key) else {
                 continue;
             };
             let root = scan_root(path, &roots);
@@ -213,13 +223,13 @@ impl Folders {
                     count: 0,
                     has_children: false,
                 });
-                node.count += 1;
+                node.count += count;
                 node.has_children |= depth + 1 < ancestry.len();
             }
-            track_count += 1;
+            track_count += count;
         }
         let mut ordered: Vec<_> = nodes.into_values().collect();
-        ordered.sort_by_key(|node| node.name.to_lowercase());
+        ordered.sort_by_cached_key(|node| node.name.to_lowercase());
         let mut children: HashMap<Option<String>, Vec<Folder>> = HashMap::new();
         for node in ordered {
             children
@@ -253,15 +263,18 @@ mod tests {
     use super::*;
     #[test]
     fn keyboard_focus_expansion_and_selection_are_separate() {
-        let library: Library = serde_json::from_value(serde_json::json!({
-            "revision":"1", "total_count":2, "total_size_bytes":0,
-            "roots":[{"source_kind":"local","source_path":"D:/Music"}],
-            "folders":[{"key":"a","path":"D:/Music/Evening/Session 1"},
-                       {"key":"b","path":"D:/Music/Morning"}],
-            "tracks":[{"track_key":1,"media_id":"a","file_name":"a.wav","folder_key":"a"},
-                      {"track_key":2,"media_id":"b","file_name":"b.wav","folder_key":"b"}]
-        }))
-        .expect("library");
+        let mut first = crate::model::test_support::track(1, "a", "a.wav");
+        first.folder_key = "a".into();
+        let mut second = crate::model::test_support::track(2, "b", "b.wav");
+        second.folder_key = "b".into();
+        let library = crate::model::test_support::library(
+            vec![first, second],
+            vec![
+                crate::model::test_support::folder("a", "D:/Music/Evening/Session 1"),
+                crate::model::test_support::folder("b", "D:/Music/Morning"),
+            ],
+            vec![crate::model::test_support::root("local", "D:/Music")],
+        );
         let folders = Folders::build(&library);
         let mut tree = TreeState::default();
         tree.reset(&folders);
@@ -295,18 +308,24 @@ mod tests {
     }
     #[test]
     fn longest_root_and_segment_boundaries_keep_sibling_folders_separate() {
-        let library: Library = serde_json::from_value(serde_json::json!({
-            "revision":"1", "total_count":3, "total_size_bytes":0,
-            "roots":[{"source_kind":"local","source_path":"\\\\?\\D:\\Music"},
-                     {"source_kind":"local","source_path":"D:/Music/Live"}],
-            "folders":[{"key":"a","path":"D:/Music/Album"},
-                       {"key":"b","path":"D:/Music/Live/Set"},
-                       {"key":"c","path":"D:/Music2"}],
-            "tracks":[{"track_key":1,"media_id":"a","file_name":"a.wav","folder_key":"a"},
-                      {"track_key":2,"media_id":"b","file_name":"b.wav","folder_key":"b"},
-                      {"track_key":3,"media_id":"c","file_name":"c.wav","folder_key":"c"}]
-        }))
-        .expect("library");
+        let mut first = crate::model::test_support::track(1, "a", "a.wav");
+        first.folder_key = "a".into();
+        let mut second = crate::model::test_support::track(2, "b", "b.wav");
+        second.folder_key = "b".into();
+        let mut third = crate::model::test_support::track(3, "c", "c.wav");
+        third.folder_key = "c".into();
+        let library = crate::model::test_support::library(
+            vec![first, second, third],
+            vec![
+                crate::model::test_support::folder("a", "D:/Music/Album"),
+                crate::model::test_support::folder("b", "D:/Music/Live/Set"),
+                crate::model::test_support::folder("c", "D:/Music2"),
+            ],
+            vec![
+                crate::model::test_support::root("local", r"\\?\D:\Music"),
+                crate::model::test_support::root("local", "D:/Music/Live"),
+            ],
+        );
         let folders = Folders::build(&library);
         assert_eq!(folders.track_count, 3);
         assert_eq!(folders.get("D:/Music").expect("root").count, 1);

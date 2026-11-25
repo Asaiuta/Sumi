@@ -1,4 +1,6 @@
 use super::*;
+
+use crate::assets::Icon;
 use crate::theme::tokens;
 use crate::{
     controls::{ActionButton, tint},
@@ -9,6 +11,8 @@ use gpui_kit::base::Button;
 use gpui_kit::prelude::FluentBuilder;
 use std::time::Duration;
 use sumi_app::application::downloads::{Action, DownloadJob, DownloadPage, Status};
+
+const PAGE_SIZE: usize = 200;
 
 struct ProgressCell {
     client: Arc<Client>,
@@ -124,18 +128,9 @@ probe_content!(DownloadsView, |view| (
 impl DownloadsView {
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let updates = client.updates.subscribe(crate::updates::DOWNLOADS);
-        let task = cx.spawn(async move |this, cx| {
-            while updates.recv().await.is_ok() {
-                if this
-                    .update(cx, |s, cx| {
-                        if s.active {
-                            s.refresh(cx);
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        let task = crate::updates::observe(updates, cx, |s, cx| {
+            if s.active {
+                s.refresh(cx);
             }
         });
         let state = super::owner(cx);
@@ -198,9 +193,12 @@ impl DownloadsView {
         let app = self.client.services.clone();
         let filter = self.filter;
         let offset = self.offset;
-        let work = cx
-            .background_executor()
-            .spawn(async move { app.downloads().page(filter, offset, 200)?.result().await });
+        let work = cx.background_executor().spawn(async move {
+            app.downloads()
+                .page(filter, offset, PAGE_SIZE)?
+                .result()
+                .await
+        });
         self.fetch = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |s, cx| {
@@ -285,7 +283,7 @@ impl DownloadsView {
                 loop {
                     let page = app
                         .downloads()
-                        .page(Filter::Done, offset, 200)?
+                        .page(Filter::Done, offset, PAGE_SIZE)?
                         .result()
                         .await?;
                     let count = page.jobs.len();
@@ -345,9 +343,13 @@ impl DownloadsView {
             Status::Cancelled => crate::tr!("downloads.canceled"),
         };
         let action = match job.status {
-            Status::Queued | Status::Downloading => Some(("assets.pause", Action::Pause)),
-            Status::Paused => Some(("downloads.resume", Action::Resume)),
-            Status::Failed | Status::Cancelled => Some(("cloud.retry", Action::Retry)),
+            Status::Queued | Status::Downloading => {
+                Some(("assets.pause", Icon::Pause, Action::Pause))
+            }
+            Status::Paused => Some(("downloads.resume", Icon::Play, Action::Resume)),
+            Status::Failed | Status::Cancelled => {
+                Some(("cloud.retry", Icon::Refresh, Action::Retry))
+            }
             Status::Done => None,
         };
         let card = div()
@@ -467,18 +469,17 @@ impl DownloadsView {
                         format!("{}:{:02}", duration / 60, duration % 60)
                     }),
             )
-            .when_some(action, |el, (text, action)| {
+            .when_some(action, |el, (text, icon, action)| {
                 el.child(
-                    ActionButton::new(("download-action", id as u64), text, 28., colors.muted)
-                        .icon(if text == "assets.pause" {
-                            "assets.pause"
-                        } else if text == "downloads.resume" {
-                            "assets.play"
-                        } else {
-                            "assets.refresh"
-                        })
-                        .disabled(self.work.is_some())
-                        .on_click(cx.listener(move |s, _, _, cx| s.action(id, action, cx))),
+                    ActionButton::new(
+                        ("download-action", id as u64),
+                        text,
+                        icon,
+                        28.,
+                        colors.muted,
+                    )
+                    .disabled(self.work.is_some())
+                    .on_click(cx.listener(move |s, _, _, cx| s.action(id, action, cx))),
                 )
             })
             .when(
@@ -491,10 +492,10 @@ impl DownloadsView {
                         ActionButton::new(
                             ("download-cancel", id as u64),
                             "account.cancel",
+                            Icon::Close,
                             28.,
                             colors.muted,
                         )
-                        .icon("account.close")
                         .disabled(self.work.is_some())
                         .on_click(cx.listener(move |s, _, _, cx| s.action(id, Action::Cancel, cx))),
                     )
@@ -505,18 +506,15 @@ impl DownloadsView {
                     ActionButton::new(
                         ("download-folder", id as u64),
                         "assets.open_folder",
+                        Icon::FolderOpen,
                         28.,
                         colors.muted,
                     )
                     .on_click({
                         let path = job.file_path.clone();
                         move |_, _, cx| {
-                            if let Some(path) = &path
-                                && let Err(error) = crate::player::track_menu::open_location(
-                                    &path.to_string_lossy(),
-                                )
-                            {
-                                crate::feedback::show(crate::i18n::error(&error), true, cx);
+                            if let Some(path) = &path {
+                                cx.reveal_path(path);
                             }
                         }
                     }),
@@ -532,10 +530,10 @@ impl DownloadsView {
                         ActionButton::new(
                             ("download-delete", id as u64),
                             "downloads.delete",
+                            Icon::Trash,
                             28.,
                             colors.muted,
                         )
-                        .icon("assets.clear")
                         .disabled(self.work.is_some())
                         .on_click(cx.listener(move |s, _, window, cx| {
                             s.pending = Some(id);
@@ -564,13 +562,9 @@ impl Render for DownloadsView {
                 ))
             } else if let Some(error) = self.error.clone() {
                 div().child(label(error)).child(
-                    ActionButton::labeled(
-                        "download-retry-page",
-                        crate::tr!("cloud.retry"),
-                        "assets.refresh",
-                        32.,
-                    )
-                    .on_click(cx.listener(|s, _, _, cx| s.refresh(cx))),
+                    ActionButton::labeled("download-retry-page", crate::tr!("cloud.retry"), 32.)
+                        .icon(Icon::Refresh)
+                        .on_click(cx.listener(|s, _, _, cx| s.refresh(cx))),
                 )
             } else {
                 div().child(if self.fetch.is_some() {
@@ -582,7 +576,7 @@ impl Render for DownloadsView {
                 })
             };
             Some(crate::surface::state(
-                Some("assets.downloads"),
+                Some(Icon::Download),
                 content,
                 failed,
                 cx,
@@ -659,14 +653,10 @@ impl Render for DownloadsView {
             .child(div().flex_1())
             .when(enabled && self.filter == Filter::Done, |el| {
                 el.child(
-                    ActionButton::labeled(
-                        "download-play-all",
-                        crate::tr!("cloud.play_all"),
-                        "assets.play",
-                        32.,
-                    )
-                    .disabled(self.work.is_some() || count == 0)
-                    .on_click(cx.listener(|s, _, _, cx| s.play_all(cx))),
+                    ActionButton::labeled("download-play-all", crate::tr!("cloud.play_all"), 32.)
+                        .icon(Icon::Play)
+                        .disabled(self.work.is_some() || count == 0)
+                        .on_click(cx.listener(|s, _, _, cx| s.play_all(cx))),
                 )
             })
             .when(enabled, |el| {
@@ -674,9 +664,9 @@ impl Render for DownloadsView {
                     ActionButton::labeled(
                         "download-clear",
                         crate::tr!("downloads.clear_finished"),
-                        "assets.clear",
                         32.,
                     )
+                    .icon(Icon::Trash)
                     .disabled(self.work.is_some() || !completed)
                     .on_click(cx.listener(|s, _, window, cx| {
                         s.clear_pending = true;
@@ -693,23 +683,23 @@ impl Render for DownloadsView {
             .gap(px(12.))
             .pb(px(12.))
             .child(
-                ActionButton::labeled("download-prev", crate::tr!("downloads.previous"), "", 30.)
+                ActionButton::labeled("download-prev", crate::tr!("downloads.previous"), 30.)
                     .disabled(self.offset == 0)
                     .on_click(cx.listener(|s, _, _, cx| {
-                        s.offset = s.offset.saturating_sub(200);
+                        s.offset = s.offset.saturating_sub(PAGE_SIZE);
                         s.refresh(cx);
                     })),
             )
             .child(label(format!(
                 "{} / {}",
-                self.offset / 200 + 1,
-                count.div_ceil(200)
+                self.offset / PAGE_SIZE + 1,
+                count.div_ceil(PAGE_SIZE)
             )))
             .child(
-                ActionButton::labeled("download-next", crate::tr!("downloads.next"), "", 30.)
-                    .disabled(self.offset + 200 >= count)
+                ActionButton::labeled("download-next", crate::tr!("downloads.next"), 30.)
+                    .disabled(self.offset + PAGE_SIZE >= count)
                     .on_click(cx.listener(|s, _, _, cx| {
-                        s.offset += 200;
+                        s.offset += PAGE_SIZE;
                         s.refresh(cx);
                     })),
             )
@@ -741,7 +731,7 @@ impl Render for DownloadsView {
                             .gap(px(5.))
                             .text_size(px(13.))
                             .text_color(rgb(colors.muted))
-                            .child(crate::assets::icon("assets.library", 14., colors.muted))
+                            .child(crate::assets::icon(Icon::Music, 14., colors.muted))
                             .child(crate::tf!("daily.songs", count = count)),
                     ),
             )
@@ -782,13 +772,9 @@ impl Render for DownloadsView {
                 self.error.clone().filter(|_| enabled && len > 0),
                 |el, error| {
                     el.child(
-                        ActionButton::labeled(
-                            "download-retry-page",
-                            &error.to_string(),
-                            "assets.refresh",
-                            32.,
-                        )
-                        .on_click(cx.listener(|s, _, _, cx| s.refresh(cx))),
+                        ActionButton::labeled("download-retry-page", &error.to_string(), 32.)
+                            .icon(Icon::Refresh)
+                            .on_click(cx.listener(|s, _, _, cx| s.refresh(cx))),
                     )
                 },
             )
@@ -813,7 +799,7 @@ impl Render for DownloadsView {
                     .min_h_0(),
                 )
             })
-            .when(enabled && count > 200, |el| el.child(pagination))
+            .when(enabled && count > PAGE_SIZE, |el| el.child(pagination))
             .child(crate::confirmation::Confirmation::new(
                 "download-remove",
                 self.pending.is_some() || self.clear_pending,

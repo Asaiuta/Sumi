@@ -1,5 +1,5 @@
 //! Bounded DWM cover previews owned by the main window's native message loop.
-use std::{cell::RefCell, ffi::c_void, ptr, slice, sync::Arc};
+use std::{cell::RefCell, ffi::c_void, ptr, slice};
 
 use anyhow::{Result, bail, ensure};
 use image::RgbaImage;
@@ -18,9 +18,10 @@ use windows_sys::Win32::{
 };
 use windows_sys::core::BOOL;
 
-const MAX_EDGE: u32 = 640;
-pub(super) const WM_DWMSENDICONICTHUMBNAIL: u32 = 0x0323;
-pub(super) const WM_DWMSENDICONICLIVEPREVIEWBITMAP: u32 = 0x0326;
+pub(super) const MAX_EDGE: u32 = 640;
+pub(super) use windows_sys::Win32::UI::WindowsAndMessaging::{
+    WM_DWMSENDICONICLIVEPREVIEWBITMAP, WM_DWMSENDICONICTHUMBNAIL,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Key {
@@ -39,11 +40,6 @@ impl Key {
             revision: artwork.revision,
         })
     }
-}
-
-pub(crate) struct Update {
-    pub key: Option<Key>,
-    pub pixels: Option<Arc<RgbaImage>>,
 }
 
 struct Bitmap(HBITMAP);
@@ -112,34 +108,36 @@ impl Drop for Bitmap {
 
 #[derive(Default)]
 pub(super) struct Cache {
-    key: Option<Key>,
-    pixels: Option<Arc<RgbaImage>>,
+    pixels: Option<RgbaImage>,
     live: Option<Bitmap>,
     thumbnail: Option<((u16, u16), Bitmap)>,
 }
 
 impl Cache {
-    pub fn set_target(&mut self, key: Option<Key>) {
-        if self.key != key {
-            self.key = key;
-            self.pixels = None;
-            self.live = None;
-            self.thumbnail = None;
+    // The native owner validates request identity before publishing. The callback
+    // cache owns only the accepted pixels and lazily materialized DWM bitmaps.
+    pub fn set_image(&mut self, pixels: Option<RgbaImage>) -> Result<()> {
+        *self = Self::default();
+        if let Some(pixels) = pixels {
+            let (width, height) = pixels.dimensions();
+            ensure!(
+                width > 0 && height > 0 && width <= MAX_EDGE && height <= MAX_EDGE,
+                "taskbar cover preview exceeds its pixel bound"
+            );
+            self.pixels = Some(pixels);
         }
+        Ok(())
     }
 
-    pub fn set_image(&mut self, key: &Key, pixels: Arc<RgbaImage>) -> Result<bool> {
-        if self.key.as_ref() != Some(key) {
-            return Ok(false);
-        }
-        let live = Bitmap::new(&pixels)?;
-        self.pixels = Some(pixels);
-        self.live = Some(live);
-        self.thumbnail = None;
-        Ok(true)
+    #[cfg(test)]
+    pub fn cached_thumbnail_size(&self) -> Option<(u16, u16)> {
+        self.thumbnail.as_ref().map(|(size, _)| *size)
     }
 
-    pub fn live_bitmap(&self) -> Option<HBITMAP> {
+    pub fn live_bitmap(&mut self) -> Option<HBITMAP> {
+        if self.live.is_none() {
+            self.live = Some(Bitmap::new(self.pixels.as_ref()?).ok()?);
+        }
         self.live.as_ref().map(|bitmap| bitmap.0)
     }
 
@@ -157,7 +155,7 @@ impl Cache {
             return Some(bitmap.0);
         }
         let source = self.pixels.as_ref()?;
-        let pixels = Arc::new(image::imageops::thumbnail(source.as_ref(), width, height));
+        let pixels = image::imageops::thumbnail(source, width, height);
         let bitmap = Bitmap::new(&pixels).ok()?;
         let handle = bitmap.0;
         self.thumbnail = Some((requested, bitmap));
@@ -176,10 +174,6 @@ pub(super) fn set_window_preview(hwnd: HWND, enabled: bool) -> Result<()> {
             size,
         )
     };
-    ensure!(
-        force >= 0,
-        "DwmSetWindowAttribute(force iconic) failed: {force:#x}"
-    );
     let bitmap = unsafe {
         DwmSetWindowAttribute(
             hwnd,
@@ -188,6 +182,10 @@ pub(super) fn set_window_preview(hwnd: HWND, enabled: bool) -> Result<()> {
             size,
         )
     };
+    ensure!(
+        force >= 0,
+        "DwmSetWindowAttribute(force iconic) failed: {force:#x}"
+    );
     ensure!(
         bitmap >= 0,
         "DwmSetWindowAttribute(iconic bitmap) failed: {bitmap:#x}"
@@ -207,15 +205,15 @@ pub(super) fn invalidate_iconic_bitmaps(hwnd: HWND) -> Result<()> {
 pub(super) fn send_iconic_message(
     hwnd: HWND,
     message: u32,
-    wparam: usize,
+    lparam: isize,
     cache: &RefCell<Cache>,
 ) -> bool {
     let bitmap = {
         let mut cache = cache.borrow_mut();
         match message {
             WM_DWMSENDICONICTHUMBNAIL => {
-                let width = (wparam >> 16) as u16;
-                let height = wparam as u16;
+                let width = (lparam >> 16) as u16;
+                let height = lparam as u16;
                 cache.thumbnail_bitmap(width, height)
             }
             WM_DWMSENDICONICLIVEPREVIEWBITMAP => cache.live_bitmap(),
@@ -248,6 +246,7 @@ fn premultiplied_bgra(rgba: [u8; 4]) -> [u8; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn preview_key_requires_current_track_artwork() {
@@ -257,9 +256,8 @@ mod tests {
         };
         let artwork = crate::client::Artwork {
             media_id: Some("track-a".into()),
-            bytes: Arc::new(vec![1]),
+            bytes: Arc::from([1]),
             revision: 7,
-            ..Default::default()
         };
         assert_eq!(Key::current(&playback, &artwork).unwrap().revision, 7);
         let stale = crate::client::Artwork {
@@ -268,7 +266,7 @@ mod tests {
         };
         assert!(Key::current(&playback, &stale).is_none());
         let empty = crate::client::Artwork {
-            bytes: Arc::new(Vec::new()),
+            bytes: Arc::from([]),
             ..artwork
         };
         assert!(Key::current(&playback, &empty).is_none());
@@ -282,29 +280,34 @@ mod tests {
     }
 
     #[test]
-    fn replacing_or_clearing_a_target_releases_bounded_cached_pixels() {
+    fn cache_lazily_materializes_and_releases_both_bitmap_sizes() {
         let mut cache = Cache::default();
-        let first = Key {
-            media_id: "one".into(),
-            revision: 1,
-        };
-        let second = Key {
-            media_id: "two".into(),
-            revision: 2,
-        };
-        cache.set_target(Some(first.clone()));
-        assert!(
-            !cache
-                .set_image(&second, Arc::new(RgbaImage::new(1, 1)))
-                .unwrap()
-        );
-        cache.set_target(Some(second.clone()));
-        let pixels = Arc::new(RgbaImage::from_pixel(2, 1, image::Rgba([1, 2, 3, 255])));
-        assert!(cache.set_image(&second, pixels).unwrap());
-        assert!(cache.live_bitmap().is_some());
+        cache
+            .set_image(Some(RgbaImage::from_pixel(
+                2,
+                1,
+                image::Rgba([1, 2, 3, 255]),
+            )))
+            .unwrap();
+        assert!(cache.live.is_none());
+        assert!(cache.thumbnail.is_none());
         assert!(cache.thumbnail_bitmap(1, 1).is_some());
-        cache.set_target(None);
+        assert!(
+            cache.live.is_none(),
+            "a thumbnail does not allocate a live bitmap"
+        );
+        assert!(cache.live_bitmap().is_some());
+        cache.set_image(Some(RgbaImage::new(1, 2))).unwrap();
+        assert!(cache.live.is_none());
+        assert!(cache.thumbnail.is_none());
+        cache.set_image(None).unwrap();
         assert!(cache.live_bitmap().is_none());
         assert!(cache.thumbnail_bitmap(1, 1).is_none());
+        assert!(
+            cache
+                .set_image(Some(RgbaImage::new(MAX_EDGE + 1, 1)))
+                .is_err()
+        );
+        assert!(cache.pixels.is_none());
     }
 }

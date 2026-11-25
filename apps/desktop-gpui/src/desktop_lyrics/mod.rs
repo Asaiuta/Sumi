@@ -5,7 +5,7 @@ mod native;
 mod placement;
 mod stage;
 mod text;
-pub(crate) mod timing;
+use crate::lyric_timing as timing;
 mod toolbar;
 
 use crate::{
@@ -20,6 +20,9 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+
+const WINDOW_TITLE: &str = "Sumi Desktop Lyric";
+const TOOLBAR_HEIGHT: f32 = 56.;
 
 pub struct Controller {
     overlay: Option<WindowHandle<DesktopLyric>>,
@@ -73,7 +76,10 @@ pub fn sync(cx: &mut App) {
             focus: false,
             is_minimizable: false,
             window_background: WindowBackgroundAppearance::Transparent,
-            window_min_size: Some(size(px(400.), px(style.height()))),
+            window_min_size: Some(size(
+                px(preferences::DesktopLyricPlacement::MIN_WIDTH),
+                px(style.height()),
+            )),
             inactive_frame_interval: None,
             ..Default::default()
         },
@@ -124,7 +130,9 @@ pub(crate) fn probe_window(cx: &mut App) -> Option<usize> {
     let overlay = cx.global::<Controller>().overlay?;
     overlay
         .update(cx, |_, window, _| {
-            native::handle(window).map(|hwnd| hwnd as usize)
+            crate::platform::win32_window_handle(window)
+                .ok()
+                .map(|handle| handle.hwnd.get() as usize)
         })
         .ok()
         .flatten()
@@ -160,7 +168,7 @@ pub struct DesktopLyric {
 }
 impl DesktopLyric {
     fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        window.set_window_title("Sumi Desktop Lyric");
+        window.set_window_title(WINDOW_TITLE);
         let style = cx.global::<Preferences>().desktop_lyric.clone();
         let initial = size(window.viewport_size().width, px(style.height()));
         let origin = style
@@ -177,48 +185,38 @@ impl DesktopLyric {
         let updates = client
             .updates
             .subscribe(crate::updates::PLAYBACK | crate::updates::LYRICS);
-        let task = cx.spawn(async move |this, cx| {
-            while updates.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        let playback = this
-                            .client
-                            .playback
-                            .lock()
-                            .expect("playback state poisoned")
-                            .clone();
-                        let lyrics = this
-                            .client
-                            .lyrics
-                            .lock()
-                            .expect("lyrics state poisoned")
-                            .clone();
-                        let now = Instant::now();
-                        let source_changed = this.playback.file_path != playback.file_path;
-                        let seek = playback.seek_revision != this.playback.seek_revision
-                            || (playback.at(now) - this.playback.at(now)).abs() > 0.5;
-                        let changed = source_changed
-                            || seek
-                            || !crate::player::same_presentation(&this.playback, &playback)
-                            || this.lyrics.revision != lyrics.revision;
-                        if source_changed {
-                            this.stage = stage::Stage::default();
-                        } else if seek {
-                            let offset = cx.global::<Preferences>().lyric_offsets.get(&playback);
-                            this.stage.seek(
-                                crate::lyric_clock::LyricClock::new(&playback, offset).at(now),
-                            );
-                        }
-                        this.playback = playback;
-                        this.lyrics = lyrics;
-                        if changed && this.visible && !this.released {
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        let task = crate::updates::observe(updates, cx, |this, cx| {
+            let playback = this
+                .client
+                .playback
+                .lock()
+                .expect("playback state poisoned")
+                .clone();
+            let lyrics = this
+                .client
+                .lyrics
+                .lock()
+                .expect("lyrics state poisoned")
+                .clone();
+            let now = Instant::now();
+            let source_changed = this.playback.file_path != playback.file_path;
+            let seek = playback.seek_revision != this.playback.seek_revision
+                || (playback.at(now) - this.playback.at(now)).abs() > 0.5;
+            let changed = source_changed
+                || seek
+                || !crate::player::same_presentation(&this.playback, &playback)
+                || this.lyrics.revision != lyrics.revision;
+            if source_changed {
+                this.stage = stage::Stage::default();
+            } else if seek {
+                let offset = cx.global::<Preferences>().lyric_offsets.get(&playback);
+                this.stage
+                    .seek(crate::lyric_clock::LyricClock::new(&playback, offset).at(now));
+            }
+            this.playback = playback;
+            this.lyrics = lyrics;
+            if changed && this.visible && !this.released {
+                cx.notify();
             }
         });
         let playback = client.playback.lock().unwrap().clone();

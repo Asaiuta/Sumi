@@ -8,7 +8,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use async_channel::Sender;
 use windows::{
     Win32::{
         Foundation::{
@@ -46,12 +45,11 @@ pub enum Event {
     Hotkey {
         generation: u64,
         action: crate::shortcuts::Action,
-        combination: u32,
     },
 }
 
 struct CallbackState {
-    sender: Sender<Event>,
+    sender: async_channel::Sender<super::Message>,
     wake_message: u32,
     tray_message: u32,
     taskbar_created: u32,
@@ -73,13 +71,16 @@ pub struct NativeHost {
     tray_present: bool,
     media: Option<super::smtc::Smtc>,
     taskbar: Option<super::taskbar::Taskbar>,
-    cover_preview: Option<super::taskbar_preview::Key>,
     hotkeys: super::hotkeys::native::Registry,
     _main_thread: PhantomData<Rc<()>>,
 }
 
 impl NativeHost {
-    pub fn install(hwnd: isize, wake_message: u32, sender: Sender<Event>) -> Result<Self> {
+    pub fn install(
+        hwnd: isize,
+        wake_message: u32,
+        sender: async_channel::Sender<super::Message>,
+    ) -> Result<Self> {
         let hwnd = HWND(hwnd as _);
         // SAFETY: validation precedes any operation on the borrowed HWND.
         unsafe {
@@ -129,7 +130,6 @@ impl NativeHost {
             tray_present: false,
             media: None,
             taskbar: None,
-            cover_preview: None,
             hotkeys: super::hotkeys::native::Registry::new(hwnd),
             _main_thread: PhantomData,
         };
@@ -165,10 +165,6 @@ impl NativeHost {
                 self.callback.as_ref().attached.get() && IsWindow(Some(self.hwnd)).as_bool(),
                 "main window no longer exists"
             );
-            ensure!(
-                GetWindowThreadProcessId(self.hwnd, None) == GetCurrentThreadId(),
-                "native operation must run on the window thread"
-            );
         }
         Ok(())
     }
@@ -189,14 +185,6 @@ impl NativeHost {
             registered: self.hotkeys.active(),
             conflicts,
         })
-    }
-    pub fn accepts_hotkey(
-        &self,
-        generation: u64,
-        action: crate::shortcuts::Action,
-        combination: u32,
-    ) -> bool {
-        self.hotkeys.accepts(generation, action, combination)
     }
     pub fn probe_hotkey(
         &self,
@@ -227,48 +215,30 @@ impl NativeHost {
         Ok(())
     }
 
-    pub fn sync_cover_preview(
-        &mut self,
-        enabled: bool,
-        key: Option<super::taskbar_preview::Key>,
-    ) -> Result<()> {
+    pub fn set_cover_preview(&mut self, pixels: Option<image::RgbaImage>) -> Result<()> {
         self.ensure_window()?;
-        let target = if enabled { key } else { None };
-        if self.cover_preview == target {
-            return Ok(());
-        }
+        let enabled = pixels.is_some();
+        // Publish pixels before enabling DWM callbacks, and release the RefCell
+        // borrow before entering Win32 (which can synchronously reenter us).
         unsafe {
             self.callback
                 .as_ref()
                 .cover_preview
                 .borrow_mut()
-                .set_target(target.clone());
+                .set_image(pixels)?;
         }
-        super::taskbar_preview::set_window_preview(self.hwnd.0.cast(), target.is_some())?;
-        self.cover_preview = target;
-        Ok(())
-    }
-
-    pub fn set_cover_preview(&mut self, update: super::taskbar_preview::Update) -> Result<()> {
-        self.ensure_window()?;
-        let Some(key) = update.key else {
-            return self.sync_cover_preview(false, None);
-        };
-        if self.cover_preview.as_ref() != Some(&key) {
-            return Ok(());
-        }
-        let Some(pixels) = update.pixels else {
-            return self.sync_cover_preview(false, None);
-        };
-        let changed = unsafe {
-            self.callback
-                .as_ref()
-                .cover_preview
-                .borrow_mut()
-                .set_image(&key, pixels)?
-        };
-        if changed {
-            super::taskbar_preview::invalidate_iconic_bitmaps(self.hwnd.0.cast())?;
+        if let Err(error) = super::taskbar_preview::set_window_preview(self.hwnd.0.cast(), enabled)
+        {
+            unsafe {
+                *self.callback.as_ref().cover_preview.borrow_mut() = Default::default();
+            }
+            if enabled
+                && let Err(rollback) =
+                    super::taskbar_preview::set_window_preview(self.hwnd.0.cast(), false)
+            {
+                log::error!("Cannot disable failed taskbar cover preview: {rollback:#}");
+            }
+            return Err(error);
         }
         Ok(())
     }
@@ -434,26 +404,8 @@ impl Drop for NativeHost {
         self.media = None;
         self.taskbar = None;
         unsafe {
-            let disabled = 0i32;
-            let _ = windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
-                self.hwnd.0.cast(),
-                windows_sys::Win32::Graphics::Dwm::DWMWA_FORCE_ICONIC_REPRESENTATION as u32,
-                (&disabled as *const i32).cast(),
-                size_of::<i32>() as u32,
-            );
-            let _ = windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
-                self.hwnd.0.cast(),
-                windows_sys::Win32::Graphics::Dwm::DWMWA_HAS_ICONIC_BITMAP as u32,
-                (&disabled as *const i32).cast(),
-                size_of::<i32>() as u32,
-            );
-            let _ =
-                windows_sys::Win32::Graphics::Dwm::DwmInvalidateIconicBitmaps(self.hwnd.0.cast());
-            self.callback
-                .as_ref()
-                .cover_preview
-                .borrow_mut()
-                .set_target(None);
+            let _ = super::taskbar_preview::set_window_preview(self.hwnd.0.cast(), false);
+            *self.callback.as_ref().cover_preview.borrow_mut() = Default::default();
             // NIM_DELETE identifies a shell resource by (HWND, id); it remains
             // necessary even if the owner HWND has already been destroyed.
             if self.tray_present {
@@ -509,7 +461,7 @@ unsafe extern "system" fn subclass_proc(
         let handled = super::taskbar_preview::send_iconic_message(
             hwnd.0.cast(),
             message,
-            wparam.0,
+            lparam.0,
             &state.cover_preview,
         );
         if handled {
@@ -520,7 +472,6 @@ unsafe extern "system" fn subclass_proc(
         super::hotkeys::native::event_action(wparam.0).map(|action| Event::Hotkey {
             generation: state.hotkey_generation.get(),
             action,
-            combination: lparam.0 as u32,
         })
     } else if message == state.wake_message {
         Some(Event::Show)
@@ -530,7 +481,9 @@ unsafe extern "system" fn subclass_proc(
         Some(Event::TaskbarButtonCreated)
     } else if message == WM_COMMAND && super::taskbar::click(wparam.0).is_some() {
         Some(Event::TaskbarClick(wparam.0))
-    } else if matches!(message, WM_SETTINGCHANGE | WM_THEMECHANGED) {
+    } else if message == WM_THEMECHANGED
+        || (message == WM_SETTINGCHANGE && unsafe { theme_setting(lparam.0) })
+    {
         Some(Event::ThemeChanged)
     } else if message == state.tray_message && ((lparam.0 as u32 >> 16) & 0xffff) == TRAY_ID {
         match lparam.0 as u32 & 0xffff {
@@ -545,12 +498,30 @@ unsafe extern "system" fn subclass_proc(
         return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
     };
     // System theme messages must still reach GPUI's original window procedure.
-    let admitted = event.is_some_and(|event| state.sender.try_send(event).is_ok());
+    let admitted =
+        event.is_some_and(|event| state.sender.try_send(super::Message::Native(event)).is_ok());
     if matches!(message, WM_SETTINGCHANGE | WM_THEMECHANGED) {
         return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
     }
     // Wake callers receive acknowledgement only after admission to the channel.
     LRESULT(isize::from(admitted))
+}
+
+/// WM_SETTINGCHANGE supplies a borrowed, NUL-terminated system parameter name.
+/// Compare only the theme parameter's length; do not scan an unrelated string.
+unsafe fn theme_setting(parameter: isize) -> bool {
+    if parameter == 0 {
+        return false;
+    }
+    let pointer = parameter as *const u16;
+    for (index, expected) in "ImmersiveColorSet".encode_utf16().chain([0]).enumerate() {
+        // SAFETY: called only for the documented WM_SETTINGCHANGE LPARAM. Stop
+        // at the first mismatch (including an earlier NUL).
+        if unsafe { *pointer.add(index) } != expected {
+            return false;
+        }
+    }
+    true
 }
 
 pub(super) struct OwnedIcon(pub(super) HICON);
@@ -673,48 +644,45 @@ pub(super) fn popup_is_foreground(hwnd: isize) -> bool {
     unsafe { IsWindow(Some(hwnd)).as_bool() && GetForegroundWindow() == hwnd }
 }
 
-/// Configure and show only the popup HWND. Must run on the foreground executor
-/// after releasing every App/Window borrow; these calls dispatch synchronously.
-pub(super) fn show_popup(hwnd: isize, rect: [i32; 4]) -> Result<()> {
+/// Apply the shared borderless, layered popup styles and set its z-order.
+/// Call on the owning window thread after releasing every GPUI borrow.
+pub(crate) fn configure_borderless_popup(
+    hwnd: isize,
+    bounds: Option<[i32; 4]>,
+    topmost: bool,
+) -> Result<()> {
     let hwnd = HWND(hwnd as _);
     unsafe {
-        ensure!(IsWindow(Some(hwnd)).as_bool(), "tray popup was destroyed");
-        ensure!(
-            GetWindowThreadProcessId(hwnd, None) == GetCurrentThreadId(),
-            "popup belongs to another thread"
-        );
-        // PopUp's initial style=0 becomes WS_CAPTION in Windows. Remove it before
-        // showing the first frame, without assigning ownership to the main HWND.
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-        SetLastError(ERROR_SUCCESS);
-        let previous = SetWindowLongPtrW(
-            hwnd,
-            GWL_STYLE,
-            (style & !(WS_CAPTION.0 as isize)) | WS_POPUP.0 as isize,
-        );
-        ensure!(
-            previous != 0 || GetLastError() == ERROR_SUCCESS,
-            "cannot set tray popup style"
-        );
+        let next = (style & !(WS_CAPTION.0 as isize)) | WS_POPUP.0 as isize;
+        if style != next {
+            SetLastError(ERROR_SUCCESS);
+            let previous = SetWindowLongPtrW(hwnd, GWL_STYLE, next);
+            ensure!(
+                previous != 0 || GetLastError() == ERROR_SUCCESS,
+                "cannot set popup style"
+            );
+        }
+
         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        SetLastError(ERROR_SUCCESS);
-        let previous = SetWindowLongPtrW(
-            hwnd,
-            GWL_EXSTYLE,
-            (style | WS_EX_TOOLWINDOW.0 as isize | WS_EX_LAYERED.0 as isize)
-                & !(WS_EX_APPWINDOW.0 as isize),
-        );
-        ensure!(
-            previous != 0 || GetLastError() == ERROR_SUCCESS,
-            "cannot set tray popup extended style"
-        );
+        let next = (style | WS_EX_TOOLWINDOW.0 as isize | WS_EX_LAYERED.0 as isize)
+            & !(WS_EX_APPWINDOW.0 as isize);
+        if style != next {
+            SetLastError(ERROR_SUCCESS);
+            let previous = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+            ensure!(
+                previous != 0 || GetLastError() == ERROR_SUCCESS,
+                "cannot set popup extended style"
+            );
+        }
+
         SetLayeredWindowAttributes(
             hwnd,
             windows::Win32::Foundation::COLORREF(0),
             255,
             LWA_ALPHA,
         )?;
-        // Surface rounding and shadow belong to GPUI, not an opaque DWM frame.
+
         let no_border = 0xfffffffeu32;
         let no_corners = 1u32;
         windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
@@ -729,18 +697,49 @@ pub(super) fn show_popup(hwnd: isize, rect: [i32; 4]) -> Result<()> {
             (&no_corners as *const u32).cast(),
             4,
         );
-        let width = rect[2] - rect[0];
-        let height = rect[3] - rect[1];
-        ensure!(width > 0 && height > 0, "invalid popup bounds");
-        SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            rect[0],
-            rect[1],
-            width,
-            height,
-            SWP_FRAMECHANGED | SWP_NOACTIVATE,
-        )?;
+
+        let insert_after = if topmost {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        };
+        let (x, y, width, height, flags) = match bounds {
+            Some(rect) => {
+                let width = rect[2] - rect[0];
+                let height = rect[3] - rect[1];
+                ensure!(width > 0 && height > 0, "invalid popup bounds");
+                (
+                    rect[0],
+                    rect[1],
+                    width,
+                    height,
+                    SWP_FRAMECHANGED | SWP_NOACTIVATE,
+                )
+            }
+            None => (
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+            ),
+        };
+        SetWindowPos(hwnd, Some(insert_after), x, y, width, height, flags)?;
+    }
+    Ok(())
+}
+
+/// Configure and show only the popup HWND. Must run on the foreground executor
+/// after releasing every App/Window borrow; these calls dispatch synchronously.
+pub(super) fn show_popup(hwnd: isize, rect: [i32; 4]) -> Result<()> {
+    let hwnd = HWND(hwnd as _);
+    unsafe {
+        ensure!(IsWindow(Some(hwnd)).as_bool(), "tray popup was destroyed");
+        ensure!(
+            GetWindowThreadProcessId(hwnd, None) == GetCurrentThreadId(),
+            "popup belongs to another thread"
+        );
+        configure_borderless_popup(hwnd.0 as isize, Some(rect), true)?;
         // Check residual non-client space after applying the popup style.
         let mut outer = windows::Win32::Foundation::RECT::default();
         let mut client = windows::Win32::Foundation::RECT::default();
@@ -749,6 +748,8 @@ pub(super) fn show_popup(hwnd: isize, rect: [i32; 4]) -> Result<()> {
         let dx = outer.right - outer.left - (client.right - client.left);
         let dy = outer.bottom - outer.top - (client.bottom - client.top);
         if dx != 0 || dy != 0 {
+            let width = rect[2] - rect[0];
+            let height = rect[3] - rect[1];
             SetWindowPos(
                 hwnd,
                 None,
@@ -794,6 +795,24 @@ pub(super) fn dark_menu_icons() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn theme_parameter_ignores_other_system_settings() {
+        assert!(!unsafe { super::theme_setting(0) });
+        for (name, expected) in [
+            ("ImmersiveColorSet", true),
+            ("", false),
+            ("Environment", false),
+            ("ImmersiveColorSetExtra", false),
+            ("Immersive", false),
+        ] {
+            let parameter: Vec<u16> = name.encode_utf16().chain([0]).collect();
+            assert_eq!(
+                unsafe { super::theme_setting(parameter.as_ptr() as isize) },
+                expected
+            );
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -828,28 +847,13 @@ mod tests {
             .unwrap()
         });
         let (sender, _) = async_channel::bounded(1);
-        let playback = crate::model::Playback {
-            media_id: Some("fixture".into()),
-            ..Default::default()
-        };
-        let artwork = crate::client::Artwork {
-            media_id: playback.media_id.clone(),
-            bytes: std::sync::Arc::new(vec![1]),
-            revision: 1,
-            ..Default::default()
-        };
-        let key = super::super::taskbar_preview::Key::current(&playback, &artwork).unwrap();
         let mut cache = super::super::taskbar_preview::Cache::default();
-        cache.set_target(Some(key.clone()));
         cache
-            .set_image(
-                &key,
-                std::sync::Arc::new(image::RgbaImage::from_pixel(
-                    64,
-                    32,
-                    image::Rgba([32, 160, 80, 255]),
-                )),
-            )
+            .set_image(Some(image::RgbaImage::from_pixel(
+                64,
+                32,
+                image::Rgba([32, 160, 80, 255]),
+            )))
             .unwrap();
         let state = Box::new(CallbackState {
             sender,
@@ -868,8 +872,8 @@ mod tests {
             subclass_proc(
                 window.0,
                 super::super::taskbar_preview::WM_DWMSENDICONICTHUMBNAIL,
-                WPARAM((120usize << 16) | 80),
-                LPARAM(0),
+                WPARAM(0),
+                LPARAM((120isize << 16) | 80),
                 SUBCLASS_ID,
                 pointer,
             )
@@ -884,6 +888,22 @@ mod tests {
                 pointer,
             )
         };
+        assert_eq!(
+            state.cover_preview.borrow().cached_thumbnail_size(),
+            Some((120, 80))
+        );
+        assert!(super::super::taskbar_preview::send_iconic_message(
+            window.0.0.cast(),
+            super::super::taskbar_preview::WM_DWMSENDICONICTHUMBNAIL,
+            (120isize << 16) | 80,
+            &state.cover_preview,
+        ));
+        assert!(super::super::taskbar_preview::send_iconic_message(
+            window.0.0.cast(),
+            super::super::taskbar_preview::WM_DWMSENDICONICLIVEPREVIEWBITMAP,
+            0,
+            &state.cover_preview,
+        ));
         assert_eq!(thumb.0, 0);
         assert_eq!(preview.0, 0);
         super::super::taskbar_preview::set_window_preview(window.0.0.cast(), false).unwrap();
@@ -938,11 +958,14 @@ mod tests {
                 pointer,
             );
         }
-        assert_eq!(
+        assert!(matches!(
             receiver.try_recv().unwrap(),
-            Event::Menu { x: -1200, y: 450 }
-        );
-        assert_eq!(receiver.try_recv().unwrap(), Event::TaskbarCreated);
+            super::super::Message::Native(Event::Menu { x: -1200, y: 450 })
+        ));
+        assert!(matches!(
+            receiver.try_recv().unwrap(),
+            super::super::Message::Native(Event::TaskbarCreated)
+        ));
         let command = ((THBN_CLICKED as usize) << 16) | 0x5201;
         unsafe {
             subclass_proc(
@@ -962,8 +985,14 @@ mod tests {
                 pointer,
             );
         }
-        assert_eq!(receiver.try_recv().unwrap(), Event::TaskbarButtonCreated);
-        assert_eq!(receiver.try_recv().unwrap(), Event::TaskbarClick(command));
+        assert!(matches!(
+            receiver.try_recv().unwrap(),
+            super::super::Message::Native(Event::TaskbarButtonCreated)
+        ));
+        assert!(matches!(
+            receiver.try_recv().unwrap(),
+            super::super::Message::Native(Event::TaskbarClick(value)) if value == command
+        ));
     }
 
     #[test]
@@ -993,7 +1022,10 @@ mod tests {
         };
         assert_eq!(call().0, 1);
         assert_eq!(call().0, 0);
-        assert_eq!(receiver.try_recv().unwrap(), Event::Show);
+        assert!(matches!(
+            receiver.try_recv().unwrap(),
+            super::super::Message::Native(Event::Show)
+        ));
         drop(receiver);
         assert_eq!(call().0, 0);
     }

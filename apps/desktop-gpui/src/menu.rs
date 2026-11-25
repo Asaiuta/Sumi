@@ -1,19 +1,22 @@
 //! Next menu presentation over native positioning and focus primitives.
 use crate::controls::{reveal, tint};
 use gpui_kit::{
-    base::{Button, Popup, Positioner, motion::Presence},
-    component::{Icon, Selectable},
+    base::{Align, Button, Placement, Positioner, Root, RootPlugin, motion::Presence},
+    component::Selectable,
     prelude::FluentBuilder,
     *,
 };
 use std::rc::Rc;
+
+#[cfg(all(windows, feature = "native-probe"))]
+pub(crate) mod probe;
 
 type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type Builder = Rc<dyn Fn(Menu, &mut Window, &mut App) -> Menu>;
 #[derive(Clone)]
 pub struct MenuItem {
     label: SharedString,
-    icon: Option<Box<Icon>>,
+    icon: Option<crate::assets::Icon>,
     disabled: bool,
     action: Option<Handler>,
     submenu: Option<Menu>,
@@ -28,8 +31,8 @@ impl MenuItem {
             submenu: None,
         }
     }
-    pub fn icon(mut self, icon: Icon) -> Self {
-        self.icon = Some(Box::new(icon));
+    pub fn icon(mut self, icon: crate::assets::Icon) -> Self {
+        self.icon = Some(icon);
         self
     }
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -92,44 +95,156 @@ impl Menu {
         self
     }
 }
-struct State {
-    open: bool,
-    menu: Menu,
-    active: Option<usize>,
-    submenu: Option<usize>,
-    child_active: Option<usize>,
-    in_child: bool,
-    focus: FocusHandle,
-    restore: Option<FocusHandle>,
-    position: Point<Pixels>,
-    trigger: crate::popup::TriggerBounds,
+// The root owns exactly one menu session per window. Closed list rows retain no
+// menu entity, focus handle or animation; they only submit an opening intent.
+pub fn init(cx: &mut App) {
+    Root::register_plugin(cx, Host::new);
 }
-impl State {
-    fn new(cx: &mut App) -> Self {
-        Self {
-            open: false,
-            menu: Menu::default(),
-            active: None,
-            submenu: None,
-            child_active: None,
-            in_child: false,
-            focus: cx.focus_handle(),
-            restore: None,
-            position: Point::default(),
-            trigger: Default::default(),
+
+fn host(window: &Window, cx: &App) -> Entity<Host> {
+    Root::read(window, cx)
+        .plugin::<Host>()
+        .expect("menu host registered")
+}
+
+pub fn dismiss(window: &mut Window, cx: &mut App) {
+    host(window, cx).update(cx, |s, cx| s.close(window, cx));
+}
+
+#[derive(Clone)]
+enum Origin {
+    Pointer(Point<Pixels>),
+    Trigger {
+        bounds: crate::popup::TriggerBounds,
+        anchor: Anchor,
+    },
+}
+impl Origin {
+    fn contains(&self, position: Point<Pixels>) -> bool {
+        matches!(self, Self::Trigger { bounds, .. } if bounds.contains(position))
+    }
+    fn positioner(&self) -> Positioner {
+        match self {
+            Self::Pointer(position) => Positioner::corner(Anchor::TopLeft, *position),
+            Self::Trigger { bounds, anchor } => {
+                let (placement, align) = match anchor {
+                    Anchor::TopLeft => (Placement::Bottom, Align::Start),
+                    Anchor::TopCenter => (Placement::Bottom, Align::Center),
+                    Anchor::TopRight => (Placement::Bottom, Align::End),
+                    Anchor::BottomLeft => (Placement::Top, Align::Start),
+                    Anchor::BottomCenter => (Placement::Top, Align::Center),
+                    Anchor::BottomRight => (Placement::Top, Align::End),
+                    Anchor::LeftCenter => (Placement::Right, Align::Center),
+                    Anchor::RightCenter => (Placement::Left, Align::Center),
+                };
+                Positioner::side(bounds.get())
+                    .tracked_side_bounds(bounds.shared())
+                    .placement(placement)
+                    .align(align)
+                    .offset(px(4.))
+            }
         }
     }
-    fn show(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
+}
+
+// Each slot selects an entry in its level. A trailing None is an open submenu
+// without keyboard selection. Depth is the level receiving keyboard input.
+#[derive(Default)]
+struct Navigation {
+    selected: Vec<Option<usize>>,
+    depth: usize,
+}
+impl Navigation {
+    fn reset(&mut self) {
+        self.selected = vec![None];
+        self.depth = 0;
+    }
+    fn menu<'a>(&self, root: &'a Menu, depth: usize) -> Option<&'a Menu> {
+        self.selected
+            .iter()
+            .take(depth)
+            .try_fold(root, |menu, index| {
+                let Entry::Item(item) = menu.entries.get((*index)?)? else {
+                    return None;
+                };
+                item.submenu.as_ref()
+            })
+    }
+    fn select(&mut self, root: &Menu, depth: usize, index: Option<usize>) {
+        self.selected.truncate(depth + 1);
+        self.selected[depth] = index;
+        self.depth = depth;
+        if let Some(index) = index
+            && let Some(Entry::Item(item)) =
+                self.menu(root, depth).and_then(|m| m.entries.get(index))
+            && item.submenu.is_some()
+        {
+            self.selected.push(None);
+        }
+    }
+    fn step(&mut self, root: &Menu, forward: bool) {
+        if let Some(menu) = self.menu(root, self.depth) {
+            let index = next_enabled(&menu.entries, self.selected[self.depth], forward);
+            self.select(root, self.depth, index);
+        }
+    }
+    fn enter(&mut self, root: &Menu) {
+        let next = self.depth + 1;
+        if let Some(menu) = self.menu(root, next) {
+            let first = next_enabled(&menu.entries, None, true);
+            self.selected.resize(next + 1, None);
+            self.select(root, next, first);
+        }
+    }
+    fn back(&mut self) -> bool {
+        if self.depth == 0 {
+            return false;
+        }
+        self.selected.truncate(self.depth);
+        self.depth -= 1;
+        true
+    }
+}
+
+struct Host {
+    open: bool,
+    menu: Rc<Menu>,
+    navigation: Navigation,
+    focus: FocusHandle,
+    restore: Option<FocusHandle>,
+    origin: Origin,
+    _subscriptions: Vec<Subscription>,
+}
+impl Host {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        let blur = cx.on_focus_out(&focus, window, |s, _, window, cx| s.close(window, cx));
+        let activation = cx.observe_window_activation(window, |s, window, cx| {
+            if !window.is_window_active() {
+                s.close(window, cx);
+            }
+        });
+        Self {
+            open: false,
+            menu: Rc::default(),
+            navigation: Navigation::default(),
+            focus,
+            restore: None,
+            origin: Origin::Pointer(Point::default()),
+            _subscriptions: vec![blur, activation],
+        }
+    }
+    fn show(&mut self, menu: Menu, origin: Origin, window: &mut Window, cx: &mut Context<Self>) {
         if !self.open {
             self.restore = window.focused(cx);
         }
-        self.menu = menu;
+        self.menu = Rc::new(menu);
+        self.origin = origin;
         self.open = true;
-        self.active = None;
-        self.submenu = None;
-        self.child_active = None;
-        self.in_child = false;
+        self.navigation.reset();
         window.focus(&self.focus, cx);
+        // Trigger styling lives in the owning page, outside this overlay entity.
+        window.refresh();
         cx.notify();
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -137,8 +252,10 @@ impl State {
             return;
         }
         self.open = false;
+        window.refresh();
+        let restore = self.restore.take();
         if self.focus.contains_focused(window, cx) {
-            if let Some(focus) = self.restore.take() {
+            if let Some(focus) = restore {
                 window.focus(&focus, cx);
             } else {
                 window.blur(cx);
@@ -146,99 +263,149 @@ impl State {
         }
         cx.notify();
     }
-    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if self.in_child {
-            if let Some(index) = self.submenu
-                && let Some(menu) = self.menu.entries.get(index).and_then(|entry| match entry {
-                    Entry::Item(item) => item.submenu.as_ref(),
-                    _ => None,
-                })
-            {
-                self.child_active = next_enabled(&menu.entries, self.child_active, forward);
-            }
-        } else {
-            self.active = next_enabled(&self.menu.entries, self.active, forward);
-            self.submenu = self.active.filter(|&index| {
-                self.menu.entries.get(index).is_some_and(
-                    |entry| matches!(entry, Entry::Item(item) if item.submenu.is_some()),
-                )
-            });
-            self.child_active = None;
-        }
-        cx.notify();
-    }
-}
-fn activate(
-    state: &Entity<State>,
-    index: usize,
-    event: &ClickEvent,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let (action, has_submenu) = {
-        let s = state.read(cx);
-        if !s.open {
+    fn keyboard(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
             return;
         }
-        match s.menu.entries.get(index) {
-            Some(Entry::Item(item)) if !item.disabled => {
-                (item.action.clone(), item.submenu.is_some())
+        match event.keystroke.key.as_str() {
+            "escape" => {
+                if !self.navigation.back() {
+                    self.close(window, cx);
+                }
+            }
+            "tab" => self.close(window, cx),
+            "left" => {
+                self.navigation.back();
+            }
+            "right" => self.navigation.enter(&self.menu),
+            "down" => self.navigation.step(&self.menu, true),
+            "up" => self.navigation.step(&self.menu, false),
+            "home" | "end" => {
+                self.navigation.selected[self.navigation.depth] = None;
+                self.navigation
+                    .step(&self.menu, event.keystroke.key == "home");
+            }
+            "enter" | "space" => {
+                if let Some(index) = self.navigation.selected[self.navigation.depth] {
+                    self.activate(
+                        self.navigation.depth,
+                        index,
+                        &ClickEvent::default(),
+                        window,
+                        cx,
+                    );
+                }
             }
             _ => return,
         }
-    };
-    if has_submenu {
-        state.update(cx, |s, cx| {
-            s.submenu = Some(index);
-            s.active = Some(index);
-            s.in_child = true;
-            if let Some(Entry::Item(item)) = s.menu.entries.get(index)
-                && let Some(menu) = item.submenu.as_ref()
-            {
-                s.child_active = next_enabled(&menu.entries, None, true);
-            }
-            cx.notify();
-        });
+        cx.notify();
         cx.stop_propagation();
-        return;
     }
-    state.update(cx, |s, cx| s.close(window, cx));
-    if let Some(action) = action {
-        action(event, window, cx);
-    }
-    cx.stop_propagation();
-}
-
-fn activate_child(
-    state: &Entity<State>,
-    index: usize,
-    event: &ClickEvent,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let action = {
-        let s = state.read(cx);
-        let Some(parent) = s.submenu else { return };
-        let Some(Entry::Item(parent)) = s.menu.entries.get(parent) else {
+    fn activate(
+        &mut self,
+        depth: usize,
+        index: usize,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.open {
             return;
-        };
-        let Some(Entry::Item(item)) = parent
-            .submenu
-            .as_ref()
-            .and_then(|menu| menu.entries.get(index))
+        }
+        let Some(Entry::Item(item)) = self
+            .navigation
+            .menu(&self.menu, depth)
+            .and_then(|m| m.entries.get(index))
         else {
             return;
         };
-        if !s.open || item.disabled || item.submenu.is_some() {
+        if item.disabled {
             return;
         }
-        item.action.clone()
-    };
-    state.update(cx, |s, cx| s.close(window, cx));
-    if let Some(action) = action {
-        action(event, window, cx);
+        if item.submenu.is_some() {
+            self.navigation.select(&self.menu, depth, Some(index));
+            self.navigation.enter(&self.menu);
+            cx.notify();
+        } else {
+            let action = item.action.clone();
+            self.close(window, cx);
+            // Release the host borrow before invoking application code; a callback
+            // may open another menu, a dialog or close the entire window.
+            if let Some(action) = action {
+                let event = event.clone();
+                window.defer(cx, move |window, cx| action(&event, window, cx));
+            }
+        }
+        cx.stop_propagation();
     }
-    cx.stop_propagation();
+}
+impl RootPlugin for Host {}
+impl Render for Host {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let presence = Presence::new("window-menu-presence", self.open)
+            .transition(reveal(self.open))
+            .sample(window, cx);
+        if !presence.should_render() {
+            // Drop captured page/row callbacks once the closing animation finishes.
+            self.menu = Rc::default();
+            self.navigation.selected.clear();
+            return div().into_any_element();
+        }
+        let state = cx.entity();
+        let mut surfaces = Vec::new();
+        let mut previous_row = None;
+        let mut bounds = Vec::new();
+        for depth in 0..self.navigation.selected.len() {
+            let Some(menu) = self.navigation.menu(&self.menu, depth) else {
+                break;
+            };
+            let measured = crate::popup::TriggerBounds::default();
+            bounds.push(measured.clone());
+            let selected_row = crate::popup::TriggerBounds::default();
+            let positioner = if let Some(row) = previous_row.take() {
+                Positioner::side(Bounds::default())
+                    .tracked_side_bounds(row)
+                    .placement(Placement::Right)
+                    .align(Align::Start)
+                    .offset(px(4.))
+            } else {
+                self.origin.positioner()
+            };
+            let surface = MenuSurface {
+                menu,
+                state: &state,
+                active: self.navigation.selected[depth],
+                open: self.open,
+                progress: presence.progress,
+                depth,
+                selected_row: &selected_row,
+            }
+            .render(window, cx);
+            previous_row = Some(selected_row.shared());
+            surfaces.push(
+                deferred(
+                    positioner
+                        .margin(px(8.))
+                        .occlude()
+                        .on_position(move |position| measured.set(position.bounds))
+                        .child(surface),
+                )
+                .with_priority(gpui_kit::base::POPUP_PRIORITY + depth),
+            );
+        }
+        div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::keyboard))
+            .on_mouse_down_out(cx.listener(move |s, event: &MouseDownEvent, window, cx| {
+                if !s.origin.contains(event.position)
+                    && !bounds.iter().any(|b| b.contains(event.position))
+                {
+                    s.close(window, cx);
+                }
+            }))
+            .children(surfaces)
+            .into_any_element()
+    }
 }
 
 fn next_enabled(entries: &[Entry], active: Option<usize>, forward: bool) -> Option<usize> {
@@ -258,55 +425,32 @@ fn next_enabled(entries: &[Entry], active: Option<usize>, forward: bool) -> Opti
         .find(|&index| matches!(&entries[index], Entry::Item(item) if !item.disabled))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{Entry, Menu, MenuItem, next_enabled};
-
-    #[test]
-    fn submenu_keeps_actions_nested_and_skips_nonselectable_entries() {
-        let submenu = Menu::default()
-            .separator()
-            .item(MenuItem::new("disabled").disabled(true))
-            .item(MenuItem::new("copy title"));
-        let root = Menu::default().item(MenuItem::new("more").submenu(submenu));
-        let Some(Entry::Item(item)) = root.entries.first() else {
-            panic!("expected submenu entry");
-        };
-        let children = &item.submenu.as_ref().expect("submenu").entries;
-
-        assert_eq!(next_enabled(children, None, true), Some(2));
-        assert_eq!(next_enabled(children, Some(2), true), Some(2));
-    }
-}
-
 struct MenuSurface<'a> {
-    id: ElementId,
     menu: &'a Menu,
-    state: &'a Entity<State>,
+    state: &'a Entity<Host>,
     active: Option<usize>,
     open: bool,
     progress: f32,
-    child: bool,
+    depth: usize,
+    selected_row: &'a crate::popup::TriggerBounds,
 }
-
 impl MenuSurface<'_> {
     fn render(self, window: &mut Window, cx: &mut App) -> AnyElement {
         let Self {
-            id,
             menu,
             state,
             active,
             open,
             progress,
-            child,
+            depth,
+            selected_row,
         } = self;
         let colors = crate::theme::colors(cx);
         let ink = menu.cover_ink.unwrap_or(colors.ink);
         let cover = menu.cover_ink.is_some();
         let mut surface = div()
-            .id(id)
+            .id(("menu-level", depth))
             .role(Role::Menu)
-            .track_focus(&state.read(cx).focus)
             .font(crate::theme::app_font(cx))
             .text_size(px(14.))
             .line_height(px(20.))
@@ -320,9 +464,8 @@ impl MenuSurface<'_> {
             } else {
                 rgb(colors.bright).into()
             })
-            .when(cover, |surface| {
-                surface
-                    .border_1()
+            .when(cover, |s| {
+                s.border_1()
                     .border_color(crate::theme::tokens::GLASS_BORDER)
             })
             .shadow_lg()
@@ -355,13 +498,14 @@ impl MenuSurface<'_> {
                     let hover = state.clone();
                     let click = state.clone();
                     let disabled = item.disabled;
-                    let has_submenu = item.submenu.is_some();
-                    Button::new((if child { "submenu-item" } else { "menu-item" }, index))
+                    Button::new(("menu-item", index))
                         .role(Role::MenuItem)
+                        .focusable(false)
                         .disabled(disabled || !open)
                         .h(px(32.))
                         .px(px(8.))
                         .rounded(px(6.))
+                        .relative()
                         .flex()
                         .items_center()
                         .justify_start()
@@ -381,39 +525,36 @@ impl MenuSurface<'_> {
                                 return;
                             }
                             hover.update(cx, |s, cx| {
-                                if !s.open {
+                                if !s.open || s.navigation.selected.get(depth) == Some(&Some(index))
+                                {
                                     return;
                                 }
-                                if child {
-                                    s.child_active = Some(index);
-                                    s.in_child = true;
-                                } else {
-                                    s.active = Some(index);
-                                    s.submenu = has_submenu.then_some(index);
-                                    s.child_active = None;
-                                    s.in_child = false;
-                                }
+                                s.navigation.select(&s.menu, depth, Some(index));
                                 cx.notify();
                             });
                         })
                         .on_click(move |event, window, cx| {
-                            if child {
-                                activate_child(&click, index, event, window, cx);
-                            } else {
-                                activate(&click, index, event, window, cx);
-                            }
+                            click.update(cx, |s, cx| s.activate(depth, index, event, window, cx))
                         })
-                        .when_some(item.icon.clone(), |e, icon| {
-                            e.child((*icon).size(px(14.)).opacity(0.6))
-                        })
-                        .child(crate::typography::label(item.label.clone()))
-                        .when(has_submenu, |e| {
-                            e.child(div().flex_1()).child(
-                                Icon::empty()
-                                    .path("icons/next/chevron-right.svg")
-                                    .size(px(14.)),
+                        .when_some(item.icon, |e, icon| {
+                            e.child(
+                                svg()
+                                    .path(icon.path())
+                                    .size(px(14.))
+                                    .text_color(rgb(ink))
+                                    .opacity(0.6),
                             )
                         })
+                        .child(crate::typography::label(item.label.clone()))
+                        .when(item.submenu.is_some(), |e| {
+                            e.child(div().flex_1()).child(
+                                svg()
+                                    .path(crate::assets::Icon::ChevronRight.path())
+                                    .size(px(14.))
+                                    .text_color(rgb(ink)),
+                            )
+                        })
+                        .when(active == Some(index), |e| e.child(selected_row.measure()))
                         .into_any_element()
                 }
             });
@@ -422,149 +563,11 @@ impl MenuSurface<'_> {
     }
 }
 
-fn content(
-    id: ElementId,
-    state: &Entity<State>,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<AnyElement> {
-    let open = state.read(cx).open;
-    let presence = Presence::new((id.clone(), "presence"), open)
-        .transition(reveal(open))
-        .sample(window, cx);
-    if !presence.should_render() {
-        return None;
-    }
-    let menu = state.read(cx).menu.clone();
-    let active = state.read(cx).active;
-    let keyboard = state.clone();
-    let outside = state.clone();
-    let child_index = state.read(cx).submenu;
-    let child_menu = child_index.and_then(|index| match menu.entries.get(index) {
-        Some(Entry::Item(item)) => item.submenu.clone(),
-        _ => None,
-    });
-    let mut popup = div()
-        .flex()
-        .items_start()
-        .on_key_down(move |event, window, cx| {
-            if !keyboard.read(cx).open {
-                return;
-            }
-            match event.keystroke.key.as_str() {
-                "escape" => keyboard.update(cx, |s, cx| {
-                    if s.in_child {
-                        s.in_child = false;
-                        s.child_active = None;
-                        cx.notify();
-                    } else {
-                        s.close(window, cx);
-                    }
-                }),
-                "tab" => keyboard.update(cx, |s, cx| s.close(window, cx)),
-                "left" => keyboard.update(cx, |s, cx| {
-                    if s.in_child {
-                        s.in_child = false;
-                        s.child_active = None;
-                        cx.notify();
-                    }
-                }),
-                "right" => keyboard.update(cx, |s, cx| {
-                    if let Some(index) = s.active
-                        && let Some(Entry::Item(item)) = s.menu.entries.get(index)
-                        && let Some(menu) = item.submenu.as_ref()
-                    {
-                        s.submenu = Some(index);
-                        s.in_child = true;
-                        s.child_active = next_enabled(&menu.entries, None, true);
-                        cx.notify();
-                    }
-                }),
-                "down" => keyboard.update(cx, |s, cx| s.step(true, cx)),
-                "up" => keyboard.update(cx, |s, cx| s.step(false, cx)),
-                "home" | "end" => keyboard.update(cx, |s, cx| {
-                    if s.in_child {
-                        s.child_active = None;
-                    } else {
-                        s.active = None;
-                    }
-                    s.step(event.keystroke.key == "home", cx)
-                }),
-                "enter" | "space" => {
-                    let selected = {
-                        let s = keyboard.read(cx);
-                        if s.in_child {
-                            s.child_active.map(|index| (index, true))
-                        } else {
-                            s.active.map(|index| (index, false))
-                        }
-                    };
-                    if let Some((index, child)) = selected {
-                        if child {
-                            activate_child(&keyboard, index, &ClickEvent::default(), window, cx);
-                        } else {
-                            activate(&keyboard, index, &ClickEvent::default(), window, cx);
-                        }
-                    }
-                }
-                _ => return,
-            }
-            cx.stop_propagation();
-        })
-        .on_mouse_down_out(move |event, window, cx| {
-            if !outside.read(cx).trigger.contains(event.position) {
-                outside.update(cx, |s, cx| s.close(window, cx));
-            }
-        })
-        .child(
-            MenuSurface {
-                id: (id.clone(), "root-content").into(),
-                menu: &menu,
-                state,
-                active,
-                open,
-                progress: presence.progress,
-                child: false,
-            }
-            .render(window, cx),
-        );
-    if let (Some(index), Some(child_menu)) = (child_index, child_menu) {
-        let offset = menu.entries[..index]
-            .iter()
-            .map(|entry| match entry {
-                Entry::Item(_) => 32.,
-                Entry::Label(_) => 28.,
-                Entry::Separator => 5.,
-            })
-            .sum::<f32>()
-            + 4.;
-        popup = popup.child(
-            div().mt(px(offset)).child(
-                MenuSurface {
-                    id: (id, "child-content").into(),
-                    menu: &child_menu,
-                    state,
-                    active: state.read(cx).child_active,
-                    open,
-                    progress: presence.progress,
-                    child: true,
-                }
-                .render(window, cx),
-            ),
-        );
-    }
-    Some(popup.into_any_element())
-}
-
-pub trait DropdownMenu: Styled + Selectable + InteractiveElement + IntoElement + 'static {
-    fn bind_menu(self, handler: Handler) -> Self;
-    fn dropdown_menu(
+impl crate::controls::ActionButton {
+    pub fn dropdown_menu(
         mut self,
         builder: impl Fn(Menu, &mut Window, &mut App) -> Menu + 'static,
-    ) -> MenuTrigger<Self>
-    where
-        Self: Sized,
-    {
+    ) -> MenuTrigger {
         let id = self
             .interactivity()
             .element_id
@@ -578,60 +581,56 @@ pub trait DropdownMenu: Styled + Selectable + InteractiveElement + IntoElement +
         }
     }
 }
-impl DropdownMenu for crate::controls::ActionButton {
-    fn bind_menu(self, handler: Handler) -> Self {
-        self.on_click(move |event, window, cx| handler(event, window, cx))
-    }
-}
-impl DropdownMenu for gpui_kit::component::button::Button {
-    fn bind_menu(self, handler: Handler) -> Self {
-        self.on_click(move |event, window, cx| handler(event, window, cx))
-    }
-}
 #[derive(IntoElement)]
-pub struct MenuTrigger<T: DropdownMenu> {
+pub struct MenuTrigger {
     id: ElementId,
-    trigger: T,
+    trigger: crate::controls::ActionButton,
     builder: Builder,
     anchor: Anchor,
 }
-impl<T: DropdownMenu> MenuTrigger<T> {
+impl MenuTrigger {
     pub fn anchor(mut self, anchor: Anchor) -> Self {
         self.anchor = anchor;
         self
     }
 }
-impl<T: DropdownMenu> RenderOnce for MenuTrigger<T> {
+impl RenderOnce for MenuTrigger {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state =
-            window.use_keyed_state((self.id.clone(), "menu-state"), cx, |_, cx| State::new(cx));
-        let click = state.clone();
+        // Only dropdown buttons retain their trigger geometry. Context rows need
+        // nothing until a right-click supplies its pointer position.
+        let bounds = window
+            .use_keyed_state((self.id, "menu-bounds"), cx, |_, _| {
+                crate::popup::TriggerBounds::default()
+            })
+            .read(cx)
+            .clone();
+        let host = host(window, cx);
+        let selected = host.read(cx).open
+            && matches!(&host.read(cx).origin, Origin::Trigger { bounds: current, .. } if bounds.same_trigger(current));
+        let clicked = bounds.clone();
+        let pressed = bounds.clone();
+        let press_host = host.clone();
         let builder = self.builder;
-        let trigger = self
-            .trigger
-            .selected(state.read(cx).open)
-            .bind_menu(Rc::new(move |_, window, cx| {
-                if click.read(cx).open {
-                    click.update(cx, |s, cx| s.close(window, cx));
-                } else {
-                    let menu = builder(Menu::default(), window, cx);
-                    click.update(cx, |s, cx| s.show(menu, window, cx));
-                }
-                cx.stop_propagation();
-            }));
-        let popup = Popup::new((self.id.clone(), "menu-popup"), trigger)
-            .offset(px(4.))
-            .anchor(self.anchor);
-        // Measure the stable trigger so a second click toggles instead of reopening
-        // through the popup's outside-dismiss path.
-        div()
-            .relative()
-            .child(
-                popup.when_some(content(self.id, &state, window, cx), |p, content| {
-                    p.content(content)
-                }),
-            )
-            .child(state.read(cx).trigger.measure())
+        let trigger = self.trigger.selected(selected)
+        .capture_any_mouse_down(move |event, window, cx| {
+            // Suppress GPUI's automatic focus transfer before the trigger click.
+            // Inspect the live host: the owning page may retain its rendered button.
+            let state = press_host.read(cx);
+            if event.button == MouseButton::Left && state.open
+                && matches!(&state.origin, Origin::Trigger { bounds, .. } if pressed.same_trigger(bounds)) {
+                window.prevent_default();
+            }
+        })
+        .on_click(move |_, window, cx| {
+            if host.read(cx).open && matches!(&host.read(cx).origin, Origin::Trigger { bounds: current, .. } if clicked.same_trigger(current)) {
+                host.update(cx, |s, cx| s.close(window, cx));
+            } else {
+                let menu = builder(Menu::default(), window, cx);
+                host.update(cx, |s, cx| s.show(menu, Origin::Trigger { bounds: clicked.clone(), anchor: self.anchor }, window, cx));
+            }
+            cx.stop_propagation();
+        });
+        div().relative().child(trigger).child(bounds.measure())
     }
 }
 
@@ -639,19 +638,13 @@ pub trait ContextMenuExt:
     StatefulInteractiveElement + ParentElement + Styled + IntoElement + 'static
 {
     fn context_menu(
-        mut self,
+        self,
         builder: impl Fn(Menu, &mut Window, &mut App) -> Menu + 'static,
     ) -> ContextMenu<Self>
     where
         Self: Sized,
     {
-        let id = self
-            .interactivity()
-            .element_id
-            .clone()
-            .expect("context menu needs a stable row id");
         ContextMenu {
-            id,
             trigger: self,
             builder: Rc::new(builder),
         }
@@ -665,7 +658,6 @@ impl<T: StatefulInteractiveElement + ParentElement + Styled + IntoElement + 'sta
 pub struct ContextMenu<
     T: StatefulInteractiveElement + ParentElement + Styled + IntoElement + 'static,
 > {
-    id: ElementId,
     trigger: T,
     builder: Builder,
 }
@@ -673,31 +665,65 @@ impl<T: StatefulInteractiveElement + ParentElement + Styled + IntoElement + 'sta
     for ContextMenu<T>
 {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state((self.id.clone(), "context-state"), cx, |_, cx| {
-            State::new(cx)
-        });
-        let click = state.clone();
+        let host = host(window, cx);
         let builder = self.builder;
-        let trigger = self
-            .trigger
+        self.trigger
             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                 let menu = builder(Menu::default(), window, cx);
-                click.update(cx, |s, cx| {
-                    s.position = event.position;
-                    s.show(menu, window, cx);
+                host.update(cx, |s, cx| {
+                    s.show(menu, Origin::Pointer(event.position), window, cx)
                 });
                 cx.stop_propagation();
-            });
-        trigger.when_some(content(self.id, &state, window, cx), |trigger, content| {
-            trigger.child(
-                deferred(
-                    Positioner::corner(Anchor::TopLeft, state.read(cx).position)
-                        .margin(px(8.))
-                        .occlude()
-                        .child(content),
-                )
-                .with_priority(gpui_kit::base::POPUP_PRIORITY),
-            )
-        })
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Menu, MenuItem, Navigation, next_enabled};
+
+    #[test]
+    fn recursive_navigation_returns_to_parent_and_replaces_the_open_branch() {
+        let leaf = Menu::default()
+            .separator()
+            .item(MenuItem::new("disabled").disabled(true))
+            .item(MenuItem::new("leaf"));
+        let child = Menu::default()
+            .item(MenuItem::new("deep").submenu(leaf))
+            .item(MenuItem::new("sibling"));
+        let root = Menu::default()
+            .item(MenuItem::new("parent").submenu(child))
+            .item(MenuItem::new("other"));
+        let mut n = Navigation::default();
+        n.reset();
+        n.step(&root, true);
+        n.enter(&root);
+        n.enter(&root);
+        assert_eq!(n.depth, 2);
+        assert_eq!(n.selected, vec![Some(0), Some(0), Some(2)]);
+        n.step(&root, true);
+        assert_eq!(n.selected[2], Some(2));
+        assert!(n.back());
+        n.enter(&root);
+        assert_eq!(n.depth, 2);
+        assert!(n.back());
+        n.step(&root, true);
+        assert_eq!(n.selected, vec![Some(0), Some(1)]);
+        assert!(n.back());
+        n.step(&root, true);
+        assert_eq!(n.selected, vec![Some(1)]);
+        assert!(!n.back());
+    }
+
+    #[test]
+    fn empty_and_disabled_levels_have_no_activation_target() {
+        assert_eq!(next_enabled(&[], None, true), None);
+        let menu = Menu::default()
+            .label("heading")
+            .separator()
+            .item(MenuItem::new("off").disabled(true));
+        assert_eq!(next_enabled(&menu.entries, None, false), None);
+        let menu = menu.item(MenuItem::new("on"));
+        assert_eq!(next_enabled(&menu.entries, None, false), Some(3));
     }
 }

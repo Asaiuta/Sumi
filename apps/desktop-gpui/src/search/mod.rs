@@ -5,6 +5,7 @@ pub(crate) mod history;
 mod results;
 use crate::{
     client::Client,
+    latest_request::LatestRequest,
     navigation::{Navigate, Route},
 };
 use data::{Entry, HotWord, Kind};
@@ -13,49 +14,22 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
-use std::{sync::Arc, time::Duration};
-
-#[derive(Clone)]
-enum Request {
-    Hot,
-    Suggest(String),
-    Results {
-        query: String,
-        kind: Kind,
-        offset: usize,
-    },
-}
-enum Response {
-    Hot(Vec<HotWord>),
-    Suggestions(Vec<Entry>),
-    Results(data::Page),
-}
-#[derive(Clone, Copy)]
-enum Channel {
-    Hot,
-    Suggestions,
-    Results,
-}
-#[derive(Default)]
-struct RequestLane {
-    requests: crate::latest_request::LatestRequest<Request>,
-    fetch: Option<Task<()>>,
-}
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 pub struct SearchView {
-    pub active: bool,
+    active: bool,
     client: Arc<Client>,
     input: Entity<InputState>,
     dialog_focus: FocusHandle,
     restore_focus: Option<FocusHandle>,
     open: bool,
-    hot: Vec<HotWord>,
+    hot: Option<Vec<HotWord>>,
     suggestions: Vec<Entry>,
-    history: Vec<String>,
     selected: Option<usize>,
     keyword: String,
     kind: Kind,
     items: Vec<Entry>,
+    identities: HashSet<data::Id>,
     more: bool,
     next_offset: usize,
     loading: bool,
@@ -66,9 +40,11 @@ pub struct SearchView {
     body_height: Pixels,
     option_bounds: std::collections::HashMap<usize, Bounds<Pixels>>,
     scroll_selection: bool,
-    suggestions_lane: RequestLane,
-    results_lane: RequestLane,
-    hot_lane: RequestLane,
+    suggestion_requests: LatestRequest<String>,
+    result_requests: LatestRequest<usize>,
+    suggestion_fetch: Option<Task<()>>,
+    result_fetch: Option<Task<()>>,
+    hot_fetch: Option<Task<()>>,
     debounce: Option<Task<()>>,
     _input: Subscription,
     cover_revision: u64,
@@ -85,8 +61,14 @@ probe_content!(SearchView, |view| (
     !view.items.is_empty()
 ));
 impl SearchView {
+    pub(crate) fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.active != active {
+            self.active = active;
+            cx.notify();
+        }
+    }
+
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let history = cx.global::<history::HistoryStore>().values.clone();
         let errors = cx.global::<history::HistoryStore>().errors.clone();
         let history_errors = cx.spawn(async move |this, cx| {
             while let Ok(message) = errors.recv().await {
@@ -101,29 +83,19 @@ impl SearchView {
         let updates = client
             .updates
             .subscribe(crate::updates::TRACK | crate::updates::COVERS | crate::updates::LIKES);
-        let updates_task = cx.spawn(async move |this, cx| {
-            while updates.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        let revision = this.client.covers.revision();
-                        let likes_revision = this.client.online_likes.snapshot().revision;
-                        let current_song =
-                            this.client.playback.lock().ok().and_then(|p| p.track_id);
-                        if revision != this.cover_revision
-                            || likes_revision != this.likes_revision
-                            || current_song != this.current_song
-                        {
-                            this.cover_revision = revision;
-                            this.likes_revision = likes_revision;
-                            this.current_song = current_song;
-                            if this.active || this.open {
-                                cx.notify();
-                            }
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
+        let updates_task = crate::updates::observe(updates, cx, |this, cx| {
+            let revision = this.client.covers.revision();
+            let likes_revision = this.client.online_likes.snapshot().revision;
+            let current_song = this.client.playback.lock().ok().and_then(|p| p.track_id);
+            if revision != this.cover_revision
+                || likes_revision != this.likes_revision
+                || current_song != this.current_song
+            {
+                this.cover_revision = revision;
+                this.likes_revision = likes_revision;
+                this.current_song = current_song;
+                if this.active || this.open {
+                    cx.notify();
                 }
             }
         });
@@ -139,7 +111,7 @@ impl SearchView {
                         this.suggestions.clear();
                         this.selected = None;
                         this.dialog_error = None;
-                        this.suggestions_lane.requests.invalidate();
+                        this.suggestion_requests.invalidate();
                         let query = input.read(cx).value().trim().to_owned();
                         this.debounce = None;
                         if this.open && !query.is_empty() {
@@ -148,13 +120,14 @@ impl SearchView {
                                     .timer(Duration::from_millis(300))
                                     .await;
                                 let _ = this.update(cx, |this, cx| {
-                                    this.request(Request::Suggest(query), cx)
+                                    this.suggestion_requests.replace(query);
+                                    this.pump_suggestions(cx);
                                 });
                             }));
                         }
                         cx.notify();
                     }
-                    InputEvent::PressEnter { .. } => this.activate(window, cx),
+                    InputEvent::PressEnter { .. } => this.submit_search(window, cx),
                     _ => {}
                 },
             );
@@ -165,13 +138,13 @@ impl SearchView {
             dialog_focus: cx.focus_handle(),
             restore_focus: None,
             open: false,
-            hot: vec![],
+            hot: None,
             suggestions: vec![],
-            history,
             selected: None,
             keyword: String::new(),
             kind: Kind::Song,
             items: vec![],
+            identities: HashSet::new(),
             more: false,
             next_offset: 0,
             loading: false,
@@ -182,9 +155,11 @@ impl SearchView {
             body_height: px(0.),
             option_bounds: Default::default(),
             scroll_selection: false,
-            suggestions_lane: RequestLane::default(),
-            results_lane: RequestLane::default(),
-            hot_lane: RequestLane::default(),
+            suggestion_requests: LatestRequest::default(),
+            result_requests: LatestRequest::default(),
+            suggestion_fetch: None,
+            result_fetch: None,
+            hot_fetch: None,
             debounce: None,
             _input: subscription,
             cover_revision: 0,
@@ -204,17 +179,14 @@ impl SearchView {
         self.dialog_error = None;
         self.selected = None;
         self.body_scroll.set_offset(point(px(0.), px(0.)));
-        if self.hot.is_empty() {
-            self.request(Request::Hot, cx);
-        }
+        self.load_hot(cx);
         cx.notify();
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
         self.debounce = None;
         self.selected = None;
-        self.suggestions_lane.requests.invalidate();
-        self.hot_lane.requests.invalidate();
+        self.suggestion_requests.invalidate();
         if let Some(focus) = self.restore_focus.take() {
             window.focus(&focus, cx);
         }
@@ -224,119 +196,108 @@ impl SearchView {
         if self.keyword == query && self.kind == kind && !self.items.is_empty() {
             return;
         }
-        self.keyword = query.clone();
+        self.keyword = query;
         self.kind = kind;
         self.items.clear();
+        self.identities.clear();
         self.more = false;
-        self.next_offset = 0;
-        self.loading = true;
-        self.error = None;
         self.scroll.reset();
-        self.request(
-            Request::Results {
-                query,
-                kind,
-                offset: 0,
-            },
-            cx,
-        );
+        self.request_results(0, cx);
     }
-    fn lane(&mut self, channel: Channel) -> &mut RequestLane {
-        match channel {
-            Channel::Hot => &mut self.hot_lane,
-            Channel::Suggestions => &mut self.suggestions_lane,
-            Channel::Results => &mut self.results_lane,
-        }
-    }
-    fn request(&mut self, request: Request, cx: &mut Context<Self>) {
-        let channel = match request {
-            Request::Hot => Channel::Hot,
-            Request::Suggest(_) => Channel::Suggestions,
-            Request::Results { .. } => Channel::Results,
-        };
-        self.lane(channel).requests.replace(request);
-        self.pump(channel, cx);
-        cx.notify();
-    }
-    fn pump(&mut self, channel: Channel, cx: &mut Context<Self>) {
-        let Some((generation, request)) = self.lane(channel).requests.start() else {
+    fn load_hot(&mut self, cx: &mut Context<Self>) {
+        if self.hot.is_some() || self.hot_fetch.is_some() {
             return;
-        };
-        let app = self.client.services.clone();
-        let query = request.clone();
-        let work = cx.background_executor().spawn(async move {
-            let result: anyhow::Result<Response> = async {
-                Ok(match query {
-                    Request::Hot => Response::Hot(app.ncm().hot_search()?.result().await?),
-                    Request::Suggest(query) => Response::Suggestions(
-                        app.ncm()
-                            .search_suggestions(query)?
-                            .result()
-                            .await?
-                            .into_iter()
-                            .map(Into::into)
-                            .collect(),
-                    ),
-                    Request::Results {
-                        query,
-                        kind,
-                        offset,
-                    } => Response::Results(
-                        app.ncm()
-                            .search_catalog(query, kind.into(), offset)?
-                            .result()
-                            .await?
-                            .into(),
-                    ),
-                })
-            }
-            .await;
-            result.map_err(|error| crate::i18n::error(&error))
-        });
-        self.lane(channel).fetch = Some(cx.spawn(async move |this, cx| {
-            let response = work.await;
+        }
+        let ncm = self.client.services.ncm();
+        let work = cx
+            .background_executor()
+            .spawn(async move { ncm.hot_search()?.result().await });
+        self.hot_fetch = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
             let _ = this.update(cx, |this, cx| {
-                this.lane(channel).fetch = None;
-                if this.lane(channel).requests.finish(generation) {
-                    this.receive(request, response);
+                this.hot_fetch = None;
+                if let Ok(hot) = result {
+                    this.hot = Some(hot);
+                    if this.open {
+                        cx.notify();
+                    }
                 }
-                this.pump(channel, cx);
-                cx.notify();
             });
         }));
     }
-    fn receive(&mut self, request: Request, response: Result<Response, crate::i18n::Message>) {
-        let is_result = matches!(request, Request::Results { .. });
-        let is_hot = matches!(request, Request::Hot);
-        let parsed = response.map(|response| match response {
-            Response::Hot(value) => self.hot = value,
-            Response::Suggestions(value) => self.suggestions = value,
-            Response::Results(page) => {
-                let mut ids: std::collections::HashSet<_> =
-                    self.items.iter().map(|e| e.id).collect();
-                self.items
-                    .extend(page.items.into_iter().filter(|entry| ids.insert(entry.id)));
-                self.more = page.more;
-                self.next_offset = page.next_offset;
-            }
-        });
-        if is_result {
-            self.loading = false;
-            self.error = parsed.err();
-        } else if !is_hot {
-            self.dialog_error = parsed.err();
-            self.selected = None;
-        }
+    fn hot_words(&self) -> &[HotWord] {
+        self.hot.as_deref().unwrap_or_default()
+    }
+    fn pump_suggestions(&mut self, cx: &mut Context<Self>) {
+        let Some((generation, query)) = self.suggestion_requests.start() else {
+            return;
+        };
+        let ncm = self.client.services.ncm();
+        let work = cx
+            .background_executor()
+            .spawn(async move { ncm.search_suggestions(query)?.result().await });
+        self.suggestion_fetch = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.suggestion_fetch = None;
+                if this.suggestion_requests.finish(generation) {
+                    match result {
+                        Ok(suggestions) => this.suggestions = suggestions,
+                        Err(error) => this.dialog_error = Some(crate::i18n::error(&error)),
+                    }
+                    this.selected = None;
+                    cx.notify();
+                }
+                this.pump_suggestions(cx);
+            });
+        }));
+    }
+    fn request_results(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.loading = true;
+        self.error = None;
+        self.result_requests.replace(offset);
+        self.pump_results(cx);
+        cx.notify();
+    }
+    fn pump_results(&mut self, cx: &mut Context<Self>) {
+        let Some((generation, offset)) = self.result_requests.start() else {
+            return;
+        };
+        let ncm = self.client.services.ncm();
+        let query = self.keyword.clone();
+        let kind = self.kind;
+        let work = cx
+            .background_executor()
+            .spawn(async move { ncm.search_catalog(query, kind, offset)?.result().await });
+        self.result_fetch = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.result_fetch = None;
+                if this.result_requests.finish(generation) {
+                    this.loading = false;
+                    match result {
+                        Ok(page) => {
+                            let ids = &mut this.identities;
+                            this.items.extend(
+                                page.items.into_iter().filter(|entry| ids.insert(entry.id)),
+                            );
+                            this.more = page.more;
+                            this.next_offset = page.next_offset;
+                        }
+                        Err(error) => this.error = Some(crate::i18n::error(&error)),
+                    }
+                    cx.notify();
+                }
+                this.pump_results(cx);
+            });
+        }));
     }
     fn submit(&mut self, keyword: String, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         let keyword = keyword.trim().to_owned();
         if keyword.is_empty() {
             return;
         }
-        self.history.retain(|s| s != &keyword);
-        self.history.insert(0, keyword.clone());
-        self.history.truncate(history::LIMIT);
-        self.save_history(cx);
+        cx.global_mut::<history::HistoryStore>().record(&keyword);
         self.close(window, cx);
         cx.emit(Navigate(Route::Search(keyword, kind)));
         cx.notify();
@@ -352,18 +313,19 @@ impl SearchView {
             }
         }
     }
-    fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn submit_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.open {
             return;
         }
         let query = self.input.read(cx).value().trim().to_owned();
         if query.is_empty() {
             if let Some(index) = self.selected {
-                let keyword = self
-                    .history
+                let keyword = cx
+                    .global::<history::HistoryStore>()
+                    .values()
                     .iter()
                     .cloned()
-                    .chain(self.hot.iter().map(|v| v.text.clone()))
+                    .chain(self.hot_words().iter().map(|word| word.text.clone()))
                     .nth(index);
                 if let Some(keyword) = keyword {
                     self.submit(keyword, Kind::Song, window, cx);
@@ -381,18 +343,6 @@ impl SearchView {
         if self.loading || !self.more {
             return;
         }
-        self.loading = true;
-        self.error = None;
-        self.request(
-            Request::Results {
-                query: self.keyword.clone(),
-                kind: self.kind,
-                offset: self.next_offset,
-            },
-            cx,
-        );
-    }
-    fn save_history(&self, cx: &mut App) {
-        cx.global_mut::<history::HistoryStore>().save(&self.history);
+        self.request_results(self.next_offset, cx);
     }
 }

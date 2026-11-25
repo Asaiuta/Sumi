@@ -1,4 +1,5 @@
 use super::*;
+use crate::assets::Icon;
 
 impl LibraryView {
     pub(super) fn folder_heading(&self, cx: &App) -> Div {
@@ -33,7 +34,7 @@ impl LibraryView {
                             .items_center()
                             .gap(px(4.))
                             .child(
-                                icon("assets.folders", 14., crate::theme::colors(cx).muted)
+                                icon(Icon::Folder, 14., crate::theme::colors(cx).muted)
                                     .opacity(0.5),
                             )
                             .child(crate::tf!("library.total", a0 = folders.nodes.len())),
@@ -44,8 +45,7 @@ impl LibraryView {
                             .items_center()
                             .gap(px(4.))
                             .child(
-                                icon("assets.tracks", 14., crate::theme::colors(cx).muted)
-                                    .opacity(0.5),
+                                icon(Icon::Music, 14., crate::theme::colors(cx).muted).opacity(0.5),
                             )
                             .child(crate::tf!("cloud.tracks", a0 = folders.track_count)),
                     ),
@@ -185,7 +185,7 @@ impl LibraryView {
                         .size(px(16.))
                         .child(
                             svg()
-                                .path("icons/next/chevron-right.svg")
+                                .path(Icon::ChevronRight.path())
                                 .size(px(16.))
                                 .text_color(tint(crate::theme::colors(cx).muted, 0.7))
                                 .with_transformation(Transformation::rotate(radians(angle))),
@@ -231,9 +231,9 @@ impl LibraryView {
                     .child(toggle)
                     .child(icon(
                         if expanded && folder.has_children {
-                            "assets.open_folder"
+                            Icon::FolderOpen
                         } else {
-                            "assets.folders"
+                            Icon::Folder
                         },
                         16.,
                         if selected {
@@ -293,6 +293,7 @@ impl LibraryView {
                 circle(
                     "folder-batch",
                     "library.batch_actions",
+                    Icon::ListChecks,
                     32.,
                     crate::theme::colors(cx).ink,
                 )
@@ -314,7 +315,7 @@ impl LibraryView {
                     .items_center()
                     .gap(px(4.))
                     .cursor_pointer()
-                    .child(icon("assets.play", 16., crate::theme::colors(cx).accent))
+                    .child(icon(Icon::Play, 16., crate::theme::colors(cx).accent))
                     .child(crate::tr!("cloud.play_all"))
                     .on_click(cx.listener(|this, _, _, _| {
                         if let Some(&index) = this.visible.first() {
@@ -326,6 +327,7 @@ impl LibraryView {
                 circle(
                     "folder-more",
                     "assets.more",
+                    Icon::MoreHorizontal,
                     32.,
                     crate::theme::colors(cx).ink,
                 )
@@ -349,11 +351,7 @@ impl LibraryView {
                     .mx(px(4.))
                     .bg(rgb(crate::theme::colors(cx).border)),
             )
-            .child(icon(
-                "assets.open_folder",
-                16.,
-                crate::theme::colors(cx).accent,
-            ))
+            .child(icon(Icon::FolderOpen, 16., crate::theme::colors(cx).accent))
             .child(
                 div()
                     .flex_1()
@@ -379,7 +377,7 @@ impl LibraryView {
                     .gap(px(4.))
                     .text_size(px(12.))
                     .text_color(tint(crate::theme::colors(cx).muted, 0.6))
-                    .child(icon("assets.tracks", 14., crate::theme::colors(cx).muted).opacity(0.6))
+                    .child(icon(Icon::Music, 14., crate::theme::colors(cx).muted).opacity(0.6))
                     .child(crate::tf!(
                         "cloud.tracks",
                         a0 = folder.map_or(0, |f| f.count)

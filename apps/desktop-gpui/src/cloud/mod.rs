@@ -2,7 +2,6 @@
 mod batch;
 mod data;
 mod matching;
-mod picker;
 mod upload;
 mod view;
 use crate::{
@@ -13,10 +12,107 @@ use gpui_kit::{
     component::input::{InputEvent, InputState},
     *,
 };
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::{collections::HashSet, sync::Arc};
+type AccountIdentity = (u64, u64);
+
+fn account_matches(current: Option<AccountIdentity>, expected: AccountIdentity) -> bool {
+    current == Some(expected)
+}
+
+fn take_focus_if_owned<T>(restore: &mut Option<T>, owner_is_focused: bool) -> Option<T> {
+    let restore = restore.take()?;
+    if owner_is_focused {
+        Some(restore)
+    } else {
+        None
+    }
+}
+
+#[derive(Default)]
+struct MatchExit {
+    owner: Option<FocusHandle>,
+    restore: Option<FocusHandle>,
+}
+impl MatchExit {
+    fn remember_owner(&mut self, owner: FocusHandle) {
+        self.owner = Some(owner);
+    }
+
+    fn retain(&mut self, restore: Option<FocusHandle>) {
+        self.restore = restore;
+    }
+
+    fn take_focus(&mut self, window: &mut Window, cx: &mut App) -> Option<FocusHandle> {
+        let owner_is_focused = self
+            .owner
+            .take()
+            .is_some_and(|owner| owner.contains_focused(window, cx));
+        take_focus_if_owned(&mut self.restore, owner_is_focused)
+    }
+}
+
+struct DeleteConfirmation {
+    targets: Vec<(sumi_app::TrackId, String)>,
+    focus: FocusHandle,
+    restore: Option<FocusHandle>,
+    pending_restore: Option<FocusHandle>,
+}
+impl DeleteConfirmation {
+    fn new(cx: &mut Context<CloudView>) -> Self {
+        Self {
+            targets: Vec::new(),
+            focus: cx.focus_handle(),
+            restore: None,
+            pending_restore: None,
+        }
+    }
+
+    fn open(
+        &mut self,
+        targets: Vec<(sumi_app::TrackId, String)>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if targets.is_empty() {
+            return;
+        }
+        self.restore_pending_focus(window, cx);
+        self.targets = targets;
+        self.restore = window.focused(cx);
+        window.focus(&self.focus, cx);
+    }
+
+    fn cancel(&mut self, window: &mut Window, cx: &mut App) {
+        let restore =
+            take_focus_if_owned(&mut self.restore, self.focus.contains_focused(window, cx));
+        self.targets.clear();
+        if let Some(focus) = restore {
+            window.focus(&focus, cx);
+        }
+    }
+
+    fn complete(&mut self, window: &mut Window, cx: &mut App) {
+        self.cancel(window, cx);
+    }
+
+    fn discard(&mut self) {
+        self.targets.clear();
+        if let Some(restore) = self.restore.take() {
+            self.pending_restore = Some(restore);
+        }
+    }
+
+    fn restore_pending_focus(&mut self, window: &mut Window, cx: &mut App) {
+        let restore = take_focus_if_owned(
+            &mut self.pending_restore,
+            self.focus.contains_focused(window, cx),
+        );
+        if let Some(focus) = restore {
+            window.focus(&focus, cx);
+        }
+    }
+}
+
 pub struct CloudView {
     row_actions: Entity<crate::list_actions::ListActions>,
     client: Arc<Client>,
@@ -45,23 +141,13 @@ pub struct CloudView {
     prepare: Option<Task<()>>,
     selection: crate::selection::Selection<sumi_app::TrackId>,
     picker: Entity<crate::playlist_picker::PlaylistPicker>,
-    confirm: Vec<(sumi_app::TrackId, String)>,
-    confirm_focus: FocusHandle,
-    restore_focus: Option<FocusHandle>,
+    deletion: DeleteConfirmation,
     mutation: Option<Task<()>>,
     matching: Option<matching::MatchDialog>,
     match_lane: LatestRequest<String>,
     match_task: Option<Task<()>>,
-    match_restore: Option<FocusHandle>,
-    upload_open: bool,
-    upload_rows: Vec<sumi_app::application::cloud_upload::Row>,
-    upload_sent: HashMap<u64, u64>,
-    upload_focus: FocusHandle,
-    upload_restore: Option<FocusHandle>,
-    upload_scroll: PagedList,
-    upload_poll: Option<Task<()>>,
-    upload_operation: Option<Task<()>>,
-    upload_error: Option<String>,
+    match_exit: MatchExit,
+    upload: Entity<upload::UploadDialog>,
     provider_dirty: bool,
     _account: Subscription,
     _providers: Task<()>,
@@ -109,39 +195,22 @@ impl CloudView {
         let updates = client
             .updates
             .subscribe(crate::updates::COVERS | crate::updates::TRACK | crate::updates::LIKES);
-        let update_task = cx.spawn(async move |this, cx| {
-            while updates.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        if this.active {
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        let update_task = crate::updates::observe(updates, cx, |this, cx| {
+            if this.active {
+                cx.notify();
             }
         });
         let providers = client.updates.subscribe(crate::updates::PROVIDERS);
         let _ = providers.try_recv();
-        let providers_task = cx.spawn(async move |this, cx| {
-            while providers.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        this.provider_dirty = true;
-                        this.refresh_providers(cx);
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
+        let providers_task = crate::updates::observe(providers, cx, |this, cx| {
+            this.provider_dirty = true;
+            this.refresh_providers(cx);
         });
         Self {
             _downloads: cx.observe(&crate::downloads::owner(cx), |_, _, cx| cx.notify()),
             row_actions: cx
                 .new(|cx| crate::list_actions::ListActions::new(client.clone(), window, cx)),
+            upload: cx.new(|cx| upload::UploadDialog::new(client.services.cloud_upload(), cx)),
             client,
             account,
             active: false,
@@ -168,23 +237,12 @@ impl CloudView {
             prepare: None,
             selection: crate::selection::Selection::default(),
             picker,
-            confirm: Vec::new(),
-            confirm_focus: cx.focus_handle(),
-            restore_focus: None,
+            deletion: DeleteConfirmation::new(cx),
             mutation: None,
             matching: None,
             match_lane: LatestRequest::default(),
             match_task: None,
-            match_restore: None,
-            upload_open: false,
-            upload_rows: Vec::new(),
-            upload_sent: HashMap::new(),
-            upload_focus: cx.focus_handle(),
-            upload_restore: None,
-            upload_scroll: PagedList::default(),
-            upload_poll: None,
-            upload_operation: None,
-            upload_error: None,
+            match_exit: MatchExit::default(),
             provider_dirty: false,
             _account: account_sub,
             _providers: providers_task,
@@ -192,11 +250,28 @@ impl CloudView {
             _updates: update_task,
         }
     }
+    fn open_upload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_account(cx);
+        self.upload.update(cx, |upload, cx| upload.open(window, cx));
+    }
+    #[cfg(all(windows, feature = "native-probe"))]
+    pub(crate) fn probe_upload_open(&self, cx: &App) -> bool {
+        self.upload.read(cx).is_open()
+    }
+    #[cfg(all(windows, feature = "native-probe"))]
+    pub(crate) fn probe_upload(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if open {
+            self.open_upload(window, cx);
+        } else {
+            self.upload
+                .update(cx, |upload, cx| upload.close(window, cx));
+        }
+    }
     pub fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
         self.active = active;
         if !active {
             self.dismiss_match(cx);
-            self.dismiss_upload();
+            self.upload.update(cx, |upload, cx| upload.dismiss(cx));
             self.refresh_providers(cx);
         }
         if active {
@@ -206,6 +281,10 @@ impl CloudView {
             }
         }
     }
+    fn account_identity(&self) -> Option<AccountIdentity> {
+        self.user.map(|user| (user, self.account_revision))
+    }
+
     fn sync_account(&mut self, cx: &mut Context<Self>) {
         let user = self.account.read(cx).active_user_id();
         let revision = self.account.read(cx).revision();
@@ -213,9 +292,11 @@ impl CloudView {
             self.user = user;
             self.account_revision = revision;
             self.dismiss_match(cx);
-            self.dismiss_upload();
-            self.upload_rows.clear();
-            self.upload_sent.clear();
+            let account = self
+                .user
+                .map(|user| sumi_app::application::cloud_upload::Account { user, revision });
+            self.upload
+                .update(cx, |upload, cx| upload.configure(account, cx));
             self.reset(cx);
             if self.active {
                 self.load_more(cx);
@@ -226,7 +307,7 @@ impl CloudView {
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.lane.invalidate();
         self.selection.exit();
-        self.confirm.clear();
+        self.deletion.discard();
         self.tracks.clear();
         self.identities.clear();
         self.visible = Arc::default();
@@ -356,19 +437,20 @@ impl CloudView {
         if self.prepare.is_some() || self.loading || self.more || self.tracks.is_empty() {
             return;
         }
-        let tracks = self.tracks.iter().cloned().collect::<Vec<_>>();
+        let tracks = self.tracks.to_vec();
         let client = self.client.clone();
-        let user = self.user;
-        let identity = (user, self.account_revision);
+        let Some(identity) = self.account_identity() else {
+            return;
+        };
         self.prepare = crate::online_playback::queue_task(
             client,
             tracks,
-            Some(identity),
+            Some((Some(identity.0), identity.1)),
             crate::online_playback::QueueAction::Play(0),
             cx,
             move |this, result, cx| {
                 this.prepare = None;
-                if this.user == user {
+                if account_matches(this.account_identity(), identity) {
                     match result {
                         Ok(_) => {}
                         Err(e) => crate::feedback::show(crate::i18n::error(&e), true, cx),
@@ -378,5 +460,33 @@ impl CloudView {
             },
         );
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::{AccountIdentity, account_matches, take_focus_if_owned};
+
+    #[test]
+    fn account_identity_includes_revision() {
+        let current: AccountIdentity = (42, 7);
+        assert!(account_matches(Some(current), current));
+        assert!(!account_matches(Some((42, 8)), current));
+        assert!(!account_matches(Some((99, 7)), current));
+        assert!(!account_matches(None, current));
+    }
+
+    #[test]
+    fn deferred_focus_restore_requires_current_ownership() {
+        let mut restore = Some("previous focus");
+        assert_eq!(take_focus_if_owned(&mut restore, false), None);
+        assert_eq!(restore, None);
+
+        let mut restore = Some("previous focus");
+        assert_eq!(
+            take_focus_if_owned(&mut restore, true),
+            Some("previous focus")
+        );
+        assert_eq!(restore, None);
     }
 }

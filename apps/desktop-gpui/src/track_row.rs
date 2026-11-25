@@ -1,6 +1,6 @@
 //! Shared song-list geometry; callers own metadata links and playback commands.
 use crate::{
-    assets::icon,
+    assets::{Icon, icon},
     controls::{standard, tint},
     theme::*,
 };
@@ -232,11 +232,7 @@ impl TrackRow {
             index
                 .when(hovered || active, |el| {
                     el.child(icon(
-                        if hovered {
-                            "assets.play"
-                        } else {
-                            "assets.tracks"
-                        },
+                        if hovered { Icon::Play } else { Icon::Music },
                         20.,
                         ink,
                     ))

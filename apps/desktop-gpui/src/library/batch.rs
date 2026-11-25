@@ -1,9 +1,15 @@
 use super::*;
+use crate::model::TrackPresentation as _;
 use crate::{
     batch_toolbar::{Action, BatchToolbar},
     local_actions::Operation,
     selection::TrackRef,
 };
+
+pub(super) struct PendingConfirmation {
+    operation: Operation,
+    targets: Vec<(String, String)>,
+}
 
 impl LibraryView {
     pub(super) fn sort_changed(&mut self, cx: &mut Context<Self>) {
@@ -154,8 +160,7 @@ impl LibraryView {
             Action::RemovePlaylist => {
                 if let Route::Playlist(id) = &self.route {
                     let operation = Operation::RemovePlaylist(id.clone());
-                    self.request_delete(self.targets(), window, cx);
-                    self.confirm_operation = Some(operation);
+                    self.request_confirmation(operation, self.targets(), window, cx);
                 }
             }
         }
@@ -167,11 +172,20 @@ impl LibraryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.request_confirmation(Operation::DeleteFiles, targets, window, cx);
+    }
+
+    fn request_confirmation(
+        &mut self,
+        operation: Operation,
+        targets: Vec<(String, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.mutation.is_some() || targets.is_empty() {
             return;
         }
-        self.confirm = targets;
-        self.confirm_operation = Some(Operation::DeleteFiles);
+        self.confirm = Some(PendingConfirmation { operation, targets });
         self.restore_focus = window.focused(cx);
         window.focus(&self.confirm_focus, cx);
         cx.notify();
@@ -230,34 +244,46 @@ impl LibraryView {
         let view = cx.entity().downgrade();
         crate::confirmation::Confirmation::new(
             "library-delete",
-            !self.confirm.is_empty(),
-            if matches!(self.confirm_operation, Some(Operation::RemovePlaylist(_))) {
+            self.confirm.is_some(),
+            if self
+                .confirm
+                .as_ref()
+                .is_some_and(|pending| matches!(pending.operation, Operation::RemovePlaylist(_)))
+            {
                 crate::tr!("batch_toolbar.remove_from_playlist")
             } else {
                 crate::tr!("assets.delete_file")
             },
-            if matches!(self.confirm_operation, Some(Operation::RemovePlaylist(_))) {
+            if self
+                .confirm
+                .as_ref()
+                .is_some_and(|pending| matches!(pending.operation, Operation::RemovePlaylist(_)))
+            {
                 crate::tf!(
                     "library.remove_tracks_from_this_playlist",
-                    a0 = self.confirm.len()
+                    a0 = self
+                        .confirm
+                        .as_ref()
+                        .map_or(0, |pending| pending.targets.len())
                 )
             } else {
                 crate::tf!(
                     "library.delete_selected_tracks_from_disk_this_cannot_be_undone",
-                    a0 = self.confirm.len()
+                    a0 = self
+                        .confirm
+                        .as_ref()
+                        .map_or(0, |pending| pending.targets.len())
                 )
             },
             self.confirm_focus.clone(),
             move |confirmed, window, cx| {
                 let _ = view.update(cx, |this, cx| {
-                    let targets = std::mem::take(&mut this.confirm);
+                    let pending = this.confirm.take();
                     if let Some(focus) = this.restore_focus.take() {
                         window.focus(&focus, cx);
                     }
-                    if confirmed && let Some(operation) = this.confirm_operation.take() {
-                        this.mutate_local(operation, targets, cx);
-                    } else {
-                        this.confirm_operation = None;
+                    if confirmed && let Some(pending) = pending {
+                        this.mutate_local(pending.operation, pending.targets, cx);
                     }
                     cx.notify();
                 });

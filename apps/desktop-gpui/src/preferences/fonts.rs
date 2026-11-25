@@ -12,8 +12,6 @@ pub struct FontPreferences {
     pub korean: String,
     pub latin: String,
     pub desktop_lyric: String,
-    pub taskbar_lyric: String,
-    pub dynamic_island: String,
 }
 
 #[derive(Clone)]

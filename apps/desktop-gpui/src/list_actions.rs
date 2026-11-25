@@ -1,4 +1,5 @@
 //! Shared row menus and their single-item playlist/file action lane.
+use crate::model::TrackPresentation as _;
 use crate::{
     client::{Client, Command},
     local_actions::Operation,
@@ -33,8 +34,8 @@ impl Target {
                 a0 = track.label(),
                 a1 = crate::local_catalog::artist(track),
                 a2 = path,
-                a3 = date(track.added_at),
-                a4 = date(track.updated_at)
+                a3 = date(track.added_at_epoch_secs),
+                a4 = date(track.updated_at_epoch_secs)
             )),
             item: Some(TrackRef::Local(track.media_id.clone())),
             path: std::path::Path::new(path)
@@ -60,12 +61,16 @@ impl Target {
     }
 }
 
+struct PendingConfirmation {
+    target: Target,
+    operation: Operation,
+}
+
 pub struct ListActions {
     client: Arc<Client>,
     picker: Entity<crate::playlist_picker::PlaylistPicker>,
     editor: Option<Entity<crate::metadata_editor::MetadataEditor>>,
-    pending: Option<Target>,
-    pending_operation: Option<Operation>,
+    pending: Option<PendingConfirmation>,
     focus: FocusHandle,
     restore: Option<FocusHandle>,
     work: Option<Task<()>>,
@@ -78,7 +83,6 @@ impl ListActions {
                 .new(|cx| crate::playlist_picker::PlaylistPicker::new(client.clone(), window, cx)),
             client,
             pending: None,
-            pending_operation: None,
             focus: cx.focus_handle(),
             restore: None,
             work: None,
@@ -86,12 +90,17 @@ impl ListActions {
     }
     fn action(
         &mut self,
-        action: crate::player::track_menu::Action,
+        action: crate::track_menu::Action,
         target: Target,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::player::track_menu::Action;
+        use crate::track_menu::Action;
+        let copy_title = target.info.as_deref().unwrap_or(&target.title);
+        let track_id = target.item.as_ref().and_then(|item| match item {
+            TrackRef::Online(id) => Some(*id),
+            TrackRef::Local(_) => None,
+        });
         match action {
             Action::AddToPlaylist => {
                 if let Some(item) = target.item {
@@ -101,17 +110,14 @@ impl ListActions {
                 }
             }
             Action::OpenLocation => {
-                if let Some(path) = target.path
-                    && let Err(error) = crate::player::track_menu::open_location(&path)
-                {
-                    crate::feedback::show(crate::i18n::error(&error), true, cx);
+                if let Some(path) = target.path {
+                    cx.reveal_path(std::path::Path::new(&path));
                 }
             }
             Action::CopyFile => {
                 if let Some(path) = target.path
-                    && let Err(error) = crate::player::track_menu::copy_file_to_clipboard(
-                        std::path::Path::new(&path),
-                    )
+                    && let Err(error) =
+                        crate::track_menu::copy_file_to_clipboard(std::path::Path::new(&path))
                 {
                     crate::feedback::show(crate::i18n::error(&error), true, cx);
                 }
@@ -121,25 +127,19 @@ impl ListActions {
                     cx.write_to_clipboard(ClipboardItem::new_string(path));
                 }
             }
-            Action::CopyTitle => cx.write_to_clipboard(ClipboardItem::new_string(
-                target.info.unwrap_or(target.title),
-            )),
-            Action::CopyId => {
-                if let Some(TrackRef::Online(id)) = target.item {
-                    cx.write_to_clipboard(ClipboardItem::new_string(id.to_string()));
-                }
-            }
-            Action::Share => {
-                if let Some(TrackRef::Online(sumi_app::TrackId::Ncm(id))) = target.item {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        crate::online_playback::ncm_share_url(id),
-                    ));
+            Action::CopyTitle | Action::CopyId | Action::Share => {
+                if let Some(value) =
+                    crate::track_menu::clipboard_value(action, copy_title, track_id)
+                {
+                    cx.write_to_clipboard(ClipboardItem::new_string(value));
                 }
             }
             Action::DeleteFile => {
                 if self.work.is_none() && target.can_delete_file {
-                    self.pending = Some(target);
-                    self.pending_operation = Some(Operation::DeleteFiles);
+                    self.pending = Some(PendingConfirmation {
+                        target,
+                        operation: Operation::DeleteFiles,
+                    });
                     self.restore = window.focused(cx);
                     window.focus(&self.focus, cx);
                 }
@@ -218,15 +218,8 @@ impl ListActions {
         };
         let client = self.client.clone();
         let work = cx.background_executor().spawn(async move {
-            let result = crate::local_actions::execute(
-                &client.services,
-                operation,
-                vec![(id, target.title)],
-            )
-            .await;
-            client.send(Command::Library);
-            client.likes.refresh();
-            result
+            crate::local_actions::execute_and_refresh(&client, operation, vec![(id, target.title)])
+                .await
         });
         self.work = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -250,28 +243,37 @@ impl Render for ListActions {
             .child(crate::confirmation::Confirmation::new(
                 "list-delete-file",
                 self.pending.is_some(),
-                if matches!(self.pending_operation, Some(Operation::RemovePlaylist(_))) {
+                if self.pending.as_ref().is_some_and(|pending| {
+                    matches!(pending.operation, Operation::RemovePlaylist(_))
+                }) {
                     crate::tr!("batch_toolbar.remove_from_playlist")
                 } else {
                     crate::tr!("assets.delete_file")
                 },
                 self.pending.as_ref().map_or(String::new(), |t| {
-                    if matches!(self.pending_operation, Some(Operation::RemovePlaylist(_))) {
-                        crate::tf!("list_actions.remove_from_this_playlist", a0 = t.title)
+                    if self.pending.as_ref().is_some_and(|pending| {
+                        matches!(pending.operation, Operation::RemovePlaylist(_))
+                    }) {
+                        crate::tf!(
+                            "list_actions.remove_from_this_playlist",
+                            a0 = t.target.title
+                        )
                     } else {
-                        crate::tf!("liked.delete_from_disk_this_cannot_be_undone", a0 = t.title)
+                        crate::tf!(
+                            "liked.delete_from_disk_this_cannot_be_undone",
+                            a0 = t.target.title
+                        )
                     }
                 }),
                 self.focus.clone(),
                 move |confirmed, window, cx| {
                     let _ = view.update(cx, |this, cx| {
-                        let target = this.pending.take();
+                        let pending = this.pending.take();
                         if let Some(focus) = this.restore.take() {
                             window.focus(&focus, cx);
                         }
-                        let operation = this.pending_operation.take();
-                        if confirmed && let (Some(target), Some(operation)) = (target, operation) {
-                            this.remove(operation, target, cx);
+                        if confirmed && let Some(pending) = pending {
+                            this.remove(pending.operation, pending.target, cx);
                         }
                         cx.notify();
                     });
@@ -360,7 +362,7 @@ pub fn menu(
                 }),
             );
     }
-    let mut context = crate::player::track_menu::Context {
+    let context = crate::track_menu::Context {
         title: target.title.clone(),
         track_id: match target.item {
             Some(TrackRef::Online(id)) => Some(id),
@@ -380,20 +382,15 @@ pub fn menu(
             crate::tr!("list_actions.copy_title")
         },
     };
-    // The shared builder supplies add/path/copy items; collection mutations sit
-    // after file actions and before the trailing information submenu.
-    let tail = context.clone();
-    context.title.clear();
-    context.track_id = None;
-    context.media_id = None;
-    let first_actions = actions.clone();
-    let first_target = target.clone();
-    menu =
-        crate::player::track_menu::build(menu.separator(), context, move |action, window, cx| {
-            let _ = first_actions.update(cx, |a, cx| {
-                a.action(action, first_target.clone(), window, cx)
-            });
+    let handler_actions = actions.clone();
+    let handler_target = target.clone();
+    let mut sections = crate::track_menu::Sections::new(&context, move |action, window, cx| {
+        let _ = handler_actions.update(cx, |a, cx| {
+            a.action(action, handler_target.clone(), window, cx)
         });
+    });
+    let delete = sections.take(crate::track_menu::Action::DeleteFile);
+    menu = sections.append_primary(menu.separator());
     if matches!(target.item, Some(TrackRef::Local(_))) {
         let action = actions.clone();
         let t = target.clone();
@@ -414,8 +411,10 @@ pub fn menu(
                     move |_, window, cx| {
                         let _ = action.update(cx, |a, cx| {
                             if a.work.is_none() {
-                                a.pending = Some(t.clone());
-                                a.pending_operation = Some(Operation::RemovePlaylist(id.clone()));
+                                a.pending = Some(PendingConfirmation {
+                                    target: t.clone(),
+                                    operation: Operation::RemovePlaylist(id.clone()),
+                                });
                                 a.restore = window.focused(cx);
                                 window.focus(&a.focus, cx);
                                 cx.notify();
@@ -426,38 +425,15 @@ pub fn menu(
             );
         }
     }
-    if target.can_delete_file
-        && target.path.is_some()
-        && matches!(target.item, Some(TrackRef::Local(_)))
-    {
-        let action = actions.clone();
-        let t = target.clone();
-        menu = menu.item(MenuItem::new(crate::tr!("assets.delete_file")).on_click(
-            move |_, window, cx| {
-                let _ = action.update(cx, |a, cx| {
-                    a.action(
-                        crate::player::track_menu::Action::DeleteFile,
-                        t.clone(),
-                        window,
-                        cx,
-                    )
-                });
-            },
-        ));
+    if let Some(delete) = delete {
+        menu = menu.item(delete);
     }
-    let context = crate::player::track_menu::Context {
-        can_add: false,
-        local_actions: false,
-        ..tail
-    };
-    crate::player::track_menu::build(menu.separator(), context, move |action, window, cx| {
-        let _ = actions.update(cx, |a, cx| a.action(action, target.clone(), window, cx));
-    })
+    sections.append_more(menu.separator())
 }
 
-fn date(epoch: Option<u64>) -> String {
-    epoch
-        .and_then(|n| i64::try_from(n).ok())
+fn date(epoch: u64) -> String {
+    i64::try_from(epoch)
+        .ok()
         .and_then(|n| chrono::DateTime::from_timestamp(n, 0))
         .map(|d| {
             d.with_timezone(&chrono::Local)

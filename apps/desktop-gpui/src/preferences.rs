@@ -10,15 +10,15 @@ pub mod maintenance;
 pub use color::Color;
 pub mod fonts;
 mod invalidation;
-pub use desktop_lyric::DesktopLyric;
 pub use desktop_lyric::Placement as DesktopLyricPlacement;
+pub use desktop_lyric::{DesktopAlignment, DesktopLyric};
 pub use invalidation::{Scope, observe, observe_in};
 mod local_lyrics;
 pub use local_lyrics::LocalLyricLibrary;
 mod lyric_offsets;
 mod lyrics;
 pub use lyric_offsets::LyricOffsets;
-pub use lyrics::LyricStyle;
+pub use lyrics::{LyricAlignment, LyricStyle};
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Preferences {
@@ -254,8 +254,8 @@ impl TimeFormat {
 pub struct Store(pub JsonStore<Preferences>);
 impl Global for Store {}
 
-pub fn init(store: JsonStore<Preferences>, cx: &mut App) {
-    let mut preferences = store.initial.clone();
+pub fn init(mut store: JsonStore<Preferences>, cx: &mut App) {
+    let mut preferences = std::mem::take(&mut store.initial);
     preferences.normalize();
     preferences.locale.apply();
     cx.set_global(invalidation::Revisions::default());
@@ -279,7 +279,6 @@ pub fn preview(cx: &mut App, edit: impl FnOnce(&mut Preferences)) {
     let previous = cx.global::<Preferences>().clone();
     let mut values = previous.clone();
     edit(&mut values);
-    values.normalize();
     if previous == values {
         return;
     }
@@ -287,15 +286,19 @@ pub fn preview(cx: &mut App, edit: impl FnOnce(&mut Preferences)) {
     if previous.locale != values.locale {
         values.locale.apply();
     }
-    cx.set_global(values.clone());
-    if previous.fonts != values.fonts {
-        fonts::apply(&values.fonts, cx);
+    let changed_fonts = (previous.fonts != values.fonts).then(|| values.fonts.clone());
+    let changed_reduce_motion = previous.reduce_motion != values.reduce_motion;
+    let reduce_motion = values.reduce_motion;
+    let color_mode = values.color_mode;
+    cx.set_global(values);
+    if let Some(fonts) = changed_fonts {
+        fonts::apply(&fonts, cx);
     }
-    if previous.reduce_motion != values.reduce_motion {
-        cx.set_reduce_motion(values.reduce_motion);
+    if changed_reduce_motion {
+        cx.set_reduce_motion(reduce_motion);
     }
     if changes.theme {
-        crate::theme::apply(values.color_mode, cx);
+        crate::theme::apply(color_mode, cx);
     }
     changes.publish(cx);
     if changes.refresh {

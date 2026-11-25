@@ -57,6 +57,8 @@ pub(super) struct ColorField {
     focus: FocusHandle,
     trigger_focus: FocusHandle,
     _input: Subscription,
+    _blur: Subscription,
+    _activation: Subscription,
 }
 impl ColorField {
     pub fn new(target: Target, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -78,6 +80,18 @@ impl ColorField {
                 cx.notify();
             }
         });
+        let focus = cx.focus_handle();
+        let blur = cx.on_blur(&focus, window, |this, _, cx| this.finish_drag(cx));
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                let dragging = this.drag.is_some();
+                this.dismiss(cx);
+                if dragging {
+                    cx.stop_active_drag(window);
+                    window.release_pointer();
+                }
+            }
+        });
         Self {
             target,
             input,
@@ -89,9 +103,11 @@ impl ColorField {
             drag: None,
             bounds: Default::default(),
             trigger_bounds: Default::default(),
-            focus: cx.focus_handle(),
+            focus,
             trigger_focus: cx.focus_handle(),
             _input: subscription,
+            _blur: blur,
+            _activation: activation,
         }
     }
     pub fn configure(&mut self, scale: f32, window: &mut Window, cx: &mut Context<Self>) {
@@ -122,10 +138,22 @@ impl ColorField {
         });
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_drag(cx);
         self.open = false;
-        self.drag = None;
         self.trigger_focus.focus(window, cx);
         cx.notify();
+    }
+    pub(super) fn dismiss(&mut self, cx: &mut Context<Self>) {
+        self.finish_drag(cx);
+        if self.open {
+            self.open = false;
+            cx.notify();
+        }
+    }
+    pub(super) fn finish_drag(&mut self, cx: &mut Context<Self>) {
+        if self.drag.take().is_some() {
+            preferences::change(cx, |_| {});
+        }
     }
     fn pick(
         &mut self,
@@ -152,7 +180,7 @@ impl ColorField {
         }
         self.color.rgb = from_hsv(self.hsv);
         self.sync_input(window, cx);
-        preferences::change(cx, |p| self.target.write(p, self.color));
+        preferences::preview(cx, |p| self.target.write(p, self.color));
         cx.notify();
     }
     fn region(&self, axis: Axis, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -367,21 +395,32 @@ impl Render for ColorField {
                                 move |event: &MouseMoveEvent, phase, window, cx| {
                                     if phase == DispatchPhase::Bubble {
                                         let _ = moved.update(cx, |this, cx| {
-                                            if let Some(axis) = this.drag {
-                                                this.pick(axis, event.position, window, cx);
+                                            match (this.drag, event.dragging()) {
+                                                (Some(axis), true) => {
+                                                    this.pick(axis, event.position, window, cx)
+                                                }
+                                                (Some(_), false) => this.finish_drag(cx),
+                                                (None, _) => {}
                                             }
                                         });
                                     }
                                 },
                             );
                             let released = events.clone();
-                            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-                                if phase == DispatchPhase::Bubble
-                                    && event.button == MouseButton::Left
-                                {
-                                    let _ = released.update(cx, |this, _| this.drag = None);
-                                }
-                            });
+                            window.on_mouse_event(
+                                move |event: &MouseUpEvent, phase, window, cx| {
+                                    if phase == DispatchPhase::Bubble
+                                        && event.button == MouseButton::Left
+                                    {
+                                        let _ = released.update(cx, |this, cx| {
+                                            if let Some(axis) = this.drag {
+                                                this.pick(axis, event.position, window, cx);
+                                            }
+                                            this.finish_drag(cx);
+                                        });
+                                    }
+                                },
+                            );
                         },
                     )
                     .absolute()

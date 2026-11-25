@@ -1,6 +1,6 @@
 //! Shape static and timed lyrics through one paragraph path. Timed words use
 //! native glyphs with a device-pixel alpha ramp; no duplicated dim/bright layer.
-use crate::desktop_lyrics::timing::{Timeline, Wake};
+use crate::lyric_timing::{Timeline, Wake};
 use crate::theme::tokens;
 use crate::{controls::tint, model::LyricLine};
 use gpui_kit::*;
@@ -15,15 +15,15 @@ pub(super) struct TextStyle<'a> {
     pub ink: u32,
     pub opacity: f32,
     pub inactive: f32,
-    pub alignment: usize,
+    pub alignment: crate::preferences::LyricAlignment,
     pub fade_width: f32,
 }
 impl TextStyle<'_> {
     fn align(self) -> TextAlign {
         match self.alignment {
-            2 => TextAlign::Center,
-            3 => TextAlign::Right,
-            _ => TextAlign::Left,
+            crate::preferences::LyricAlignment::Left => TextAlign::Left,
+            crate::preferences::LyricAlignment::Center => TextAlign::Center,
+            crate::preferences::LyricAlignment::Right => TextAlign::Right,
         }
     }
 }
@@ -44,28 +44,21 @@ impl Timing {
         }
     }
 }
-fn word_ranges(line: &LyricLine) -> Option<Vec<(Range<usize>, Timing)>> {
-    let mut offset = 0;
-    let mut ranges = Vec::with_capacity(line.words.len());
-    for word in &line.words {
-        if word.text.is_empty() {
-            continue;
-        }
-        let start = offset + line.text.get(offset..)?.find(&word.text)?;
-        let end = start + word.text.len();
-        let preroll = 0.08_f64.min((word.end_time - word.start_time).abs() * 0.3);
-        ranges.push((
-            start..end,
-            Timing {
-                start: word
-                    .start_time
-                    .min(line.time.max(word.start_time - preroll)),
-                end: word.end_time,
-            },
-        ));
-        offset = end;
-    }
-    Some(ranges)
+fn word_ranges(line: &LyricLine) -> Vec<(Range<usize>, Timing)> {
+    crate::lyric_content::word_spans(line)
+        .map(|(bytes, word)| {
+            let preroll = 0.08_f64.min((word.end_time - word.start_time).abs() * 0.3);
+            (
+                bytes,
+                Timing {
+                    start: word
+                        .start_time
+                        .min(line.time.max(word.start_time - preroll)),
+                    end: word.end_time,
+                },
+            )
+        })
+        .collect()
 }
 
 // Preserve GPUI's first-in-visual-order x_for_index semantics, including RTL
@@ -94,7 +87,7 @@ fn word_for_index(words: &[WordMask], index: usize) -> Option<usize> {
 
 // One active-line entry, owned by Layout (and reset on lyric/style replacement).
 // Color, opacity, fade and clock are deliberately absent from the geometry key.
-type GeometryKey = (usize, f32, f32, f32, usize);
+type GeometryKey = (usize, f32, f32, f32, crate::preferences::LyricAlignment);
 #[derive(Default)]
 pub(super) struct Cache {
     entry: Option<(GeometryKey, Rc<Geometry>)>,
@@ -142,7 +135,7 @@ impl WordMask {
 }
 impl Geometry {
     fn build(line: &LyricLine, style: TextStyle, window: &Window) -> Option<Self> {
-        let ranges = word_ranges(line)?;
+        let ranges = word_ranges(line);
         let shaped = crate::typography::paragraphs(
             &line.text,
             style.fonts,
@@ -225,9 +218,11 @@ impl Geometry {
                     let row_start = boundaries[row];
                     let row_width = boundaries[row + 1] - row_start;
                     let alignment = match style.alignment {
-                        2 => (px(style.width) - row_width) / 2.,
-                        3 => px(style.width) - row_width,
-                        _ => px(0.),
+                        crate::preferences::LyricAlignment::Left => px(0.),
+                        crate::preferences::LyricAlignment::Center => {
+                            (px(style.width) - row_width) / 2.
+                        }
+                        crate::preferences::LyricAlignment::Right => px(style.width) - row_width,
                     };
                     let word = word_for_index(&words, byte_offset + glyph.index);
                     let ramp_offset = word.map_or(0., |i| {
@@ -436,11 +431,11 @@ mod tests {
     use super::{Timing, WordMask, index_positions, x_for_index};
     #[test]
     fn full_player_wakes_for_the_actual_preroll_mask_and_sleeps_in_gaps() {
-        use crate::desktop_lyrics::timing::{Timeline, Wake};
+        use crate::lyric_timing::{Timeline, Wake};
         let line = crate::model::LyricLine {
             time: 1.,
             end_time: Some(12.),
-            text: "夜色 slowly".into(),
+            text: "夜色slowly".into(),
             translated: None,
             roman: None,
             words: vec![
@@ -456,7 +451,7 @@ mod tests {
                 },
             ],
         };
-        let intervals = super::word_ranges(&line).unwrap();
+        let intervals = super::word_ranges(&line);
         let timeline = Timeline::new(intervals.iter().map(|(_, t)| t.start..t.end));
         assert_eq!(timeline.wake(0.), Wake::At(1.));
         assert_eq!(timeline.wake(1.5), Wake::Frame);
@@ -469,13 +464,11 @@ mod tests {
     fn word_ranges(
         line: &crate::model::LyricLine,
         position: f64,
-    ) -> Option<Vec<(std::ops::Range<usize>, f32)>> {
-        super::word_ranges(line).map(|ranges| {
-            ranges
-                .into_iter()
-                .map(|(r, t)| (r, t.progress(position)))
-                .collect()
-        })
+    ) -> Vec<(std::ops::Range<usize>, f32)> {
+        super::word_ranges(line)
+            .into_iter()
+            .map(|(r, t)| (r, t.progress(position)))
+            .collect()
     }
     use crate::model::{LyricLine, Word};
     #[test]
@@ -501,11 +494,11 @@ mod tests {
         }
     }
     #[test]
-    fn timed_ranges_preserve_utf8_gaps_and_zero_duration_words() {
-        let mut line = LyricLine {
+    fn timed_ranges_preserve_utf8_and_zero_duration_words() {
+        let line = LyricLine {
             time: 1.,
             end_time: Some(5.),
-            text: "夜 色 slowly".into(),
+            text: "夜色slowly".into(),
             translated: None,
             roman: None,
             words: vec![
@@ -527,18 +520,16 @@ mod tests {
             ],
         };
         assert_eq!(
-            word_ranges(&line, 1.5).unwrap(),
-            vec![(0..3, 0.5), (4..7, 0.), (8..14, 0.)]
+            word_ranges(&line, 1.5),
+            vec![(0..3, 0.5), (3..6, 0.), (6..12, 0.)]
         );
-        let ranges = word_ranges(&line, 4.).unwrap();
+        let ranges = word_ranges(&line, 4.);
         assert_eq!(ranges[0], (0..3, 1.));
-        assert_eq!(ranges[1], (4..7, 1.));
-        assert_eq!(ranges[2].0, 8..14);
+        assert_eq!(ranges[1], (3..6, 1.));
+        assert_eq!(ranges[2].0, 6..12);
         assert!((ranges[2].1 - (1.08 / 2.08)).abs() < 0.00001);
-        assert!(word_ranges(&line, 2.95).unwrap()[2].1 > 0.);
-        assert_eq!(word_ranges(&line, 0.95).unwrap()[0].1, 0.);
-        line.words[0].text = "mismatch".into();
-        assert!(word_ranges(&line, 4.).is_none());
+        assert!(word_ranges(&line, 2.95)[2].1 > 0.);
+        assert_eq!(word_ranges(&line, 0.95)[0].1, 0.);
     }
 
     #[test]
@@ -579,6 +570,6 @@ mod tests {
                 text: "月\n夜色ゆっくり\nA".into(),
             }],
         };
-        assert_eq!(word_ranges(&line, 2.).unwrap(), [(0..24, 0.5)]);
+        assert_eq!(word_ranges(&line, 2.), [(0..24, 0.5)]);
     }
 }

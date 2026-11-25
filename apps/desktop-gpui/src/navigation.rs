@@ -159,6 +159,23 @@ impl SidebarItem {
         }
     }
 
+    pub const fn icon(self) -> crate::assets::Icon {
+        match self {
+            Self::Home => crate::assets::Icon::Home,
+            Self::Library => crate::assets::Icon::Music,
+            Self::Artists => crate::assets::Icon::UserRound,
+            Self::Albums => crate::assets::Icon::Disc,
+            Self::Folders => crate::assets::Icon::Folder,
+            Self::Statistics => crate::assets::Icon::Chart,
+            Self::Liked => crate::assets::Icon::Heart,
+            Self::Favorites => crate::assets::Icon::Star,
+            Self::Cloud => crate::assets::Icon::Cloud,
+            Self::Downloads => crate::assets::Icon::Download,
+            Self::MediaSources => crate::assets::Icon::Library,
+            Self::Recent => crate::assets::Icon::History,
+        }
+    }
+
     pub const fn route(self) -> Route {
         match self {
             Self::Home => Route::Home,

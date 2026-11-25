@@ -76,36 +76,18 @@ impl AccountView {
             }
         });
         let updates = client.updates.subscribe(crate::updates::COVERS);
-        let covers = cx.spawn(async move |this, cx| {
-            while updates.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        if data::active(&this.accounts)
-                            .and_then(|a| a.avatar_url.as_ref())
-                            .is_some()
-                        {
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        let covers = crate::updates::observe(updates, cx, |this, cx| {
+            if data::active(&this.accounts)
+                .and_then(|a| a.avatar_url.as_ref())
+                .is_some()
+            {
+                cx.notify();
             }
         });
         let account_changes = client.updates.subscribe(crate::updates::ACCOUNTS);
-        let accounts_task = cx.spawn(async move |this, cx| {
-            while account_changes.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        this.accounts_dirty = true;
-                        this.refresh_accounts(cx);
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
+        let accounts_task = crate::updates::observe(account_changes, cx, |this, cx| {
+            this.accounts_dirty = true;
+            this.refresh_accounts(cx);
         });
         cx.on_release(|this, cx| {
             this.cancelled.cancel();

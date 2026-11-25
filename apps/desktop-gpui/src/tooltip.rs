@@ -28,8 +28,22 @@ pub fn hint<E>(
 where
     E: StatefulInteractiveElement + ParentElement,
 {
-    let id = id.into();
     let label = label.into();
+    hint_lazy(id, trigger, move || label.clone(), placement, window, cx)
+}
+
+pub fn hint_lazy<E>(
+    id: impl Into<ElementId>,
+    trigger: E,
+    label: impl FnOnce() -> SharedString,
+    placement: Placement,
+    window: &mut Window,
+    cx: &mut App,
+) -> E
+where
+    E: StatefulInteractiveElement + ParentElement,
+{
+    let id = id.into();
     let state = window.use_keyed_state((id.clone(), "tooltip"), cx, |_, _| HintState::default());
     let visible = state.read(cx).visible;
     let bounds = state.read(cx).bounds;
@@ -117,7 +131,7 @@ where
                                     spread_radius: px(-4.),
                                 },
                             ])
-                            .child(crate::typography::label(label)),
+                            .child(crate::typography::label(label())),
                     ),
             )
             .with_priority(200)

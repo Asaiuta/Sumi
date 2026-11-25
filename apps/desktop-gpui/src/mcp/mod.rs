@@ -12,10 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     net::{Ipv4Addr, TcpListener},
     path::PathBuf,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     thread::JoinHandle,
 };
 use sumi_app::application::AppServices;
@@ -46,7 +43,7 @@ pub struct Status {
     pub error: Option<String>,
 }
 struct Running {
-    stop: CancellationToken,
+    cancellation: CancellationToken,
     worker: JoinHandle<Result<()>>,
     port: u16,
 }
@@ -59,8 +56,7 @@ struct State {
 pub struct Mcp {
     services: AppServices,
     state: Mutex<State>,
-    stop: Mutex<Option<CancellationToken>>,
-    closing: AtomicBool,
+    closing: CancellationToken,
 }
 pub enum Change {
     Enabled(bool),
@@ -78,8 +74,7 @@ impl Mcp {
                 running: None,
                 error: None,
             }),
-            stop: Mutex::new(None),
-            closing: AtomicBool::new(false),
+            closing: CancellationToken::new(),
         }
     }
     /// Called on the startup worker with the actual isolated profile directory.
@@ -125,14 +120,12 @@ impl Mcp {
         }
     }
     pub fn change(&self, change: Change) -> Result<Status> {
-        ensure!(
-            !self.closing.load(Ordering::Acquire),
-            "Application is closing"
-        );
+        ensure!(!self.closing.is_cancelled(), "Application is closing");
         let mut state = self
             .state
             .lock()
             .map_err(|_| anyhow::anyhow!("MCP state unavailable"))?;
+        ensure!(!self.closing.is_cancelled(), "Application is closing");
         let mut saved = state.saved.clone();
         let restart = !matches!(change, Change::Port(_));
         match change {
@@ -150,7 +143,7 @@ impl Mcp {
         state.saved = saved;
         state.error = None;
         if restart {
-            Self::stop_running(&mut state)?;
+            self.stop_running(&mut state)?;
             if state.saved.enabled
                 && let Err(error) = self.start(&mut state)
             {
@@ -180,10 +173,7 @@ impl Mcp {
         Ok(key.iter().map(|b| format!("{b:02x}")).collect())
     }
     fn start(&self, state: &mut State) -> Result<()> {
-        ensure!(
-            !self.closing.load(Ordering::Acquire),
-            "Application is closing"
-        );
+        ensure!(!self.closing.is_cancelled(), "Application is closing");
         ensure!(
             state.saved.port >= 1024,
             crate::tr!("settings.enter_a_port_from_1024_to_65535")
@@ -199,48 +189,43 @@ impl Mcp {
             permits: Arc::new(tokio::sync::Semaphore::new(4)),
             work: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
         };
-        let stop = CancellationToken::new();
-        *self.stop.lock().expect("MCP stop poisoned") = Some(stop.clone());
-        if self.closing.load(Ordering::Acquire) {
-            stop.cancel();
-        }
-        let cancel = stop.clone();
+        // Restart cancels only this server generation. Application shutdown
+        // reaches it through the parent without acquiring the configuration lock.
+        let cancellation = self.closing.child_token();
+        let cancel = cancellation.clone();
         let worker = std::thread::Builder::new()
             .name("sumi-mcp".into())
             .spawn(move || runtime.block_on(http::serve(listener, tools, key, cancel)))?;
         state.running = Some(Running {
-            stop,
+            cancellation,
             worker,
             port: state.saved.port,
         });
         Ok(())
     }
-    fn stop_running(state: &mut State) -> Result<()> {
-        if let Some(running) = state.running.take() {
-            running.stop.cancel();
+    fn stop_running(&self, state: &mut State) -> Result<()> {
+        state.running.take().map_or(Ok(()), |running| {
+            running.cancellation.cancel();
             running
                 .worker
                 .join()
-                .map_err(|_| anyhow::anyhow!("MCP worker failed"))??;
-        }
-        Ok(())
+                .map_err(|_| anyhow::anyhow!("MCP worker failed"))?
+        })
     }
-    pub fn client_config(&self) -> Result<String> {
+    pub fn client_config(&self) -> Result<config::Connection> {
         let mut state = self
             .state
             .lock()
             .map_err(|_| anyhow::anyhow!("MCP state unavailable"))?;
         let port = state.running.as_ref().map_or(state.saved.port, |r| r.port);
         let key = Self::key(&mut state)?;
-        Ok(serde_json::to_string_pretty(
-            &serde_json::json!({"mcpServers":{"sumi":{"type":"http","url":format!("http://127.0.0.1:{port}/mcp"),"headers":{"X-MCP-Key":key}}}}),
-        )?)
+        Ok(config::Connection {
+            url: format!("http://127.0.0.1:{port}/mcp"),
+            key,
+        })
     }
     pub fn request_shutdown(&self) {
-        self.closing.store(true, Ordering::Release);
-        if let Some(stop) = self.stop.lock().expect("MCP stop poisoned").as_ref() {
-            stop.cancel();
-        }
+        self.closing.cancel();
     }
     pub fn shutdown(&self) -> Result<()> {
         self.request_shutdown();
@@ -248,7 +233,7 @@ impl Mcp {
             .state
             .lock()
             .map_err(|_| anyhow::anyhow!("MCP state unavailable"))?;
-        Self::stop_running(&mut state)
+        self.stop_running(&mut state)
     }
 }
 impl Drop for Mcp {

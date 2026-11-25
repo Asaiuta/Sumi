@@ -82,17 +82,14 @@ impl CloudView {
                     .update(cx, |picker, cx| picker.open(ids, self.user, window, cx));
             }
             Action::Delete => {
-                self.confirm = self
+                let targets = self
                     .visible
                     .iter()
                     .filter_map(|i| Some((self.tracks[*i].id.track()?, &self.tracks[*i].name)))
                     .filter(|(id, _)| self.selection.contains(*id))
                     .map(|(id, name)| (id, name.clone()))
                     .collect();
-                if !self.confirm.is_empty() {
-                    self.restore_focus = window.focused(cx);
-                    window.focus(&self.confirm_focus, cx);
-                }
+                self.deletion.open(targets, window, cx);
             }
             Action::RemoveLibrary | Action::RemovePlaylist | Action::EditTags => {}
             Action::Exit => self.selection.exit(),
@@ -124,7 +121,7 @@ impl CloudView {
             cx,
             move |this, result, cx| {
                 this.prepare = None;
-                if this.user == user {
+                if (this.user, this.account_revision) == identity {
                     match result {
                         Ok(Some(())) => {
                             if this.selection.epoch == epoch {
@@ -143,33 +140,30 @@ impl CloudView {
         &self,
         cx: &mut Context<Self>,
     ) -> crate::confirmation::Confirmation {
-        let message = if self.confirm.len() == 1 {
+        let message = if self.deletion.targets.len() == 1 {
             crate::tf!(
                 "cloud.delete_from_the_cloud_this_cannot_be_undone",
-                a0 = self.confirm[0].1
+                a0 = self.deletion.targets[0].1
             )
         } else {
             crate::tf!(
                 "cloud.delete_selected_tracks_from_the_cloud_this_cannot_be_undone",
-                a0 = self.confirm.len()
+                a0 = self.deletion.targets.len()
             )
         };
         let view = cx.entity().downgrade();
         crate::confirmation::Confirmation::new(
             "cloud-delete",
-            !self.confirm.is_empty(),
+            !self.deletion.targets.is_empty(),
             crate::tr!("cloud.remove_from_cloud"),
             message,
-            self.confirm_focus.clone(),
+            self.deletion.focus.clone(),
             move |confirmed, window, cx| {
                 let _ = view.update(cx, |this, cx| {
                     if confirmed && this.mutation.is_none() {
-                        this.delete(this.confirm.clone(), window, cx);
+                        this.delete(this.deletion.targets.clone(), window, cx);
                     } else if !confirmed {
-                        this.confirm.clear();
-                        if let Some(focus) = this.restore_focus.take() {
-                            window.focus(&focus, cx);
-                        }
+                        this.deletion.cancel(window, cx);
                     }
                     cx.notify();
                 });
@@ -183,7 +177,7 @@ impl CloudView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(user) = self.user else {
+        let Some(identity) = self.account_identity() else {
             return;
         };
         if targets.is_empty() {
@@ -196,7 +190,7 @@ impl CloudView {
         let work = cx.background_executor().spawn(async move {
             data::delete(
                 &app,
-                user,
+                identity.0,
                 &targets.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
             )
             .await
@@ -207,13 +201,10 @@ impl CloudView {
             let _ = window.update(cx, |_, window, cx| {
                 this.update(cx, |this, cx| {
                     this.mutation = None;
-                    if this.user == Some(user) {
+                    if account_matches(this.account_identity(), identity) {
                         match result {
                             Ok(()) => {
-                                this.confirm.clear();
-                                if let Some(focus) = this.restore_focus.take() {
-                                    window.focus(&focus, cx);
-                                }
+                                this.deletion.complete(window, cx);
                                 this.refresh(cx);
                             }
                             Err(error) => {

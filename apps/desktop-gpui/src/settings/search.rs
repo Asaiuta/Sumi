@@ -5,17 +5,17 @@ use gpui_kit::base::motion::{self, Transition};
 use std::time::Duration;
 
 pub(super) struct SearchRow {
-    pub(super) category: usize,
+    pub(super) category: Category,
     id: &'static str,
     label: &'static str,
     description: SharedString,
     normalized: String,
     parent: Option<&'static str>,
-    visible: bool,
+    visibility: SettingVisibility,
 }
 
 impl SearchRow {
-    fn from_row(category: usize, row: &SettingRow) -> Self {
+    fn from_row(category: Category, row: &SettingRow) -> Self {
         let description = row.description.clone();
         let normalized = format!("{} {description}", crate::i18n::text(row.label)).to_lowercase();
         Self {
@@ -25,18 +25,18 @@ impl SearchRow {
             description,
             normalized,
             parent: row.parent,
-            visible: row.visible,
+            visibility: row.visibility,
         }
     }
 
-    pub(super) fn from_categories(categories: &[(usize, Vec<Section>)]) -> Vec<Self> {
+    pub(super) fn from_categories(categories: &[(Category, Vec<Section>)]) -> Vec<Self> {
         categories
             .iter()
             .flat_map(|(category, sections)| Self::for_category(*category, sections))
             .collect()
     }
 
-    pub(super) fn for_category(category: usize, sections: &[Section]) -> Vec<Self> {
+    pub(super) fn for_category(category: Category, sections: &[Section]) -> Vec<Self> {
         sections
             .iter()
             .flat_map(|section| &section.rows)
@@ -44,9 +44,37 @@ impl SearchRow {
             .collect()
     }
 
-    pub(super) fn replace_category(rows: &mut Vec<Self>, category: usize, sections: &[Section]) {
+    pub(super) fn replace_category(rows: &mut Vec<Self>, category: Category, sections: &[Section]) {
         rows.retain(|row| row.category != category);
         rows.extend(Self::for_category(category, sections));
+    }
+
+    pub(super) fn update_category(rows: &mut Vec<Self>, category: Category, sections: &[Section]) {
+        let existing = rows.iter().filter(|row| row.category == category);
+        let current = sections.iter().flat_map(|section| &section.rows);
+        if existing.zip(current).all(|(indexed, row)| {
+            indexed.id == row.id
+                && indexed.label == row.label
+                && indexed.description == row.description
+                && indexed.parent == row.parent
+                && indexed.visibility == row.visibility
+        }) && rows.iter().filter(|row| row.category == category).count()
+            == sections
+                .iter()
+                .map(|section| section.rows.len())
+                .sum::<usize>()
+        {
+            return;
+        }
+        Self::replace_category(rows, category, sections);
+    }
+
+    fn target_id(&self, visibility_state: VisibilityState) -> &'static str {
+        if self.visibility.is_visible(visibility_state) {
+            self.id
+        } else {
+            self.parent.unwrap_or(self.id)
+        }
     }
 }
 
@@ -66,11 +94,11 @@ impl SettingsView {
     pub(super) fn search(
         &self,
         rows: &[SearchRow],
+        active: bool,
         height: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let active = self.search_active(window, cx);
         let presence = Presence::new("settings-search-results", active)
             .transition(
                 Transition::new(Duration::from_millis(if active { 200 } else { 150 })).easing(
@@ -87,12 +115,17 @@ impl SettingsView {
         }
         let query = self.input.read(cx).value().trim().to_lowercase();
         let colors = crate::theme::colors(cx);
+        let visibility_state = VisibilityState::from_preferences(cx.global::<Preferences>());
         let mut results = Vec::new();
         for row in rows {
             if !query.is_empty() && !row.normalized.contains(&query) {
                 continue;
             }
-            let id = ElementId::from(SharedString::from(format!("{}-{}", row.category, row.id)));
+            let id = ElementId::from(SharedString::from(format!(
+                "{}-{}",
+                row.category.index(),
+                row.id
+            )));
             let hover = window.use_keyed_state((id.clone(), "search-hover"), cx, |_, _| false);
             let fill = motion::transition(
                 (id.clone(), "search-fill"),
@@ -102,11 +135,7 @@ impl SettingsView {
                 cx,
             );
             let category = row.category;
-            let target_id = if row.visible {
-                row.id
-            } else {
-                row.parent.unwrap_or(row.id)
-            };
+            let target_id = row.target_id(visibility_state);
             results.push(
                 div()
                     .id((id, "result"))
@@ -149,7 +178,7 @@ impl SettingsView {
                             .text_size(self.unit(12.))
                             .line_height(self.unit(16.))
                             .text_color(tint(colors.muted, 0.4))
-                            .child(crate::typography::label(super::categories()[category].1)),
+                            .child(crate::typography::label(category.label())),
                     )
                     .child(
                         div()
@@ -215,6 +244,7 @@ impl SettingsView {
     ) -> Vec<Div> {
         let mut content = Vec::new();
         let colors = crate::theme::colors(cx);
+        let visibility_state = VisibilityState::from_preferences(cx.global::<Preferences>());
         let mut target = None;
         for (section_index, section) in sections.into_iter().enumerate() {
             let heading = div()
@@ -255,7 +285,7 @@ impl SettingsView {
             for (row_index, row) in section
                 .rows
                 .into_iter()
-                .filter(|row| row.visible)
+                .filter(|row| row.visibility.is_visible(visibility_state))
                 .enumerate()
             {
                 let selected = self.locate.as_ref().filter(|target| target.id == row.id);
@@ -335,8 +365,8 @@ fn pulse(seconds: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::SearchRow;
-    use crate::settings::{Section, SettingRow};
+    use super::{SearchRow, SettingVisibility, VisibilityState};
+    use crate::settings::{Category, Section, SettingRow};
     use gpui_kit::{SharedString, div};
 
     fn section(row_id: &'static str) -> Section {
@@ -358,14 +388,14 @@ mod tests {
                 description: SharedString::from("Display Language"),
                 content: div(),
                 parent: None,
-                visible: true,
+                visibility: SettingVisibility::Always,
             }],
         };
 
-        let rows = SearchRow::for_category(3, &[section]);
+        let rows = SearchRow::for_category(Category::Lyrics, &[section]);
 
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].category, 3);
+        assert_eq!(rows[0].category, Category::Lyrics);
         assert!(rows[0].normalized.contains("display language"));
         assert!(
             rows[0]
@@ -377,24 +407,86 @@ mod tests {
     #[test]
     fn refreshing_a_category_preserves_search_rows_from_other_categories() {
         let mut rows = SearchRow::from_categories(&[
-            (0, vec![section("settings.interface_language")]),
-            (1, vec![section("settings.appearance")]),
+            (
+                Category::General,
+                vec![section("settings.interface_language")],
+            ),
+            (Category::Appearance, vec![section("settings.appearance")]),
         ]);
 
-        SearchRow::replace_category(&mut rows, 0, &[section("settings.remember_window_state")]);
+        SearchRow::replace_category(
+            &mut rows,
+            Category::General,
+            &[section("settings.remember_window_state")],
+        );
 
         assert!(
             rows.iter()
-                .any(|row| row.category == 1 && row.id == "settings.appearance")
+                .any(|row| row.category == Category::Appearance && row.id == "settings.appearance")
         );
-        assert!(
-            rows.iter()
-                .any(|row| { row.category == 0 && row.id == "settings.remember_window_state" })
+        assert!(rows.iter().any(|row| {
+            row.category == Category::General && row.id == "settings.remember_window_state"
+        }));
+        assert!(!rows.iter().any(|row| {
+            row.category == Category::General && row.id == "settings.interface_language"
+        }));
+    }
+
+    #[test]
+    fn search_target_tracks_live_parent_visibility() {
+        let row = SearchRow {
+            category: Category::Player,
+            id: "settings.bar_width",
+            label: "settings.bar_width",
+            description: SharedString::from("Spectrum bar width"),
+            normalized: "spectrum bar width".into(),
+            parent: Some("settings.enable_spectrum"),
+            visibility: SettingVisibility::SpectrumEnabled,
+        };
+
+        assert_eq!(
+            row.target_id(VisibilityState {
+                spectrum_enabled: false,
+                custom_theme: false,
+                progress_tooltip: false,
+                desktop_lyric_mask: false,
+            }),
+            "settings.enable_spectrum",
+            "a hidden child must navigate to its visible controlling setting"
         );
-        assert!(
-            !rows
-                .iter()
-                .any(|row| { row.category == 0 && row.id == "settings.interface_language" })
+        assert_eq!(
+            row.target_id(VisibilityState {
+                spectrum_enabled: true,
+                custom_theme: false,
+                progress_tooltip: false,
+                desktop_lyric_mask: false,
+            }),
+            "settings.bar_width",
+            "an enabled child must remain the search destination"
         );
+    }
+
+    #[test]
+    fn search_metadata_skips_setting_content_builders() {
+        let built = std::cell::Cell::new(false);
+        assert_eq!(
+            super::super::render_setting_content(true, || {
+                built.set(true);
+                42
+            }),
+            None
+        );
+        assert!(!built.get());
+        assert_eq!(super::super::render_setting_content(false, || 42), Some(42));
+    }
+
+    #[test]
+    fn search_metadata_mode_restores_the_previous_value() {
+        let enabled = std::rc::Rc::new(std::cell::Cell::new(false));
+        {
+            let _mode = super::super::SearchMetadataMode::set(&enabled, true);
+            assert!(enabled.get());
+        }
+        assert!(!enabled.get());
     }
 }

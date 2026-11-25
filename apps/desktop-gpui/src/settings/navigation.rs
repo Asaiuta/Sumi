@@ -15,13 +15,14 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap(self.unit(4.));
-        for (i, (key, label)) in categories().into_iter().enumerate() {
-            let selected = i == self.category;
-            let enabled = matches!(i, 0..=5 | 8..=10 | 13) || (cfg!(windows) && matches!(i, 6 | 7));
-            let hover = window.use_keyed_state(("settings-category-hover", i), cx, |_, _| false);
-            let hovered = enabled && *hover.read(cx);
+        for (category, label) in categories() {
+            let index = category.index();
+            let selected = category == self.category;
+            let hover =
+                window.use_keyed_state(("settings-category-hover", index), cx, |_, _| false);
+            let hovered = *hover.read(cx);
             let fill = motion::transition(
-                (ElementId::from(("settings-category", i)), "fill"),
+                (ElementId::from(("settings-category", index)), "fill"),
                 RgbTransition(
                     if selected {
                         tint(colors.accent, 0.1)
@@ -36,7 +37,7 @@ impl SettingsView {
             )
             .0;
             let ink = motion::transition(
-                (ElementId::from(("settings-category", i)), "ink"),
+                (ElementId::from(("settings-category", index)), "ink"),
                 RgbTransition(
                     if selected {
                         tint(colors.accent, 1.)
@@ -51,8 +52,7 @@ impl SettingsView {
             )
             .0;
             nav = nav.child(
-                gpui_kit::base::Button::new(("settings-category", i))
-                    .disabled(!enabled)
+                gpui_kit::base::Button::new(("settings-category", index))
                     .h(self.unit(42.))
                     .flex_shrink_0()
                     .px(self.unit(12.))
@@ -69,7 +69,7 @@ impl SettingsView {
                         })
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_category(i, cx);
+                        this.select_category(category, cx);
                         this.locate = None;
                         cx.notify();
                     }))
@@ -77,7 +77,7 @@ impl SettingsView {
                     .text_color(ink)
                     .child(
                         svg()
-                            .path(SharedString::from(format!("icons/next/settings-{key}.svg")))
+                            .path(category.icon().path())
                             .size(self.unit(20.))
                             .text_color(ink),
                     )

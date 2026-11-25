@@ -9,6 +9,13 @@ pub enum Scope {
     Global,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActionGroup {
+    Playback,
+    Windows,
+    Views,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Action {
     TogglePlay,
@@ -45,6 +52,23 @@ impl Action {
         Self::Search,
         Self::Settings,
     ];
+    pub(crate) const fn group(self) -> ActionGroup {
+        match self {
+            Self::TogglePlay
+            | Self::Previous
+            | Self::Next
+            | Self::SeekBack
+            | Self::SeekForward
+            | Self::VolumeUp
+            | Self::VolumeDown
+            | Self::Repeat
+            | Self::Shuffle => ActionGroup::Playback,
+            Self::DesktopLyrics => ActionGroup::Windows,
+            Self::OpenPlayer | Self::ClosePlayer | Self::Queue | Self::Search | Self::Settings => {
+                ActionGroup::Views
+            }
+        }
+    }
     pub fn label(self) -> &'static str {
         match self {
             Self::TogglePlay => crate::tr!("shortcuts.play_pause"),
@@ -213,17 +237,6 @@ impl Bindings {
             .into_iter()
             .find(|&action| self.get(action).as_ref() == Some(&key))
     }
-    pub fn assign(&mut self, action: Action, binding: Option<Binding>) -> Result<(), Action> {
-        if let Some(binding) = &binding
-            && let Some(other) = Action::ALL
-                .into_iter()
-                .find(|&other| other != action && self.get(other).as_ref() == Some(binding))
-        {
-            return Err(other);
-        }
-        self.set(action, binding);
-        Ok(())
-    }
     pub fn normalize(&mut self) {
         self.normalize_for(Scope::Application);
     }
@@ -296,10 +309,7 @@ pub fn assign(
         }
     }
     match scope {
-        Scope::Application => preferences
-            .shortcuts
-            .assign(action, binding)
-            .map_err(|other| crate::tf!("shortcuts.conflicts_with", a0 = other.label()))?,
+        Scope::Application => preferences.shortcuts.set(action, binding),
         Scope::Global => preferences.global_shortcuts.set(action, binding),
     }
     Ok(())
@@ -436,13 +446,15 @@ mod tests {
     fn remap_clear_conflicts_and_persistence_preserve_actions() {
         let mut bindings = Bindings::default();
         assert_eq!(
-            bindings.assign(Action::Next, Some(Action::Previous.default_binding())),
-            Err(Action::Previous)
+            bindings.duplicate(
+                Action::Next,
+                &Action::Previous.default_binding(),
+                Scope::Application,
+            ),
+            Some(Action::Previous)
         );
-        bindings.assign(Action::Previous, None).unwrap();
-        bindings
-            .assign(Action::Next, Some(Action::Previous.default_binding()))
-            .unwrap();
+        bindings.set(Action::Previous, None);
+        bindings.set(Action::Next, Some(Action::Previous.default_binding()));
         let restored: Bindings =
             serde_json::from_str(&serde_json::to_string(&bindings).unwrap()).unwrap();
         assert_eq!(
@@ -462,6 +474,46 @@ mod tests {
         assert_eq!(
             bindings.matching(&Keystroke::parse("ctrl-left").unwrap()),
             Some(Action::Previous)
+        );
+    }
+    #[test]
+    fn action_groups_keep_the_settings_categories_explicit() {
+        assert_eq!(
+            Action::ALL
+                .into_iter()
+                .filter(|action| action.group() == ActionGroup::Playback)
+                .collect::<Vec<_>>(),
+            vec![
+                Action::TogglePlay,
+                Action::Previous,
+                Action::Next,
+                Action::SeekBack,
+                Action::SeekForward,
+                Action::VolumeUp,
+                Action::VolumeDown,
+                Action::Repeat,
+                Action::Shuffle,
+            ]
+        );
+        assert_eq!(
+            Action::ALL
+                .into_iter()
+                .filter(|action| action.group() == ActionGroup::Windows)
+                .collect::<Vec<_>>(),
+            vec![Action::DesktopLyrics]
+        );
+        assert_eq!(
+            Action::ALL
+                .into_iter()
+                .filter(|action| action.group() == ActionGroup::Views)
+                .collect::<Vec<_>>(),
+            vec![
+                Action::OpenPlayer,
+                Action::ClosePlayer,
+                Action::Queue,
+                Action::Search,
+                Action::Settings,
+            ]
         );
     }
 }

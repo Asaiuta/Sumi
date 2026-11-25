@@ -1,9 +1,14 @@
 use super::RecentView;
 use crate::menu::ContextMenuExt;
-use crate::menu::{DropdownMenu, MenuItem};
+use crate::menu::MenuItem;
 use crate::theme::tokens;
-use crate::{assets::icon, controls::tint, theme::*, track_row::TrackRow};
-use gpui_kit::{base::Button, component::Icon, prelude::FluentBuilder, *};
+use crate::{
+    assets::{Icon, icon},
+    controls::tint,
+    theme::*,
+    track_row::TrackRow,
+};
+use gpui_kit::{base::Button, prelude::FluentBuilder, *};
 
 impl RecentView {
     fn heading(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -39,7 +44,7 @@ impl RecentView {
                                 .gap(px(4.))
                                 .text_color(tint(crate::theme::colors(cx).muted, 0.5))
                                 .child(
-                                    icon("assets.tracks", 14., crate::theme::colors(cx).muted)
+                                    icon(Icon::Music, 14., crate::theme::colors(cx).muted)
                                         .opacity(0.5),
                                 )
                                 .child(crate::tf!("daily.songs", count = count)),
@@ -66,7 +71,7 @@ impl RecentView {
                             .cursor_pointer()
                             .when(disabled || self.prepare.is_some(), |el| el.opacity(0.5))
                             .hover(|el| el.bg(tint(crate::theme::colors(cx).accent, 0.22)))
-                            .child(icon("assets.play", 18., crate::theme::colors(cx).accent))
+                            .child(icon(Icon::Play, 18., crate::theme::colors(cx).accent))
                             .child(crate::tr!("cloud.play_all"))
                             .on_click(cx.listener(|this, _, _, cx| this.play(0, cx))),
                     )
@@ -74,6 +79,7 @@ impl RecentView {
                         circle(
                             "recent-more",
                             "assets.more",
+                            Icon::MoreHorizontal,
                             36.,
                             crate::theme::colors(cx).ink,
                         )
@@ -85,7 +91,7 @@ impl RecentView {
                             let view = view.clone();
                             menu.item(
                                 MenuItem::new(crate::tr!("recent.clear_history"))
-                                    .icon(Icon::empty().path("icons/next/trash.svg"))
+                                    .icon(Icon::Trash)
                                     .on_click(move |_, window, cx| {
                                         let _ = view.update(cx, |this, cx| {
                                             this.restore_focus = window.focused(cx);
@@ -127,55 +133,8 @@ impl RecentView {
             .unwrap_or_else(|| cover(crate::track_row::cover_edge(cx), 8.).into_any_element());
         let actions = self.row_actions.downgrade();
         let client = self.client.clone();
-        let (source_path, is_cue_track) = track
-            .source_path
-            .split_once(sumi_app::cue_sheet::VIRTUAL_SOURCE_MARKER)
-            .map_or((track.source_path.as_str(), false), |(path, _)| {
-                (path, true)
-            });
-        let target = crate::list_actions::Target {
-            title: track.title().into(),
-            info: None,
-            item: track
-                .track_id
-                .map(crate::selection::TrackRef::Online)
-                .or_else(|| {
-                    track
-                        .media_id
-                        .clone()
-                        .filter(|id| {
-                            self.client.catalog.lock().is_ok_and(|catalog| {
-                                catalog.collections.media_indices.contains_key(id)
-                            })
-                        })
-                        .map(crate::selection::TrackRef::Local)
-                }),
-            path: std::path::Path::new(source_path)
-                .is_absolute()
-                .then(|| source_path.to_owned()),
-            playlist: None,
-            online: track
-                .track_id
-                .map(|id| sumi_app::application::ncm::browse::Entry {
-                    id: crate::ncm::Id::Track(id),
-                    kind: crate::ncm::Kind::Song,
-                    name: track.title().into(),
-                    artist: track.artist.clone().unwrap_or_default(),
-                    album: track.album.clone().unwrap_or_default(),
-                    duration: track.duration_secs.unwrap_or_default(),
-                    cover: track.external_artwork_url.clone(),
-                    quality: None,
-                    download_max_level: None,
-                    vip: false,
-                    cloud: false,
-                    alias: String::new(),
-                    artists: vec![],
-                    album_id: None,
-                    track_count: None,
-                }),
-            can_edit_metadata: crate::metadata_editor::supports_file(&track.source_path),
-            can_delete_file: !is_cue_track,
-        };
+        let view = cx.entity().downgrade();
+        let track_id = track.id;
         let play = cx.listener(move |this, _, _, cx| this.play(row, cx));
         TrackRow {
             like: crate::likes::for_track(
@@ -241,7 +200,72 @@ impl RecentView {
             }
         }))
         .context_menu(move |menu, _, cx| {
-            crate::list_actions::menu(menu, target.clone(), client.clone(), actions.clone(), cx)
+            let target = view
+                .read_with(cx, |this, _| {
+                    let track = this
+                        .visible
+                        .get(row)
+                        .and_then(|&i| this.tracks.get(i))
+                        .filter(|track| track.id == track_id)?;
+                    let (source_path, is_cue_track) = track
+                        .source_path
+                        .split_once(sumi_app::cue_sheet::VIRTUAL_SOURCE_MARKER)
+                        .map_or((track.source_path.as_str(), false), |(path, _)| {
+                            (path, true)
+                        });
+                    let target = crate::list_actions::Target {
+                        title: track.title().into(),
+                        info: None,
+                        item: track
+                            .track_id
+                            .map(crate::selection::TrackRef::Online)
+                            .or_else(|| {
+                                track
+                                    .media_id
+                                    .clone()
+                                    .filter(|id| {
+                                        this.client.catalog.lock().is_ok_and(|catalog| {
+                                            catalog.collections.media_indices.contains_key(id)
+                                        })
+                                    })
+                                    .map(crate::selection::TrackRef::Local)
+                            }),
+                        path: std::path::Path::new(source_path)
+                            .is_absolute()
+                            .then(|| source_path.to_owned()),
+                        playlist: None,
+                        online: track.track_id.map(|id| {
+                            sumi_app::application::ncm::browse::Entry {
+                                id: crate::ncm::Id::Track(id),
+                                kind: crate::ncm::Kind::Song,
+                                name: track.title().into(),
+                                artist: track.artist.clone().unwrap_or_default(),
+                                album: track.album.clone().unwrap_or_default(),
+                                duration: track.duration_secs.unwrap_or_default(),
+                                cover: track.external_artwork_url.clone(),
+                                quality: None,
+                                download_max_level: None,
+                                vip: false,
+                                cloud: false,
+                                alias: String::new(),
+                                artists: vec![],
+                                album_id: None,
+                                track_count: None,
+                            }
+                        }),
+                        can_edit_metadata: crate::metadata_editor::supports_file(
+                            &track.source_path,
+                        ),
+                        can_delete_file: !is_cue_track,
+                    };
+                    Some(target)
+                })
+                .ok()
+                .flatten();
+            let Some(target) = target else {
+                return menu;
+            };
+            crate::list_actions::menu(menu, target, client.clone(), actions.clone(), cx)
         })
         .into_any_element()
     }
@@ -258,9 +282,9 @@ impl Render for RecentView {
                     crate::controls::ActionButton::labeled(
                         "recent-retry",
                         crate::tr!("cloud.retry"),
-                        "assets.refresh",
                         32.,
                     )
+                    .icon(Icon::Refresh)
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                 )
             } else {
@@ -271,7 +295,7 @@ impl Render for RecentView {
                 })
             };
             Some(crate::surface::state(
-                Some("assets.play_history"),
+                Some(Icon::History),
                 content,
                 failed,
                 cx,
@@ -302,6 +326,7 @@ impl Render for RecentView {
                             circle(
                                 "recent-retry",
                                 "assets.refresh",
+                                Icon::Refresh,
                                 32.,
                                 crate::theme::colors(cx).ink,
                             )
@@ -339,6 +364,7 @@ impl Render for RecentView {
                                     circle(
                                         "recent-locate",
                                         "assets.locate_current_track",
+                                        Icon::Locate,
                                         40.,
                                         crate::theme::colors(cx).accent,
                                     )

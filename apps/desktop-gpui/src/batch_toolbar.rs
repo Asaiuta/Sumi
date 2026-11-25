@@ -1,4 +1,5 @@
 //! Shared track-selection actions; each collection owns the operation itself.
+use crate::assets::Icon;
 use crate::theme::tokens;
 use crate::{
     controls::{ActionButton, tint},
@@ -24,7 +25,7 @@ pub enum Action {
 pub struct BatchAction {
     pub id: &'static str,
     pub label: &'static str,
-    pub glyph: &'static str,
+    pub glyph: Option<Icon>,
     pub action: Action,
     pub destructive: bool,
 }
@@ -33,14 +34,14 @@ pub const TRACK_ACTIONS: [BatchAction; 2] = [
     BatchAction {
         id: "batch-enqueue",
         label: "assets.add_to_queue",
-        glyph: "assets.add_to_queue",
+        glyph: Some(Icon::ListEnd),
         action: Action::EnqueueNext,
         destructive: false,
     },
     BatchAction {
         id: "batch-playlist",
         label: "assets.add_to_playlist",
-        glyph: "assets.add_to_playlist",
+        glyph: Some(Icon::ListPlus),
         action: Action::AddToPlaylist,
         destructive: false,
     },
@@ -49,7 +50,7 @@ pub const TRACK_ACTIONS: [BatchAction; 2] = [
 pub const DOWNLOAD: BatchAction = BatchAction {
     id: "batch-download",
     label: "batch_toolbar.batch_download",
-    glyph: "assets.download",
+    glyph: Some(Icon::Download),
     action: Action::Download,
     destructive: false,
 };
@@ -60,21 +61,21 @@ pub const LOCAL_ACTIONS: [BatchAction; 5] = [
     BatchAction {
         id: "batch-remove-library",
         label: "batch_toolbar.remove_from_library",
-        glyph: "assets.delete_file",
+        glyph: Some(Icon::Trash),
         action: Action::RemoveLibrary,
         destructive: true,
     },
     BatchAction {
         id: "batch-delete",
         label: "assets.delete_file",
-        glyph: "assets.delete_file",
+        glyph: Some(Icon::Trash),
         action: Action::Delete,
         destructive: true,
     },
     BatchAction {
         id: "batch-tags",
         label: "batch_toolbar.edit_metadata",
-        glyph: "",
+        glyph: None,
         action: Action::EditTags,
         destructive: false,
     },
@@ -86,7 +87,7 @@ pub const CLOUD_ACTIONS: [BatchAction; 3] = [
     BatchAction {
         id: "batch-delete",
         label: "assets.remove_from_cloud",
-        glyph: "assets.remove_from_cloud",
+        glyph: Some(Icon::CloudOff),
         action: Action::Delete,
         destructive: true,
     },
@@ -98,7 +99,7 @@ pub const PLAYLIST_ACTIONS: [BatchAction; 6] = [
     BatchAction {
         id: "batch-remove-playlist",
         label: "batch_toolbar.remove_from_playlist",
-        glyph: "assets.delete_file",
+        glyph: Some(Icon::Trash),
         action: Action::RemovePlaylist,
         destructive: true,
     },
@@ -142,8 +143,9 @@ impl BatchToolbar<'_> {
             let _ = view.update(cx, |this, cx| handle(this, Action::SelectAll, window, cx));
             cx.stop_propagation();
         });
-        let button = |id, text, glyph, action| {
-            ActionButton::labeled(id, text, glyph, 32.)
+        let button = |id, text, glyph: Option<Icon>, action| {
+            ActionButton::labeled(id, text, 32.)
+                .when_some(glyph, |button, icon| button.icon(icon))
                 .glyph(16.)
                 .fill(0.)
                 .hover_fill(0.08)
@@ -186,7 +188,7 @@ impl BatchToolbar<'_> {
                         button(
                             "batch-invert",
                             crate::tr!("assets.invert"),
-                            "assets.invert",
+                            Some(Icon::ArrowLeftRight),
                             Action::Invert,
                         )
                         .disabled(disabled),
@@ -208,7 +210,7 @@ impl BatchToolbar<'_> {
             .child(button(
                 "batch-exit",
                 crate::tr!("batch_toolbar.exit"),
-                "account.close",
+                Some(Icon::Close),
                 Action::Exit,
             ))
     }

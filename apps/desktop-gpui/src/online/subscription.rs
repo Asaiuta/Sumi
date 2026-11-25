@@ -35,8 +35,8 @@ mod tests {
         };
         let mut state = Projection::default();
         let read = state.revision();
-        let domain = sumi_app::application::ncm::collection::parse(route.into(), &serde_json::json!({"code":200,"playlist":{"id":7,"name":"fixture","tracks":[],"subscribed":false}})).unwrap();
-        let mut detail = Detail::from(domain);
+        let domain = sumi_app::application::ncm::collection::parse(route, &serde_json::json!({"code":200,"playlist":{"id":7,"name":"fixture","tracks":[],"subscribed":false}})).unwrap();
+        let mut detail = domain;
         state.confirm(route, true);
         state.merge(read, route, &mut detail);
         assert_eq!(detail.subscribed, Some(true));

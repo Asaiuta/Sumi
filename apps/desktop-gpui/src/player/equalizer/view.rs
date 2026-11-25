@@ -269,7 +269,7 @@ impl Render for EqualizerDialog {
             .footer()
             .when(self.error.is_some(), |footer| {
                 footer.child(
-                    ActionButton::labeled("equalizer-retry", crate::tr!("cloud.retry"), "", 36.)
+                    ActionButton::labeled("equalizer-retry", crate::tr!("cloud.retry"), 36.)
                         .scaled(p.scale)
                         .disabled(self.terminal)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -281,7 +281,7 @@ impl Render for EqualizerDialog {
                 )
             })
             .child(
-                ActionButton::labeled("equalizer-reset", crate::tr!("assets.reset"), "", 36.)
+                ActionButton::labeled("equalizer-reset", crate::tr!("assets.reset"), 36.)
                     .scaled(p.scale)
                     .fill(0.12)
                     .disabled(disabled)
@@ -290,7 +290,7 @@ impl Render for EqualizerDialog {
                     ),
             )
             .child(
-                ActionButton::labeled("equalizer-close", crate::tr!("account.close"), "", 36.)
+                ActionButton::labeled("equalizer-close", crate::tr!("account.close"), 36.)
                     .scaled(p.scale)
                     .primary()
                     .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),

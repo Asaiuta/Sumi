@@ -53,13 +53,7 @@ impl<T: Configuration> Remote<T> {
         if self.subscription.is_none() {
             let updates = self.client.updates.subscribe(T::TOPIC);
             let _ = updates.try_recv();
-            self.subscription = Some(cx.spawn(async move |this, cx| {
-                while updates.recv().await.is_ok() {
-                    if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
-                        break;
-                    }
-                }
-            }));
+            self.subscription = Some(crate::updates::observe(updates, cx, Self::refresh));
         }
         if self.busy() {
             self.refresh_pending = true;

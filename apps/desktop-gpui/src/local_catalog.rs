@@ -1,6 +1,6 @@
 //! Derived library indexes. Built on the service worker, shared with virtual views.
 use crate::{
-    model::{Library, Track},
+    model::{Library, Track, TrackPresentation as _},
     navigation::Route,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -176,13 +176,17 @@ mod tests {
     use super::*;
     #[test]
     fn collection_identity_and_filter_survive_title_order_and_missing_tags() {
-        let library: Library = serde_json::from_value(serde_json::json!({
-            "revision":"1", "total_count":3, "total_size_bytes":0,
-            "tracks":[
-                {"track_key":3,"media_id":"c","file_name":"c.wav","artist":" A ","album":"Night","duration_secs":30},
-                {"track_key":1,"media_id":"a","file_name":"a.wav","artist":"A","album":"Night","duration_secs":40},
-                {"track_key":2,"media_id":"b","file_name":"b.wav","artist":" ","album":null}
-            ]})).expect("library");
+        let mut third = crate::model::test_support::track(3, "c", "c.wav");
+        third.artist = Some(" A ".into());
+        third.album = Some("Night".into());
+        third.duration_secs = Some(30.);
+        let mut first = crate::model::test_support::track(1, "a", "a.wav");
+        first.artist = Some("A".into());
+        first.album = Some("Night".into());
+        first.duration_secs = Some(40.);
+        let second = crate::model::test_support::track(2, "b", "b.wav");
+        let library =
+            crate::model::test_support::library(vec![third, first, second], vec![], vec![]);
         let groups = Collections::build(&library);
         let detail = groups.detail(&Route::Artist("A".into())).expect("artist");
         assert_eq!(

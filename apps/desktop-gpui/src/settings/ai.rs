@@ -1,21 +1,28 @@
 use super::*;
+use crate::assets::Icon;
 use crate::theme::tokens;
 use crate::{
     controls::ActionButton,
     mcp::{
         Change, Mcp, Status,
-        config::{Agent, Plan},
+        config::{Agent, Connection, Plan},
     },
     typography::label,
 };
 use std::sync::Arc;
+
+#[derive(Clone)]
+struct ConfigPreview {
+    connection: Connection,
+    text: SharedString,
+}
 
 pub(super) struct Ai {
     service: Arc<Mcp>,
     status: Status,
     port: Entity<InputState>,
     request: Option<Task<()>>,
-    config: Option<String>,
+    config: Option<ConfigPreview>,
     config_open: bool,
     generation: u64,
     agents: Vec<Agent>,
@@ -113,7 +120,11 @@ impl Ai {
         let handle = window.window_handle();
         let generation = self.generation;
         let background = cx.background_executor().spawn(async move {
-            let config = service.client_config()?;
+            let connection = service.client_config()?;
+            let config = ConfigPreview {
+                text: connection.copy_text()?.into(),
+                connection,
+            };
             let home = std::env::var_os("USERPROFILE")
                 .map(std::path::PathBuf::from)
                 .context(crate::tm!("settings.the_user_directory_is_unavailable"))?;
@@ -159,7 +170,7 @@ impl Ai {
         let handle = window.window_handle();
         let background = cx
             .background_executor()
-            .spawn(async move { Plan::prepare(agent, &config) });
+            .spawn(async move { Plan::prepare(agent, &config.connection) });
         self.request = Some(cx.spawn(async move |this, cx| {
             let result = background.await;
             let _ = handle.update(cx, |_, window, cx| {
@@ -257,75 +268,78 @@ impl SettingsView {
             state.listening_port.unwrap_or(state.port)
         );
         let copy_address = address.clone();
-        let card = div()
-            .flex()
-            .items_center()
-            .gap(self.unit(12.))
-            .px(self.unit(16.))
-            .py(self.unit(12.))
-            .rounded(self.unit(12.))
-            .bg(rgb(colors.panel))
-            .text_size(self.unit(14.))
-            .text_color(rgb(colors.muted))
-            .child(div().size(self.unit(8.)).rounded_full().bg(rgb(
-                if state.listening_port.is_some() {
-                    tokens::SUCCESS
+        let card = || {
+            div()
+                .flex()
+                .items_center()
+                .gap(self.unit(12.))
+                .px(self.unit(16.))
+                .py(self.unit(12.))
+                .rounded(self.unit(12.))
+                .bg(rgb(colors.panel))
+                .text_size(self.unit(14.))
+                .text_color(rgb(colors.muted))
+                .child(div().size(self.unit(8.)).rounded_full().bg(rgb(
+                    if state.listening_port.is_some() {
+                        tokens::SUCCESS
+                    } else {
+                        tokens::ERROR
+                    },
+                )))
+                .child(label(if state.listening_port.is_some() {
+                    crate::tr!("settings.mcp_server_is_running")
                 } else {
-                    tokens::ERROR
-                },
-            )))
-            .child(label(if state.listening_port.is_some() {
-                crate::tr!("settings.mcp_server_is_running")
-            } else {
-                crate::tr!("settings.mcp_server_is_not_running")
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .px(self.unit(12.))
-                    .py(self.unit(8.))
-                    .rounded(self.unit(8.))
-                    .bg(tint(colors.ink, 0.05))
-                    .text_ellipsis()
-                    .child(address),
-            )
-            .child(
-                ActionButton::new("mcp-address", "settings.copy_address", 32., colors.ink)
-                    .icon("assets.copy_lyrics")
+                    crate::tr!("settings.mcp_server_is_not_running")
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px(self.unit(12.))
+                        .py(self.unit(8.))
+                        .rounded(self.unit(8.))
+                        .bg(tint(colors.ink, 0.05))
+                        .text_ellipsis()
+                        .child(address),
+                )
+                .child(
+                    ActionButton::new(
+                        "mcp-address",
+                        "settings.copy_address",
+                        Icon::Copy,
+                        32.,
+                        colors.ink,
+                    )
                     .glyph(16.)
                     .scaled(scale)
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy_address.clone()))
                     }),
-            )
-            .child(
-                ActionButton::labeled(
-                    "mcp-restart",
-                    crate::tr!("settings.restart_server"),
-                    "",
-                    32.,
                 )
-                .scaled(scale)
-                .disabled(busy || !state.enabled)
-                .on_click(move |_, _, cx| {
-                    view.update(cx, |this, cx| this.change(Change::Restart, cx))
-                }),
-            );
-        let mut rows = vec![SettingRow::block("settings.mcp_status", card)];
+                .child(
+                    ActionButton::labeled(
+                        "mcp-restart",
+                        crate::tr!("settings.restart_server"),
+                        32.,
+                    )
+                    .scaled(scale)
+                    .disabled(busy || !state.enabled)
+                    .on_click(move |_, _, cx| {
+                        view.update(cx, |this, cx| this.change(Change::Restart, cx))
+                    }),
+                )
+        };
+        let mut rows = vec![self.block("settings.mcp_status", card)];
         if let Some(error) = state.error {
-            rows.push(SettingRow::block(
-                "settings.mcp_error",
-                div().text_color(rgb(tokens::ERROR)).child(label(error)),
-            ));
+            rows.push(self.block("settings.mcp_error", || {
+                div().text_color(rgb(tokens::ERROR)).child(label(error))
+            }));
         }
         let view = self.ai.clone();
-        rows.push(
-            self.row(
-                "settings.enable_mcp_server",
-                crate::tr!(
-                    "settings.enable_the_local_mcp_server_so_ai_agents_can_join_the_app_ecos"
-                ),
+        rows.push(self.lazy_row(
+            "settings.enable_mcp_server",
+            crate::tr!("settings.enable_the_local_mcp_server_so_ai_agents_can_join_the_app_ecos"),
+            |window, cx| {
                 crate::controls::toggle_scaled(
                     "mcp-enabled",
                     crate::tr!("settings.enable_mcp_server"),
@@ -337,41 +351,52 @@ impl SettingsView {
                 .disabled(busy)
                 .on_change(move |value, _, _, cx| {
                     view.update(cx, |this, cx| this.change(Change::Enabled(value), cx))
-                }),
-                cx,
-            ),
-        );
+                })
+            },
+            cx,
+            window,
+        ));
         if state.enabled {
             let decrement = self.ai.clone();
             let increment = self.ai.clone();
             let port_input = crate::text_input::TextInput::new(&port)
                 .text_center()
                 .prefix(
-                    ActionButton::new("mcp-port-minus", "settings.decrease_port", 24., colors.ink)
-                        .icon("assets.minimize")
-                        .glyph(14.)
-                        .scaled(scale)
-                        .disabled(busy || state.port <= 1024)
-                        .on_click(move |_, _, cx| {
-                            decrement.update(cx, |this, cx| {
-                                this.change(
-                                    Change::Port(this.status.port.saturating_sub(1).max(1024)),
-                                    cx,
-                                )
-                            })
-                        }),
+                    ActionButton::new(
+                        "mcp-port-minus",
+                        "settings.decrease_port",
+                        Icon::Minus,
+                        24.,
+                        colors.ink,
+                    )
+                    .glyph(14.)
+                    .scaled(scale)
+                    .disabled(busy || state.port <= 1024)
+                    .on_click(move |_, _, cx| {
+                        decrement.update(cx, |this, cx| {
+                            this.change(
+                                Change::Port(this.status.port.saturating_sub(1).max(1024)),
+                                cx,
+                            )
+                        })
+                    }),
                 )
                 .suffix(
-                    ActionButton::new("mcp-port-plus", "settings.increase_port", 24., colors.ink)
-                        .icon("assets.create_playlist")
-                        .glyph(14.)
-                        .scaled(scale)
-                        .disabled(busy || state.port == u16::MAX)
-                        .on_click(move |_, _, cx| {
-                            increment.update(cx, |this, cx| {
-                                this.change(Change::Port(this.status.port.saturating_add(1)), cx)
-                            })
-                        }),
+                    ActionButton::new(
+                        "mcp-port-plus",
+                        "settings.increase_port",
+                        Icon::Plus,
+                        24.,
+                        colors.ink,
+                    )
+                    .glyph(14.)
+                    .scaled(scale)
+                    .disabled(busy || state.port == u16::MAX)
+                    .on_click(move |_, _, cx| {
+                        increment.update(cx, |this, cx| {
+                            this.change(Change::Port(this.status.port.saturating_add(1)), cx)
+                        })
+                    }),
                 );
             if !busy
                 && !port.read(cx).focus_handle(cx).is_focused(window)
@@ -382,43 +407,49 @@ impl SettingsView {
                 });
             }
             rows.push(
-                self.row(
+                self.lazy_row(
                     "settings.listen_port",
                     crate::tr!(
                         "settings.after_changing_the_port_click_restart_server_to_apply_it_1024"
                     ),
-                    crate::text_input::field(
-                        "mcp-port",
-                        port_input,
-                        busy,
-                        crate::text_input::FieldSurface {
-                            scale,
-                            background: colors.panel,
-                        },
-                        window,
-                        cx,
-                    )
-                    .w(self.unit(200.)),
+                    |window, cx| {
+                        crate::text_input::field(
+                            "mcp-port",
+                            port_input,
+                            busy,
+                            crate::text_input::FieldSurface {
+                                scale,
+                                background: colors.panel,
+                            },
+                            window,
+                            cx,
+                        )
+                        .w(self.unit(200.))
+                    },
                     cx,
+                    window,
                 )
-                .child_of("settings.enable_mcp_server", true),
+                .child_of("settings.enable_mcp_server", SettingVisibility::Always),
             );
             let view = self.ai.clone();
             rows.push(
-                self.row(
+                self.lazy_row(
                     "settings.mcp_configuration",
                     crate::tr!(
                         "settings.view_and_copy_the_mcp_configuration_required_to_connect_an_ai"
                     ),
-                    ActionButton::labeled("mcp-config", crate::tr!("settings.configure"), "", 32.)
-                        .scaled(scale)
-                        .disabled(busy)
-                        .on_click(move |_, window, cx| {
-                            view.update(cx, |this, cx| this.open_config(window, cx))
-                        }),
+                    |_window, _cx| {
+                        ActionButton::labeled("mcp-config", crate::tr!("settings.configure"), 32.)
+                            .scaled(scale)
+                            .disabled(busy)
+                            .on_click(move |_, window, cx| {
+                                view.update(cx, |this, cx| this.open_config(window, cx))
+                            })
+                    },
                     cx,
+                    window,
                 )
-                .child_of("settings.enable_mcp_server", true),
+                .child_of("settings.enable_mcp_server", SettingVisibility::Always),
             );
         }
         vec![Section {
@@ -443,7 +474,7 @@ impl Render for Ai {
         };
         let colors = crate::theme::colors(cx);
         let view = cx.entity().downgrade();
-        let copy = config.clone();
+        let copy = config.text.clone();
         let body = div()
             .id("mcp-config-scroll")
             .min_h_0()
@@ -466,21 +497,21 @@ impl Render for Ai {
                         div()
                             .id("mcp-config-code")
                             .overflow_x_scroll()
-                            .child(label(config)),
+                            .child(label(config.text)),
                     )
                     .child(
                         div().absolute().right(p.unit(10.)).top(p.unit(10.)).child(
                             ActionButton::new(
                                 "mcp-copy-config",
                                 "settings.copy_configuration",
+                                Icon::Copy,
                                 32.,
                                 colors.ink,
                             )
-                            .icon("assets.copy_lyrics")
                             .glyph(16.)
                             .scaled(p.scale)
                             .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()))
                             }),
                         ),
                     ),
@@ -520,7 +551,6 @@ impl Render for Ai {
                             } else {
                                 crate::tr!("settings.configure_664")
                             },
-                            "",
                             32.,
                         )
                         .scaled(p.scale)
@@ -548,15 +578,10 @@ impl Render for Ai {
                 .child(body)
                 .child(
                     p.footer().child(
-                        ActionButton::labeled(
-                            "mcp-config-close",
-                            crate::tr!("account.close"),
-                            "",
-                            36.,
-                        )
-                        .primary()
-                        .scaled(p.scale)
-                        .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx)),
+                        ActionButton::labeled("mcp-config-close", crate::tr!("account.close"), 36.)
+                            .primary()
+                            .scaled(p.scale)
+                            .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx)),
                     ),
                 ),
             );

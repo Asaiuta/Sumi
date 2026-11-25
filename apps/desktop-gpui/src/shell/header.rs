@@ -1,8 +1,8 @@
 //! Window controls must paint every frame: GPUI 0.3.12 does not replay their
 //! native hitboxes when a cached view is reused. Shell keeps navigation ownership.
 use super::*;
-use crate::menu::{DropdownMenu, MenuItem};
-use gpui_kit::component::Icon;
+use crate::assets::Icon;
+use crate::menu::MenuItem;
 
 pub struct WindowHeader {
     shell: WeakEntity<Shell>,
@@ -39,7 +39,7 @@ impl Render for WindowHeader {
                             .gap(px(8. * expanded))
                             .child(
                                 svg()
-                                    .path("icons/sumi.svg")
+                                    .path(Icon::Sumi.path())
                                     .size(px(30.))
                                     .text_color(rgb(crate::theme::colors(cx).accent)),
                             )
@@ -67,9 +67,9 @@ impl Shell {
     fn header_controls(&self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::colors(cx);
         let menu_view = cx.entity().downgrade();
-        let button = |id, label, glyph| {
-            circle(id, label, 40., colors.ink)
-                .glyph(glyph)
+        let button = |id, label, glyph, size| {
+            circle(id, label, glyph, 40., colors.ink)
+                .glyph(size)
                 .fill(0.05)
                 .hover_fill(0.1)
                 .occlude()
@@ -85,21 +85,17 @@ impl Shell {
             .items_center()
             .gap(px(12.))
             .child(
-                button("back", "assets.back", 20.)
-                    .disabled(!self.history.can_back())
+                button("back", "assets.back", Icon::ChevronLeft, 20.)
+                    .disabled(!self.history.read(cx).can_back())
                     .on_click(cx.listener(|this, _, window, cx| {
-                        if this.history.back() {
-                            this.apply_route(window, cx);
-                        }
+                        this.change_history(History::back, window, cx);
                     })),
             )
             .child(
-                button("forward", "assets.forward", 20.)
-                    .disabled(!self.history.can_forward())
+                button("forward", "assets.forward", Icon::ChevronRight, 20.)
+                    .disabled(!self.history.read(cx).can_forward())
                     .on_click(cx.listener(|this, _, window, cx| {
-                        if this.history.forward() {
-                            this.apply_route(window, cx);
-                        }
+                        this.change_history(History::forward, window, cx);
                     })),
             )
             .child(
@@ -122,7 +118,7 @@ impl Shell {
                         el.bg(tint(crate::theme::colors(cx).ink, 0.1))
                             .border_color(tint(crate::theme::colors(cx).ink, 0.25))
                     })
-                    .child(icon("assets.search", 16., crate::theme::colors(cx).muted).opacity(0.5))
+                    .child(icon(Icon::Search, 16., crate::theme::colors(cx).muted).opacity(0.5))
                     .child(
                         div()
                             .flex_1()
@@ -140,11 +136,15 @@ impl Shell {
                     })),
             )
             .child(
-                button("recognition", "assets.music_recognition", 20.).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.open_recognition(window, cx);
-                    },
-                )),
+                button(
+                    "recognition",
+                    "assets.music_recognition",
+                    Icon::AudioLines,
+                    20.,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_recognition(window, cx);
+                })),
             )
             .child(div().flex_1().min_w(px(16.)))
             .child(
@@ -152,57 +152,44 @@ impl Shell {
                     .update(cx, |account, cx| account.trigger(window, cx)),
             )
             .child(
-                button("settings", "assets.settings", 20.)
+                button("settings", "assets.settings", Icon::Settings, 20.)
                     .dropdown_menu(move |menu, _, cx| {
                         use crate::preferences::ColorMode;
                         let (label, glyph, mode) =
                             match cx.global::<crate::preferences::Preferences>().color_mode {
-                                ColorMode::Light => (
-                                    crate::tr!("settings.dark"),
-                                    "icons/next/moon.svg",
-                                    ColorMode::Dark,
-                                ),
+                                ColorMode::Light => {
+                                    (crate::tr!("settings.dark"), Icon::Moon, ColorMode::Dark)
+                                }
                                 ColorMode::Dark => (
                                     crate::tr!("settings.system"),
-                                    "icons/next/monitor.svg",
+                                    Icon::Monitor,
                                     ColorMode::System,
                                 ),
-                                ColorMode::System => (
-                                    crate::tr!("settings.light"),
-                                    "icons/next/sun.svg",
-                                    ColorMode::Light,
-                                ),
+                                ColorMode::System => {
+                                    (crate::tr!("settings.light"), Icon::Sun, ColorMode::Light)
+                                }
                             };
                         let reload = menu_view.clone();
                         let settings = menu_view.clone();
-                        menu.item(
-                            MenuItem::new(label)
-                                .icon(Icon::empty().path(glyph))
-                                .on_click(move |_, _, cx| {
-                                    crate::preferences::change(cx, |p| p.color_mode = mode)
-                                }),
-                        )
-                        .item(
-                            MenuItem::new(crate::tr!("shell.interface_zoom"))
-                                .icon(Icon::empty().path("icons/next/scaling.svg"))
-                                .disabled(true),
-                        )
+                        menu.item(MenuItem::new(label).icon(glyph).on_click(move |_, _, cx| {
+                            crate::preferences::change(cx, |p| p.color_mode = mode)
+                        }))
                         .separator()
                         .item(
                             MenuItem::new(crate::tr!("shell.reload"))
-                                .icon(Icon::empty().path("icons/next/refresh.svg"))
+                                .icon(Icon::Refresh)
                                 .on_click(move |_, window, cx| {
                                     let _ = reload.update(cx, |this, cx| this.reload(window, cx));
                                 }),
                         )
                         .item(
                             MenuItem::new(crate::tr!("shell.developer_tools"))
-                                .icon(Icon::empty().path("icons/next/terminal.svg"))
+                                .icon(Icon::Terminal)
                                 .on_click(|_, window, cx| window.toggle_inspector(cx)),
                         )
                         .item(
                             MenuItem::new(crate::tr!("shell.global_settings"))
-                                .icon(Icon::empty().path("icons/next/settings.svg"))
+                                .icon(Icon::Settings)
                                 .on_click(move |_, window, cx| {
                                     let _ = settings.update(cx, |this, cx| {
                                         this.settings.update(cx, |view, cx| view.open(window, cx))
@@ -219,16 +206,22 @@ impl Shell {
                     .bg(tint(crate::theme::colors(cx).ink, 0.15)),
             )
             .child(
-                button("minimize", "assets.minimize", 16.)
+                button("minimize", "assets.minimize", Icon::Minus, 16.)
                     .on_click(|_, window, _| window.minimize_window()),
             )
             .child(
-                button("maximize", "assets.maximize", 16.).on_click(|_, window, _| {
-                    crate::window_chrome::toggle_maximize(window);
+                button("maximize", "assets.maximize", Icon::Square, 16.).on_click(
+                    |_, window, _| {
+                        crate::window_chrome::toggle_maximize(window);
+                    },
+                ),
+            )
+            .child(
+                button("close", "account.close", Icon::Close, 20.).on_click(|_, _, cx| {
+                    cx.defer(|cx| {
+                        crate::actions::dispatch(crate::actions::Action::RequestClose, cx)
+                    });
                 }),
             )
-            .child(button("close", "account.close", 20.).on_click(|_, _, cx| {
-                cx.defer(|cx| crate::actions::dispatch(crate::actions::Action::RequestClose, cx));
-            }))
     }
 }

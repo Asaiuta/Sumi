@@ -50,19 +50,10 @@ impl PlaylistPicker {
         let updates = client
             .updates
             .subscribe(crate::updates::COVERS | crate::updates::LIKES);
-        let covers = cx.spawn(async move |this, cx| {
-            while updates.recv().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        if this.open {
-                            this.sync_account(cx);
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        let covers = crate::updates::observe(updates, cx, |this, cx| {
+            if this.open {
+                this.sync_account(cx);
+                cx.notify();
             }
         });
         Self {

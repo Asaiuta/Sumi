@@ -2,7 +2,8 @@
 //! this view derives display state from confirmed records and typed tasks only.
 use super::RootManager;
 use super::data::Action;
-use crate::menu::{DropdownMenu, Menu, MenuItem};
+use crate::assets::Icon;
+use crate::menu::{Menu, MenuItem};
 use crate::theme::tokens;
 use crate::{
     assets::icon,
@@ -248,6 +249,7 @@ impl RootManager {
         let action = crate::theme::circle(
             SharedString::from(format!("root-more-{id}")),
             "assets.more",
+            Icon::MoreHorizontal,
             32.,
             colors.ink,
         )
@@ -303,13 +305,14 @@ impl RootManager {
                     .gap(px(12.))
                     .bg(tint(colors.ink, 0.04))
                     .hover(|el| el.bg(tint(colors.accent, 0.06)))
-                    .child(icon("assets.folders", 16., colors.muted))
+                    .child(icon(Icon::Folder, 16., colors.muted))
                     .child(info)
                     .child(action)
                     .child(
                         crate::theme::circle(
                             SharedString::from(format!("root-remove-{id}")),
                             "assets.remove_music_folder",
+                            Icon::Trash,
                             32.,
                             colors.ink,
                         )
@@ -383,7 +386,7 @@ impl Render for RootManager {
                     .items_center()
                     .justify_center()
                     .text_color(tint(colors.muted, 0.5))
-                    .child(icon("assets.folders", 44., colors.muted))
+                    .child(icon(Icon::Folder, 44., colors.muted))
                     .child(div().mt(p.unit(16.)).child(label(if busy {
                         crate::tr!("library.reading_music_folders")
                     } else {
@@ -417,18 +420,14 @@ impl Render for RootManager {
             );
         }
         body = body.child(
-            ActionButton::labeled(
-                "root-add",
-                crate::tr!("library.add_folder"),
-                "assets.manage_music_folders",
-                36.,
-            )
-            .w_full()
-            .fill(0.12)
-            .hover_fill(0.16)
-            .scaled(p.scale)
-            .disabled(busy)
-            .on_click(cx.listener(|this, _, _, cx| this.choose(cx))),
+            ActionButton::labeled("root-add", crate::tr!("library.add_folder"), 36.)
+                .icon(Icon::FolderPlus)
+                .w_full()
+                .fill(0.12)
+                .hover_fill(0.16)
+                .scaled(p.scale)
+                .disabled(busy)
+                .on_click(cx.listener(|this, _, _, cx| this.choose(cx))),
         );
         let settings = self.snapshot.settings;
         for (id, title, checked, startup) in [
@@ -479,15 +478,11 @@ impl Render for RootManager {
                     .gap(p.unit(8.))
                     .child(div().text_color(rgb(tokens::ERROR)).child(label(error)))
                     .child(
-                        ActionButton::labeled(
-                            "root-retry",
-                            crate::tr!("cloud.retry"),
-                            "assets.refresh",
-                            32.,
-                        )
-                        .scaled(p.scale)
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
+                        ActionButton::labeled("root-retry", crate::tr!("cloud.retry"), 32.)
+                            .icon(Icon::Refresh)
+                            .scaled(p.scale)
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
                     ),
             );
         }

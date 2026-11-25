@@ -1,59 +1,17 @@
 use super::*;
+use crate::assets::Icon;
 use crate::{
-    controls::{ActionButton, standard, tint},
+    controls::{ActionButton, tint},
     typography::label,
 };
-use gpui_kit::{
-    base::{Button, motion},
-    prelude::FluentBuilder,
-};
+use gpui_kit::prelude::FluentBuilder;
 use sumi_app::webdav::DavEntry;
 
 pub struct OpenSettings;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SourceTab {
-    Songs,
-    Albums,
-    Artists,
-    Playlists,
-}
-
-impl SourceTab {
-    const ALL: [Self; 4] = [Self::Songs, Self::Albums, Self::Artists, Self::Playlists];
-
-    const fn id(self) -> &'static str {
-        match self {
-            Self::Songs => "source-tab-songs",
-            Self::Albums => "source-tab-albums",
-            Self::Artists => "source-tab-artists",
-            Self::Playlists => "source-tab-playlists",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Songs => crate::tr!("library.songs"),
-            Self::Albums => crate::tr!("account.albums"),
-            Self::Artists => crate::tr!("assets.artists"),
-            Self::Playlists => crate::tr!("account.playlists"),
-        }
-    }
-
-    const fn indicator_offset(self) -> f32 {
-        match self {
-            Self::Songs => 14.,
-            Self::Albums => 78.,
-            Self::Artists => 142.,
-            Self::Playlists => 206.,
-        }
-    }
-}
-
 pub struct MediaSourcesView {
     model: Entity<Sources>,
     active: bool,
-    tab: SourceTab,
     source: Option<String>,
     source_revision: u64,
     path: String,
@@ -77,7 +35,6 @@ impl MediaSourcesView {
         Self {
             model,
             active: false,
-            tab: SourceTab::Songs,
             source: None,
             source_revision: 0,
             path: "/".into(),
@@ -230,8 +187,6 @@ impl MediaSourcesView {
                 crate::tr!("cloud.loading").into()
             } else if !configured {
                 crate::tr!("media_sources.no_streaming_server_configured").into()
-            } else if self.tab != SourceTab::Songs {
-                crate::tr!("media_sources.browse_webdav_music_by_folder").into()
             } else {
                 crate::tr!("media_sources.this_folder_is_empty").into()
             }
@@ -252,7 +207,6 @@ impl MediaSourcesView {
                     ActionButton::labeled(
                         "source-go-settings",
                         crate::tr!("media_sources.go_to_settings"),
-                        "",
                         36.,
                     )
                     .tonal(colors.accent)
@@ -260,7 +214,7 @@ impl MediaSourcesView {
                 );
         } else if failed {
             content = content.child(
-                ActionButton::labeled("source-retry", crate::tr!("cloud.retry"), "", 36.).on_click(
+                ActionButton::labeled("source-retry", crate::tr!("cloud.retry"), 36.).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.model.update(cx, |m, cx| m.refresh(cx));
                         if this.source.is_some() {
@@ -270,19 +224,12 @@ impl MediaSourcesView {
                 ),
             );
         }
-        crate::surface::state(Some("assets.server"), content, failed, cx)
+        crate::surface::state(Some(Icon::Server), content, failed, cx)
     }
 }
 impl Render for MediaSourcesView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = crate::theme::colors(cx);
-        let left = motion::transition(
-            "source-tab",
-            self.tab.indicator_offset(),
-            standard(320),
-            window,
-            cx,
-        );
         let heading = div()
             .px(px(20.))
             .pt(px(8.))
@@ -307,48 +254,14 @@ impl Render for MediaSourcesView {
                             ActionButton::labeled(
                                 "source-manage",
                                 crate::tr!("media_sources.manage_media_sources"),
-                                "",
                                 32.,
                             )
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSettings))),
                         )
                     }),
-            )
-            .child(
-                div()
-                    .relative()
-                    .h(px(36.))
-                    .flex()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(left))
-                            .bottom(px(2.))
-                            .w(px(24.))
-                            .h(px(3.))
-                            .rounded_full()
-                            .bg(rgb(colors.accent)),
-                    )
-                    .children(SourceTab::ALL.into_iter().map(|tab| {
-                        let name = tab.label();
-                        Button::new(ElementId::Name(tab.id().into()))
-                            .w(px(52.))
-                            .h(px(32.))
-                            .text_color(rgb(if tab == self.tab {
-                                colors.accent
-                            } else {
-                                colors.muted
-                            }))
-                            .child(label(name))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.tab = tab;
-                                cx.notify();
-                            }))
-                    })),
             );
         let mut page = div().size_full().flex().flex_col().child(heading);
-        if self.source.is_none() || self.tab != SourceTab::Songs {
+        if self.source.is_none() {
             page = page.child(self.empty(cx));
         } else {
             let source = self
@@ -368,7 +281,6 @@ impl Render for MediaSourcesView {
                         ActionButton::labeled(
                             "source-up",
                             crate::tr!("media_sources.parent_folder"),
-                            "",
                             32.,
                         )
                         .disabled(self.path == "/")
@@ -389,17 +301,20 @@ impl Render for MediaSourcesView {
                         ActionButton::labeled(
                             "source-add-folder",
                             crate::tr!("media_sources.add_to_library"),
-                            "",
                             32.,
                         )
                         .disabled(!self.browsed || self.adding.is_some())
                         .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx))),
                     )
                     .child(
-                        crate::theme::circle("source-refresh", "assets.refresh", 32., colors.ink)
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.load(this.path.clone(), cx)),
-                            ),
+                        crate::theme::circle(
+                            "source-refresh",
+                            "assets.refresh",
+                            Icon::Refresh,
+                            32.,
+                            colors.ink,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.load(this.path.clone(), cx))),
                     ),
             );
             if let Some(notice) = &self.notice {
@@ -438,9 +353,9 @@ impl Render for MediaSourcesView {
                                             .hover(|el| el.bg(tint(colors.accent, 0.08)))
                                             .child(crate::assets::icon(
                                                 if entry.is_dir {
-                                                    "assets.folders"
+                                                    Icon::Folder
                                                 } else {
-                                                    "assets.library"
+                                                    Icon::Music
                                                 },
                                                 24.,
                                                 colors.muted,

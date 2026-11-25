@@ -11,7 +11,7 @@ pub enum TrackRef {
 /// The liked page can show either local catalog keys or provider identities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SelectionKey {
-    Local(u64),
+    Local(i64),
     Online(TrackId),
 }
 

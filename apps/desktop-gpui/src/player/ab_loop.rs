@@ -3,36 +3,20 @@ use crate::theme::tokens;
 use crate::{
     client::{Client, Command},
     controls::{ActionButton, tint, toggle_scaled_with_off_track_opacity},
-    modal::Presentation,
+    latest_request::LatestRequest,
+    modal::{FocusRestore, Presentation},
     typography::label,
 };
 use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
 use std::sync::Arc;
 use sumi_app::application::playback::{AbLoopAction, AbLoopMode, PlaybackSnapshot};
 
-#[derive(Default)]
-struct Lane {
-    epoch: u64,
-    running: Option<u64>,
-}
-impl Lane {
-    fn invalidate(&mut self) {
-        self.epoch = self.epoch.wrapping_add(1);
-    }
-    fn start(&mut self) -> Option<u64> {
-        if self.running.is_some() {
-            return None;
-        }
-        self.running = Some(self.epoch);
-        Some(self.epoch)
-    }
-    fn finish(&mut self, epoch: u64) -> bool {
-        if self.running != Some(epoch) {
-            return false;
-        }
-        self.running = None;
-        self.epoch == epoch
-    }
+enum Request {
+    Refresh,
+    Change {
+        generation: u64,
+        action: AbLoopAction,
+    },
 }
 
 pub(super) struct AbLoopDialog {
@@ -41,11 +25,10 @@ pub(super) struct AbLoopDialog {
     visible: bool,
     dismissed: bool,
     focus: FocusHandle,
-    restore: Option<FocusHandle>,
+    restore: FocusRestore,
     value: Option<PlaybackSnapshot>,
     error: Option<crate::i18n::Message>,
-    lane: Lane,
-    refresh_pending: bool,
+    lane: LatestRequest<Request>,
     request: Option<Task<()>>,
     updates: Option<Task<()>>,
     _visibility: Vec<Subscription>,
@@ -58,11 +41,10 @@ impl AbLoopDialog {
             visible: crate::visibility::is_visible(window, cx),
             dismissed: false,
             focus: cx.focus_handle(),
-            restore: None,
+            restore: FocusRestore::default(),
             value: None,
             error: None,
-            lane: Lane::default(),
-            refresh_pending: false,
+            lane: LatestRequest::default(),
             request: None,
             updates: None,
             _visibility: crate::visibility::observe(window, cx, |this, visible, cx| {
@@ -82,7 +64,7 @@ impl AbLoopDialog {
         self.visible = crate::visibility::is_visible(window, cx);
         self.dismissed = false;
         self.error = None;
-        self.restore = window.focused(cx);
+        self.restore.capture(window, cx);
         self.focus.focus(window, cx);
         self.subscribe(cx);
         cx.notify();
@@ -93,28 +75,19 @@ impl AbLoopDialog {
         }
         let updates = self.client.updates.subscribe(crate::updates::OUTPUT);
         let _ = updates.try_recv();
-        self.updates = Some(cx.spawn(async move |this, cx| {
-            while updates.recv().await.is_ok() {
-                if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
-                    break;
-                }
-            }
-        }));
+        self.updates = Some(crate::updates::observe(updates, cx, Self::refresh));
         self.refresh(cx);
     }
     fn stop_reading(&mut self) {
         self.updates = None;
         self.lane.invalidate();
         self.value = None;
-        self.refresh_pending = false;
         // An accepted mutation still runs; reopening cannot start a second one.
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
         self.stop_reading();
-        if let Some(restore) = self.restore.take() {
-            restore.focus(window, cx);
-        }
+        self.restore.restore(window, cx);
         cx.notify();
     }
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -128,9 +101,8 @@ impl AbLoopDialog {
         if !self.open || !self.visible {
             return;
         }
-        self.lane.invalidate();
-        self.refresh_pending = true;
-        self.start(None, cx);
+        self.lane.replace(Request::Refresh);
+        self.start(cx);
         cx.notify();
     }
     fn change(
@@ -142,10 +114,9 @@ impl AbLoopDialog {
     ) {
         if !self.open
             || !self.visible
-            || epoch != self.lane.epoch
+            || epoch != self.lane.generation()
             || self.error.is_some()
-            || self.lane.running.is_some()
-            || self.refresh_pending
+            || self.request.is_some()
             || self
                 .value
                 .as_ref()
@@ -153,23 +124,23 @@ impl AbLoopDialog {
         {
             return;
         }
-        self.start(Some((generation, action)), cx);
+        self.lane.replace(Request::Change { generation, action });
+        self.start(cx);
     }
-    fn start(&mut self, change: Option<(u64, AbLoopAction)>, cx: &mut Context<Self>) {
-        let Some(epoch) = self.lane.start() else {
+    fn start(&mut self, cx: &mut Context<Self>) {
+        let Some((epoch, request)) = self.lane.start() else {
             return;
         };
-        self.refresh_pending = false;
         self.error = None;
         let app = self.client.services.clone();
-        let mutation = change.is_some();
+        let mutation = matches!(&request, Request::Change { .. });
         let work = cx.background_executor().spawn(async move {
             let result = async {
-                let ticket = match change {
-                    Some((generation, action)) => {
+                let ticket = match request {
+                    Request::Change { generation, action } => {
                         app.playback().update_ab_loop(generation, action)?
                     }
-                    None => app.playback().snapshot()?,
+                    Request::Refresh => app.playback().snapshot()?,
                 };
                 ticket.result().await
             }
@@ -190,8 +161,8 @@ impl AbLoopDialog {
                         Err(error) => this.error = Some(error),
                     }
                 }
-                if this.refresh_pending && this.open && this.visible {
-                    this.start(None, cx);
+                if this.open && this.visible {
+                    this.start(cx);
                 }
                 cx.notify();
             });
@@ -208,9 +179,9 @@ impl AbLoopDialog {
         cx: &Context<Self>,
     ) -> ActionButton {
         let owner = cx.entity().downgrade();
-        let epoch = self.lane.epoch;
+        let epoch = self.lane.generation();
         let generation = self.value.as_ref().map_or(0, |s| s.ab_loop.generation);
-        ActionButton::labeled(id, title, "", 32.)
+        ActionButton::labeled(id, title, 32.)
             .scaled(p.scale)
             .fill(match action {
                 AbLoopAction::SetA(_) | AbLoopAction::SetB(_) => 0.05,
@@ -242,10 +213,10 @@ impl AbLoopDialog {
         let state = &snapshot.ab_loop;
         let available =
             snapshot.file_path.is_some() && snapshot.duration.is_finite() && snapshot.duration > 0.;
-        let busy = self.lane.running.is_some() || self.refresh_pending || self.error.is_some();
+        let busy = self.request.is_some() || self.error.is_some();
         let valid = matches!((state.a, state.b), (Some(a), Some(b)) if a.is_finite() && b.is_finite() && b > a);
         let owner = cx.entity().downgrade();
-        let epoch = self.lane.epoch;
+        let epoch = self.lane.generation();
         let generation = state.generation;
         let wait_for_end = snapshot.sleep_timer.enabled && snapshot.sleep_timer.wait_track_end;
         let toggle_disabled = busy || !available || (!state.enabled && (!valid || wait_for_end));
@@ -446,14 +417,14 @@ impl Render for AbLoopDialog {
             .footer()
             .when(self.error.is_some(), |el| {
                 el.child(
-                    ActionButton::labeled("ab-loop-retry", crate::tr!("cloud.retry"), "", 36.)
+                    ActionButton::labeled("ab-loop-retry", crate::tr!("cloud.retry"), 36.)
                         .scaled(p.scale)
-                        .disabled(self.lane.running.is_some())
+                        .disabled(self.request.is_some())
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                 )
             })
             .child(
-                ActionButton::labeled("ab-loop-close", crate::tr!("account.close"), "", 36.)
+                ActionButton::labeled("ab-loop-close", crate::tr!("account.close"), 36.)
                     .scaled(p.scale)
                     .primary()
                     .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
@@ -480,20 +451,7 @@ impl Render for AbLoopDialog {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lane, format_point};
-    #[test]
-    fn close_reopen_and_transport_invalidation_keep_one_running_request() {
-        let mut lane = Lane::default();
-        let old = lane.start().unwrap();
-        lane.invalidate();
-        lane.invalidate();
-        assert!(lane.start().is_none());
-        assert!(!lane.finish(old));
-        let current = lane.start().unwrap();
-        assert!(!lane.finish(old));
-        assert_eq!(lane.running, Some(current));
-        assert!(lane.finish(current));
-    }
+    use super::format_point;
     #[test]
     fn point_labels_floor_tenths_without_padded_minutes_and_reject_invalid_values() {
         assert_eq!(format_point(Some(59.96)), "0:59.9");

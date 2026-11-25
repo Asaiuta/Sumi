@@ -4,7 +4,7 @@ mod view;
 use crate::{
     client::Client,
     latest_request::LatestRequest,
-    settings::remote::Remote,
+    remote::Remote,
     value_slider::{NumericSlider, NumericSliderEvent},
 };
 use data::{Curve, Edit, Gesture, Settings};

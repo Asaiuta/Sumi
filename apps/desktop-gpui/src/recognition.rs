@@ -1,7 +1,8 @@
+use crate::assets::Icon;
 use crate::{
     client::Client,
     controls::{ActionButton, tint},
-    modal::Presentation,
+    modal::{FocusRestore, Presentation},
     navigation::{Navigate, Route},
     theme::{circle, colors},
     typography::label,
@@ -14,16 +15,24 @@ use sumi_app::application::ncm::recognition::{
 
 const CAPTURE_SUPPORTED: bool = cfg!(windows);
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 enum ViewState {
     #[default]
     Idle,
-    Capturing,
-    Fingerprinting,
-    Matching,
-    Result,
+    Busy(RecognitionPhase),
+    Result(RecognitionResult),
     Empty,
-    Error,
+    Error(crate::i18n::Message),
+}
+
+impl ViewState {
+    fn is_busy(&self) -> bool {
+        matches!(self, Self::Busy(_))
+    }
+
+    fn has_phase(&self, phase: RecognitionPhase) -> bool {
+        matches!(self, Self::Busy(current) if *current == phase)
+    }
 }
 
 pub(crate) struct RecognitionDialog {
@@ -32,13 +41,11 @@ pub(crate) struct RecognitionDialog {
     source: CaptureSource,
     state: ViewState,
     level: f32,
-    result: Option<RecognitionResult>,
-    error: Option<crate::i18n::Message>,
     control: Option<CaptureControl>,
     work: Option<Task<()>>,
     generation: u64,
     focus: FocusHandle,
-    restore_focus: Option<FocusHandle>,
+    restore_focus: FocusRestore,
 }
 
 impl EventEmitter<Navigate> for RecognitionDialog {}
@@ -51,25 +58,22 @@ impl RecognitionDialog {
             source: CaptureSource::System,
             state: ViewState::Idle,
             level: 0.0,
-            result: None,
-            error: None,
             control: None,
             work: None,
             generation: 0,
             focus: cx.focus_handle(),
-            restore_focus: None,
+            restore_focus: FocusRestore::default(),
         }
     }
 
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
+        self.cancel_work();
         self.open = true;
         self.source = CaptureSource::System;
         self.state = ViewState::Idle;
         self.level = 0.0;
-        self.result = None;
-        self.error = None;
-        self.restore_focus = window.focused(cx);
+        self.restore_focus.capture(window, cx);
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -78,9 +82,7 @@ impl RecognitionDialog {
         self.generation = self.generation.wrapping_add(1);
         self.open = false;
         self.cancel_work();
-        if let Some(focus) = self.restore_focus.take() {
-            focus.focus(window, cx);
-        }
+        self.restore_focus.restore(window, cx);
         cx.notify();
     }
 
@@ -96,21 +98,17 @@ impl RecognitionDialog {
         self.generation = self.generation.wrapping_add(1);
         self.cancel_work();
         self.state = ViewState::Idle;
-        self.result = None;
-        self.error = None;
         cx.notify();
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
-        if !self.open || self.work.is_some() || !CAPTURE_SUPPORTED {
+        if !self.open || self.state.is_busy() || !CAPTURE_SUPPORTED {
             return;
         }
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        self.state = ViewState::Capturing;
+        self.state = ViewState::Busy(RecognitionPhase::Capturing);
         self.level = 0.0;
-        self.result = None;
-        self.error = None;
 
         let app = self.client.services.clone();
         let session = match app.ncm().begin_recognition_capture(self.source) {
@@ -130,9 +128,9 @@ impl RecognitionDialog {
                 let level = control.level();
                 let current = control.phase();
                 let _ = this.update(cx, |this, cx| {
-                    if this.open && this.generation == generation {
+                    if this.generation == generation {
                         this.level = level;
-                        this.state = view_state(current);
+                        this.state = ViewState::Busy(current);
                         cx.notify();
                     }
                 });
@@ -150,13 +148,20 @@ impl RecognitionDialog {
                     return;
                 }
             };
-            let _ = this.update(cx, |this, cx| {
-                if this.open && this.generation == generation {
-                    this.state = ViewState::Fingerprinting;
+            let current = this
+                .update(cx, |this, cx| {
+                    if this.generation != generation {
+                        return false;
+                    }
+                    this.state = ViewState::Busy(RecognitionPhase::Fingerprinting);
                     this.level = 0.0;
                     cx.notify();
-                }
-            });
+                    true
+                })
+                .unwrap_or(false);
+            if !current {
+                return;
+            }
 
             let ticket = match app.ncm().recognize(samples, control.clone()) {
                 Ok(ticket) => ticket,
@@ -171,10 +176,10 @@ impl RecognitionDialog {
                 .background_executor()
                 .spawn(async move { ticket.result().await });
             while !recognition.is_ready() {
-                let state = view_state(control.phase());
+                let phase = control.phase();
                 let _ = this.update(cx, |this, cx| {
-                    if this.open && this.generation == generation && this.state != state {
-                        this.state = state;
+                    if this.generation == generation && !this.state.has_phase(phase) {
+                        this.state = ViewState::Busy(phase);
                         cx.notify();
                     }
                 });
@@ -196,7 +201,7 @@ impl RecognitionDialog {
         result: Result<Vec<RecognitionResult>, crate::i18n::Message>,
         cx: &mut Context<Self>,
     ) {
-        if !self.open || self.generation != generation {
+        if self.generation != generation {
             return;
         }
         self.control = None;
@@ -204,13 +209,7 @@ impl RecognitionDialog {
         self.level = 0.0;
         match result {
             Ok(mut results) => {
-                self.result = results.pop();
-                self.state = if self.result.is_some() {
-                    ViewState::Result
-                } else {
-                    ViewState::Empty
-                };
-                self.error = None;
+                self.state = results.pop().map_or(ViewState::Empty, ViewState::Result);
             }
             Err(error) => self.fail(error, cx),
         }
@@ -220,9 +219,8 @@ impl RecognitionDialog {
     fn fail(&mut self, error: crate::i18n::Message, cx: &mut Context<Self>) {
         self.control = None;
         self.work = None;
-        self.state = ViewState::Error;
+        self.state = ViewState::Error(error);
         self.level = 0.0;
-        self.error = Some(error);
         cx.notify();
     }
 
@@ -254,7 +252,7 @@ impl RecognitionDialog {
                     .text_color(tint(palette.ink, if selected { 0.95 } else { 0.6 }))
                     .child(label(name))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.work.is_none() {
+                        if !this.state.is_busy() {
                             this.source = source;
                             cx.notify();
                         }
@@ -266,14 +264,13 @@ impl RecognitionDialog {
 
     fn idle_or_busy(&self, cx: &mut Context<Self>) -> Div {
         let palette = colors(cx);
-        let busy = matches!(
-            self.state,
-            ViewState::Capturing | ViewState::Fingerprinting | ViewState::Matching
-        );
-        let status = match self.state {
-            ViewState::Capturing => crate::tr!("shell.listening"),
-            ViewState::Fingerprinting => crate::tr!("shell.creating_fingerprint"),
-            ViewState::Matching => crate::tr!("shell.matching_music"),
+        let busy = self.state.is_busy();
+        let status = match &self.state {
+            ViewState::Busy(RecognitionPhase::Capturing) => crate::tr!("shell.listening"),
+            ViewState::Busy(RecognitionPhase::Fingerprinting) => {
+                crate::tr!("shell.creating_fingerprint")
+            }
+            ViewState::Busy(RecognitionPhase::Matching) => crate::tr!("shell.matching_music"),
             _ => crate::tr!("shell.identify_the_music_currently_playing"),
         };
         let hint = if !CAPTURE_SUPPORTED {
@@ -294,12 +291,7 @@ impl RecognitionDialog {
             }
         };
         let meter = if busy {
-            let level = self
-                .level
-                .clamp(0.0, 1.0)
-                .powf(0.35)
-                .mul_add(1.6, 0.0)
-                .min(1.0);
+            let level = (self.level.clamp(0.0, 1.0).powf(0.35) * 1.6).min(1.0);
             let bars = (0..14).map(|index| {
                 let distance = (index as f32 - 6.5).abs() / 7.0;
                 let height = (level * (1.0 - distance * 0.55)).max(0.14);
@@ -325,7 +317,7 @@ impl RecognitionDialog {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(svg().path("icons/next/audio-lines.svg").size(px(36.)))
+                .child(svg().path(Icon::AudioLines.path()).size(px(36.)))
         };
 
         div()
@@ -355,9 +347,10 @@ impl RecognitionDialog {
                             .child(label(hint)),
                     ),
             )
-            .when(self.state == ViewState::Idle && CAPTURE_SUPPORTED, |view| {
-                view.child(self.source_control(cx).mt(px(4.)))
-            })
+            .when(
+                matches!(self.state, ViewState::Idle) && CAPTURE_SUPPORTED,
+                |view| view.child(self.source_control(cx).mt(px(4.))),
+            )
     }
 
     fn result_body(
@@ -422,6 +415,7 @@ impl RecognitionDialog {
                         circle(
                             "recognition-search-result",
                             "assets.search",
+                            Icon::Search,
                             32.,
                             palette.ink,
                         )
@@ -439,18 +433,24 @@ impl RecognitionDialog {
                         .into_any_element(),
                     )
                     .child(
-                        circle("recognition-play-result", "assets.play", 32., palette.ink)
-                            .glyph(15.)
-                            .disabled(result.song_id.is_none())
-                            .on_click(cx.listener({
-                                let song_id = result.song_id;
-                                move |this, _, _, _| {
-                                    if let Some(song_id) = song_id {
-                                        this.client.play_online(song_id);
-                                    }
+                        circle(
+                            "recognition-play-result",
+                            "assets.play",
+                            Icon::Play,
+                            32.,
+                            palette.ink,
+                        )
+                        .glyph(15.)
+                        .disabled(result.song_id.is_none())
+                        .on_click(cx.listener({
+                            let song_id = result.song_id;
+                            move |this, _, _, _| {
+                                if let Some(song_id) = song_id {
+                                    this.client.play_online(song_id);
                                 }
-                            }))
-                            .into_any_element(),
+                            }
+                        }))
+                        .into_any_element(),
                     ),
             )
     }
@@ -471,14 +471,6 @@ impl RecognitionDialog {
     }
 }
 
-fn view_state(phase: RecognitionPhase) -> ViewState {
-    match phase {
-        RecognitionPhase::Capturing => ViewState::Capturing,
-        RecognitionPhase::Fingerprinting => ViewState::Fingerprinting,
-        RecognitionPhase::Matching => ViewState::Matching,
-    }
-}
-
 fn source_label(source: CaptureSource) -> &'static str {
     match source {
         CaptureSource::System => "system",
@@ -495,74 +487,46 @@ impl Render for RecognitionDialog {
         let view = cx.entity().downgrade();
         let open = self.open;
         let title = crate::tr!("assets.music_recognition");
-        let body = match (self.state, self.result.as_ref()) {
-            (
-                ViewState::Idle
-                | ViewState::Capturing
-                | ViewState::Fingerprinting
-                | ViewState::Matching,
-                _,
-            ) => self.idle_or_busy(cx),
-            (ViewState::Result, Some(result)) => self.result_body(result, window, cx),
-            (ViewState::Empty, _) => self.status_body(
+        let body = match &self.state {
+            ViewState::Idle | ViewState::Busy(_) => self.idle_or_busy(cx),
+            ViewState::Result(result) => self.result_body(result, window, cx),
+            ViewState::Empty => self.status_body(
                 crate::tr!("shell.no_song_identified_move_closer_to_the_sound_source_and_retry"),
                 cx,
             ),
-            (ViewState::Error, _) => self.status_body(
-                &self
-                    .error
-                    .clone()
-                    .unwrap_or(crate::tm!("shell.recognition_failed_please_try_again"))
-                    .to_string(),
-                cx,
-            ),
-            _ => self.status_body(crate::tr!("shell.recognition_failed_please_try_again"), cx),
+            ViewState::Error(error) => self.status_body(&error.to_string(), cx),
         };
-        let footer = match self.state {
+        let footer = match &self.state {
             ViewState::Idle => div().child(
                 ActionButton::labeled(
                     "recognition-start",
                     crate::tr!("shell.start_recognition"),
-                    "assets.music_recognition",
                     44.,
                 )
+                .icon(Icon::AudioLines)
                 .primary()
                 .disabled(!CAPTURE_SUPPORTED)
                 .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
             ),
-            ViewState::Capturing | ViewState::Fingerprinting | ViewState::Matching => div().child(
-                ActionButton::labeled(
-                    "recognition-cancel",
-                    crate::tr!("account.cancel"),
-                    "account.cancel",
-                    44.,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+            ViewState::Busy(_) => div().child(
+                ActionButton::labeled("recognition-cancel", crate::tr!("account.cancel"), 44.)
+                    .icon(Icon::Close)
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             ),
-            ViewState::Result | ViewState::Empty => div().child(
-                ActionButton::labeled(
-                    "recognition-back",
-                    crate::tr!("shell.back"),
-                    "shell.back",
-                    44.,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.state = ViewState::Idle;
-                    this.result = None;
-                    this.error = None;
-                    cx.notify();
-                    this.focus.focus(window, cx);
-                })),
+            ViewState::Result(_) | ViewState::Empty => div().child(
+                ActionButton::labeled("recognition-back", crate::tr!("shell.back"), 44.)
+                    .icon(Icon::ChevronLeft)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.state = ViewState::Idle;
+                        cx.notify();
+                        this.focus.focus(window, cx);
+                    })),
             ),
-            ViewState::Error => div().child(
-                ActionButton::labeled(
-                    "recognition-retry",
-                    crate::tr!("cloud.retry"),
-                    "cloud.retry",
-                    44.,
-                )
-                .primary()
-                .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+            ViewState::Error(_) => div().child(
+                ActionButton::labeled("recognition-retry", crate::tr!("cloud.retry"), 44.)
+                    .icon(Icon::Refresh)
+                    .primary()
+                    .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
             ),
         };
 

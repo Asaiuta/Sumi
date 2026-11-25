@@ -16,7 +16,7 @@ struct Glyph {
     word: Option<usize>,
 }
 struct Span {
-    word: crate::model::Word,
+    timing: std::ops::Range<f64>,
     start: f32,
     width: f32,
 }
@@ -36,11 +36,11 @@ impl Geometry {
         window: &Window,
     ) -> Self {
         let size = style.font_size;
-        let text = item.line.text.replace(['\r', '\n'], " ");
-        let runs = crate::typography::runs(&text, font.clone(), rgb(tokens::WHITE).into());
+        let text = &item.line.text;
+        let runs = crate::typography::runs(text, font.clone(), rgb(tokens::WHITE).into());
         let shaped = window
             .text_system()
-            .shape_line(text.into(), px(size), &runs, None);
+            .shape_line(text.clone().into(), px(size), &runs, None);
         // CSS uses each resolved face's font metrics; DirectWrite's line layout
         // also includes its recommended line gap, which makes CJK rows too tall.
         let system = window.text_system();
@@ -79,28 +79,14 @@ impl Geometry {
         });
         let mut spans = Vec::new();
         let mut ranges = Vec::new();
-        let mut offset = 0;
-        for word in &item.line.words {
-            if word.text.is_empty() {
-                continue;
-            }
-            if let Some(start) = item
-                .line
-                .text
-                .get(offset..)
-                .and_then(|t| t.find(&word.text))
-                .map(|i| i + offset)
-            {
-                let end = start + word.text.len();
-                let x = f32::from(shaped.x_for_index(start));
-                spans.push(Span {
-                    word: word.clone(),
-                    start: x + padding,
-                    width: f32::from(shaped.x_for_index(end)) - x,
-                });
-                ranges.push(start..end);
-                offset = end;
-            }
+        for (bytes, word) in crate::lyric_content::word_spans(&item.line) {
+            let x = f32::from(shaped.x_for_index(bytes.start));
+            spans.push(Span {
+                timing: content::sweep_range(word, item.line.time),
+                start: x + padding,
+                width: f32::from(shaped.x_for_index(bytes.end)) - x,
+            });
+            ranges.push(bytes);
         }
         let mut glyphs = Vec::new();
         for run in &shaped.runs {
@@ -116,11 +102,7 @@ impl Geometry {
                 });
             }
         }
-        let timing = Timeline::new(
-            spans
-                .iter()
-                .map(|span| content::sweep_range(&span.word, item.line.time)),
-        );
+        let timing = Timeline::new(spans.iter().map(|span| span.timing.clone()));
         Self {
             glyphs,
             spans,
@@ -213,7 +195,8 @@ impl Geometry {
                 paint(window, solid);
                 continue;
             };
-            let p = content::sweep(&span.word, item.line.time, position);
+            let p = ((position - span.timing.start) / (span.timing.end - span.timing.start))
+                .clamp(0., 1.) as f32;
             let ramp_end = f32::from(origin.x) + (span.start + (span.width + 6.) * p) * pose.scale;
             let ramp_start = ramp_end - 6. * pose.scale;
             let dpi = window.scale_factor();

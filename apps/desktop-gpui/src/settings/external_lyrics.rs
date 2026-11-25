@@ -1,86 +1,51 @@
 use super::*;
+use std::sync::OnceLock;
+
+static FONT_SIZE_OPTIONS: OnceLock<Vec<String>> = OnceLock::new();
 
 pub(super) struct Fields {
-    weight: Entity<SliderState>,
+    weight: super::slider::PreferenceSlider,
     played: Entity<color::ColorField>,
     unplayed: Entity<color::ColorField>,
     stroke: Entity<color::ColorField>,
     mask: Entity<color::ColorField>,
-    _weight: Subscription,
 }
 impl Fields {
     pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
-        let weight = cx.new(|_| {
-            SliderState::new()
-                .min(100.)
-                .max(900.)
-                .step(100.)
-                .default_value(600.)
-        });
-        let mut original = None;
-        let subscription = cx.subscribe(&weight, move |_, _, event, cx| match event {
-            SliderEvent::Change(v) => {
-                original.get_or_insert(cx.global::<Preferences>().desktop_lyric.weight);
-                preferences::preview(cx, |p| p.desktop_lyric.weight = v.end());
-            }
-            SliderEvent::Release(v) => {
-                original = None;
-                preferences::change(cx, |p| p.desktop_lyric.weight = v.end())
-            }
-            SliderEvent::Cancel => {
-                if let Some(value) = original.take() {
-                    preferences::preview(cx, |p| p.desktop_lyric.weight = value);
-                }
-            }
-        });
         Self {
-            weight,
+            weight: super::slider::PreferenceSlider::field(
+                cx,
+                [100., 900., 100.],
+                |p| p.desktop_lyric.weight,
+                |p, value| p.desktop_lyric.weight = value,
+            ),
             played: cx.new(|cx| color::ColorField::new(color::Target::DesktopPlayed, window, cx)),
             unplayed: cx
                 .new(|cx| color::ColorField::new(color::Target::DesktopUnplayed, window, cx)),
             stroke: cx.new(|cx| color::ColorField::new(color::Target::DesktopStroke, window, cx)),
             mask: cx.new(|cx| color::ColorField::new(color::Target::DesktopMask, window, cx)),
-            _weight: subscription,
         }
     }
     pub fn sync(&self, scale: f32, window: &mut Window, cx: &mut App) {
         let value = cx.global::<Preferences>().desktop_lyric.weight;
-        if self.weight.read(cx).value().end() != value {
-            self.weight
-                .update(cx, |state, cx| state.set_value(value, window, cx));
-        }
+        super::slider::sync(&self.weight.state, value, window, cx);
         for field in [&self.played, &self.unplayed, &self.stroke, &self.mask] {
             field.update(cx, |f, cx| f.configure(scale, window, cx));
+        }
+    }
+
+    pub fn dismiss_color_pickers(&self, cx: &mut App) {
+        for field in [&self.played, &self.unplayed, &self.stroke, &self.mask] {
+            field.update(cx, |field, cx| field.dismiss(cx));
         }
     }
 }
 impl SettingsView {
     pub(super) fn external_lyrics(&self, window: &mut Window, cx: &mut App) -> Vec<Section> {
-        let options: Vec<_> = (20..=96).map(|size| format!("{size} px")).collect();
-        let size = crate::select_field::SelectField::new(
-            "desktop-lyric-size",
-            crate::tr!("settings.font_size"),
-            &options,
-            cx.global::<Preferences>().desktop_lyric.font_size as usize - 20,
-        )
-        .scaled(self.scale)
-        .on_change(|i, _, cx| {
-            preferences::change(cx, |p| p.desktop_lyric.font_size = i as f32 + 20.)
-        });
-        let align = crate::select_field::SelectField::new(
-            "desktop-lyric-align",
-            crate::tr!("settings.alignment"),
-            &[
-                crate::tr!("settings.left_aligned"),
-                crate::tr!("settings.center"),
-                crate::tr!("settings.right_aligned"),
-                crate::tr!("settings.alternating_alignment"),
-            ],
-            cx.global::<Preferences>().desktop_lyric.alignment,
-        )
-        .scaled(self.scale)
-        .on_change(|i, _, cx| preferences::change(cx, |p| p.desktop_lyric.alignment = i));
-        let rows = vec![
+        let options =
+            FONT_SIZE_OPTIONS.get_or_init(|| (20..=96).map(|size| format!("{size} px")).collect());
+        let rows =
+            vec![
             self.toggle(
                 "desktop-lyric-enabled",
                 (
@@ -92,22 +57,35 @@ impl SettingsView {
                 window,
                 cx,
             ),
-            self.row(
+            self.lazy_row(
                 "settings.font_size",
                 crate::tr!("settings.desktop_lyric_text_size_px"),
-                size,
+                |_window, cx| {
+                    crate::select_field::SelectField::new(
+                        "desktop-lyric-size",
+                        crate::tr!("settings.font_size"),
+                        options,
+                        cx.global::<Preferences>().desktop_lyric.font_size as usize - 20,
+                    )
+                    .scaled(self.scale)
+                    .on_change(|i, _, cx| {
+                        preferences::change(cx, |p| p.desktop_lyric.font_size = i as f32 + 20.)
+                    })
+                },
                 cx,
+                window,
             ),
-            self.row(
+            self.lazy_row(
                 "settings.font_weight",
                 crate::tr!("settings.desktop_lyric_text_weight"),
-                slider::SettingSlider::new(
-                    &self.external_fields.weight,
+                |_window, _cx| { slider::SettingSlider::new(
+                    &self.external_fields.weight.state,
                     crate::tr!("settings.font_weight"),
                     &[100., 400., 700., 900.],
                 )
-                .scaled(self.scale),
+                .scaled(self.scale) },
                 cx,
+                window,
             ),
             self.toggle(
                 "desktop-double",
@@ -120,11 +98,32 @@ impl SettingsView {
                 window,
                 cx,
             ),
-            self.row(
+            self.lazy_row(
                 "settings.alignment",
                 crate::tr!("settings.horizontal_alignment_of_lyric_text"),
-                align,
+                |_window, cx| {
+                    crate::select_field::SelectField::new(
+                        "desktop-lyric-align",
+                        crate::tr!("settings.alignment"),
+                        &[
+                            crate::tr!("settings.left_aligned"),
+                            crate::tr!("settings.center"),
+                            crate::tr!("settings.right_aligned"),
+                            crate::tr!("settings.alternating_alignment"),
+                        ],
+                        cx.global::<Preferences>().desktop_lyric.alignment.index(),
+                    )
+                    .scaled(self.scale)
+                    .on_change(|index, _, cx| {
+                        if let Some(alignment) =
+                            crate::preferences::DesktopAlignment::from_index(index)
+                        {
+                            preferences::change(cx, |p| p.desktop_lyric.alignment = alignment);
+                        }
+                    })
+                },
                 cx,
+                window,
             ),
             self.toggle(
                 "desktop-word",
@@ -159,23 +158,26 @@ impl SettingsView {
                 window,
                 cx,
             ),
-            self.row(
+            self.lazy_row(
                 "settings.played_color",
                 crate::tr!("settings.color_of_played_lyric_text"),
-                self.external_fields.played.clone(),
+                |_window, _cx| { self.external_fields.played.clone() },
                 cx,
+                window,
             ),
-            self.row(
+            self.lazy_row(
                 "settings.unplayed_color",
                 crate::tr!("settings.color_of_unplayed_lyric_text"),
-                self.external_fields.unplayed.clone(),
+                |_window, _cx| { self.external_fields.unplayed.clone() },
                 cx,
+                window,
             ),
-            self.row(
+            self.lazy_row(
                 "settings.stroke_color",
                 crate::tr!("settings.outline_color_of_lyric_text_transparent_means_stroke_is_off"),
-                self.external_fields.stroke.clone(),
+                |_window, _cx| { self.external_fields.stroke.clone() },
                 cx,
+                window,
             ),
             self.toggle(
                 "desktop-mask",
@@ -190,15 +192,16 @@ impl SettingsView {
                 window,
                 cx,
             ),
-            self.row(
+            self.lazy_row(
                 "settings.mask_color",
                 crate::tr!("settings.color_and_opacity_of_the_text_background_mask"),
-                self.external_fields.mask.clone(),
+                |_window, _cx| { self.external_fields.mask.clone() },
                 cx,
+                window,
             )
             .child_of(
                 "settings.text_background_mask",
-                cx.global::<Preferences>().desktop_lyric.background_mask,
+                SettingVisibility::DesktopLyricMask,
             ),
             self.toggle(
                 "desktop-song-info",

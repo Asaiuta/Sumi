@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    assets::icon,
+    assets::{Icon, icon},
     controls::{ActionButton, standard, tint},
     navigation::Route,
     online::data::DetailRoute,
@@ -119,16 +119,12 @@ impl FavoritesView {
         });
         let content = div().child(label(message)).when(failed, |el| {
             el.child(
-                ActionButton::labeled(
-                    "favorites-retry",
-                    crate::tr!("cloud.retry"),
-                    "assets.refresh",
-                    32.,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
+                ActionButton::labeled("favorites-retry", crate::tr!("cloud.retry"), 32.)
+                    .icon(Icon::Refresh)
+                    .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
             )
         });
-        crate::surface::state(Some("assets.liked_songs"), content, failed, cx)
+        crate::surface::state(Some(Icon::Heart), content, failed, cx)
     }
 }
 impl Render for FavoritesView {

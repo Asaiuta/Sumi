@@ -4,7 +4,7 @@ use super::*;
 fn queued_callbacks_do_not_survive_disable_and_reenable() {
     let (sender, receiver) = async_channel::bounded(2);
     send(&sender, 0, MediaAction::Seek(420_000_000));
-    let Event::Media(old) = receiver.try_recv().unwrap() else {
+    let super::super::Message::Native(Event::Media(old)) = receiver.try_recv().unwrap() else {
         panic!("media event expected");
     };
     assert!(old.action(1, false).is_none());
@@ -12,10 +12,10 @@ fn queued_callbacks_do_not_survive_disable_and_reenable() {
     // A late callback from the removed handler is rejected too.
     send(&sender, 0, MediaAction::Next);
     send(&sender, 2, MediaAction::Pause);
-    let Event::Media(late) = receiver.try_recv().unwrap() else {
+    let super::super::Message::Native(Event::Media(late)) = receiver.try_recv().unwrap() else {
         panic!("media event expected");
     };
-    let Event::Media(current) = receiver.try_recv().unwrap() else {
+    let super::super::Message::Native(Event::Media(current)) = receiver.try_recv().unwrap() else {
         panic!("media event expected");
     };
     assert!(late.action(2, true).is_none());
@@ -72,7 +72,7 @@ fn only_current_media_artwork_can_be_published() {
     };
     let art = Artwork {
         media_id: Some("old".into()),
-        bytes: std::sync::Arc::new(vec![1]),
+        bytes: std::sync::Arc::from([1]),
         ..Default::default()
     };
     assert!(!current_artwork(&playback, &art));
@@ -143,7 +143,7 @@ fn windows_session_clears_metadata_on_drop_and_republishes_when_recreated() {
         .unwrap();
     let art = Artwork {
         media_id: playback.media_id.clone(),
-        bytes: std::sync::Arc::new(png.into_inner()),
+        bytes: std::sync::Arc::from(png.into_inner()),
         ..Default::default()
     };
     session.sync(&playback, &art).unwrap();

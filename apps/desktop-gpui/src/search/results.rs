@@ -1,4 +1,5 @@
 use super::*;
+use crate::assets::Icon;
 use crate::controls::{ActionButton, standard, tint};
 use crate::theme::tokens;
 use gpui_kit::base::motion;
@@ -68,34 +69,6 @@ impl SearchView {
                                         "search.search_results"
                                     ))),
                             ),
-                    )
-                    .child(
-                        div()
-                            .w(px(160.))
-                            .h(px(36.))
-                            .p(px(2.))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(tint(crate::theme::colors(cx).ink, 0.15))
-                            .bg(tint(crate::theme::colors(cx).ink, 0.03))
-                            .flex()
-                            .gap(px(4.))
-                            .children(["NCM", "QM", "KG"].into_iter().enumerate().map(
-                                |(i, label)| {
-                                    div()
-                                        .flex_1()
-                                        .px(px(12.))
-                                        .h_full()
-                                        .rounded_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .when(i == 0, |el| {
-                                            el.bg(tint(crate::theme::colors(cx).accent, 0.12))
-                                        })
-                                        .child(label)
-                                },
-                            )),
                     ),
             )
             .child(
@@ -235,24 +208,20 @@ impl SearchView {
             .when(self.items.is_empty(), |el| {
                 if let Some(error) = self.error.clone() {
                     el.child(crate::surface::state(
-                        Some("assets.info"),
+                        Some(Icon::Info),
                         div().child(crate::typography::label(error)).child(
-                            ActionButton::labeled(
-                                "retry-search",
-                                crate::tr!("cloud.retry"),
-                                "assets.refresh",
-                                32.,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.configure(this.keyword.clone(), this.kind, cx)
-                            })),
+                            ActionButton::labeled("retry-search", crate::tr!("cloud.retry"), 32.)
+                                .icon(Icon::Refresh)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.configure(this.keyword.clone(), this.kind, cx)
+                                })),
                         ),
                         true,
                         cx,
                     ))
                 } else {
                     el.child(crate::surface::state(
-                        (!self.loading).then_some("assets.no_matching_songs"),
+                        (!self.loading).then_some(Icon::SearchX),
                         div().child(if self.loading {
                             crate::tr!("account.loading")
                         } else {

@@ -25,7 +25,7 @@ impl OnlineResolver {
         app: AppServices,
         workers: &crate::workers::Workers,
         commands: CommandSender,
-        generation: Arc<AtomicU64>,
+        online_generation: Arc<AtomicU64>,
         stop: Arc<AtomicBool>,
     ) -> Result<Self> {
         let pending = Arc::new(Mutex::new(None::<Intent>));
@@ -52,7 +52,7 @@ impl OnlineResolver {
                     else {
                         continue;
                     };
-                    if generation.load(Ordering::Acquire) != intent.generation {
+                    if online_generation.load(Ordering::Acquire) != intent.generation {
                         continue;
                     }
                     let result =
@@ -63,7 +63,7 @@ impl OnlineResolver {
                         ))
                         .map_err(|error| crate::i18n::error(&error));
                     if stop.load(Ordering::Acquire)
-                        || generation.load(Ordering::Acquire) != intent.generation
+                        || online_generation.load(Ordering::Acquire) != intent.generation
                     {
                         continue;
                     }
@@ -78,13 +78,12 @@ impl OnlineResolver {
     }
 
     pub fn request(&self, intent: Intent) {
-        if let Ok(mut pending) = self.pending.lock() {
-            if pending
+        if let Ok(mut pending) = self.pending.lock()
+            && pending
                 .as_ref()
                 .is_none_or(|current| current.generation <= intent.generation)
-            {
-                *pending = Some(intent);
-            }
+        {
+            *pending = Some(intent);
         }
         let _ = self.wake.try_send(());
     }

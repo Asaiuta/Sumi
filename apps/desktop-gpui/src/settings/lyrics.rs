@@ -28,66 +28,64 @@ impl Range {
     fn spec(self) -> (&'static str, &'static str, f32, f32, f32) {
         match self {
             Self::Size => (
-                crate::tr!("settings.font_size_924"),
-                crate::tr!("settings.main_lyric_text_size"),
+                "settings.font_size_924",
+                "settings.main_lyric_text_size",
                 12.,
                 80.,
                 1.,
             ),
             Self::Secondary => (
-                crate::tr!("settings.translation_font_size"),
-                crate::tr!("settings.used_when_following_main_size_is_off"),
+                "settings.translation_font_size",
+                "settings.used_when_following_main_size_is_off",
                 12.,
                 48.,
                 1.,
             ),
             Self::Weight => (
-                crate::tr!("settings.font_weight_928"),
-                crate::tr!("settings.lyric_text_weight"),
+                "settings.font_weight_928",
+                "settings.lyric_text_weight",
                 100.,
                 900.,
                 100.,
             ),
             Self::Position => (
-                crate::tr!("settings.align_position"),
-                crate::tr!("settings.vertical_position_of_active_line_0_top_1_bottom"),
+                "settings.align_position",
+                "settings.vertical_position_of_active_line_0_top_1_bottom",
                 0.1,
                 0.9,
                 0.01,
             ),
             Self::Opacity => (
-                crate::tr!("settings.inactive_opacity"),
-                crate::tr!(
-                    "settings.base_opacity_for_non_active_lines_also_applied_to_translations"
-                ),
+                "settings.inactive_opacity",
+                "settings.base_opacity_for_non_active_lines_also_applied_to_translations",
                 0.,
                 1.,
                 0.01,
             ),
             Self::Mass => (
-                crate::tr!("settings.mass"),
-                crate::tr!("settings.higher_values_make_motion_sluggish_with_more_inertia"),
+                "settings.mass",
+                "settings.higher_values_make_motion_sluggish_with_more_inertia",
                 0.1,
                 5.,
                 0.1,
             ),
             Self::Damping => (
-                crate::tr!("settings.damping"),
-                crate::tr!("settings.higher_values_decay_oscillation_faster_smoother_motion"),
+                "settings.damping",
+                "settings.higher_values_decay_oscillation_faster_smoother_motion",
                 1.,
                 50.,
                 0.5,
             ),
             Self::FadeWidth => (
-                crate::tr!("settings.fade_width"),
-                crate::tr!("settings.gradient_width_ratio_for_word_highlight_mask"),
+                "settings.fade_width",
+                "settings.gradient_width_ratio_for_word_highlight_mask",
                 0.1,
                 1.,
                 0.1,
             ),
             Self::Stiffness => (
-                crate::tr!("settings.stiffness"),
-                crate::tr!("settings.higher_values_make_spring_snap_back_faster"),
+                "settings.stiffness",
+                "settings.higher_values_make_spring_snap_back_faster",
                 10.,
                 300.,
                 5.,
@@ -109,7 +107,7 @@ impl Range {
     }
     fn set(self, p: &mut LyricStyle, value: f32) {
         if matches!(self, Self::Mass | Self::Damping | Self::Stiffness) {
-            p.spring_preset = 6;
+            p.spring_preset = crate::preferences::LyricStyle::CUSTOM_SPRING;
         }
         match self {
             Self::Size => p.font_size = value,
@@ -125,71 +123,48 @@ impl Range {
     }
 }
 pub(super) struct Ranges {
-    states: Vec<Entity<SliderState>>,
-    _subscriptions: Vec<Subscription>,
+    sliders: Vec<super::slider::PreferenceSlider>,
 }
 impl Ranges {
     pub fn sync(&self, window: &mut Window, cx: &mut App) {
         let style = cx.global::<Preferences>().lyrics;
         for field in Range::ALL {
-            let state = &self.states[field as usize];
+            let state = &self.sliders[field as usize].state;
             let value = field.value(&style);
-            if state.read(cx).value().end() != value {
-                state.update(cx, |state, cx| state.set_value(value, window, cx));
-            }
+            super::slider::sync(state, value, window, cx);
         }
     }
     pub fn new(cx: &mut Context<SettingsView>) -> Self {
-        let mut states = Vec::new();
-        let mut subscriptions = Vec::new();
+        let mut sliders = Vec::new();
         for field in Range::ALL {
             let (_, _, min, max, step) = field.spec();
-            let value = field.value(&cx.global::<Preferences>().lyrics);
-            let state = cx.new(|_| {
-                SliderState::new()
-                    .min(min)
-                    .max(max)
-                    .step(step)
-                    .default_value(value)
-            });
-            let mut original = None;
-            subscriptions.push(cx.subscribe(&state, move |_, _, event, cx| {
-                match event {
-                    SliderEvent::Change(v) => {
-                        let style = &cx.global::<Preferences>().lyrics;
-                        original.get_or_insert((field.value(style), style.spring_preset));
-                        preferences::preview(cx, |p| field.set(&mut p.lyrics, v.end()));
+            let spring = matches!(field, Range::Mass | Range::Damping | Range::Stiffness);
+            sliders.push(super::slider::PreferenceSlider::new(
+                cx,
+                [min, max, step],
+                move |p| (field.value(&p.lyrics), p.lyrics.spring_preset),
+                |(value, _)| value,
+                move |p, edit| match edit {
+                    super::slider::PreferenceSliderEdit::Preview(value)
+                    | super::slider::PreferenceSliderEdit::Commit(value) => {
+                        field.set(&mut p.lyrics, value)
                     }
-                    SliderEvent::Release(v) => {
-                        original = None;
-                        preferences::change(cx, |p| field.set(&mut p.lyrics, v.end()))
-                    }
-                    SliderEvent::Cancel => {
-                        if let Some((value, preset)) = original.take() {
-                            preferences::preview(cx, |p| {
-                                field.set(&mut p.lyrics, value);
-                                if matches!(field, Range::Mass | Range::Damping | Range::Stiffness)
-                                {
-                                    p.lyrics.spring_preset = preset;
-                                }
-                            });
+                    super::slider::PreferenceSliderEdit::Cancel((value, preset)) => {
+                        field.set(&mut p.lyrics, value);
+                        if spring {
+                            p.lyrics.spring_preset = preset;
                         }
                     }
-                }
-                cx.notify();
-            }));
-            states.push(state);
+                },
+            ));
         }
-        Self {
-            states,
-            _subscriptions: subscriptions,
-        }
+        Self { sliders }
     }
 }
 impl SettingsView {
-    fn lyric_range(&self, field: Range, cx: &App) -> SettingRow {
+    fn lyric_range(&self, field: Range, window: &mut Window, cx: &mut App) -> SettingRow {
         let (label, description, _, _, _) = field.spec();
-        let state = &self.lyric_ranges.states[field as usize];
+        let state = &self.lyric_ranges.sliders[field as usize].state;
         let marks: &[f32] = match field {
             Range::Size => &[12., 48., 80.],
             Range::Secondary => &[12., 24., 48.],
@@ -203,17 +178,21 @@ impl SettingsView {
         };
         let style = cx.global::<Preferences>().lyrics;
         let preset_parameter = matches!(field, Range::Mass | Range::Damping | Range::Stiffness);
-        let preset_disabled = preset_parameter && style.spring_preset != 6;
+        let preset_disabled = preset_parameter
+            && style.spring_preset != crate::preferences::LyricStyle::CUSTOM_SPRING;
         let disabled =
             preset_disabled || (matches!(field, Range::Secondary) && style.secondary_follows);
-        self.row(
+        self.lazy_row(
             label,
             description,
-            super::slider::SettingSlider::new(state, label, marks)
-                .scaled(self.scale)
-                .disabled(disabled)
-                .disabled_opacity(if preset_parameter { 1. } else { 0.4 }),
+            |_window, _cx| {
+                super::slider::SettingSlider::new(state, crate::i18n::text(label), marks)
+                    .scaled(self.scale)
+                    .disabled(disabled)
+                    .disabled_opacity(if preset_parameter { 1. } else { 0.4 })
+            },
             cx,
+            window,
         )
         .dimmed(preset_disabled)
     }
@@ -232,7 +211,7 @@ impl SettingsView {
                     window,
                     cx,
                 ),
-                self.lyric_range(Range::Size, cx),
+                self.lyric_range(Range::Size, window, cx),
                 self.toggle(
                     "lyric-follow",
                     (
@@ -244,8 +223,8 @@ impl SettingsView {
                     window,
                     cx,
                 ),
-                self.lyric_range(Range::Secondary, cx),
-                self.lyric_range(Range::Weight, cx),
+                self.lyric_range(Range::Secondary, window, cx),
+                self.lyric_range(Range::Weight, window, cx),
                 self.toggle(
                     "lyric-translation",
                     (
@@ -271,23 +250,29 @@ impl SettingsView {
             ],
             cx,
         );
-        let alignment = self.row(
+        let alignment = self.lazy_row(
             "settings.lyric_alignment",
-            crate::tr!("settings.automatically_place_singers_on_opposite_sides_or_align_all_lin"),
-            crate::select_field::SelectField::new(
-                "lyric-align",
-                crate::tr!("settings.lyric_alignment"),
-                &[
-                    crate::tr!("settings.auto"),
-                    crate::tr!("settings.left_aligned"),
-                    crate::tr!("settings.center"),
-                    crate::tr!("settings.right_aligned"),
-                ],
-                cx.global::<Preferences>().lyrics.alignment,
-            )
-            .scaled(self.scale)
-            .on_change(|i, _, cx| preferences::change(cx, |p| p.lyrics.alignment = i)),
+            crate::tr!("settings.horizontal_alignment_for_fullscreen_lyrics"),
+            |_window, cx| {
+                crate::select_field::SelectField::new(
+                    "lyric-align",
+                    crate::tr!("settings.lyric_alignment"),
+                    &[
+                        crate::tr!("settings.left_aligned"),
+                        crate::tr!("settings.center"),
+                        crate::tr!("settings.right_aligned"),
+                    ],
+                    cx.global::<Preferences>().lyrics.alignment.index(),
+                )
+                .scaled(self.scale)
+                .on_change(|index, _, cx| {
+                    if let Some(alignment) = crate::preferences::LyricAlignment::from_index(index) {
+                        preferences::change(cx, |p| p.lyrics.alignment = alignment);
+                    }
+                })
+            },
             cx,
+            window,
         );
         let effects = self.section(
             "settings.display_effects",
@@ -334,41 +319,44 @@ impl SettingsView {
         let spring = self.section(
             "settings.spring_animation",
             [
-                self.row(
+                self.lazy_row(
                     "settings.spring_preset",
                     crate::tr!("settings.physics_preset_for_lyric_scroll_spring_animation"),
-                    crate::select_field::SelectField::new(
-                        "lyric-spring",
-                        crate::tr!("settings.spring_preset"),
-                        &[
-                            crate::tr!("collections.default"),
-                            crate::tr!("settings.smoother"),
-                            crate::tr!("settings.fast_responsive"),
-                            crate::tr!("settings.jello"),
-                            crate::tr!("settings.heavy_slow"),
-                            crate::tr!("settings.no_bounce"),
-                            crate::tr!("player.custom"),
-                        ],
-                        cx.global::<Preferences>().lyrics.spring_preset,
-                    )
-                    .scaled(self.scale)
-                    .on_change(|index, _, cx| {
-                        preferences::change(cx, |p| p.lyrics.set_spring_preset(index))
-                    }),
+                    |_window, cx| {
+                        crate::select_field::SelectField::new(
+                            "lyric-spring",
+                            crate::tr!("settings.spring_preset"),
+                            &[
+                                crate::tr!("collections.default"),
+                                crate::tr!("settings.smoother"),
+                                crate::tr!("settings.fast_responsive"),
+                                crate::tr!("settings.jello"),
+                                crate::tr!("settings.heavy_slow"),
+                                crate::tr!("settings.no_bounce"),
+                                crate::tr!("player.custom"),
+                            ],
+                            cx.global::<Preferences>().lyrics.spring_preset,
+                        )
+                        .scaled(self.scale)
+                        .on_change(|index, _, cx| {
+                            preferences::change(cx, |p| p.lyrics.set_spring_preset(index))
+                        })
+                    },
                     cx,
+                    window,
                 ),
-                self.lyric_range(Range::Mass, cx),
-                self.lyric_range(Range::Damping, cx),
-                self.lyric_range(Range::Stiffness, cx),
+                self.lyric_range(Range::Mass, window, cx),
+                self.lyric_range(Range::Damping, window, cx),
+                self.lyric_range(Range::Stiffness, window, cx),
             ],
             cx,
         );
         let layout = self.section(
             "settings.layout_opacity",
             [
-                self.lyric_range(Range::Position, cx),
-                self.lyric_range(Range::FadeWidth, cx),
-                self.lyric_range(Range::Opacity, cx),
+                self.lyric_range(Range::Position, window, cx),
+                self.lyric_range(Range::FadeWidth, window, cx),
+                self.lyric_range(Range::Opacity, window, cx),
             ],
             cx,
         );

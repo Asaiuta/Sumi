@@ -15,9 +15,9 @@ pub struct WindowState {
 }
 impl Global for WindowState {}
 impl WindowState {
-    pub fn new(store: JsonStore<Placement>) -> Self {
+    pub fn new(mut store: JsonStore<Placement>) -> Self {
         Self {
-            current: store.initial.clone(),
+            current: std::mem::take(&mut store.initial),
             store,
         }
     }
@@ -55,17 +55,6 @@ impl WindowState {
             || !crate::visibility::is_visible(window, cx)
         {
             return;
-        }
-        #[cfg(target_os = "windows")]
-        {
-            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            if let Ok(handle) = HasWindowHandle::window_handle(window)
-                && let RawWindowHandle::Win32(handle) = handle.as_raw()
-                // SAFETY: GPUI owns the borrowed native window handle.
-                && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(handle.hwnd.get() as _) } != 0
-            {
-                return;
-            }
         }
         let bounds = window.window_bounds();
         let rect = bounds.get_bounds();

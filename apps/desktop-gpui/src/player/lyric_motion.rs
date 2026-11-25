@@ -2,6 +2,7 @@
 //! GPUI's analytic oscillator preserves velocity when an in-flight move reverses.
 use gpui_kit::{SpringConfig, SpringState};
 
+const INACTIVE_SCALE: f32 = 0.97;
 const SCALE: SpringConfig = SpringConfig::new(100., 25., 2.);
 
 /// All rows share these coefficients for one frame. A delayed retarget can
@@ -46,7 +47,7 @@ fn step(state: SpringState, target: f32, matrix: [[f32; 2]; 2]) -> SpringState {
 /// Keep animated glyph-cache keys finite. The analytic trajectory is unchanged;
 /// only its paint sample is quantized (maximum relative error 1/4096).
 pub(super) fn paint_scale(scale: f32) -> f32 {
-    if scale == 1. || scale == 0.97 {
+    if scale == 1. || scale == INACTIVE_SCALE {
         scale
     } else {
         (scale * 2048.).round() / 2048.
@@ -70,8 +71,8 @@ pub(super) struct LineMotion {
 }
 
 impl LineMotion {
-    pub fn new(y: f32, active: bool) -> Self {
-        let scale = if active { 1. } else { 0.97 };
+    pub fn new(y: f32, active: bool, inactive_opacity: f32) -> Self {
+        let scale = if active { 1. } else { INACTIVE_SCALE };
         Self {
             position: SpringState {
                 position: y,
@@ -84,12 +85,12 @@ impl LineMotion {
             target: y,
             target_scale: scale,
             pending: None,
-            alpha: if active { 1. } else { 0.2 },
+            alpha: if active { 1. } else { inactive_opacity },
         }
     }
 
     pub fn retarget(&mut self, y: f32, active: bool, delay: f32) {
-        let scale = if active { 1. } else { 0.97 };
+        let scale = if active { 1. } else { INACTIVE_SCALE };
         if delay > 0. {
             self.pending = Some((y, scale, delay));
         } else {
@@ -162,7 +163,7 @@ impl LineMotion {
 pub(super) fn row_positions(
     rows: &[Row],
     active: Option<usize>,
-    height: f32,
+    anchor_y: f32,
     scroll: f32,
 ) -> Vec<f32> {
     let row = active.and_then(|i| rows.get(i)).copied().unwrap_or(Row {
@@ -170,7 +171,7 @@ pub(super) fn row_positions(
         height: 40.,
         width: 0.,
     });
-    let origin = height * 0.35 - row.height / 2. - row.top - scroll;
+    let origin = anchor_y - row.height / 2. - row.top - scroll;
     rows.iter().map(|row| origin + row.top).collect()
 }
 
@@ -200,15 +201,14 @@ mod tests {
             width: 0.,
         });
         for height in [504., 664., 944.] {
-            let positions = row_positions(&rows, Some(2), height, 0.);
+            let positions = row_positions(&rows, Some(2), height * 0.35, 0.);
             assert!((positions[2] + 59. - height * 0.35).abs() < 0.001);
             assert!((positions[1] - positions[0] - 73.).abs() < 0.001);
         }
     }
-
     #[test]
     fn cascade_delay_and_retarget_preserve_continuity_and_settle() {
-        let mut row = LineMotion::new(300., false);
+        let mut row = LineMotion::new(300., false, 0.2);
         row.retarget(200., true, 0.05);
         row.advance(&MotionFrame::new(0.025, Default::default()), true, false);
         assert_eq!(row.y(), 300.);
@@ -311,8 +311,8 @@ mod tests {
             }
             for index in 0..100 {
                 let y = (index as f32 - 50.) * 83.25;
-                let mut old = LineMotion::new(y, false);
-                let mut new = LineMotion::new(y, false);
+                let mut old = LineMotion::new(y, false, 0.2);
+                let mut new = LineMotion::new(y, false, 0.2);
                 let mut active = false;
                 let word_timed = index % 2 == 0;
                 for tick in 0..1200 {

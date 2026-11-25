@@ -1,4 +1,5 @@
 use super::*;
+use crate::assets::Icon;
 use crate::controls::standard;
 
 impl PlayerView {
@@ -33,7 +34,7 @@ impl PlayerView {
             .opacity(alpha)
             .when(!visible && alpha < 0.001, |el| el.invisible())
             .child(
-                circle("lyric-copy", "assets.copy_lyrics", 40., ink)
+                circle("lyric-copy", "assets.copy_lyrics", Icon::Copy, 40., ink)
                     .glyph(20.)
                     .hover_fill(0.1)
                     .disabled(self.lyrics.lines.is_empty())
@@ -45,26 +46,33 @@ impl PlayerView {
             )
             .child(separator())
             .child(
-                circle("lyric-advance", "assets.lyrics_500_ms_105", 40., ink)
-                    .glyph(20.)
-                    .hover_fill(0.1)
-                    .on_click(cx.listener(|this, _, _, cx| this.shift_lyrics(500, cx))),
+                circle(
+                    "lyric-advance",
+                    "assets.lyrics_500_ms_105",
+                    Icon::Plus,
+                    40.,
+                    ink,
+                )
+                .glyph(20.)
+                .hover_fill(0.1)
+                .on_click(cx.listener(|this, _, _, cx| this.shift_lyrics(500, cx))),
             )
             .child(self.offset.clone())
             .child(
-                circle("lyric-delay", "assets.lyrics_500_ms", 40., ink)
+                circle("lyric-delay", "assets.lyrics_500_ms", Icon::Minus, 40., ink)
                     .glyph(20.)
                     .hover_fill(0.1)
                     .on_click(cx.listener(|this, _, _, cx| this.shift_lyrics(-500, cx))),
             )
             .child(separator())
             .child(
-                circle("lyric-settings", "assets.lyrics", 40., ink)
+                circle("lyric-settings", "assets.lyrics", Icon::Settings2, 40., ink)
                     .glyph(20.)
                     .hover_fill(0.1)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.settings
-                            .update(cx, |settings, cx| settings.open_category(3, window, cx));
+                        this.settings.update(cx, |settings, cx| {
+                            settings.open_category(crate::settings::Category::Lyrics, window, cx)
+                        });
                     })),
             )
     }

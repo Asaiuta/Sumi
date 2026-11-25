@@ -1,5 +1,6 @@
+use crate::assets::Icon;
 use crate::menu::{Menu, MenuItem};
-use gpui_kit::{component::Icon, *};
+use gpui_kit::*;
 use std::rc::Rc;
 use sumi_app::TrackId;
 
@@ -32,79 +33,94 @@ pub(crate) struct Context {
 }
 
 pub(crate) fn build(
-    mut menu: Menu,
+    menu: Menu,
     context: Context,
     handler: impl Fn(Action, &mut Window, &mut App) + 'static,
 ) -> Menu {
-    let handler: ActionHandler = Rc::new(handler);
-    let actions = available_actions(&context);
-    for (index, action) in actions.iter().copied().enumerate() {
-        if action == Action::CopyTitle {
-            let mut submenu = Menu::default();
-            for action in actions[index..].iter().copied() {
-                let (label, icon) = action_label(action, &context);
-                submenu = submenu.item(menu_item(label, icon, action, &handler));
+    let sections = Sections::new(&context, handler);
+    let menu = sections.append_primary(menu);
+    sections.append_more(menu)
+}
+
+/// Shared actions are built once. Lists can place collection mutations between
+/// primary file actions and the trailing information submenu.
+pub(crate) struct Sections {
+    primary: Vec<(Action, MenuItem)>,
+    more: Option<MenuItem>,
+}
+
+impl Sections {
+    pub(crate) fn new(
+        context: &Context,
+        handler: impl Fn(Action, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let handler: ActionHandler = Rc::new(handler);
+        let mut primary = Vec::new();
+        let mut more = Menu::default();
+        let mut has_more = false;
+        for action in available_actions(context) {
+            let (label, icon) = action_label(action, context);
+            let item = menu_item(label, icon, action, &handler);
+            if matches!(action, Action::CopyTitle | Action::CopyId | Action::Share) {
+                more = more.item(item);
+                has_more = true;
+            } else {
+                primary.push((action, item));
             }
-            menu = menu.item(
+        }
+        Self {
+            primary,
+            more: has_more.then(|| {
                 MenuItem::new(crate::tr!("assets.more_77"))
-                    .icon(Icon::empty().path("icons/next/more-horizontal.svg"))
-                    .submenu(submenu),
-            );
-            break;
-        }
-        let (label, icon) = action_label(action, &context);
-        menu = item(menu, label, icon, action, &handler);
-        if action == Action::SearchSame {
-            menu = menu.separator();
+                    .icon(Icon::MoreHorizontal)
+                    .submenu(more)
+            }),
         }
     }
-    menu
+
+    pub(crate) fn take(&mut self, action: Action) -> Option<MenuItem> {
+        let index = self.primary.iter().position(|(kind, _)| *kind == action)?;
+        Some(self.primary.remove(index).1)
+    }
+
+    pub(crate) fn append_primary(&self, mut menu: Menu) -> Menu {
+        for (action, item) in &self.primary {
+            menu = menu.item(item.clone());
+            if *action == Action::SearchSame {
+                menu = menu.separator();
+            }
+        }
+        menu
+    }
+
+    pub(crate) fn append_more(self, menu: Menu) -> Menu {
+        match self.more {
+            Some(item) => menu.item(item),
+            None => menu,
+        }
+    }
 }
 
-fn action_label(action: Action, context: &Context) -> (&'static str, &'static str) {
+fn action_label(action: Action, context: &Context) -> (&'static str, Icon) {
     match action {
-        Action::AddToPlaylist => (
-            crate::tr!("assets.add_to_playlist"),
-            "icons/next/list-plus.svg",
-        ),
-        Action::Comments => (
-            crate::tr!("player.song_comments"),
-            "icons/next/message-circle.svg",
-        ),
-        Action::CopyFile => (crate::tr!("player.copy_song_file"), "icons/next/copy.svg"),
-        Action::CopyTitle => (context.copy_label, "icons/next/copy.svg"),
-        Action::CopyId => (crate::tr!("player.copy_song_id"), "icons/next/copy.svg"),
-        Action::SearchSame => (crate::tr!("player.search_by_name"), "icons/next/search.svg"),
-        Action::Share => (crate::tr!("player.share_song_link"), "icons/next/copy.svg"),
-        Action::OpenLocation => (
-            crate::tr!("player.open_location"),
-            "icons/next/folder-open.svg",
-        ),
-        Action::CopyPath => (crate::tr!("player.copy_file_path"), "icons/next/copy.svg"),
-        Action::DeleteFile => (crate::tr!("assets.delete_file"), "icons/next/trash.svg"),
+        Action::AddToPlaylist => (crate::tr!("assets.add_to_playlist"), Icon::ListPlus),
+        Action::Comments => (crate::tr!("player.song_comments"), Icon::MessageCircle),
+        Action::CopyFile => (crate::tr!("player.copy_song_file"), Icon::Copy),
+        Action::CopyTitle => (context.copy_label, Icon::Copy),
+        Action::CopyId => (crate::tr!("player.copy_song_id"), Icon::Copy),
+        Action::SearchSame => (crate::tr!("player.search_by_name"), Icon::Search),
+        Action::Share => (crate::tr!("player.share_song_link"), Icon::Copy),
+        Action::OpenLocation => (crate::tr!("player.open_location"), Icon::FolderOpen),
+        Action::CopyPath => (crate::tr!("player.copy_file_path"), Icon::Copy),
+        Action::DeleteFile => (crate::tr!("assets.delete_file"), Icon::Trash),
     }
 }
 
-fn menu_item(
-    label: &'static str,
-    icon: &'static str,
-    action: Action,
-    handler: &ActionHandler,
-) -> MenuItem {
+fn menu_item(label: &'static str, icon: Icon, action: Action, handler: &ActionHandler) -> MenuItem {
     let handler = handler.clone();
     MenuItem::new(label)
-        .icon(Icon::empty().path(icon))
+        .icon(icon)
         .on_click(move |_, window, cx| handler(action, window, cx))
-}
-
-fn item(
-    menu: Menu,
-    label: &'static str,
-    icon: &'static str,
-    action: Action,
-    handler: &ActionHandler,
-) -> Menu {
-    menu.item(menu_item(label, icon, action, handler))
 }
 
 pub(crate) fn available_actions(context: &Context) -> Vec<Action> {
@@ -137,6 +153,21 @@ pub(crate) fn available_actions(context: &Context) -> Vec<Action> {
     actions
 }
 
+pub(crate) fn clipboard_value(
+    action: Action,
+    title: &str,
+    track_id: Option<TrackId>,
+) -> Option<String> {
+    match action {
+        Action::CopyTitle => Some(title.to_owned()),
+        Action::CopyId => track_id.map(|id| id.to_string()),
+        Action::Share => track_id
+            .and_then(TrackId::ncm)
+            .map(crate::online_playback::ncm_share_url),
+        _ => None,
+    }
+}
+
 pub(crate) fn copy_file_to_clipboard(path: &std::path::Path) -> std::io::Result<()> {
     #[cfg(windows)]
     return windows_file_clipboard::copy(path);
@@ -146,31 +177,6 @@ pub(crate) fn copy_file_to_clipboard(path: &std::path::Path) -> std::io::Result<
         std::io::ErrorKind::Unsupported,
         "Copying files to the clipboard is not supported on this platform",
     ))
-}
-
-pub(crate) fn open_location(path: &str) -> std::io::Result<()> {
-    #[cfg(windows)]
-    let mut command = {
-        let mut command = std::process::Command::new("explorer.exe");
-        command.arg(format!("/select,{path}"));
-        command
-    };
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut command = std::process::Command::new("open");
-        command.args(["-R", path]);
-        command
-    };
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    let mut command = {
-        let parent = std::path::Path::new(path)
-            .parent()
-            .unwrap_or(std::path::Path::new(path));
-        let mut command = std::process::Command::new("xdg-open");
-        command.arg(parent);
-        command
-    };
-    command.spawn().map(|_| ())
 }
 
 #[cfg(test)]
@@ -255,6 +261,34 @@ mod tests {
         });
 
         assert!(actions.is_empty());
+    }
+
+    #[test]
+    fn clipboard_values_use_canonical_ids_and_provider_specific_share_links() {
+        assert_eq!(
+            super::clipboard_value(Action::CopyId, "Song", Some(TrackId::Ncm(42))),
+            Some("ncm:42".into())
+        );
+        assert_eq!(
+            super::clipboard_value(
+                Action::CopyId,
+                "Song",
+                Some("qq:001qvvgF38HVc4".parse().unwrap())
+            ),
+            Some("qq:001qvvgF38HVc4".into())
+        );
+        assert_eq!(
+            super::clipboard_value(Action::Share, "Song", Some(TrackId::Ncm(42))),
+            Some("https://music.163.com/song?id=42".into())
+        );
+        assert_eq!(
+            super::clipboard_value(
+                Action::Share,
+                "Song",
+                Some("qq:001qvvgF38HVc4".parse().unwrap())
+            ),
+            None
+        );
     }
 
     #[test]

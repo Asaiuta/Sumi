@@ -36,7 +36,8 @@ impl Fixture {
         let state = mcp.change(Change::Enabled(true)).unwrap();
         assert!(state.error.is_none(), "{:?}", state.error);
         assert_eq!(state.listening_port, Some(port));
-        let config: Value = serde_json::from_str(&mcp.client_config().unwrap()).unwrap();
+        let config: Value =
+            serde_json::from_str(&mcp.client_config().unwrap().copy_text().unwrap()).unwrap();
         let key = config["mcpServers"]["sumi"]["headers"]["X-MCP-Key"]
             .as_str()
             .unwrap()
@@ -84,6 +85,30 @@ impl Drop for Fixture {
         self.runtime.take().unwrap().shutdown().unwrap();
         fs::remove_dir_all(&self.directory).unwrap();
     }
+}
+
+#[test]
+fn review_regression_shutdown_signal_does_not_wait_for_configuration_lock() {
+    let fixture = Fixture::new();
+    let state = fixture.mcp.state.lock().unwrap();
+    // A restart retains this lock while joining accepted server operations.
+    // The UI must still be able to signal application shutdown in that interval.
+    std::thread::scope(|scope| {
+        let (sent, received) = std::sync::mpsc::channel();
+        let mcp = &fixture.mcp;
+        let worker = scope.spawn(move || {
+            mcp.request_shutdown();
+            sent.send(()).unwrap();
+        });
+        let signalled = received.recv_timeout(Duration::from_secs(1));
+        drop(state);
+        worker.join().unwrap();
+        assert!(
+            signalled.is_ok(),
+            "shutdown notification waited for MCP state"
+        );
+    });
+    assert!(fixture.mcp.change(Change::Restart).is_err());
 }
 
 #[test]

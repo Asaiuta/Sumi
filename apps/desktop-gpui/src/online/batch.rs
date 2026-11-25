@@ -165,11 +165,7 @@ impl OnlineView {
                         if this.selection.epoch == epoch {
                             this.selection.exit();
                         }
-                        if deleted
-                            && this
-                                .route
-                                .is_some_and(|r| r.id == id && r.kind == CollectionKind::Playlist)
-                        {
+                        if deleted {
                             this.route = None;
                             this.detail = None;
                             this.requests.invalidate();
@@ -312,7 +308,6 @@ impl OnlineView {
                             crate::controls::ActionButton::labeled(
                                 "online-name-confirm",
                                 crate::tr!("close.confirm"),
-                                "",
                                 36.,
                             )
                             .solid(colors.accent, colors.on_accent)

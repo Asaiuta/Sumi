@@ -1,4 +1,9 @@
-use crate::{controls::tint, modal::Presentation, recommendations, typography::label};
+use crate::{
+    controls::tint,
+    modal::{FocusRestore, Presentation},
+    recommendations,
+    typography::label,
+};
 use gpui_kit::{
     base::{Button, Dialog},
     prelude::FluentBuilder,
@@ -8,8 +13,9 @@ use sumi_app::application::ncm::radio::{FmMode, FmOptions, SCENES};
 
 pub(super) struct FmDialog {
     open: bool,
+    dismissed: bool,
     focus: FocusHandle,
-    restore: Option<FocusHandle>,
+    restore: FocusRestore,
     options: FmOptions,
     applying: Option<u64>,
     scroll: ScrollHandle,
@@ -33,8 +39,9 @@ impl FmDialog {
         );
         Self {
             open: false,
+            dismissed: false,
             focus: cx.focus_handle(),
-            restore: None,
+            restore: FocusRestore::default(),
             options: Default::default(),
             applying: None,
             scroll: ScrollHandle::new(),
@@ -47,15 +54,18 @@ impl FmDialog {
         }
         self.options = options;
         self.open = true;
-        self.restore = window.focused(cx);
+        self.dismissed = false;
+        self.restore.capture(window, cx);
         self.focus.focus(window, cx);
         cx.notify();
     }
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close(window, cx);
+        self.dismissed = true;
+    }
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
-        if let Some(focus) = self.restore.take() {
-            focus.focus(window, cx);
-        }
+        self.restore.restore(window, cx);
         cx.notify();
     }
     fn apply(&mut self, options: FmOptions, cx: &mut Context<Self>) {
@@ -66,7 +76,7 @@ impl FmDialog {
 impl Render for FmDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Presentation::sample("fm-mode", self.open, window, cx);
-        if !p.visible {
+        if self.dismissed || !p.visible {
             return div().absolute();
         }
         let colors = crate::theme::colors(cx);
@@ -152,7 +162,7 @@ impl Render for FmDialog {
             .flex()
             .flex_col()
             .gap(p.unit(16.));
-        for (category, (_, items)) in SCENES.iter().enumerate() {
+        for (category, items) in SCENES {
             let mut tags = div().flex().flex_wrap().gap(p.unit(8.));
             for (key, _) in *items {
                 let key = *key;
@@ -201,9 +211,7 @@ impl Render for FmDialog {
                             .line_height(p.unit(16.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(tint(colors.muted, 0.6))
-                            .child(label(crate::i18n::text(
-                                ["fm.category_0", "fm.category_1", "fm.category_2"][category],
-                            ))),
+                            .child(label(crate::i18n::fm_category(*category))),
                     )
                     .child(tags),
             );
@@ -253,7 +261,7 @@ impl Render for FmDialog {
                 .on_ok(|_, _, _| false)
                 .on_cancel(move |_, _, _| open)
                 .request_close(move |_, window, cx| {
-                    let _ = owner.update(cx, |this, cx| this.dismiss(window, cx));
+                    let _ = owner.update(cx, |this, cx| this.close(window, cx));
                 })
                 .backdrop(p.backdrop())
                 .popup(

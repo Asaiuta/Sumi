@@ -1,6 +1,7 @@
 //! A virtual, searchable font-chain picker. Draft editing stays local to the
 //! containing dialog, including manual entry and individual fallback removal.
 use super::*;
+use crate::assets::Icon;
 use crate::{
     preferences::fonts::{format_chain, parse_chain},
     text_input::{FieldSurface, TextInput},
@@ -197,7 +198,7 @@ impl FontField {
                     .when(checked, |el| {
                         el.child(
                             svg()
-                                .path("icons/next/check.svg")
+                                .path(Icon::Check.path())
                                 .absolute()
                                 .right(px(8. * self.scale))
                                 .top(px(10. * self.scale))
@@ -311,7 +312,7 @@ impl Render for FontField {
                             .size(u(14.))
                             .rounded_full()
                             .hover(|s| s.bg(tint(colors.ink, 0.08)))
-                            .child(icon("account.close", 10. * scale, colors.accent))
+                            .child(icon(Icon::Close, 10. * scale, colors.accent))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.toggle(remove.clone(), window, cx);
                                 cx.stop_propagation();
@@ -387,7 +388,7 @@ impl Render for FontField {
                         .cursor_pointer()
                         .child(
                             svg()
-                                .path("icons/next/x.svg")
+                                .path(Icon::Close.path())
                                 .size(u(14.))
                                 .text_color(color),
                         )
@@ -403,7 +404,7 @@ impl Render for FontField {
             })
             .child(
                 svg()
-                    .path("icons/next/chevron-down.svg")
+                    .path(Icon::ChevronDown.path())
                     .size(u(14.))
                     .text_color(tint(colors.muted, 0.5))
                     .with_transformation(Transformation::rotate(percentage(rotation))),
@@ -462,9 +463,7 @@ impl Render for FontField {
                                 .appearance(false)
                                 .focus_bordered(false)
                                 .px_0()
-                                .prefix(
-                                    icon("assets.search", 14. * scale, colors.muted).opacity(0.5),
-                                ),
+                                .prefix(icon(Icon::Search, 14. * scale, colors.muted).opacity(0.5)),
                             u(36.),
                         )),
                 )

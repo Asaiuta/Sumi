@@ -1,4 +1,5 @@
 use super::*;
+use crate::assets::Icon;
 use crate::theme::tokens;
 use crate::{
     controls::{RgbTransition, ease, tint},
@@ -21,7 +22,7 @@ impl DesktopLyric {
     fn button(
         &self,
         id: &'static str,
-        glyph: &'static str,
+        glyph: Icon,
         action: Action,
         opacity: f32,
         window: &mut Window,
@@ -71,7 +72,7 @@ impl DesktopLyric {
                         .absolute()
                         .inset_0()
                         .size_full()
-                        .path("icons/next/brand-disc.svg")
+                        .path(Icon::BrandDisc.path())
                         .text_color(disc),
                 )
                 .child(
@@ -79,13 +80,13 @@ impl DesktopLyric {
                         .absolute()
                         .inset_0()
                         .size_full()
-                        .path("icons/next/brand-note.svg")
+                        .path(Icon::BrandNote.path())
                         .text_color(note),
                 )
                 .into_any_element()
         } else {
             svg()
-                .path(SharedString::from(format!("icons/next/{glyph}.svg")))
+                .path(glyph.path())
                 .size(px(20.))
                 .text_color(rgb(tokens::WHITE))
                 .into_any_element()
@@ -181,15 +182,22 @@ impl DesktopLyric {
             .items_center()
             .opacity(1. - opacity)
             .when(
-                self.style.alignment == 1 || self.style.alignment == 3,
+                matches!(
+                    self.style.alignment,
+                    crate::preferences::DesktopAlignment::Center
+                        | crate::preferences::DesktopAlignment::Alternating
+                ),
                 |el| el.justify_center(),
             )
-            .when(self.style.alignment == 2, |el| el.justify_end())
+            .when(
+                self.style.alignment == crate::preferences::DesktopAlignment::Right,
+                |el| el.justify_end(),
+            )
             .child(info)
     }
     pub(super) fn toolbar(&self, opacity: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let title = if self.playback.title.is_empty() {
-            "Sumi Desktop Lyric"
+            super::WINDOW_TITLE
         } else {
             &self.playback.title
         };
@@ -200,13 +208,29 @@ impl DesktopLyric {
             window,
             cx,
         );
+        if opacity <= 0. && lock_opacity <= 0. {
+            return div()
+                .relative()
+                .w_full()
+                .h(px(super::TOOLBAR_HEIGHT))
+                .when(self.style.song_info, |el| {
+                    el.child(self.persistent_info(title, opacity))
+                });
+        }
         let left = div()
             .flex_1()
             .min_w_0()
             .flex()
             .items_center()
             .gap(px(6.))
-            .child(self.button("desktop-main", "brand", Action::Main, opacity, window, cx))
+            .child(self.button(
+                "desktop-main",
+                Icon::BrandNote,
+                Action::Main,
+                opacity,
+                window,
+                cx,
+            ))
             .child(
                 div()
                     .min_w_0()
@@ -238,7 +262,7 @@ impl DesktopLyric {
             .gap(px(6.))
             .child(self.button(
                 "desktop-previous",
-                "skip-back",
+                Icon::SkipBack,
                 Action::Previous,
                 opacity,
                 window,
@@ -247,9 +271,9 @@ impl DesktopLyric {
             .child(self.button(
                 "desktop-play",
                 if self.playback.playing {
-                    "pause"
+                    Icon::Pause
                 } else {
-                    "play"
+                    Icon::Play
                 },
                 Action::Play,
                 opacity,
@@ -258,7 +282,7 @@ impl DesktopLyric {
             ))
             .child(self.button(
                 "desktop-next",
-                "skip-forward",
+                Icon::SkipForward,
                 Action::Next,
                 opacity,
                 window,
@@ -273,7 +297,7 @@ impl DesktopLyric {
             .gap(px(6.))
             .child(self.button(
                 "desktop-settings",
-                "settings",
+                Icon::Settings,
                 Action::Settings,
                 opacity,
                 window,
@@ -281,7 +305,11 @@ impl DesktopLyric {
             ))
             .child(self.button(
                 "desktop-lock",
-                if self.style.locked { "unlock" } else { "lock" },
+                if self.style.locked {
+                    Icon::Unlock
+                } else {
+                    Icon::Lock
+                },
                 Action::Lock,
                 if self.style.locked {
                     lock_opacity
@@ -291,11 +319,18 @@ impl DesktopLyric {
                 window,
                 cx,
             ))
-            .child(self.button("desktop-close", "x", Action::Close, opacity, window, cx));
+            .child(self.button(
+                "desktop-close",
+                Icon::Close,
+                Action::Close,
+                opacity,
+                window,
+                cx,
+            ));
         div()
             .relative()
             .w_full()
-            .h(px(56.))
+            .h(px(super::TOOLBAR_HEIGHT))
             .px(px(12.))
             .flex()
             .items_center()
