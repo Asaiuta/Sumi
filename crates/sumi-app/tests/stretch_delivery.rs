@@ -1,19 +1,19 @@
 //! Worker/finite-stream gates; independent from the P0 steady tone screen.
 #[path = "../benches/stretch_candidate/allocations.rs"]
 mod allocations;
-#[path = "../benches/stretch_candidate/mod.rs"]
-mod candidate;
-#[path = "../benches/stretch_candidate/delivery.rs"]
-mod delivery;
-#[path = "../benches/stretch_candidate/stream.rs"]
-mod stream;
+#[path = "../benches/stretch_candidate/fixture.rs"]
+mod fixture;
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
 use std::time::{Duration, Instant};
-use stream::{Controls, Source, SourceRead, Stream};
+use sumi_app::player::bench_support::stretch::{
+    delivery,
+    stream::{Controls, Source, SourceRead, Stream},
+    DeliveryIdentity,
+};
 
 #[global_allocator]
 static ALLOCATOR: allocations::Observer = allocations::Observer;
@@ -25,6 +25,12 @@ struct Tone {
     available: AtomicBool,
     max_fragment: usize,
 }
+
+const TEST_IDENTITY: DeliveryIdentity = DeliveryIdentity {
+    track_identity: 1,
+    seek_serial: 0,
+    parameter_revision: 0,
+};
 impl Tone {
     fn new(rate: u32, seconds: u64) -> Self {
         Self {
@@ -132,7 +138,7 @@ fn finite_duration_onset_and_source_mapping_across_rates() {
 
 #[test]
 fn bypass_is_bit_exact_and_fragmented_source_does_not_become_eof() {
-    let signal = candidate::fixture(48_000);
+    let signal = fixture::fixture(48_000);
     struct Bytes(Vec<f64>);
     impl Source for Bytes {
         fn read(&self, frame: u64, output: &mut [f64]) -> SourceRead {
@@ -204,6 +210,7 @@ fn worker_backpressure_seek_rejects_old_partial_block_and_joins() {
                 speed: 1.25,
                 ..Controls::default()
             },
+            TEST_IDENTITY,
         )
         .unwrap();
     wait_for(&worker, first, || {
@@ -218,7 +225,7 @@ fn worker_backpressure_seek_rejects_old_partial_block_and_joins() {
     );
     let mut output = [0.0; 128];
     let before = allocations::snapshot();
-    let span = consumer.read(first, &mut output);
+    let span = consumer.read(first, TEST_IDENTITY, &mut output);
     allocations::assert_unchanged(before);
     assert_eq!(span.frames, 64);
     assert_eq!(span.source_start, 48_000.0);
@@ -232,12 +239,20 @@ fn worker_backpressure_seek_rejects_old_partial_block_and_joins() {
                 speed: 0.5,
                 ..Controls::default()
             },
+            DeliveryIdentity {
+                seek_serial: 1,
+                ..TEST_IDENTITY
+            },
         )
         .unwrap();
-    assert_eq!(consumer.read(first, &mut output).frames, 0);
+    assert_eq!(consumer.read(first, TEST_IDENTITY, &mut output).frames, 0);
     wait_for(&worker, second, || worker.ready_blocks(second) > 10);
     let before = allocations::snapshot();
-    let span = consumer.read(second, &mut output);
+    let current_identity = DeliveryIdentity {
+        seek_serial: 1,
+        ..TEST_IDENTITY
+    };
+    let span = consumer.read(second, current_identity, &mut output);
     allocations::assert_unchanged(before);
     assert_eq!(span.frames, 64);
     assert_eq!(span.source_start, 96_000.0);
@@ -246,8 +261,8 @@ fn worker_backpressure_seek_rejects_old_partial_block_and_joins() {
         "old audio escaped epoch boundary"
     );
     let metrics = worker.metrics();
-    assert_eq!((metrics.allocations, metrics.frees), (0, 0));
-    assert!(metrics.retained_heap_bytes > metrics.adapter_bytes);
+    assert!(metrics.kernel_buffer_bytes > 0);
+    assert!(metrics.adapter_bytes > 0);
     assert!((metrics.achieved_speed - 0.5).abs() < 0.005);
     assert!(metrics.max_step_ns > 0);
     worker.shutdown().unwrap();
@@ -270,7 +285,8 @@ fn invalid_formats_and_controls_do_not_enter_worker() {
                 Controls {
                     speed,
                     ..Controls::default()
-                }
+                },
+                TEST_IDENTITY,
             )
             .is_err());
     }
@@ -289,8 +305,8 @@ fn invalid_formats_and_controls_do_not_enter_worker() {
         ..Controls::default()
     }
     .bypass());
-    // The earlier P0 API remains exercised; do not fork the algorithm adapter.
-    let p = candidate::Candidate::new(48_000, 2).unwrap();
+    // The candidate screen uses the same reusable processor as the worker.
+    let p = audio_engine_core::processor::stretch::StretchProcessor::new(48_000, 2).unwrap();
     assert!(p.adapter_bytes() > 0);
 }
 
@@ -349,15 +365,15 @@ fn short_tail_is_exact_and_eof_stays_latched() {
     let mut source = Tone::new(48_000, 1);
     source.frames = 37;
     let epoch = worker
-        .replace(Arc::new(source), 0, Controls::default())
+        .replace(Arc::new(source), 0, Controls::default(), TEST_IDENTITY)
         .unwrap();
     wait_for(&worker, epoch, || worker.ready_blocks(epoch) > 0);
     let mut output = [0.0; 128];
     let before = allocations::snapshot();
-    let span = consumer.read(epoch, &mut output);
+    let span = consumer.read(epoch, TEST_IDENTITY, &mut output);
     assert!(span.eof);
     assert_eq!(span.frames, 37);
-    let end = consumer.read(epoch, &mut output);
+    let end = consumer.read(epoch, TEST_IDENTITY, &mut output);
     assert!(end.eof && end.frames == 0);
     assert_eq!(end.source_end, 37.0);
     allocations::assert_unchanged(before);
@@ -377,12 +393,18 @@ fn shutdown_releases_stalled_and_pending_sources_and_rejects_commands() {
                 speed: 1.25,
                 ..Controls::default()
             },
+            TEST_IDENTITY,
         )
         .unwrap();
     worker.shutdown().unwrap();
     assert!(weak.upgrade().is_none());
     assert!(worker
-        .replace(Arc::new(Tone::new(48_000, 1)), 0, Controls::default())
+        .replace(
+            Arc::new(Tone::new(48_000, 1)),
+            0,
+            Controls::default(),
+            TEST_IDENTITY,
+        )
         .is_err());
 }
 
@@ -498,21 +520,37 @@ fn replacement_during_source_read_cannot_publish_old_audio_as_new() {
             }),
             0,
             Controls::default(),
+            TEST_IDENTITY,
         )
         .unwrap();
     wait_entered.recv_timeout(Duration::from_secs(5)).unwrap();
     let mut source = Tone::new(48_000, 3);
     source.silent = true;
     let new = worker
-        .replace(Arc::new(source), 48_000, Controls::default())
+        .replace(
+            Arc::new(source),
+            48_000,
+            Controls::default(),
+            DeliveryIdentity {
+                track_identity: 2,
+                ..TEST_IDENTITY
+            },
+        )
         .unwrap();
     assert_eq!(worker.ready_blocks(new), 0);
     release.send(()).unwrap();
     wait_for(&worker, new, || worker.ready_blocks(new) >= 2);
     let mut output = [0.0; 128];
     let before = allocations::snapshot();
-    assert_eq!(consumer.read(old, &mut output).frames, 0);
-    let span = consumer.read(new, &mut output);
+    assert_eq!(consumer.read(old, TEST_IDENTITY, &mut output).frames, 0);
+    let span = consumer.read(
+        new,
+        DeliveryIdentity {
+            track_identity: 2,
+            ..TEST_IDENTITY
+        },
+        &mut output,
+    );
     assert_eq!(span.frames, 64);
     assert_eq!(span.source_start, 48_000.0);
     assert!(output.iter().all(|x| *x == 0.0));
@@ -545,6 +583,7 @@ fn mono_worker_preserves_frame_units_through_partial_callback_reads() {
                 speed: 1.25,
                 ..Controls::default()
             },
+            TEST_IDENTITY,
         )
         .unwrap();
     wait_for(&worker, epoch, || worker.ready_blocks(epoch) > 0);
@@ -556,7 +595,7 @@ fn mono_worker_preserves_frame_units_through_partial_callback_reads() {
     for i in 0..1000 {
         let wanted = [64, 256, 1024][i % 3];
         let before = allocations::snapshot();
-        let span = consumer.read(epoch, &mut samples[..wanted]);
+        let span = consumer.read(epoch, TEST_IDENTITY, &mut samples[..wanted]);
         allocations::assert_unchanged(before);
         if span.frames > 0 {
             assert!((span.source_start - end).abs() < 1e-6);

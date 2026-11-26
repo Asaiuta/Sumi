@@ -1,16 +1,31 @@
-//! Repeated, bounded source shared by paced and physical-device delivery probes.
-use super::{
-    candidate,
-    stream::{Source, SourceRead},
-};
+//! Fixed DSP fixture and repeated source shared by stretch measurements.
+use sumi_app::player::bench_support::stretch::{Source, SourceRead};
 
+/// Fixed, one-second stereo source; frequency and transient mix are not tuned.
+pub fn fixture(rate: u32) -> Vec<f64> {
+    (0..rate)
+        .flat_map(|frame| {
+            let t = f64::from(frame) / f64::from(rate);
+            let transient = (-(t % 0.25) * 150.0).exp();
+            [440.0, 660.0].map(|frequency| {
+                let phase = std::f64::consts::TAU * frequency * t;
+                phase.sin() * 0.2
+                    + (phase * 3.0).sin() * 0.06
+                    + transient * (phase * 7.0).sin() * 0.1
+            })
+        })
+        .collect()
+}
+
+#[allow(dead_code)]
 pub struct RepeatingSource {
     samples: Vec<f64>,
     channels: usize,
 }
+#[allow(dead_code)]
 impl RepeatingSource {
     pub fn new(rate: u32, channels: usize) -> Self {
-        let stereo = candidate::fixture(rate);
+        let stereo = fixture(rate);
         let samples = if channels == 1 {
             stereo.as_chunks::<2>().0.iter().map(|x| x[0]).collect()
         } else {

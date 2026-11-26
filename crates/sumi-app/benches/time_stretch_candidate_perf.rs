@@ -1,14 +1,16 @@
 //! Pure Rust P0 screen; never runs in production or contacts upstream services.
 #[path = "stretch_candidate/allocations.rs"]
 mod allocations;
-mod stretch_candidate;
+#[path = "stretch_candidate/fixture.rs"]
+mod stretch_fixture;
 
 use std::hint::black_box;
 use std::path::Path;
 use std::time::Instant;
 
+use audio_engine_core::processor::stretch::StretchProcessor;
 use serde::Serialize;
-use stretch_candidate::{fixture, Candidate};
+use stretch_fixture::fixture;
 use sumi_app::bench_provenance::{collect, ProvenanceRequest};
 
 #[global_allocator]
@@ -39,15 +41,16 @@ struct Measurement {
 fn measure(rate: u32, speed: f32, semitones: i32, trial: usize) -> Measurement {
     let signal = fixture(rate);
     let before_construction = allocations::snapshot();
-    let mut processor = Candidate::new(rate, 2).expect("candidate construction");
+    let mut processor = StretchProcessor::new(rate, 2).expect("candidate construction");
     let after_construction = allocations::snapshot();
     let retained_heap_bytes = (after_construction.allocated_bytes
         - before_construction.allocated_bytes)
         - (after_construction.freed_bytes - before_construction.freed_bytes);
     let (achieved_speed, achieved_pitch) = processor
-        .ratio(speed, 2.0f32.powf(semitones as f32 / 12.0))
+        .set_ratio(speed, 2.0f32.powf(semitones as f32 / 12.0))
         .expect("ratio");
-    let mut input = vec![0.0; processor.core.input_capacity() * 2];
+    let mut input = vec![0.0; processor.input_capacity_frames() * 2];
+    let mut output = vec![0.0; processor.output_capacity_frames() * 2];
     let mut cursor = 0;
     let mut generated = 0;
     let mut startup_ns = 0;
@@ -76,11 +79,14 @@ fn measure(rate: u32, speed: f32, semitones: i32, trial: usize) -> Measurement {
         let cycle = processor
             .process(&input[..demand * 2])
             .expect("candidate processing");
+        processor
+            .copy_output_frames(0, cycle.frames, &mut output[..cycle.frames * 2])
+            .expect("interleave candidate output");
+        black_box(&output[..cycle.frames * 2]);
         let elapsed = start.elapsed().as_nanos() as u64;
         if generated == 0 {
             startup_ns = startup_ns.max(elapsed);
         }
-        black_box(processor.output(cycle.frames));
         if measured {
             cycles += 1;
             input_frames += demand;
@@ -107,7 +113,7 @@ fn measure(rate: u32, speed: f32, semitones: i32, trial: usize) -> Measurement {
         trial,
         achieved_speed,
         achieved_pitch,
-        kernel_buffer_bytes_excluding_fft_plans: processor.core.owned_buffer_bytes(),
+        kernel_buffer_bytes_excluding_fft_plans: processor.kernel_buffer_bytes(),
         adapter_bytes: processor.adapter_bytes(),
         retained_heap_bytes_including_fft_plans: retained_heap_bytes,
         startup_cycle_ns: startup_ns,
@@ -143,13 +149,13 @@ fn main() {
     let provenance = collect(&ProvenanceRequest {
         binary_path: Some(&binary),
         fixture_paths: vec![
-            Path::new("crates/sumi-app/benches/stretch_candidate/mod.rs"),
+            Path::new("crates/sumi-app/benches/stretch_candidate/fixture.rs"),
             Path::new("crates/sumi-app/benches/stretch_candidate/allocations.rs"),
             Path::new("crates/sumi-app/benches/time_stretch_candidate_perf.rs"),
             Path::new("Cargo.lock"),
         ],
         profile: Some("release"),
-        attribution: vec!["timestretch-core 0.16.0, Portable, MIT; isolated kernel screen"],
+        attribution: vec!["audio-engine-core StretchProcessor; timestretch-core 0.16.0, Portable, MIT; isolated kernel screen"],
     });
     let report = serde_json::json!({
         "provenance": provenance,

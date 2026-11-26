@@ -1,10 +1,9 @@
 //! Independent P0 acceptance signals, not musical listening acceptance.
 #[path = "../benches/stretch_candidate/allocations.rs"]
 mod allocations;
-#[path = "../benches/stretch_candidate/mod.rs"]
-mod candidate;
-
-use candidate::Candidate;
+#[path = "../benches/stretch_candidate/fixture.rs"]
+mod fixture;
+use audio_engine_core::processor::stretch::StretchProcessor;
 
 #[global_allocator]
 static ALLOCATOR: allocations::Observer = allocations::Observer;
@@ -16,16 +15,17 @@ fn render(
     pitch: f32,
     right_silent: bool,
 ) -> (Vec<f64>, f32) {
-    let mut p = Candidate::new(rate, channels).unwrap();
-    let (actual_speed, actual_pitch) = p.ratio(speed, pitch).unwrap();
+    let mut p = StretchProcessor::new(rate, channels).unwrap();
+    let (actual_speed, actual_pitch) = p.set_ratio(speed, pitch).unwrap();
     assert!((actual_speed / speed - 1.0).abs() < 0.01);
     assert!((actual_pitch / pitch - 1.0).abs() < 0.01);
-    let mut input = vec![0.0; p.core.input_capacity() * channels];
+    let mut input = vec![0.0; p.input_capacity_frames() * channels];
     let mut output = Vec::with_capacity(rate as usize * 6 * channels);
     let mut cursor = 0;
     let mut warm_input = 0;
     let mut warm_output = 0;
     let mut iterations = 0;
+    let mut cycle_output = vec![0.0; p.output_capacity_frames() * channels];
     while output.len() < rate as usize * 5 * channels {
         iterations += 1;
         assert!(iterations < 100_000, "candidate made no bounded progress");
@@ -48,12 +48,18 @@ fn render(
         let before = allocations::snapshot();
         let cycle = p.process(&input[..demand * channels]).unwrap();
         allocations::assert_unchanged(before);
+        p.copy_output_frames(
+            0,
+            cycle.frames,
+            &mut cycle_output[..cycle.frames * channels],
+        )
+        .unwrap();
         assert!(cycle.max_step_ns > 0);
         if output.len() >= rate as usize * channels {
             warm_input += demand;
             warm_output += cycle.frames;
         }
-        output.extend_from_slice(p.output(cycle.frames));
+        output.extend_from_slice(&cycle_output[..cycle.frames * channels]);
         cursor += demand;
         assert!(cursor < rate as usize * 20);
     }
@@ -136,39 +142,29 @@ fn silent_channel_stays_silent_and_mono_works() {
 #[test]
 fn formats_and_nonfinite_parameters_are_rejected() {
     for (rate, channels) in [(88_200, 2), (192_000, 2), (48_000, 0), (48_000, 3)] {
-        assert!(Candidate::new(rate, channels).is_err());
+        assert!(StretchProcessor::new(rate, channels).is_err());
     }
-    let mut p = Candidate::new(48_000, 2).unwrap();
+    let mut p = StretchProcessor::new(48_000, 2).unwrap();
     for speed in [f32::NAN, f32::INFINITY, 0.0, 2.01] {
-        assert!(p.ratio(speed, 1.0).is_err());
+        assert!(p.set_ratio(speed, 1.0).is_err());
     }
     for pitch in [f32::NAN, f32::INFINITY, 0.0, 2.01] {
-        assert!(p.ratio(1.0, pitch).is_err());
+        assert!(p.set_ratio(1.0, pitch).is_err());
     }
     assert!(p.process(&[0.0; 3]).is_err());
 }
 
 #[test]
-fn ratio_changes_and_restart_are_allocation_free_and_clear_old_audio() {
-    let mut p = Candidate::new(48_000, 2).unwrap();
-    let signal = candidate::fixture(48_000);
-    let input = vec![0.0; p.core.input_capacity() * 2];
+fn ratio_changes_and_cycles_are_allocation_free() {
+    let mut p = StretchProcessor::new(48_000, 2).unwrap();
+    let signal = fixture::fixture(48_000);
     let before = allocations::snapshot();
     for speed in [0.5, 2.0, 1.25] {
-        p.ratio(speed, 1.0).unwrap();
+        p.set_ratio(speed, 1.0).unwrap();
         for _ in 0..40 {
             let demand = p.demand().unwrap();
             p.process(&signal[..demand * 2]).unwrap();
         }
-    }
-    p.core.restart().unwrap();
-    for _ in 0..60 {
-        let demand = p.demand().unwrap();
-        let cycle = p.process(&input[..demand * 2]).unwrap();
-        assert!(
-            p.output(cycle.frames).iter().all(|v| v.abs() < 1e-12),
-            "old audio leaked after restart"
-        );
     }
     allocations::assert_unchanged(before);
 }

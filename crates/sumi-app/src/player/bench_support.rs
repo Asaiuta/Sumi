@@ -9,6 +9,14 @@ use super::buffer_budget::{
 #[doc(hidden)]
 pub use super::callback::AUDIO_PROCESS_BUFFER_FRAMES;
 
+/// Time-stretch implementation surface for isolated integration tests and benchmarks.
+#[doc(hidden)]
+pub mod stretch {
+    pub use super::super::stretch::{delivery, stream};
+    pub use delivery::{Consumer, DeliveryIdentity, Metrics, Worker, BLOCK_FRAMES, BUFFER_MS};
+    pub use stream::{Controls, Rendered, Source, SourceRead, Stream, StreamError};
+}
+
 pub fn benchmark_resident_window_seeks_for_bench(
     iterations: usize,
 ) -> Vec<(&'static str, Vec<u64>)> {

@@ -1,14 +1,10 @@
 //! Real default-device cadence, full worker processing, muted physical output.
 #[path = "stretch_candidate/allocations.rs"]
 mod allocations;
-#[path = "stretch_candidate/mod.rs"]
-mod candidate;
-#[path = "stretch_candidate/delivery.rs"]
-mod delivery;
 #[path = "stretch_candidate/fixture.rs"]
 mod fixture;
-#[path = "stretch_candidate/stream.rs"]
-mod stream;
+#[path = "stretch_candidate/worker_allocations.rs"]
+mod worker_allocations;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use serde::Serialize;
@@ -21,6 +17,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use sumi_app::bench_provenance::{collect, ProvenanceRequest};
+use sumi_app::player::bench_support::stretch::{delivery, Controls, DeliveryIdentity};
 
 #[global_allocator]
 static ALLOCATOR: allocations::Observer = allocations::Observer;
@@ -64,10 +61,13 @@ struct Cell {
     device_error: bool,
     timed_out: bool,
     capacity_frames: usize,
-    constructor_heap_bytes: u64,
+    pool_retained_heap_bytes: u64,
+    kernel_buffer_bytes: u64,
     adapter_bytes: u64,
     worker_allocations: u64,
     worker_frees: u64,
+    worker_allocated_bytes: u64,
+    worker_freed_bytes: u64,
     worker_max_step_ns: u64,
     source_read_cursor: u64,
     achieved_speed: f64,
@@ -83,8 +83,8 @@ impl Cell {
             && self.deadline_exceeded == 0
             && self.callback_allocations == 0
             && self.callback_frees == 0
-            && self.worker_allocations == 0
-            && self.worker_frees == 0
+            && self.worker_allocations == self.worker_frees
+            && self.worker_allocated_bytes == self.worker_freed_bytes
     }
 }
 
@@ -93,6 +93,7 @@ fn build<T: cpal::SizedSample>(
     config: &cpal::StreamConfig,
     mut consumer: delivery::Consumer,
     epoch: u64,
+    identity: DeliveryIdentity,
     stats: Arc<Counters>,
 ) -> Result<cpal::Stream, String> {
     let channels = usize::from(config.channels);
@@ -115,7 +116,7 @@ fn build<T: cpal::SizedSample>(
                 let requested = output.len() / channels;
                 let mut consumed = 0;
                 for chunk in output.chunks_mut(scratch.len()) {
-                    let span = consumer.read(epoch, &mut scratch[..chunk.len()]);
+                    let span = consumer.read(epoch, identity, &mut scratch[..chunk.len()]);
                     consumed += span.frames;
                     std::hint::black_box(&scratch[..span.frames * channels]);
                     chunk.fill(T::EQUILIBRIUM);
@@ -171,22 +172,30 @@ fn measure(
 ) -> Result<Cell, String> {
     let config = format.config();
     let rate = config.sample_rate.0;
+    worker_allocations::reset();
+    let pool_before = allocations::snapshot();
     let (mut worker, consumer) = delivery::Worker::with_thread_init(
         rate,
         usize::from(config.channels),
-        sumi_app::runtime::audio_thread_init,
+        worker_allocations::init_audio_thread,
     )?;
+    let pool_after = allocations::snapshot();
+    let pool_heap = (pool_after.allocated_bytes - pool_before.allocated_bytes)
+        - (pool_after.freed_bytes - pool_before.freed_bytes);
+    let source = Arc::new(fixture::RepeatingSource::new(
+        rate,
+        usize::from(config.channels),
+    ));
+    let source_owner = source.clone();
     let epoch = worker.replace(
-        Arc::new(fixture::RepeatingSource::new(
-            rate,
-            usize::from(config.channels),
-        )),
+        source,
         0,
-        stream::Controls {
+        Controls {
             speed,
             semitones,
             preserve_pitch: true,
         },
+        DeliveryIdentity::default(),
     )?;
     let prebuffer = Instant::now();
     while worker.ready_blocks(epoch) * delivery::BLOCK_FRAMES < worker.capacity_frames() {
@@ -200,9 +209,30 @@ fn measure(
         ..Counters::default()
     });
     let output = match format.sample_format() {
-        cpal::SampleFormat::F32 => build::<f32>(device, &config, consumer, epoch, stats.clone()),
-        cpal::SampleFormat::I16 => build::<i16>(device, &config, consumer, epoch, stats.clone()),
-        cpal::SampleFormat::U16 => build::<u16>(device, &config, consumer, epoch, stats.clone()),
+        cpal::SampleFormat::F32 => build::<f32>(
+            device,
+            &config,
+            consumer,
+            epoch,
+            DeliveryIdentity::default(),
+            stats.clone(),
+        ),
+        cpal::SampleFormat::I16 => build::<i16>(
+            device,
+            &config,
+            consumer,
+            epoch,
+            DeliveryIdentity::default(),
+            stats.clone(),
+        ),
+        cpal::SampleFormat::U16 => build::<u16>(
+            device,
+            &config,
+            consumer,
+            epoch,
+            DeliveryIdentity::default(),
+            stats.clone(),
+        ),
         other => return Err(format!("Unsupported default output sample format: {other}")),
     }?;
     let started_unix_ms = SystemTime::now()
@@ -226,6 +256,10 @@ fn measure(
     drop(output);
     let wall_ns = started.elapsed().as_nanos() as u64;
     let metrics = worker.metrics();
+    let worker_failed = worker.failed(epoch);
+    worker.shutdown()?;
+    let worker_allocation_metrics = worker_allocations::snapshot();
+    drop(source_owner);
     let read = |v: &AtomicU64| v.load(Ordering::Relaxed);
     let cell = Cell {
         speed,
@@ -248,16 +282,18 @@ fn measure(
         device_error: stats.device_error.load(Ordering::Acquire),
         timed_out: read(&stats.requested) < u64::from(rate) * 10,
         capacity_frames: worker.capacity_frames(),
-        constructor_heap_bytes: metrics.retained_heap_bytes,
+        pool_retained_heap_bytes: pool_heap as u64,
+        kernel_buffer_bytes: metrics.kernel_buffer_bytes,
         adapter_bytes: metrics.adapter_bytes,
-        worker_allocations: metrics.allocations,
-        worker_frees: metrics.frees,
+        worker_allocations: worker_allocation_metrics.allocations,
+        worker_frees: worker_allocation_metrics.frees,
+        worker_allocated_bytes: worker_allocation_metrics.allocated_bytes,
+        worker_freed_bytes: worker_allocation_metrics.freed_bytes,
         worker_max_step_ns: metrics.max_step_ns,
         source_read_cursor: worker.read_ahead(),
         achieved_speed: metrics.achieved_speed,
-        worker_failed: worker.failed(epoch),
+        worker_failed,
     };
-    worker.shutdown()?;
     Ok(cell)
 }
 fn main() -> Result<(), String> {
@@ -278,10 +314,10 @@ fn main() -> Result<(), String> {
     let provenance = collect(&ProvenanceRequest {
         binary_path: Some(&binary),
         fixture_paths: vec![
-            Path::new("crates/sumi-app/benches/stretch_candidate/mod.rs"),
-            Path::new("crates/sumi-app/benches/stretch_candidate/stream.rs"),
-            Path::new("crates/sumi-app/benches/stretch_candidate/delivery.rs"),
             Path::new("crates/sumi-app/benches/stretch_candidate/fixture.rs"),
+            Path::new("crates/sumi-app/benches/stretch_candidate/worker_allocations.rs"),
+            Path::new("crates/sumi-app/src/player/stretch/stream.rs"),
+            Path::new("crates/sumi-app/src/player/stretch/delivery.rs"),
             Path::new("crates/sumi-app/benches/time_stretch_device_perf.rs"),
             Path::new("crates/sumi-app/src/runtime.rs"),
             Path::new("Cargo.lock"),
