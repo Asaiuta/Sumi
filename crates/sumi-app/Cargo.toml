@@ -100,8 +100,8 @@ harness = false
 
 [dependencies]
 futures-util = "0.3"
-audio-engine-core = { git = "https://github.com/Asaiuta/audio-engine-core", rev = "a4dc54c121289bc12270f95b592bcb9a279e12e3" }
-audio-automix = { git = "https://github.com/Asaiuta/audio-engine-core", rev = "a4dc54c121289bc12270f95b592bcb9a279e12e3" }
+audio-engine-core = { git = "https://github.com/Asaiuta/audio-engine-core", rev = "dbe2ed9d676f3220a5d7743dbd151ca46b552442", features = ["stretch"] }
+audio-automix = { git = "https://github.com/Asaiuta/audio-engine-core", rev = "dbe2ed9d676f3220a5d7743dbd151ca46b552442" }
 audio-runtime-paths = { path = "../audio-runtime-paths" }
 # --- Core Audio ---
 lofty = "0.22"
@@ -152,7 +152,6 @@ image = { version = "0.25.9", default-features = false, features = ["jpeg", "png
 rustfft = "6.2"
 ebur128 = "0.1"
 loom = "0.7"
-timestretch-core = { version = "=0.16.0", default-features = false }
 
 [features]
 default = []

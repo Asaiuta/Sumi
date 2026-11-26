@@ -24,6 +24,7 @@ mod source_access;
 mod spectrum;
 mod state;
 pub(crate) mod streaming;
+mod stretch;
 mod track_loudness;
 #[cfg(windows)]
 mod wasapi_loop;

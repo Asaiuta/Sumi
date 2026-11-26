@@ -773,7 +773,7 @@ dependencies = [
 [[package]]
 name = "audio-automix"
 version = "0.1.0"
-source = "git+https://github.com/Asaiuta/audio-engine-core?rev=a4dc54c121289bc12270f95b592bcb9a279e12e3#a4dc54c121289bc12270f95b592bcb9a279e12e3"
+source = "git+https://github.com/Asaiuta/audio-engine-core?rev=dbe2ed9d676f3220a5d7743dbd151ca46b552442#dbe2ed9d676f3220a5d7743dbd151ca46b552442"
 dependencies = [
  "audio-engine-core",
  "realfft",
@@ -784,7 +784,7 @@ dependencies = [
 [[package]]
 name = "audio-engine-core"
 version = "2.1.0"
-source = "git+https://github.com/Asaiuta/audio-engine-core?rev=a4dc54c121289bc12270f95b592bcb9a279e12e3#a4dc54c121289bc12270f95b592bcb9a279e12e3"
+source = "git+https://github.com/Asaiuta/audio-engine-core?rev=dbe2ed9d676f3220a5d7743dbd151ca46b552442#dbe2ed9d676f3220a5d7743dbd151ca46b552442"
 dependencies = [
  "ebur128",
  "log",
@@ -798,6 +798,7 @@ dependencies = [
  "symphonia",
  "tempfile",
  "thiserror 2.0.21",
+ "timestretch-core",
  "url",
  "vcpkg",
  "windowfunctions",
@@ -7543,7 +7544,6 @@ dependencies = [
  "symphonia",
  "thiserror 2.0.21",
  "time",
- "timestretch-core",
  "tokio",
  "wasapi",
  "windows 0.62.2",
