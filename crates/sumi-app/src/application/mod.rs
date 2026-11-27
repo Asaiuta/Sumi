@@ -5,6 +5,7 @@ pub mod analysis;
 pub mod assets;
 pub(crate) mod bootstrap;
 pub mod cache_usage;
+pub mod catalog;
 pub mod changes;
 pub mod cloud_upload;
 pub mod diagnostics;

@@ -17,7 +17,7 @@ mod discover;
 pub mod favorites_page;
 mod heartbeat;
 mod home;
-mod http;
+pub(crate) mod http;
 pub mod native_operations;
 pub(crate) mod parsers;
 mod playlists;

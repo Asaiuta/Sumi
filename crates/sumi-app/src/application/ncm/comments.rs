@@ -7,7 +7,7 @@ use ncm_api_rs::Query;
 use serde::Serialize;
 use serde_json::Value;
 
-mod providers;
+pub(crate) mod providers;
 
 const COMMENT_PAGE_SIZE: usize = 20;
 const MAX_COMMENT_PAGE_SIZE: usize = 50;

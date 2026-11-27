@@ -9,7 +9,7 @@ use sha1::Sha1;
 use std::{
     collections::BTreeMap,
     sync::OnceLock,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 const QQ_ENDPOINT: &str = "https://u.y.qq.com/cgi-bin/musicu.fcg";
@@ -537,7 +537,7 @@ fn check_qq_code(payload: &Value) -> Result<(), AppError> {
     Ok(())
 }
 
-fn qq_sign(body: &[u8]) -> String {
+pub(crate) fn qq_sign(body: &[u8]) -> String {
     const MASK: [u8; 20] = [
         89, 39, 179, 150, 218, 82, 58, 252, 177, 52, 186, 123, 120, 64, 242, 133, 143, 161, 121,
         179,
@@ -570,13 +570,31 @@ fn md5_hex(value: &str) -> String {
     format!("{:x}", Md5::digest(value.as_bytes()))
 }
 
-fn kugou_signature(params: &BTreeMap<String, String>) -> String {
+pub(crate) fn kugou_signature(params: &BTreeMap<String, String>) -> String {
     let query = params
         .iter()
         .map(|(key, value)| format!("{key}={value}"))
         .collect::<String>();
     md5_hex(&format!(
         "OIlwieks28dk2k092lksi2UIkp{query}OIlwieks28dk2k092lksi2UIkp"
+    ))
+}
+
+pub(crate) fn kugou_android_signature(params: &BTreeMap<String, String>, body: &str) -> String {
+    const SALT: &str = "OIlwieks28dk2k092lksi2UIkp";
+    let query = params
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<String>();
+    md5_hex(&format!("{SALT}{query}{body}{SALT}"))
+}
+
+pub(crate) fn kugou_sign_params_key(client_time: u64) -> String {
+    const APP_ID: &str = "1005";
+    const CLIENT_VERSION: &str = "20489";
+    const ANDROID_SALT: &str = "OIlwieks28dk2k092lksi2UIkp";
+    md5_hex(&format!(
+        "{APP_ID}{ANDROID_SALT}{CLIENT_VERSION}{client_time}"
     ))
 }
 
@@ -587,13 +605,7 @@ fn kugou_mid() -> String {
 }
 
 fn http_client() -> &'static Client {
-    static CLIENT: OnceLock<Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        Client::builder()
-            .timeout(Duration::from_secs(8))
-            .build()
-            .expect("static provider HTTP client configuration is valid")
-    })
+    http::http_client()
 }
 
 fn value_id(value: &Value) -> Option<String> {

@@ -1,18 +1,36 @@
 use crate::application::AppError;
-use reqwest::Response;
+use reqwest::{Client, Response};
 use serde::de::DeserializeOwned;
 
 const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 
-pub(super) async fn decode_json<T: DeserializeOwned>(
+pub(crate) async fn decode_json<T: DeserializeOwned>(
     mut response: Response,
     provider: &str,
 ) -> Result<T, AppError> {
+    let body = read_bounded_body(&mut response, provider).await?;
+    serde_json::from_slice(&body)
+        .map_err(|error| AppError::Upstream(format!("Invalid {provider} response: {error}")))
+}
+
+pub(crate) async fn decode_text(
+    mut response: Response,
+    provider: &str,
+) -> Result<String, AppError> {
+    let body = read_bounded_body(&mut response, provider).await?;
+    String::from_utf8(body)
+        .map_err(|error| AppError::Upstream(format!("Invalid {provider} text response: {error}")))
+}
+
+async fn read_bounded_body(response: &mut Response, provider: &str) -> Result<Vec<u8>, AppError> {
     if !response.status().is_success() {
-        return Err(AppError::Upstream(format!(
-            "{provider} returned HTTP {}",
-            response.status()
-        )));
+        let status = response.status();
+        let message = format!("{provider} returned HTTP {status}");
+        return match status.as_u16() {
+            401 | 403 => Err(AppError::Unauthorized(message)),
+            429 => Err(AppError::RateLimited(message)),
+            _ => Err(AppError::Upstream(message)),
+        };
     }
     let expected = response.content_length().unwrap_or_default();
     if expected > MAX_RESPONSE_BYTES {
@@ -32,8 +50,17 @@ pub(super) async fn decode_json<T: DeserializeOwned>(
         }
         body.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&body)
-        .map_err(|error| AppError::Upstream(format!("Invalid {provider} response: {error}")))
+    Ok(body)
+}
+
+pub(crate) fn http_client() -> &'static Client {
+    static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        Client::builder()
+            .timeout(std::time::Duration::from_secs(8))
+            .build()
+            .expect("static provider HTTP client configuration is valid")
+    })
 }
 
 #[cfg(test)]
@@ -70,6 +97,29 @@ mod tests {
             Err(AppError::Upstream(message)) if message.contains("too large")
         ));
         server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn classifies_auth_rate_limit_and_other_http_statuses() {
+        for (status, expected) in [
+            ("401 Unauthorized", "unauthorized"),
+            ("403 Forbidden", "unauthorized"),
+            ("429 Too Many Requests", "rate-limited"),
+            ("503 Service Unavailable", "upstream"),
+        ] {
+            let (endpoint, server) = serve_response(format!(
+                "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ));
+            let response = Client::new().get(endpoint).send().await.unwrap();
+            let result = decode_json::<serde_json::Value>(response, "fixture").await;
+            server.join().unwrap();
+
+            match expected {
+                "unauthorized" => assert!(matches!(result, Err(AppError::Unauthorized(_)))),
+                "rate-limited" => assert!(matches!(result, Err(AppError::RateLimited(_)))),
+                _ => assert!(matches!(result, Err(AppError::Upstream(_)))),
+            }
+        }
     }
 
     fn serve_response(response: String) -> (String, thread::JoinHandle<()>) {

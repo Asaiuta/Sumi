@@ -5,6 +5,11 @@ use super::{
     collection::{self, CollectionKind, DetailRoute, PageRequest},
     favorites_page, ncm_id, NcmService, RequestContext,
 };
+use crate::application::catalog::{
+    CatalogCollection, CatalogEntry, CatalogError, CatalogKind, CatalogPage, CatalogPageRequest,
+    CatalogTrack, CollectionId, CollectionKind as CatalogCollectionKind, CollectionReference,
+    ParsedCatalogPage, Provider, ProviderTrackMetadata,
+};
 use crate::{
     application::{
         jobs::{Cancellation, Ticket},
@@ -58,7 +63,7 @@ impl NcmService {
         offset: usize,
     ) -> Result<Ticket<browse::Page>, AppError> {
         self.perform(false, move |context| {
-            search_catalog_request(context, keywords, kind, offset)
+            search_catalog_request(context, keywords, kind, offset, 50)
         })
     }
 
@@ -70,7 +75,71 @@ impl NcmService {
         cancel: Cancellation,
     ) -> Result<Ticket<browse::Page>, AppError> {
         self.perform_cancellable(cancel, move |context| {
-            search_catalog_request(context, keywords, kind, offset)
+            search_catalog_request(context, keywords, kind, offset, 50)
+        })
+    }
+
+    pub(crate) fn search_catalog_page(
+        &self,
+        request: CatalogPageRequest,
+        cancel: Cancellation,
+    ) -> Result<Ticket<CatalogPage>, AppError> {
+        self.perform_cancellable(cancel, move |context| async move {
+            let query = request.query();
+            if query.provider() != Provider::Ncm {
+                return Err(AppError::InvalidInput(
+                    "NCM catalog adapter received a different provider".into(),
+                ));
+            }
+            if query
+                .account_revision()
+                .is_some_and(|revision| revision != context.revision)
+            {
+                return Err(AppError::Conflict(
+                    "NCM account changed before catalog request started".into(),
+                ));
+            }
+            let offset = match request.position() {
+                crate::application::catalog::CatalogPosition::NcmOffset(offset) => {
+                    usize::try_from(offset).map_err(|_| {
+                        AppError::InvalidInput("NCM catalog offset is too large".into())
+                    })?
+                }
+                crate::application::catalog::CatalogPosition::Page(_) => {
+                    return Err(AppError::InvalidInput(
+                        "NCM catalog continuation must use offsets".into(),
+                    ));
+                }
+            };
+            let kind = match query.kind() {
+                CatalogKind::Track => Kind::Song,
+                CatalogKind::Album => Kind::Album,
+                CatalogKind::Artist => Kind::Artist,
+                CatalogKind::Playlist => Kind::Playlist,
+            };
+            let page = search_catalog_request(
+                context,
+                query.keywords().to_owned(),
+                kind,
+                offset,
+                query.page_size(),
+            )
+            .await?;
+            let raw_item_count = page
+                .next_offset
+                .checked_sub(offset)
+                .ok_or_else(|| AppError::Upstream("NCM search offset moved backwards".into()))?;
+            let entries = page
+                .items
+                .into_iter()
+                .filter_map(ncm_catalog_entry)
+                .collect::<Vec<_>>();
+            let has_more = page.more;
+            let rejected_count = raw_item_count.saturating_sub(entries.len());
+            let parsed = ParsedCatalogPage::new(entries, raw_item_count, rejected_count, None);
+            request
+                .finish_with_more(parsed, has_more)
+                .map_err(catalog_error_to_app)
         })
     }
 
@@ -396,17 +465,127 @@ async fn search_catalog_request(
     keywords: String,
     kind: Kind,
     offset: usize,
+    limit: usize,
 ) -> Result<browse::Page, AppError> {
     let query = query(&context)
         .param("keywords", keyword(&keywords)?)
         .param("type", &kind.code().to_string())
-        .param("limit", "50")
+        .param("limit", &limit.to_string())
         .param("offset", &offset.to_string());
     browse::results(
         &checked(context.client.cloudsearch(&query).await?)?,
         kind,
         offset,
     )
+}
+
+fn ncm_catalog_entry(entry: Entry) -> Option<CatalogEntry> {
+    match (entry.kind, entry.id) {
+        (Kind::Song, Id::Track(id)) if Provider::for_track(id) == Provider::Ncm => {
+            let artists = ncm_artist_references(&entry);
+            let album = entry.album_id.map(|id| CollectionReference {
+                id: CollectionId::new(Provider::Ncm, CatalogCollectionKind::Album, id.to_string())
+                    .ok(),
+                name: entry.album.clone(),
+            });
+            Some(CatalogEntry::Track(CatalogTrack {
+                id,
+                title: entry.name,
+                artists,
+                album,
+                artwork_url: entry.cover,
+                duration_secs: (entry.duration > 0.0).then_some(entry.duration),
+                quality_label: entry.quality,
+                provider_metadata: ProviderTrackMetadata::Ncm,
+            }))
+        }
+        (kind, Id::Collection(id)) => {
+            let collection_kind = match kind {
+                Kind::Album => CatalogCollectionKind::Album,
+                Kind::Artist => CatalogCollectionKind::Artist,
+                Kind::Playlist => CatalogCollectionKind::Playlist,
+                Kind::Song => return None,
+            };
+            let identity =
+                CollectionId::new(Provider::Ncm, collection_kind, id.to_string()).ok()?;
+            let related_artists = ncm_artist_references(&entry);
+            Some(CatalogEntry::Collection(CatalogCollection {
+                id: identity,
+                title: entry.name,
+                related_artists,
+                artwork_url: entry.cover,
+                track_count: entry.track_count,
+                album_count: None,
+            }))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod catalog_entry_tests {
+    use super::{ncm_catalog_entry, Entry, Id, Kind};
+    use crate::{application::catalog::CatalogEntry, TrackId};
+
+    #[test]
+    fn ncm_catalog_entry_preserves_cover_and_display_quality() {
+        let entry = Entry {
+            id: Id::Track(TrackId::Ncm(42)),
+            kind: Kind::Song,
+            name: "Track".into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            cover: Some("https://example.test/cover.jpg".into()),
+            duration: 123.0,
+            quality: Some("HQ".into()),
+            download_max_level: None,
+            vip: false,
+            cloud: false,
+            alias: String::new(),
+            artists: Vec::new(),
+            album_id: None,
+            track_count: None,
+        };
+
+        let Some(CatalogEntry::Track(track)) = ncm_catalog_entry(entry) else {
+            panic!("expected a catalog track");
+        };
+
+        assert_eq!(
+            track.artwork_url.as_deref(),
+            Some("https://example.test/cover.jpg")
+        );
+        assert_eq!(track.quality_label.as_deref(), Some("HQ"));
+    }
+}
+
+fn ncm_artist_references(entry: &Entry) -> Vec<CollectionReference> {
+    if !entry.artists.is_empty() {
+        return entry
+            .artists
+            .iter()
+            .map(|(id, name)| CollectionReference {
+                id: CollectionId::new(Provider::Ncm, CatalogCollectionKind::Artist, id.to_string())
+                    .ok(),
+                name: name.clone(),
+            })
+            .collect();
+    }
+
+    entry
+        .artist
+        .split(" / ")
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| CollectionReference {
+            id: None,
+            name: name.to_owned(),
+        })
+        .collect()
+}
+
+fn catalog_error_to_app(error: CatalogError) -> AppError {
+    AppError::Upstream(error.to_string())
 }
 
 #[derive(Clone)]
