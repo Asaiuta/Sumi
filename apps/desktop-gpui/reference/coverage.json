@@ -389,7 +389,9 @@
         "application-owned revision-checked sleep timer uses a joined deadline supervisor; no idle polling or callback work; wait-end reuses preload CAS and is mutually exclusive with AB",
         "sleep timer normal/compact controls, public one-minute pause, hidden-to-tray expiry/restore, pending-end manual Next and real second-track EOF, draft/update/cancel verified in two normally exited frozen runs; 76 responses and 97 PNGs (including stage PNGs), hashes checked; p4-validation-20261117.md",
         "paired installed 1.2.0/native static visuals accepted only at 1280x800, 96 DPI, light: the two implemented toolbox rows and enabled flat EQ; native's extra 46px IIR/FIR row is intentional; p2-reference-assisted-20261116/report.md and 11 verified raw captures remain local ignored evidence",
-        "reference onboarding completed by user; disabled EQ and preset popup captured as reference only; installed instance quit normally; paired native collector stopped after valid captures on external geometry change and terminated only its owned instance"
+        "reference onboarding completed by user; disabled EQ and preset popup captured as reference only; installed instance quit normally; paired native collector stopped after valid captures on external geometry change and terminated only its owned instance",
+        "session-only playback speed: 0.5x-2x, independent +/-12 semitones and tape mode; bounded production worker, source-clock mapping, ordered service and desired/effective/failure readback",
+        "440px speed dialog, six presets, release-to-commit sliders, cancel restoration, reset, clickable bar/full labels and output information; production-20261126.md records validation and remaining gates"
       ],
       "remaining": [
         "native input and remaining paired installed-reference states: disabled/preset, compact/full, dark/other DPI and motion; normal light enabled-flat subset is accepted",
@@ -399,7 +401,7 @@
         "fresh initial EQ-enabled state differs: installed reference false, current native fixture true; no configuration-default or legacy missing-field migration change made by the visual acceptance; prior failed onboarding capture remains in p2-reference-20261116",
         "AB old run04 preview4:12/commit23:33 remains retained failure evidence; corrected shared drag boundary passes new bounded same-location reproduction, without proving the original cause; other paired states, physical/focus/UIA, audible transitions and full performance stay open",
         "sleep timer disabled420x300 and enabled420x370 frames match installed reference at96DPI/light, including16px/24px countdown; run03 normal Quit and11 receipts/10 PNG hash audit passed; other paired states, physical/focus/UIA/listening/full performance remain open",
-        "playback speed entry belongs to 11-12-speed-pitch-time-stretch"
+        "playback speed production callback/device matrix, paired native UI, real-music listening, full theme/DPI/physical input and remote Windows CI gates remain tracked in 11-12-speed-pitch-time-stretch"
       ]
     },
     {

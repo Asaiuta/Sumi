@@ -73,7 +73,8 @@ is not a verified source match. See the active task's PRD and coverage matrix.
   an independent GPUI entity. PlayerView supplies artwork/viewport intent and reads
   a presentation frame; it cannot mutate pipeline state. Hidden/background-disabled
   transitions clear scene intent without abandoning a running synchronous job.
-- The player toolbox owns five mutually exclusive tools. Opening one dismisses
+- The player toolbox owns six mutually exclusive tools, including playback speed.
+  Opening one dismisses
   the previous tool synchronously before capturing destination focus, preserving
   each dialog's own close and accepted-operation lifetime.
 - `cloud::upload::UploadDialog` is a separate entity owning its progress

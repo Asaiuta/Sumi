@@ -131,6 +131,9 @@ struct Request {
 enum Command {
     State,
     Settings,
+    AudioSettings {
+        settings: Box<sumi_app::settings::PersistentSettingsUpdate>,
+    },
     DownloadSettings {
         change: sumi_app::application::downloads::SettingsChange,
     },
@@ -197,6 +200,15 @@ enum Command {
     Seek {
         position: f64,
     },
+    Speed {
+        controls: sumi_app::application::playback::PlaybackSpeed,
+    },
+    AbLoop {
+        a: f64,
+        b: f64,
+        enabled: bool,
+    },
+    Next,
     RenderCounts,
     ResetRenderCounts,
     OpenPlayer,
@@ -223,6 +235,7 @@ enum VisualAction {
     Queue { open: bool },
     FullPlayer { open: bool },
     DesktopLyrics { open: bool },
+    PlaybackSpeed { open: bool },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -289,6 +302,9 @@ fn visual(
     }
     let (account, cloud, liked) = shell.read(cx).probe_views();
     match action {
+        VisualAction::PlaybackSpeed { open } => {
+            player.update(cx, |view, cx| view.probe_speed(open, window, cx))
+        }
         VisualAction::Inspect { route } => {
             let mut state = shell.read(cx).probe_state(route, cx);
             let (full, queue) = player.read(cx).probe_surfaces();
@@ -638,6 +654,36 @@ fn execute(
         Command::Pause => json!({"state": app.playback().pause()?.blocking_result()?}),
         Command::Seek { position } => {
             json!({"state": app.playback().seek(position)?.blocking_result()?})
+        }
+        Command::Speed { controls } => {
+            json!({"state": app.playback().speed(controls)?.blocking_result()?})
+        }
+        Command::AbLoop { a, b, enabled } => {
+            use sumi_app::application::playback::AbLoopAction;
+            let generation = app
+                .playback()
+                .snapshot()?
+                .blocking_result()?
+                .ab_loop
+                .generation;
+            app.playback()
+                .update_ab_loop(generation, AbLoopAction::SetA(a))?
+                .blocking_result()?;
+            app.playback()
+                .update_ab_loop(generation, AbLoopAction::SetB(b))?
+                .blocking_result()?;
+            json!({"state": app.playback().update_ab_loop(generation, AbLoopAction::SetEnabled(enabled))?.blocking_result()?})
+        }
+        Command::AudioSettings { settings } => {
+            let result = app
+                .settings()
+                .commit(*settings, None, None)?
+                .blocking_result()?;
+            json!({"settings": result.map_err(|error| anyhow::anyhow!("{error:?}"))?})
+        }
+        Command::Next => {
+            let result = app.queue().next()?.blocking_result()?;
+            json!({"state": result.snapshot, "from_preload": result.from_preload})
         }
     })
 }

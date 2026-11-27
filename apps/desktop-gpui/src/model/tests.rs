@@ -27,6 +27,23 @@ fn snapshot() -> PlaybackSnapshot {
 }
 
 #[test]
+fn desired_speed_does_not_advance_the_clock_before_effective_output() {
+    let now = Instant::now();
+    let mut state = snapshot();
+    state.duration = 100.0;
+    state.current_time = 10.0;
+    state.is_playing = true;
+    state.speed.desired.speed = 2.0;
+    let mut playback = Playback::default();
+    playback.apply_snapshot(&state, now);
+    assert_eq!(playback.at(now + Duration::from_secs(1)), 11.0);
+    state.speed.effective.speed = 2.0;
+    state.speed.effective_rate = 2.0;
+    assert!(playback.apply_snapshot_reply(&state, &playback.stamp(), ReplyScope::Snapshot, now));
+    assert_eq!(playback.at(now + Duration::from_secs(1)), 12.0);
+}
+
+#[test]
 fn duplicate_queue_entries_use_cursor_identity_and_reject_the_old_snapshot() {
     let now = Instant::now();
     let mut state = snapshot();
