@@ -1,7 +1,7 @@
 use crate::server::request_types::{application_error_response, complete};
 use actix_web::{web, HttpResponse};
-use sumi_app::application::AppServices;
 use serde::Deserialize;
+use sumi_app::application::AppServices;
 
 #[derive(Deserialize)]
 pub(super) struct LocalLikeRequest {

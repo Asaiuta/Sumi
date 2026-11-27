@@ -1,5 +1,5 @@
-use sumi_app::application::lyrics::LyricLine;
 use serde::Serialize;
+use sumi_app::application::lyrics::LyricLine;
 
 #[derive(Debug, Serialize)]
 pub struct CurrentLyricsResponse {

@@ -7,8 +7,8 @@
 //! matching the visibility they had implicitly when they shared a single file.
 
 use actix_web::{http::StatusCode, HttpResponse};
-use sumi_app::application::playback::PlaybackSnapshot;
 use serde::{Deserialize, Serialize};
+use sumi_app::application::playback::PlaybackSnapshot;
 
 use sumi_app::player::AudioDeviceInfo;
 

@@ -1,9 +1,9 @@
 use actix_web::http::header;
 use actix_web::{web, HttpRequest, HttpResponse};
 use actix_ws::{self, Message};
-use sumi_app::application::AppServices;
 use std::sync::Arc;
 use std::time::Duration;
+use sumi_app::application::AppServices;
 use tokio::sync::{broadcast, oneshot};
 use tokio::time::interval;
 

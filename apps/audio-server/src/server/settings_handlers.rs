@@ -1,7 +1,7 @@
 use super::request_types::{application_error_response, complete};
 use actix_web::{http::StatusCode, web, HttpResponse};
-use sumi_app::application::AppServices;
 use serde::Deserialize;
+use sumi_app::application::AppServices;
 
 use super::{bad_request_response, internal_server_error_response};
 use sumi_app::audio_settings::{AudioSettingsCommitError, AudioSettingsSnapshot};
