@@ -363,3 +363,63 @@ Topics: [.trellis/research/11-12-multi-provider-search/research/catalog-s4-detai
 ### Next Steps
 
 - QQ/KG 匿名流地址仍缺失，账户范围排除时实际播放与依赖音源的下载尚无法验收；PresentMon ETW 呈现帧时间待具备权限后补测
+
+
+## Session 61: 变速变调最终复验：回调通过，独占推进门未过
+<!-- trellis-session: v=3 fp=5b29e42adf208fec -->
+
+**Date**: 2026-11-27
+**Task**: 变速变调最终复验：回调通过，独占推进门未过
+**Branch**: `master`
+
+### Summary
+
+当前源码Release、880项应用和262项桌面回归、严格Clippy通过。合格主机条件下生产回调90/90全零错误；设备36格中31通过，5格真实独占推进偏慢，1x对照也复现。AB/seek/切歌/速度UI及同profile重启复位通过范围内验证，任务保留in_progress。
+Topics: [.trellis/research/11-12-speed-pitch-time-stretch.md](../../research/11-12-speed-pitch-time-stretch.md), [.trellis/research/11-12-speed-pitch-time-stretch/research/acceptance-20261127/README.md](../../research/11-12-speed-pitch-time-stretch/research/acceptance-20261127/README.md)
+
+### Main Changes
+
+- 更新主题、父项、路线图、需求回调门和coverage；保存49份哈希证据。无产品源码修改。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- app880/0/5；desktop262/0/7；Clippy/Release/locales exit0；callback90/90，38610次零超期/欠载/分配；设备31/36；两个完整原生运行正常退出。
+
+### Next Steps
+
+- 定位WASAPI真实独占的墙钟推进偏慢，先复核设备/调度与1x对照，再按原36格设备门复验；不重做已通过的共享输出和回调实现。
+
+
+## Session 62: 变速变调独占推进修复与最终验收通过
+<!-- trellis-session: v=3 fp=b5223e3bf6b3941f -->
+
+**Date**: 2026-11-27
+**Task**: 变速变调独占推进修复与最终验收通过
+**Branch**: `master`
+
+### Summary
+
+修复本机Realtek独占输出启动与seek后推进偏慢，原门槛下冻结范围最终验收全部通过，变速变调主题与元数据已同步completed；历史失败与验证边界保留。
+Topics: [.trellis/research/11-12-speed-pitch-time-stretch.md](../../research/11-12-speed-pitch-time-stretch.md)
+
+### Main Changes
+
+- ExclusiveEndpoint统一管理设备生命周期：先分配和预填再启动；seek重开相同协商格式，暂停seek不消费PCM，普通暂停与自然预载保持原流。
+- 同步PRD、实施清单、设计、父主题、路线图、coverage及播放发布规范；最终报告归档95份证据并核对SHA-256。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- 1160项测试通过；Release/native-probe、严格Clippy、格式、本地化exit0；硬件45/45、合格设备36/36、独占对照6/6，沿用源码身份匹配的callback90/90。
+- AB/seek、手动换曲、自然预载、UI/歌词与同profile重启复位通过；最终设备711次主机采样合格，含切换零欠载/DSP/mismatch，正常退出0，无遗留后代。
+
+### Next Steps
+
+- 本任务已结项；更广听感、完整DPI/主题/物理输入和远程CI保留原验证边界，后续按现行路线图推进。

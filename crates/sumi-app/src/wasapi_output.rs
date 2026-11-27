@@ -374,7 +374,8 @@ pub mod wasapi_exclusive {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum SeekStreamAction {
         Stop,
-        Reset,
+        Reopen,
+        Prime,
         Start,
     }
 
@@ -387,14 +388,83 @@ pub mod wasapi_exclusive {
         if !paused {
             control(SeekStreamAction::Stop)?;
         }
-        control(SeekStreamAction::Reset)?;
+        control(SeekStreamAction::Reopen)?;
         // Zero frames apply the existing seek protocol without consuming PCM,
         // including if a concurrent Play has already changed the shared state.
         let ended = dsp_callback(&mut [], channels);
-        if !paused && !ended {
-            control(SeekStreamAction::Start)?;
+        if !ended {
+            control(SeekStreamAction::Prime)?;
+            if !paused {
+                control(SeekStreamAction::Start)?;
+            }
         }
         Ok(ended)
+    }
+
+    /// Own the endpoint interfaces in release order. Reopening after a seek is
+    /// control work on the output thread, never part of the DSP callback.
+    struct ExclusiveEndpoint {
+        render: wasapi::AudioRenderClient,
+        client: wasapi::AudioClient,
+        event: wasapi::Handle,
+        frames: usize,
+    }
+
+    impl ExclusiveEndpoint {
+        fn open(
+            device: &wasapi::Device,
+            mut client: wasapi::AudioClient,
+            format: &WaveFormat,
+            period: i64,
+        ) -> Result<Self, String> {
+            let mode = StreamMode::EventsExclusive { period_hns: period };
+            if let Err(error) = client.initialize_client(format, &Direction::Render, &mode) {
+                if !format!("{error:?}").contains("BUFFER_SIZE_NOT_ALIGNED") {
+                    return Err(format!("Failed to initialize: {error:?}"));
+                }
+                let frames = client
+                    .get_buffer_size()
+                    .map_err(|e| format!("WASAPI aligned buffer size: {e}"))?;
+                drop(client);
+                client = device
+                    .get_iaudioclient()
+                    .map_err(|e| format!("WASAPI aligned client: {e}"))?;
+                let mode = StreamMode::EventsExclusive {
+                    period_hns: calculate_period_100ns(
+                        i64::from(frames),
+                        i64::from(format.get_samplespersec()),
+                    ),
+                };
+                client
+                    .initialize_client(format, &Direction::Render, &mode)
+                    .map_err(|e| format!("Failed to initialize after alignment: {e}"))?;
+            }
+            let event = client
+                .set_get_eventhandle()
+                .map_err(|e| format!("WASAPI event handle: {e}"))?;
+            let render = client
+                .get_audiorenderclient()
+                .map_err(|e| format!("WASAPI render client: {e}"))?;
+            let frames = client
+                .get_buffer_size()
+                .map_err(|e| format!("WASAPI buffer size: {e}"))? as usize;
+            Ok(Self {
+                render,
+                client,
+                event,
+                frames,
+            })
+        }
+
+        fn prime_and_start(&self, silence: &[u8]) -> Result<(), String> {
+            self.render
+                .write_to_device(self.frames, silence, None)
+                .map_err(|e| format!("WASAPI initial prime: {e}"))?;
+            let _ = self.event.wait_for_event(0);
+            self.client
+                .start_stream()
+                .map_err(|e| format!("WASAPI start: {e}"))
+        }
     }
 
     /// Start exclusive mode playback
@@ -581,71 +651,13 @@ pub mod wasapi_exclusive {
 
         log::info!("WASAPI: Using period {} (100ns units)", desired_period);
 
-        // Initialize in exclusive event mode
-        let mode = StreamMode::EventsExclusive {
-            period_hns: desired_period,
-        };
-
-        // Try to initialize, handling buffer alignment errors
-        let init_result =
-            audio_client.initialize_client(&desired_format, &Direction::Render, &mode);
-
-        if let Err(ref e) = init_result {
-            // Check for buffer alignment error
-            let err_str = format!("{:?}", e);
-            if err_str.contains("BUFFER_SIZE_NOT_ALIGNED") {
-                log::warn!("WASAPI: Buffer not aligned, adjusting...");
-
-                let buffersize = audio_client
-                    .get_buffer_size()
-                    .map_err(|e| format!("Failed to get buffer size: {:?}", e))?;
-
-                let aligned_period =
-                    calculate_period_100ns(buffersize as i64, actual_sample_rate as i64);
-
-                // Get new client and reinitialize
-                audio_client = device
-                    .get_iaudioclient()
-                    .map_err(|e| format!("Failed to get new audio client: {:?}", e))?;
-
-                let aligned_mode = StreamMode::EventsExclusive {
-                    period_hns: aligned_period,
-                };
-
-                audio_client
-                    .initialize_client(&desired_format, &Direction::Render, &aligned_mode)
-                    .map_err(|e| format!("Failed to initialize after alignment: {:?}", e))?;
-            } else {
-                return Err(format!("Failed to initialize: {:?}", e));
-            }
-        }
-
-        // Get event handle and render client
-        let h_event = audio_client
-            .set_get_eventhandle()
-            .map_err(|e| format!("Failed to get event handle: {:?}", e))?;
-
-        let render_client = audio_client
-            .get_audiorenderclient()
-            .map_err(|e| format!("Failed to get render client: {:?}", e))?;
-
-        audio_client
-            .start_stream()
-            .map_err(|e| format!("Failed to start stream: {:?}", e))?;
-
-        shared_state
-            .output_sample_rate
-            .store(actual_sample_rate as u64, Ordering::Release);
-        *shared_state.started_output.write() = Some(output);
-        shared_state.is_active.store(true, Ordering::Release);
-        *shared_state.state.write() = WasapiState::Playing;
-
-        log::info!("WASAPI: Exclusive stream started!");
-
-        let max_buffer_frames = audio_client
-            .get_buffer_size()
-            .map_err(|e| format!("Failed to get buffer size: {e:?}"))?
-            as usize;
+        let mut endpoint = Some(ExclusiveEndpoint::open(
+            &device,
+            audio_client,
+            &desired_format,
+            desired_period,
+        )?);
+        let max_buffer_frames = endpoint.as_ref().ok_or("Missing WASAPI endpoint")?.frames;
         let max_resampled_samples = match resampler.as_ref() {
             Some(rs) => {
                 crate::player::resample_stream::max_output_samples_for_input(rs, 8192, channels)
@@ -666,6 +678,26 @@ pub mod wasapi_exclusive {
         let mut byte_buffer: Vec<u8> = vec![0u8; max_buffer_frames * blockalign as usize];
         let mut temp_f32_buffer: Vec<f32> = vec![0.0; 8192 * channels]; // For resampler input
 
+        // Prime the exclusive endpoint before starting its clock. All scratch
+        // allocation must also finish before the device begins requesting data.
+        endpoint
+            .as_ref()
+            .ok_or("Missing WASAPI endpoint")?
+            .prime_and_start(&byte_buffer)?;
+        shared_state
+            .output_sample_rate
+            .store(actual_sample_rate as u64, Ordering::Release);
+        *shared_state.started_output.write() = Some(output);
+        shared_state.is_active.store(true, Ordering::Release);
+        *shared_state.state.write() = WasapiState::Playing;
+        log::info!("WASAPI: Exclusive stream started!");
+        endpoint
+            .as_ref()
+            .ok_or("Missing WASAPI endpoint")?
+            .event
+            .wait_for_event(1000)
+            .map_err(|e| format!("WASAPI initial event wait: {e:?}"))?;
+
         loop {
             // Paused output sleeps until a command arrives.
             let command = if paused {
@@ -681,7 +713,12 @@ pub mod wasapi_exclusive {
                 match cmd {
                     WasapiCommand::Pause => {
                         if !paused {
-                            let _ = audio_client.stop_stream();
+                            endpoint
+                                .as_ref()
+                                .ok_or("Missing WASAPI endpoint")?
+                                .client
+                                .stop_stream()
+                                .map_err(|e| format!("WASAPI pause: {e:?}"))?;
                             *shared_state.state.write() = WasapiState::Paused;
                             paused = true;
                             log::info!("WASAPI: Paused");
@@ -690,7 +727,12 @@ pub mod wasapi_exclusive {
                     }
                     WasapiCommand::Play => {
                         if paused {
-                            let _ = audio_client.start_stream();
+                            let stream = endpoint.as_ref().ok_or("Missing WASAPI endpoint")?;
+                            let _ = stream.event.wait_for_event(0);
+                            stream
+                                .client
+                                .start_stream()
+                                .map_err(|e| format!("WASAPI resume: {e:?}"))?;
                             *shared_state.state.write() = WasapiState::Playing;
                             paused = false;
                             log::info!("WASAPI: Resumed");
@@ -711,12 +753,55 @@ pub mod wasapi_exclusive {
                         if apply_output_seek(
                             paused,
                             |action| {
-                                let result = match action {
-                                    SeekStreamAction::Stop => audio_client.stop_stream(),
-                                    SeekStreamAction::Reset => audio_client.reset_stream(),
-                                    SeekStreamAction::Start => audio_client.start_stream(),
-                                };
-                                result.map_err(|e| format!("WASAPI seek {action:?}: {e}"))
+                                match action {
+                                    SeekStreamAction::Stop => endpoint
+                                        .as_ref()
+                                        .ok_or("Missing WASAPI endpoint")?
+                                        .client
+                                        .stop_stream()
+                                        .map_err(|e| format!("WASAPI seek stop: {e}")),
+                                    SeekStreamAction::Reopen => {
+                                        // Reset on an existing exclusive client can leave a
+                                        // driver signaling buffers slower than its sample clock.
+                                        // Release the endpoint before opening its replacement;
+                                        // the same negotiated format and DSP owner are retained.
+                                        drop(endpoint.take());
+                                        let client = device
+                                            .get_iaudioclient()
+                                            .map_err(|e| format!("WASAPI seek client: {e}"))?;
+                                        let replacement = ExclusiveEndpoint::open(
+                                            &device,
+                                            client,
+                                            &desired_format,
+                                            desired_period,
+                                        )?;
+                                        if replacement.frames != max_buffer_frames {
+                                            return Err(
+                                                "WASAPI seek changed device buffer size".into()
+                                            );
+                                        }
+                                        endpoint = Some(replacement);
+                                        Ok(())
+                                    }
+                                    SeekStreamAction::Prime => {
+                                        byte_buffer.fill(0);
+                                        endpoint
+                                            .as_ref()
+                                            .ok_or("Missing WASAPI endpoint")?
+                                            .render
+                                            .write_to_device(max_buffer_frames, &byte_buffer, None)
+                                            .map_err(|e| format!("WASAPI seek prime: {e}"))
+                                    }
+                                    SeekStreamAction::Start => {
+                                        let stream =
+                                            endpoint.as_ref().ok_or("Missing WASAPI endpoint")?;
+                                        let _ = stream.event.wait_for_event(0);
+                                        stream
+                                            .client
+                                            .start_stream()
+                                            .map_err(|e| format!("WASAPI seek start: {e}"))
+                                    }
+                                }
                             },
                             dsp_callback,
                             channels,
@@ -728,14 +813,19 @@ pub mod wasapi_exclusive {
                     WasapiCommand::Stop | WasapiCommand::Shutdown => {
                         shutdown = matches!(cmd, WasapiCommand::Shutdown);
                         log::info!("WASAPI: Stopping playback");
-                        let _ = audio_client.stop_stream();
+                        let _ = endpoint
+                            .as_ref()
+                            .ok_or("Missing WASAPI endpoint")?
+                            .client
+                            .stop_stream();
                         break;
                     }
                 }
             }
 
+            let stream = endpoint.as_ref().ok_or("Missing WASAPI endpoint")?;
             // Get available buffer space
-            let buffer_frame_count = match audio_client.get_available_space_in_frames() {
+            let buffer_frame_count = match stream.client.get_available_space_in_frames() {
                 Ok(count) => count,
                 Err(e) => {
                     return Err(format!("WASAPI buffer space: {e:?}"));
@@ -744,7 +834,7 @@ pub mod wasapi_exclusive {
 
             if buffer_frame_count == 0 {
                 // Wait for event
-                if h_event.wait_for_event(1000).is_err() {
+                if stream.event.wait_for_event(1000).is_err() {
                     log::warn!("WASAPI: Event wait timeout");
                     continue;
                 }
@@ -873,7 +963,11 @@ pub mod wasapi_exclusive {
                     .all(|&x| x == 0.0)
             {
                 log::info!("WASAPI: Playback complete (EOF)");
-                let _ = audio_client.stop_stream();
+                let _ = endpoint
+                    .as_ref()
+                    .ok_or("Missing WASAPI endpoint")?
+                    .client
+                    .stop_stream();
                 break;
             }
 
@@ -906,12 +1000,12 @@ pub mod wasapi_exclusive {
             );
 
             // Write to device
-            if let Err(e) = render_client.write_to_device(actual_frames, data, None) {
+            if let Err(e) = stream.render.write_to_device(actual_frames, data, None) {
                 return Err(format!("WASAPI device write: {e:?}"));
             }
 
             // Wait for next buffer request
-            if h_event.wait_for_event(1000).is_err() {
+            if stream.event.wait_for_event(1000).is_err() {
                 log::warn!("WASAPI: Event wait timeout after write");
             }
         }
@@ -1084,7 +1178,7 @@ pub mod wasapi_exclusive {
                 2
             )
             .expect("paused seek"));
-            assert_eq!(actions, [SeekStreamAction::Reset]);
+            assert_eq!(actions, [SeekStreamAction::Reopen, SeekStreamAction::Prime]);
             assert_eq!(shared.state.load(), PlayerState::Paused);
             assert_eq!(shared.position_frames(), 104);
             assert_eq!(shared.seek_revision.load(Ordering::Acquire), revision + 1);
@@ -1135,7 +1229,8 @@ pub mod wasapi_exclusive {
                 actions,
                 [
                     SeekStreamAction::Stop,
-                    SeekStreamAction::Reset,
+                    SeekStreamAction::Reopen,
+                    SeekStreamAction::Prime,
                     SeekStreamAction::Start
                 ]
             );
@@ -1146,7 +1241,8 @@ pub mod wasapi_exclusive {
         fn output_seek_propagates_device_failures_without_later_steps() {
             for failed in [
                 SeekStreamAction::Stop,
-                SeekStreamAction::Reset,
+                SeekStreamAction::Reopen,
+                SeekStreamAction::Prime,
                 SeekStreamAction::Start,
             ] {
                 let called = Arc::new(AtomicU64::new(0));
@@ -1174,7 +1270,10 @@ pub mod wasapi_exclusive {
                 assert_eq!(actions.last(), Some(&failed));
                 assert_eq!(
                     called.load(Ordering::Relaxed),
-                    u64::from(failed == SeekStreamAction::Start)
+                    u64::from(matches!(
+                        failed,
+                        SeekStreamAction::Prime | SeekStreamAction::Start
+                    ))
                 );
             }
         }
@@ -1196,7 +1295,7 @@ pub mod wasapi_exclusive {
                 2
             )
             .expect("ended seek"));
-            assert_eq!(actions, [SeekStreamAction::Stop, SeekStreamAction::Reset]);
+            assert_eq!(actions, [SeekStreamAction::Stop, SeekStreamAction::Reopen]);
         }
 
         #[test]
