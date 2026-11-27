@@ -82,7 +82,7 @@ pwsh -NoProfile -File apps/desktop-gpui/scripts/run.ps1
 
 默认产物为 target/release/sumi-desktop-gpui.exe。脚本支持仓库内的 CARGO_TARGET_DIR；启动脚本支持 -Binary、-DataDir 显式路径。可选服务使用 `pwsh -NoProfile -File scripts/cargo.ps1 build --release --locked -p sumi-audio-server` 单独构建，产物名为 audio_server.exe。当前提供原生可执行文件和启动脚本，安装器尚未完成。
 
-默认数据目录为 %LOCALAPPDATA%/SPlayer/GPUI。更详细的运行与功能边界见 [原生桌面说明](apps/desktop-gpui/README.md)。
+默认数据目录为 `%LOCALAPPDATA%/Sumi/GPUI`。`SUMI_DATA_DIR` 可以覆盖该路径。更详细的运行与功能边界见 [原生桌面说明](apps/desktop-gpui/README.md)。
 
 ## 验证
 

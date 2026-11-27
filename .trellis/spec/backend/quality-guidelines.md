@@ -91,6 +91,33 @@ if snapshot.enabled {
 
 See `src/processor/lockfree_params.rs` for the pattern.
 
+### Implementation ownership and performance evidence
+
+Before implementing behavior, identify its existing owner and normal entry
+points. Extend or refactor that owner so there is one authoritative algorithm;
+avoid parallel implementations, compatibility layers without a current caller,
+and additive fixes that leave the original path in place.
+
+AudioPlayer has not been released, so compatibility with prior software
+releases is not required. Update active in-repository callers directly when
+changing an internal contract.
+
+When a change can affect runtime or memory performance, define a representative
+workload and record comparable before/after measurements. Separate callback
+cost, worker cost, pool storage, algorithm buffers, adapter buffers, and total
+process memory when each is relevant. Inspect algorithmic complexity and data
+movement for optimization opportunities, then make an optimization only when
+the measurements and behavior contract support it.
+
+When reporting a completed task, explain the algorithm and its data flow, name
+the measured metrics for performance-sensitive work, and state the validation
+that actually passed.
+
+User-visible UI changes also require paired native runtime evidence against the
+installed visual authority. Follow the [frontend quality check](../frontend/index.md)
+and [GPUI native contracts](../frontend/gpui-native.md); a successful build alone
+does not establish visual alignment.
+
 ### Config validation with `.clamp()`
 
 All user-facing numeric parameters must be clamped:
@@ -1057,11 +1084,13 @@ parameter changes and restart. Production allocation policy stays unchanged.
 See `crates/sumi-app/benches/stretch_candidate/allocations.rs` and
 `cargo test -p sumi-app --test stretch_candidate --release --locked`.
 
-Candidate DSP dependencies belong in dev-dependencies until their format,
-memory, timing and quality gates pass. Record actual achieved speed/pitch and
-compare worst indivisible processing steps against the callback period;
-average throughput alone cannot qualify a callback. Keep constructor heap,
-owned buffer bytes (which can exclude FFT plans) and process RSS distinct.
+Keep a candidate DSP dependency in dev-dependencies while it is used only by
+isolated screens. If a reusable kernel moves into shared worker code, expose it
+through an opt-in engine feature; that extraction does not clear its format,
+memory, timing or quality gates. Record actual achieved speed/pitch and compare
+worst indivisible processing steps against the callback period; average
+throughput alone cannot qualify a callback. Keep constructor heap, owned buffer
+bytes (which can exclude FFT plans) and process RSS distinct.
 
 For worker-based DSP experiments, qualify readiness and output with the same
 epoch. A raw ready-queue length can still count the old seek after a replacement
