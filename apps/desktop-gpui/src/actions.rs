@@ -8,7 +8,7 @@ use crate::{
 use gpui_kit::{AnyWindowHandle, App, Global, WeakEntity};
 use std::{sync::Arc, time::Instant};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Action {
     Shortcut(shortcuts::Action),
     Play,
@@ -57,11 +57,13 @@ pub fn init(
 
 pub fn dispatch(action: Action, cx: &mut App) {
     use crate::platform::{self, Request};
-    match action {
+    match &action {
         Action::ShowWindow => return platform::request(Request::Show(None), cx),
         Action::HideWindow => return platform::request(Request::Hide, cx),
         Action::Quit => return platform::request(Request::Quit, cx),
-        Action::DesktopLyricsSettings => return platform::request(Request::Show(Some(action)), cx),
+        Action::DesktopLyricsSettings => {
+            return platform::request(Request::Show(Some(action.clone())), cx);
+        }
         Action::RequestClose => {
             let preferences = cx.global::<crate::preferences::Preferences>();
             if preferences.remember_close_choice {
@@ -77,7 +79,7 @@ pub fn dispatch(action: Action, cx: &mut App) {
     let Some(owner) = cx.try_global::<Controller>() else {
         return;
     };
-    match action {
+    match &action {
         Action::Play | Action::Pause => {
             owner
                 .client
@@ -85,15 +87,15 @@ pub fn dispatch(action: Action, cx: &mut App) {
             return;
         }
         Action::SeekTo(position) => {
-            owner.client.send(Command::Seek(position));
+            owner.client.send(Command::Seek(*position));
             return;
         }
         Action::SetRepeat(mode) => {
-            owner.client.send(Command::Repeat(mode));
+            owner.client.send(Command::Repeat(*mode));
             return;
         }
         Action::SetShuffle(mode) => {
-            owner.client.send(Command::Shuffle(mode));
+            owner.client.send(Command::Shuffle(*mode));
             return;
         }
         Action::ToggleLike => {
@@ -120,14 +122,14 @@ pub fn dispatch(action: Action, cx: &mut App) {
         }
         _ => {}
     }
-    if let Action::Shortcut(shortcut) = action {
-        if shortcut == shortcuts::Action::DesktopLyrics {
+    if let Action::Shortcut(shortcut) = &action {
+        if *shortcut == shortcuts::Action::DesktopLyrics {
             crate::desktop_lyrics::toggle(cx);
             return;
         }
         let owner = cx.global::<Controller>();
         let command = shortcut_command(
-            shortcut,
+            *shortcut,
             &owner
                 .client
                 .playback
@@ -157,8 +159,8 @@ pub(crate) fn dispatch_view(action: Action, cx: &mut App) {
     );
     if let Err(error) = main.update(cx, |_, window, cx| {
         #[cfg(all(windows, feature = "native-probe"))]
-        if let Action::Probe(request) = action {
-            crate::native_probe::run_ui(request, &shell, &settings, &player, window, cx);
+        if let Action::Probe(request) = &action {
+            crate::native_probe::run_ui(request.clone(), &shell, &settings, &player, window, cx);
             return;
         }
         let _ = player.update(cx, |player, cx| player.dismiss_toolbox(window, cx));

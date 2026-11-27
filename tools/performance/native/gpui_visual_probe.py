@@ -69,7 +69,11 @@ SOURCE_FILES = (
     Path("apps/desktop-gpui/src/player/mod.rs"),
     Path("apps/desktop-gpui/src/recent/mod.rs"),
     Path("apps/desktop-gpui/src/search/mod.rs"),
+    Path("apps/desktop-gpui/src/search/native_probe.rs"),
+    Path("apps/desktop-gpui/src/search/results.rs"),
     Path("apps/desktop-gpui/src/shell.rs"),
+    Path("crates/sumi-app/src/application/catalog/types.rs"),
+    Path("crates/sumi-app/src/application/ncm/native_operations.rs"),
     Path("apps/desktop-gpui/src/settings/mod.rs"),
     Path("apps/desktop-gpui/src/settings/slider.rs"),
     Path("apps/desktop-gpui/src/library.rs"),
@@ -78,6 +82,10 @@ SOURCE_FILES = (
     Path("apps/desktop-gpui/src/value_slider/primitive.rs"),
     Path("apps/desktop-gpui/src/value_slider/range_overlay.rs"),
     Path("apps/desktop-gpui/scripts/make-visual-fixture.py"),
+    Path("apps/desktop-gpui/scripts/visual-fixtures/night-journal.png"),
+    Path("apps/desktop-gpui/scripts/visual-fixtures/coastal-signal.png"),
+    Path("apps/desktop-gpui/scripts/visual-fixtures/after-the-rain.png"),
+    Path("apps/desktop-gpui/scripts/visual-fixtures/autumn-notes.png"),
     Path("tools/performance/native/embedded.py"),
     Path("tools/performance/native/fixture.py"),
     Path("tools/performance/native/windows.py"),
@@ -147,6 +155,20 @@ def load_catalog(path=CATALOG):
         operation = scenario.get("operation")
         if operation not in OPERATIONS:
             raise ValueError(f"{scenario_id}: unsupported operation {operation!r}")
+        if "fixture_artwork" in scenario:
+            action = scenario.get("action")
+            if (
+                scenario["fixture_artwork"] != "matching_local_tracks"
+                or not isinstance(action, dict)
+                or action.get("kind") != "search_results_fixture"
+                or not isinstance(action.get("artwork_titles"), list)
+                or not action["artwork_titles"]
+                or not all(isinstance(title, str) and title for title in action["artwork_titles"])
+                or len(set(action["artwork_titles"])) != len(action["artwork_titles"])
+            ):
+                raise ValueError(
+                    f"{scenario_id}: matching fixture artwork requires search result titles"
+                )
         if operation in {"navigate", "navigate_and_upload"} and scenario.get("route", "cloud") not in ROUTES:
             raise ValueError(f"{scenario_id}: unsupported route {scenario.get('route')!r}")
         if operation == "navigate" and scenario.get("route") not in PROBE_ROUTES:
@@ -258,15 +280,28 @@ def inspect_scene(endpoint, route=None):
     return visual_action(endpoint, action)
 
 
-def activate_scene(endpoint, window, scenario):
+def wait_for_route(endpoint, route, timeout=20):
+    deadline = time.monotonic() + timeout
+    last_state = None
+    while time.monotonic() < deadline:
+        last_state = inspect_scene(endpoint, route)
+        if last_state.get("route_matches"):
+            return last_state
+        time.sleep(0.05)
+    raise TimeoutError(f"route did not settle before the next UI action: {route}; state={last_state}")
+
+
+def activate_scene(endpoint, window, scenario, tracks=None):
     operation = scenario["operation"]
     if operation in {"navigate", "navigate_and_upload"}:
         route = scenario.get("route", "cloud")
         visual_action(endpoint, {"kind": "navigate", "route": route})
+        wait_for_route(endpoint, route)
         if operation == "navigate_and_upload":
             visual_action(endpoint, {"kind": "cloud_upload", "open": True})
     elif operation in {"settings", "account", "desktop_lyrics", "queue", "full_player"}:
         visual_action(endpoint, {"kind": "navigate", "route": "home"})
+        wait_for_route(endpoint, "home")
         if operation == "settings":
             visual_action(endpoint, {"kind": "settings", "category": scenario["category"]})
         elif operation == "account":
@@ -282,6 +317,18 @@ def activate_scene(endpoint, window, scenario):
         visual_action(endpoint, {"kind": "navigate_playlist"})
     action = scenario.get("action")
     if action is not None:
+        action = dict(action)
+        if scenario.get("fixture_artwork") == "matching_local_tracks":
+            tracks_by_title = {track["title"]: track["media_id"] for track in tracks or []}
+            titles = action.pop("artwork_titles")
+            missing_titles = [title for title in titles if title not in tracks_by_title]
+            if missing_titles:
+                raise ValueError(
+                    f"{scenario['id']}: local artwork tracks are missing {missing_titles}"
+                )
+            action["artwork_cache_keys"] = {
+                title: tracks_by_title[title] for title in titles
+            }
         visual_action(endpoint, action)
 
 
@@ -530,7 +577,7 @@ def capture(args):
                         playback = prepare_track(endpoint, tracks)
                         manifest["fixture"]["playback"] = "paused_local_track"
                         result["playback_state"] = playback
-                    activate_scene(endpoint, window, scenario)
+                    activate_scene(endpoint, window, scenario, tracks)
                     state = readiness_state(endpoint, window, scenario, account)
                     capture_window = window
                     if scenario["operation"] == "desktop_lyrics":

@@ -31,18 +31,25 @@
     {
       "route": "search",
       "implementation": "partial",
-      "visual": "pending",
+      "visual": "partial",
       "behavior": "partial",
-      "evidence": "tmp/gpui-rewrite/search-qa",
+      "evidence": ".trellis/research/11-12-multi-provider-search/research/catalog-s3-search-ui-implementation-20261126.md",
       "remaining": [
-        "QM/KG services",
+        "QQ artist query for 周杰伦 returns provider business error 2001; 陈奕迅 returns 10 matched results",
+        "QQ/KG account flows, playback metadata handoff, and actual playback/download acceptance",
+        "paired album, artist and playlist search visuals, motion and actual IME acceptance",
         "complete result menus and feedback states",
-        "paired motion and actual IME acceptance"
+        "theme, DPI and physical-input acceptance"
       ],
       "implemented_behaviors": [
         "bounded persistent search history",
         "delete entry and clear with focus restoration",
-        "independent hotword/suggestion/result request lanes"
+        "independent hotword/suggestion/result request lanes",
+        "provider-aware NCM/QM/KG result routes for tracks, albums, artists and playlists",
+        "anonymous live baseline matrix verified 11 of 12 provider/category results and 9 pagination increases; alternate QQ artist query returned 10 results with artwork",
+        "QQ album request capped at 30 items with live 30-to-60 result continuation",
+        "QQ/KG read-only album, artist and playlist details with continuation, truthful artist totals and album artwork; 8 native detail scenarios accepted",
+        "anonymous QQ/KG lyric requests verified with 53/73 timed lines; these receipts do not accept actual playback or downloads"
       ]
     },
     {

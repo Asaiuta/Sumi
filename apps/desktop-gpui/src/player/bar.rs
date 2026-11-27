@@ -134,6 +134,7 @@ impl PlayerView {
                                         crate::navigation::Route::Search(
                                             this.playback.title.clone(),
                                             crate::ncm::Kind::Song,
+                                            sumi_app::application::catalog::Provider::Ncm,
                                         ),
                                     ));
                                 }

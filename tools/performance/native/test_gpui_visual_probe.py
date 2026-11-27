@@ -2,10 +2,77 @@ import json
 import unittest
 
 from embedded import ApplicationError, validate_response
-from gpui_visual_probe import CATALOG, SOURCE_FILES, load_catalog, selected_scenarios
+from gpui_visual_probe import (
+    CATALOG,
+    SOURCE_FILES,
+    activate_scene,
+    load_catalog,
+    selected_scenarios,
+)
 
 
 class GpuiVisualProbeTests(unittest.TestCase):
+    def test_scene_action_waits_until_navigation_has_reached_its_route(self):
+        class DelayedEndpoint:
+            def __init__(self):
+                self.calls = []
+                self.actions = []
+                self.pending_route_checks = 0
+
+            def request(self, path, body, timeout):
+                self.assert_visual_request(path, body)
+                action = body["action"]
+                self.calls.append(action["kind"])
+                self.actions.append(action)
+                if action["kind"] == "navigate":
+                    self.pending_route_checks = 1
+                    return {}
+                if action["kind"] == "inspect":
+                    if self.pending_route_checks:
+                        self.pending_route_checks -= 1
+                        return {"route_matches": False}
+                    return {"route_matches": True}
+                return {}
+
+            @staticmethod
+            def assert_visual_request(path, body):
+                if path != "/ui/visual" or "action" not in body:
+                    raise AssertionError("unexpected visual probe request")
+
+        endpoint = DelayedEndpoint()
+        activate_scene(
+            endpoint,
+            None,
+            {
+                "operation": "navigate",
+                "route": "search",
+                "action": {
+                    "kind": "search_results_fixture",
+                    "artwork_titles": ["Fixture Result", "Other Result"],
+                },
+                "fixture_artwork": "matching_local_tracks",
+            },
+            tracks=[
+                {"title": "Fixture Result", "media_id": "first-fixture-media-id"},
+                {"title": "Other Result", "media_id": "second-fixture-media-id"},
+            ],
+        )
+
+        self.assertEqual(
+            endpoint.calls,
+            ["navigate", "inspect", "inspect", "search_results_fixture"],
+        )
+        self.assertEqual(
+            endpoint.actions[-1],
+            {
+                "kind": "search_results_fixture",
+                "artwork_cache_keys": {
+                    "Fixture Result": "first-fixture-media-id",
+                    "Other Result": "second-fixture-media-id",
+                },
+            },
+        )
+
     def test_source_manifest_covers_the_shared_and_settings_slider_drawers(self):
         sources = {path.as_posix() for path in SOURCE_FILES}
         self.assertTrue(
@@ -15,6 +82,12 @@ class GpuiVisualProbeTests(unittest.TestCase):
                 "apps/desktop-gpui/src/value_slider/numeric.rs",
                 "apps/desktop-gpui/src/value_slider/primitive.rs",
                 "apps/desktop-gpui/src/value_slider/range_overlay.rs",
+                "apps/desktop-gpui/src/search/results.rs",
+                "apps/desktop-gpui/src/search/native_probe.rs",
+                "crates/sumi-app/src/application/catalog/types.rs",
+                "crates/sumi-app/src/application/ncm/native_operations.rs",
+                "apps/desktop-gpui/scripts/visual-fixtures/night-journal.png",
+                "apps/desktop-gpui/scripts/visual-fixtures/after-the-rain.png",
             }
             <= sources
         )

@@ -8,7 +8,7 @@ use crate::{
     latest_request::LatestRequest,
     navigation::{Navigate, Route},
 };
-use data::{CollectionKind, Detail, DetailRoute, PageRequest};
+use data::{CollectionKind, CollectionRoute, Detail, DetailRoute, PageRequest};
 use gpui_kit::{
     component::input::{InputEvent, InputState},
     *,
@@ -16,8 +16,8 @@ use gpui_kit::{
 use std::sync::Arc;
 
 enum Request {
-    Initial(DetailRoute),
-    Page(DetailRoute, PageRequest),
+    Initial(CollectionRoute),
+    Page(CollectionRoute, PageRequest),
 }
 enum Response {
     Initial(Box<Detail>),
@@ -37,7 +37,8 @@ pub struct OnlineView {
     edit_work: Option<Task<()>>,
     _edit_input: Subscription,
     client: Arc<Client>,
-    route: Option<DetailRoute>,
+    route: Option<CollectionRoute>,
+    collection_generation: u64,
     detail: Option<Detail>,
     input: Entity<InputState>,
     query: String,
@@ -73,6 +74,71 @@ probe_content!(OnlineView, |view| (
     view.detail.is_some()
 ));
 impl OnlineView {
+    #[cfg(all(windows, feature = "native-probe"))]
+    pub(crate) fn probe_load_more(&mut self, cx: &mut Context<Self>) {
+        self.load_more(cx);
+    }
+
+    #[cfg(all(windows, feature = "native-probe"))]
+    pub(crate) fn probe_detail(&self) -> serde_json::Value {
+        let route = self.route.as_ref().map(|route| {
+            let (provider, native_id) = route
+                .catalog_collection()
+                .map(|collection| {
+                    (
+                        match collection.id.provider() {
+                            sumi_app::application::catalog::Provider::Ncm => "ncm",
+                            sumi_app::application::catalog::Provider::Qq => "qq",
+                            sumi_app::application::catalog::Provider::Kugou => "kugou",
+                        },
+                        collection.id.native_id().to_owned(),
+                    )
+                })
+                .or_else(|| route.ncm_route().map(|route| ("ncm", route.id.to_string())))
+                .unwrap_or(("unknown", String::new()));
+            serde_json::json!({
+                "provider": provider,
+                "native_id": native_id,
+                "kind": match route.kind() {
+                    CollectionKind::Album => "album",
+                    CollectionKind::Artist => "artist",
+                    CollectionKind::Playlist => "playlist",
+                },
+                "albums": route.albums(),
+            })
+        });
+        let detail = self.detail.as_ref().map(|detail| {
+            serde_json::json!({
+                "title": detail.collection.title,
+                "artwork_url": detail.collection.artwork_url,
+                "track_count": detail.tracks.len(),
+                "album_count": detail.albums.len(),
+                "album_total": detail.collection.album_count,
+                "track_ids": detail.tracks.iter().take(8)
+                    .filter_map(|track| track.id.track().map(|id| id.to_string()))
+                    .collect::<Vec<_>>(),
+                "album_ids": detail.albums.iter().take(8)
+                    .map(|album| album.id.native_id())
+                    .collect::<Vec<_>>(),
+                "album_artworks": detail.albums.iter().map(|album| {
+                    serde_json::json!({
+                        "id": album.id.native_id(),
+                        "title": album.title,
+                        "url": album.artwork_url,
+                    })
+                }).collect::<Vec<_>>(),
+                "tracks_more": detail.more,
+                "albums_more": detail.more_albums,
+            })
+        });
+        serde_json::json!({
+            "route": route,
+            "loading": self.loading,
+            "error": self.error.as_ref().map(ToString::to_string),
+            "detail": detail,
+        })
+    }
+
     pub(crate) fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.active != active {
             self.active = active;
@@ -159,6 +225,7 @@ impl OnlineView {
             active: false,
             client,
             route: None,
+            collection_generation: 0,
             detail: None,
             input,
             query: String::new(),
@@ -188,17 +255,53 @@ impl OnlineView {
         }
     }
     pub fn configure(&mut self, route: DetailRoute, window: &mut Window, cx: &mut Context<Self>) {
+        self.configure_route(CollectionRoute::Ncm(route), window, cx);
+    }
+
+    pub fn configure_catalog(
+        &mut self,
+        collection: sumi_app::application::catalog::CatalogCollection,
+        albums: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.configure_route(
+            CollectionRoute::from_catalog(collection, albums),
+            window,
+            cx,
+        );
+    }
+
+    fn configure_route(
+        &mut self,
+        route: CollectionRoute,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.selection.exit();
         self.edit_open = false;
-        let same = self.route.is_some_and(|old| old.same_collection(route));
-        self.route = Some(route);
-        self.collapsed = route.albums;
+        let same = self
+            .route
+            .as_ref()
+            .is_some_and(|old| old.same_collection(&route));
+        let section_loaded = self.detail.as_ref().is_some_and(|detail| {
+            if route.albums() {
+                detail.albums_query.is_some() || !route.is_catalog()
+            } else {
+                detail.track_query.is_some() || !route.is_catalog()
+            }
+        });
+        if !same {
+            self.collection_generation = self.collection_generation.wrapping_add(1);
+        }
+        self.route = Some(route.clone());
+        self.collapsed = route.albums();
         self.description_open = false;
         self.scroll.reset();
         self.input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.query.clear();
-        if !same || self.detail.is_none() {
+        if !same || self.detail.is_none() || !section_loaded {
             self.detail = None;
             self.search = Arc::default();
             self.filter(cx);
@@ -211,12 +314,12 @@ impl OnlineView {
         }
     }
     fn reload(&mut self, cx: &mut Context<Self>) {
-        if let Some(route) = self.route {
+        if let Some(route) = self.route.clone() {
             self.request(Request::Initial(route), cx);
         }
     }
     fn sort_scope(&self) -> &'static str {
-        match self.route.map(|r| r.kind) {
+        match self.route.as_ref().map(CollectionRoute::kind) {
             Some(CollectionKind::Album) => "album",
             Some(CollectionKind::Artist) => "artist",
             _ => "playlist",
@@ -240,15 +343,16 @@ impl OnlineView {
             return;
         };
         let app = self.client.services.clone();
+        let collection_generation = self.collection_generation;
         let subscription_revision = self.subscription_state.revision();
         let work = cx.background_executor().spawn(async move {
             let result = match &request {
-                Request::Initial(route) => data::load(&app, *route)
+                Request::Initial(route) => data::load(&app, route.clone(), collection_generation)
                     .await
                     .map(|d| Response::Initial(Box::new(d))),
-                Request::Page(route, page) => {
-                    data::page(&app, *route, page).await.map(Response::Page)
-                }
+                Request::Page(route, page) => data::page(&app, route.clone(), page)
+                    .await
+                    .map(Response::Page),
             }
             .map_err(|e| crate::i18n::error(&e));
             (request, result)
@@ -266,44 +370,84 @@ impl OnlineView {
                     this.loading = false;
                     match result {
                         Ok(Response::Initial(mut detail)) => {
-                            if let Request::Initial(route) = request {
+                            if let Request::Initial(CollectionRoute::Ncm(route)) = request {
                                 this.subscription_state.merge(
                                     subscription_revision,
                                     route,
                                     &mut detail,
                                 );
                             }
+                            if let Some(CollectionRoute::Catalog { collection, .. }) =
+                                this.route.as_mut()
+                                && collection.id == detail.collection.id
+                            {
+                                collection.album_count = detail
+                                    .collection
+                                    .album_count
+                                    .or(collection.album_count);
+                            }
                             this.detail = Some(*detail);
                         }
                         Ok(Response::Page(page)) => {
+                            let total_count = page.total_count;
+                            let page_has_more = page.more;
                             if let Some(detail) = &mut this.detail {
-                                let albums =
-                                    matches!(request, Request::Page(_, PageRequest::Albums { .. }));
-                                let items = if albums {
-                                    &mut detail.albums
-                                } else {
-                                    &mut detail.tracks
-                                };
-                                let mut have: std::collections::HashSet<_> =
-                                    items.iter().map(|e| e.id).collect();
-                                for item in page.items.into_iter().filter(|e| have.insert(e.id)) {
-                                    if !albums {
-                                        detail.duration += item.duration;
+                                match page.items {
+                                    data::PageItems::Tracks(items) => {
+                                        let mut have = detail
+                                            .tracks
+                                            .iter()
+                                            .map(|entry| entry.id)
+                                            .collect::<std::collections::HashSet<_>>();
+                                        detail
+                                            .tracks
+                                            .extend(items.into_iter().filter(|entry| have.insert(entry.id)));
+                                        if let Request::Page(
+                                            CollectionRoute::Ncm(route),
+                                            PageRequest::Ncm(
+                                                sumi_app::application::ncm::collection::PageRequest::Tracks { ids, .. },
+                                            ),
+                                        ) = &request
+                                            && route.kind == CollectionKind::Playlist
+                                        {
+                                            detail.missing.drain(..ids.len());
+                                        }
+                                        detail.next_offset = page.next_offset;
+                                        detail.more = page.more || !detail.missing.is_empty();
+                                        if matches!(&request, Request::Page(CollectionRoute::Catalog { .. }, _)) {
+                                            detail.track_continuation = page.continuation;
+                                        }
                                     }
-                                    items.push(item);
-                                }
-                                if albums {
-                                    detail.albums_offset = page.next_offset;
-                                    detail.more_albums = page.more;
-                                } else {
-                                    if let Request::Page(route, PageRequest::Tracks { ids, .. }) =
-                                        &request
-                                        && route.kind == CollectionKind::Playlist
-                                    {
-                                        detail.missing.drain(..ids.len());
+                                    data::PageItems::Albums(items) => {
+                                        let mut have = detail
+                                            .albums
+                                            .iter()
+                                            .map(|album| album.id.clone())
+                                            .collect::<std::collections::HashSet<_>>();
+                                        detail
+                                            .albums
+                                            .extend(items.into_iter().filter(|album| have.insert(album.id.clone())));
+                                        detail.albums_offset = page.next_offset;
+                                        detail.more_albums = page_has_more;
+                                        detail.collection.album_count = total_count
+                                            .or_else(|| {
+                                                (!page_has_more)
+                                                    .then_some(detail.albums.len() as u64)
+                                            })
+                                            .or(detail.collection.album_count);
+                                        if let Some(CollectionRoute::Catalog { collection, .. }) =
+                                            this.route.as_mut()
+                                            && collection.id == detail.collection.id
+                                        {
+                                            collection.album_count = detail
+                                                .collection
+                                                .album_count
+                                                .or(collection.album_count);
+                                        }
+                                        if matches!(&request, Request::Page(CollectionRoute::Catalog { .. }, _)) {
+                                            detail.albums_continuation = page.continuation;
+                                        }
                                     }
-                                    detail.next_offset = page.next_offset;
-                                    detail.more = page.more || !detail.missing.is_empty();
                                 }
                             }
                         }
@@ -334,7 +478,7 @@ impl OnlineView {
                             this.search.as_ref().clone()
                         };
                         index.append(added);
-                        if this.route.is_some_and(|r| r.kind == CollectionKind::Album) {
+                        if this.route.as_ref().is_some_and(|r| r.kind() == CollectionKind::Album) {
                             index = index.with_album_discs(
                                 detail
                                     .tracks
@@ -360,7 +504,7 @@ impl OnlineView {
     }
     fn more(&self) -> bool {
         self.detail.as_ref().is_some_and(|d| {
-            if self.route.is_some_and(|r| r.albums) {
+            if self.route.as_ref().is_some_and(CollectionRoute::albums) {
                 d.more_albums
             } else {
                 d.more
@@ -370,9 +514,9 @@ impl OnlineView {
     fn resume_playlist(&mut self, cx: &mut Context<Self>) {
         if self.active
             && self.error.is_none()
-            && self
-                .route
-                .is_some_and(|r| r.kind == CollectionKind::Playlist && !r.albums)
+            && self.route.as_ref().is_some_and(|route| {
+                matches!(route, CollectionRoute::Ncm(ncm) if ncm.kind == CollectionKind::Playlist && !ncm.albums)
+            })
         {
             self.load_more(cx);
         }
@@ -381,17 +525,44 @@ impl OnlineView {
         if !self.active || self.loading || !self.more() {
             return;
         }
-        let (Some(route), Some(detail)) = (self.route, self.detail.as_ref()) else {
+        let (Some(route), Some(detail)) = (self.route.clone(), self.detail.as_ref()) else {
             return;
         };
-        let page = if route.albums {
-            PageRequest::Albums {
-                offset: detail.albums_offset,
+        let page = match &route {
+            CollectionRoute::Ncm(ncm) if ncm.albums => PageRequest::Ncm(
+                sumi_app::application::ncm::collection::PageRequest::Albums {
+                    offset: detail.albums_offset,
+                },
+            ),
+            CollectionRoute::Ncm(_) => PageRequest::Ncm(
+                sumi_app::application::ncm::collection::PageRequest::Tracks {
+                    offset: detail.next_offset,
+                    ids: detail.missing.iter().take(200).copied().collect(),
+                },
+            ),
+            CollectionRoute::Catalog { albums: true, .. } => {
+                let (Some(query), Some(continuation)) = (
+                    detail.albums_query.clone(),
+                    detail.albums_continuation.clone(),
+                ) else {
+                    return;
+                };
+                PageRequest::Catalog {
+                    query,
+                    continuation,
+                }
             }
-        } else {
-            PageRequest::Tracks {
-                offset: detail.next_offset,
-                ids: detail.missing.iter().take(200).copied().collect(),
+            CollectionRoute::Catalog { albums: false, .. } => {
+                let (Some(query), Some(continuation)) = (
+                    detail.track_query.clone(),
+                    detail.track_continuation.clone(),
+                ) else {
+                    return;
+                };
+                PageRequest::Catalog {
+                    query,
+                    continuation,
+                }
             }
         };
         self.request(Request::Page(route, page), cx);
@@ -400,10 +571,14 @@ impl OnlineView {
         if self.prepare.is_some() {
             return;
         }
-        let (Some(route), Some(detail)) = (self.route, self.detail.as_ref()) else {
+        let (Some(route), Some(detail)) = (self.route.clone(), self.detail.as_ref()) else {
             return;
         };
         let account = detail.account;
+        if route.is_catalog() {
+            crate::feedback::show(crate::tr!("search.provider_playback_unavailable"), true, cx);
+            return;
+        }
         let tracks: Vec<_> = self
             .visible
             .iter()
@@ -429,7 +604,8 @@ impl OnlineView {
                 this.prepare = None;
                 let still_showing_collection = this
                     .route
-                    .is_some_and(|current| current.same_collection(route))
+                    .as_ref()
+                    .is_some_and(|current| current.same_collection(&route))
                     && this
                         .detail
                         .as_ref()
@@ -446,7 +622,7 @@ impl OnlineView {
         if self.subscription.is_some() {
             return;
         }
-        let Some(route) = self.route else {
+        let Some(route) = self.route.as_ref().and_then(CollectionRoute::ncm_route) else {
             return;
         };
         let app = self.client.services.clone();
@@ -462,7 +638,9 @@ impl OnlineView {
                 match result {
                     Ok(selected) => {
                         this.subscription_state.confirm(route, selected);
-                        if this.route.is_some_and(|r| r.same_collection(route))
+                        if this.route.as_ref().is_some_and(|r| {
+                            matches!(r, CollectionRoute::Ncm(current) if current.same_collection(route))
+                        })
                             && let Some(detail) = &mut this.detail
                         {
                             detail.subscribed = Some(selected);

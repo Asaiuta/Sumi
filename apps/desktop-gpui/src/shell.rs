@@ -15,6 +15,15 @@ mod sidebar;
 pub use header::WindowHeader;
 use sidebar::Sidebar;
 
+#[cfg(all(windows, feature = "native-probe"))]
+pub(crate) struct ProbeViews {
+    pub account: Entity<crate::account::AccountView>,
+    pub cloud: Entity<crate::cloud::CloudView>,
+    pub liked: Entity<crate::liked::LikedView>,
+    pub search: Entity<crate::search::SearchView>,
+    pub online: Entity<crate::online::OnlineView>,
+}
+
 pub struct Shell {
     client: Arc<Client>,
     sources: Entity<crate::media_sources::Sources>,
@@ -76,18 +85,24 @@ impl Shell {
             "liked_online": self.liked.read(cx).probe_online(),
             "content": content,
             "settings_open": self.settings.read(cx).probe_category().is_some(),
+            "online": self.online.read(cx).probe_detail(),
         })
     }
 
     #[cfg(all(windows, feature = "native-probe"))]
-    pub(crate) fn probe_views(
-        &self,
-    ) -> (
-        Entity<crate::account::AccountView>,
-        Entity<crate::cloud::CloudView>,
-        Entity<crate::liked::LikedView>,
-    ) {
-        (self.account.clone(), self.cloud.clone(), self.liked.clone())
+    pub(crate) fn probe_views(&self) -> ProbeViews {
+        ProbeViews {
+            account: self.account.clone(),
+            cloud: self.cloud.clone(),
+            liked: self.liked.clone(),
+            search: self.search.clone(),
+            online: self.online.clone(),
+        }
+    }
+
+    #[cfg(all(windows, feature = "native-probe"))]
+    pub(crate) fn probe_online(&self, cx: &App) -> serde_json::Value {
+        self.online.read(cx).probe_detail()
     }
 
     pub fn open_search(&self, window: &mut Window, cx: &mut App) {
@@ -343,9 +358,12 @@ impl Shell {
             Route::Online(route) => self
                 .online
                 .update(cx, |view, cx| view.configure(route, window, cx)),
-            Route::Search(query, kind) => self
+            Route::CatalogCollection(collection, albums) => self.online.update(cx, |view, cx| {
+                view.configure_catalog(collection, albums, window, cx)
+            }),
+            Route::Search(query, kind, provider) => self
                 .search
-                .update(cx, |search, cx| search.configure(query, kind, cx)),
+                .update(cx, |search, cx| search.configure(query, kind, provider, cx)),
             Route::Artists | Route::Albums => self
                 .collections
                 .update(cx, |view, cx| view.configure(route, cx)),

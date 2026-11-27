@@ -427,6 +427,7 @@ impl RecognitionDialog {
                                 cx.emit(Navigate(Route::Search(
                                     query.clone(),
                                     crate::ncm::Kind::Song,
+                                    sumi_app::application::catalog::Provider::Ncm,
                                 )));
                             }
                         }))

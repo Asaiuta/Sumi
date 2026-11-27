@@ -1,11 +1,18 @@
-"""Generate silent, tagged WAVs and original artwork for paired UI captures."""
+"""Generate silent, tagged WAVs with the album artwork used by the reference UI."""
 import io
-import math
 from pathlib import Path
 import struct
 import sys
 
-from PIL import Image, ImageDraw
+from PIL import Image
+
+ARTWORK_DIRECTORY = Path(__file__).resolve().parent / 'visual-fixtures'
+ALBUM_ARTWORK = {
+    '夜行手记': ARTWORK_DIRECTORY / 'night-journal.png',
+    '潮汐之间': ARTWORK_DIRECTORY / 'coastal-signal.png',
+    '晴天以后': ARTWORK_DIRECTORY / 'after-the-rain.png',
+    '秋日信笺': ARTWORK_DIRECTORY / 'autumn-notes.png',
+}
 
 
 def chunk(kind, data):
@@ -18,22 +25,7 @@ def frame(kind, data):
 
 def create(destination):
     destination.mkdir(parents=True, exist_ok=False)
-    cover = Image.new('RGB', (512, 512))
-    for y in range(512):
-        for x in range(512):
-            glow = math.exp(-((x - 180) ** 2 + (y - 145) ** 2) / 30000)
-            rose = math.exp(-((x - 420) ** 2 + (y - 390) ** 2) / 17000)
-            cover.putpixel((x, y), (int(18 + 70 * glow + 70 * rose), int(16 + 70 * glow), int(50 + 130 * glow + 50 * rose)))
-    draw = ImageDraw.Draw(cover)
-    draw.ellipse((120, 70, 330, 280), fill=(220, 225, 246))
-    draw.ellipse((167, 43, 350, 243), fill=(65, 63, 135))
-    for i in range(28):
-        x, y = (i * 137 + 27) % 500, (i * 71 + 11) % 470
-        draw.ellipse((x, y, x + 2, y + 2), fill=(199, 200, 241))
-    draw.rectangle((0, 420, 512, 512), fill=(20, 18, 52))
-    cover.save(destination / 'cover.png')
-    encoded = io.BytesIO()
-    cover.save(encoded, format='JPEG', quality=95)
+    Image.open(ALBUM_ARTWORK['夜行手记']).convert('RGBA').save(destination / 'cover.png')
     lines = ['路灯把影子拉长', '如果明天还下雨', '城市的另一面', '沿着河岸散步', '把时间留在此刻', '月明かりの下で', '静かな夜に歌う', '风经过窗边']
     lyric_times = [0., 3.6, 7.5, 12., 16., 20., 24., 28.]
     tracks = [
@@ -53,7 +45,8 @@ def create(destination):
         album_directory = destination / album
         album_directory.mkdir(exist_ok=True)
         tags = b''.join(frame(k, b'\x01' + value.encode('utf-16')) for k, value in [('TIT2', title), ('TPE1', artist), ('TALB', album)])
-        tags += frame('APIC', b'\x00image/jpeg\x00\x03\x00' + encoded.getvalue())
+        cover_data = ALBUM_ARTWORK[album].read_bytes()
+        tags += frame('APIC', b'\x00image/png\x00\x03\x00' + cover_data)
         n = len(tags)
         id3 = b'ID3\x03\0\0' + bytes([(n >> shift) & 127 for shift in (21, 14, 7, 0)]) + tags
         metadata = chunk(b'id3 ', id3)

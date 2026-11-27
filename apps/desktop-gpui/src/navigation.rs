@@ -19,8 +19,13 @@ pub enum Route {
     ArtistAlbums(String),
     Album(String),
     Playlist(String),
-    Search(String, crate::ncm::Kind),
+    Search(
+        String,
+        crate::ncm::Kind,
+        sumi_app::application::catalog::Provider,
+    ),
     Online(crate::online::data::DetailRoute),
+    CatalogCollection(sumi_app::application::catalog::CatalogCollection, bool),
 }
 
 impl Route {
@@ -44,6 +49,7 @@ impl Route {
             Self::Recent => Page::Recent,
             Self::Search(..) => Page::Search,
             Self::Online(_) => Page::Online,
+            Self::CatalogCollection(..) => Page::Online,
         }
     }
 
@@ -67,6 +73,11 @@ impl Route {
                 crate::online::data::CollectionKind::Artist
                 | crate::online::data::CollectionKind::Playlist => SidebarItem::Home,
             }),
+            Self::CatalogCollection(collection, _) => Some(match collection.id.kind() {
+                sumi_app::application::catalog::CollectionKind::Album => SidebarItem::Library,
+                sumi_app::application::catalog::CollectionKind::Artist
+                | sumi_app::application::catalog::CollectionKind::Playlist => SidebarItem::Home,
+            }),
         }
     }
 
@@ -76,6 +87,7 @@ impl Route {
             Self::Online(route) if route.kind == crate::online::data::CollectionKind::Playlist => {
                 Some(SidebarSelection::Playlist(PlaylistKey::Online(route.id)))
             }
+            Self::CatalogCollection(_, _) => None,
             _ => self.sidebar_item().map(SidebarSelection::Navigation),
         }
     }
@@ -239,6 +251,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn search_history_restores_provider_identity() {
+        let ncm = Route::Search(
+            "query".into(),
+            crate::ncm::Kind::Song,
+            sumi_app::application::catalog::Provider::Ncm,
+        );
+        let qq = Route::Search(
+            "query".into(),
+            crate::ncm::Kind::Song,
+            sumi_app::application::catalog::Provider::Qq,
+        );
+        let mut history = History::default();
+
+        assert!(history.push(ncm.clone()));
+        assert!(history.push(qq));
+        assert!(history.back());
+
+        assert_eq!(history.current, ncm);
+    }
+
+    #[test]
     fn routes_resolve_to_their_sidebar_items() {
         let cases = [
             (Route::Home, Some(SidebarItem::Home)),
@@ -259,7 +292,11 @@ mod tests {
             (Route::Recent, Some(SidebarItem::Recent)),
             (Route::Playlist("P".into()), None),
             (
-                Route::Search("query".into(), crate::ncm::Kind::Song),
+                Route::Search(
+                    "query".into(),
+                    crate::ncm::Kind::Song,
+                    sumi_app::application::catalog::Provider::Ncm,
+                ),
                 Some(SidebarItem::Home),
             ),
             (
@@ -337,7 +374,11 @@ mod tests {
             (Route::Album("A".into()), Page::Library),
             (Route::Playlist("P".into()), Page::Library),
             (
-                Route::Search("query".into(), crate::ncm::Kind::Song),
+                Route::Search(
+                    "query".into(),
+                    crate::ncm::Kind::Song,
+                    sumi_app::application::catalog::Provider::Ncm,
+                ),
                 Page::Search,
             ),
             (

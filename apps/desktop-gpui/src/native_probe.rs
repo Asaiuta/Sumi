@@ -63,7 +63,11 @@ impl From<ProbeRoute> for crate::navigation::Route {
             ProbeRoute::FixtureArtist => Self::Artist("林雨声".into()),
             ProbeRoute::FixtureArtistAlbums => Self::ArtistAlbums("林雨声".into()),
             ProbeRoute::FixtureAlbum => Self::Album("夜行手记".into()),
-            ProbeRoute::Search => Self::Search("林雨声".into(), crate::ncm::Kind::Song),
+            ProbeRoute::Search => Self::Search(
+                "林雨声".into(),
+                crate::ncm::Kind::Song,
+                sumi_app::application::catalog::Provider::Ncm,
+            ),
             ProbeRoute::OnlineArtist => Self::Online(crate::online::data::DetailRoute::new(
                 crate::online::data::CollectionKind::Artist,
                 1,
@@ -154,6 +158,13 @@ enum Command {
     DownloadProgress,
     Diagnostics,
     Catalog,
+    CatalogLyrics {
+        track_id: sumi_app::TrackId,
+        provider_metadata: sumi_app::application::catalog::ProviderTrackMetadata,
+        title: String,
+        artist: Option<String>,
+        duration_secs: Option<f64>,
+    },
     LibraryRoots,
     WebdavSource {
         base_url: String,
@@ -218,27 +229,80 @@ enum Command {
 }
 
 /// A main-window operation whose completion is acknowledged to the collector.
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum VisualAction {
-    Inspect { route: Option<ProbeRoute> },
-    Navigate { route: ProbeRoute },
+    Inspect {
+        route: Option<ProbeRoute>,
+    },
+    Navigate {
+        route: ProbeRoute,
+    },
+    NavigateSearch {
+        keyword: String,
+        #[serde(default)]
+        provider: Option<String>,
+        #[serde(default, rename = "search_kind")]
+        kind: Option<String>,
+    },
+    NavigateCollection {
+        provider: String,
+        #[serde(rename = "collection_kind")]
+        kind: String,
+        id: String,
+        title: String,
+        artwork_url: Option<String>,
+        track_count: Option<u64>,
+        #[serde(default)]
+        album_count: Option<u64>,
+        #[serde(default)]
+        albums: bool,
+    },
     NavigatePlaylist,
-    Account { open: bool },
-    CloudUpload { open: bool },
+    Account {
+        open: bool,
+    },
+    CloudUpload {
+        open: bool,
+    },
     LikedOnline,
-    Settings { category: usize },
-    Locale { locale: crate::i18n::Locale },
-    MenuFixture { x: f32, y: f32 },
-    FeedbackFixture { index: u8 },
-    WindowVisibility { shown: bool },
-    Queue { open: bool },
-    FullPlayer { open: bool },
-    DesktopLyrics { open: bool },
-    PlaybackSpeed { open: bool },
+    Settings {
+        category: usize,
+    },
+    Locale {
+        locale: crate::i18n::Locale,
+    },
+    MenuFixture {
+        x: f32,
+        y: f32,
+    },
+    FeedbackFixture {
+        index: u8,
+    },
+    WindowVisibility {
+        shown: bool,
+    },
+    Queue {
+        open: bool,
+    },
+    FullPlayer {
+        open: bool,
+    },
+    DesktopLyrics {
+        open: bool,
+    },
+    PlaybackSpeed {
+        open: bool,
+    },
+    SearchResultsFixture {
+        artwork_cache_keys: std::collections::HashMap<String, String>,
+    },
+    LoadMore,
+    ScrollResultsToEnd,
+    OnlineLoadMore,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct UiRequest {
     id: u64,
     action: VisualAction,
@@ -297,16 +361,38 @@ fn visual(
     let settings = settings.upgrade().context("Settings are closed")?;
     let player = player.upgrade().context("Player is closed")?;
     // Inspection must preserve the very surfaces being measured.
-    if !matches!(action, VisualAction::Inspect { .. }) {
+    if !matches!(&action, VisualAction::Inspect { .. }) {
         player.update(cx, |view, cx| view.dismiss_toolbox(window, cx));
     }
-    let (account, cloud, liked) = shell.read(cx).probe_views();
+    let crate::shell::ProbeViews {
+        account,
+        cloud,
+        liked,
+        search,
+        online,
+    } = shell.read(cx).probe_views();
     match action {
         VisualAction::PlaybackSpeed { open } => {
             player.update(cx, |view, cx| view.probe_speed(open, window, cx))
         }
+        VisualAction::SearchResultsFixture { artwork_cache_keys } => search
+            .update(cx, |view, cx| {
+                view.probe_results_fixture(artwork_cache_keys, cx)
+            }),
+        VisualAction::LoadMore => search.update(cx, |view, cx| view.probe_load_more(cx)),
+        VisualAction::ScrollResultsToEnd => {
+            search.update(cx, |view, cx| view.probe_scroll_results_to_end(window, cx))
+        }
+        VisualAction::OnlineLoadMore => online.update(cx, |view, cx| view.probe_load_more(cx)),
         VisualAction::Inspect { route } => {
             let mut state = shell.read(cx).probe_state(route, cx);
+            if state["route"]
+                .as_str()
+                .is_some_and(|route| route.starts_with("Search("))
+            {
+                state["search"] = search.read(cx).probe_results();
+            }
+            state["online"] = shell.read(cx).probe_online(cx);
             let (full, queue) = player.read(cx).probe_surfaces();
             state["settings_category"] = settings.read(cx).probe_category().into();
             state["settings_cache"] = settings.read(cx).probe_cache(cx);
@@ -319,6 +405,73 @@ fn visual(
         }
         VisualAction::Navigate { route } => {
             shell.update(cx, |shell, cx| shell.navigate(route.into(), window, cx))
+        }
+        VisualAction::NavigateSearch {
+            keyword,
+            provider,
+            kind,
+        } => {
+            let provider = match provider.as_deref().unwrap_or("ncm") {
+                "ncm" => sumi_app::application::catalog::Provider::Ncm,
+                "qq" => sumi_app::application::catalog::Provider::Qq,
+                "kugou" => sumi_app::application::catalog::Provider::Kugou,
+                _ => bail!("Unknown probe search provider"),
+            };
+            let kind = match kind.as_deref().unwrap_or("song") {
+                "song" => crate::ncm::Kind::Song,
+                "album" => crate::ncm::Kind::Album,
+                "artist" => crate::ncm::Kind::Artist,
+                "playlist" => crate::ncm::Kind::Playlist,
+                _ => bail!("Unknown probe search kind"),
+            };
+            shell.update(cx, |shell, cx| {
+                shell.navigate(
+                    crate::navigation::Route::Search(keyword, kind, provider),
+                    window,
+                    cx,
+                )
+            })
+        }
+        VisualAction::NavigateCollection {
+            provider,
+            kind,
+            id,
+            title,
+            artwork_url,
+            track_count,
+            album_count,
+            albums,
+        } => {
+            use sumi_app::application::catalog::{
+                CatalogCollection, CollectionId, CollectionKind, Provider,
+            };
+            let provider = match provider.as_str() {
+                "ncm" => Provider::Ncm,
+                "qq" => Provider::Qq,
+                "kugou" => Provider::Kugou,
+                _ => bail!("Unknown probe collection provider"),
+            };
+            let kind = match kind.as_str() {
+                "album" => CollectionKind::Album,
+                "artist" => CollectionKind::Artist,
+                "playlist" => CollectionKind::Playlist,
+                _ => bail!("Unknown probe collection kind"),
+            };
+            let collection = CatalogCollection {
+                id: CollectionId::new(provider, kind, id)?,
+                title,
+                related_artists: Vec::new(),
+                artwork_url,
+                track_count,
+                album_count,
+            };
+            shell.update(cx, |shell, cx| {
+                shell.navigate(
+                    crate::navigation::Route::CatalogCollection(collection, albums),
+                    window,
+                    cx,
+                )
+            })
         }
         VisualAction::NavigatePlaylist => {
             let playlist = PLAYLIST
@@ -465,6 +618,31 @@ fn execute(
             json!({"diagnostics": app.diagnostics().snapshot()?.blocking_result()?})
         }
         Command::Catalog => json!({"tracks": app.library().catalog()?.blocking_result()?.tracks}),
+        Command::CatalogLyrics {
+            track_id,
+            provider_metadata,
+            title,
+            artist,
+            duration_secs,
+        } => {
+            let lyrics = app
+                .catalog()
+                .lyrics(
+                    track_id,
+                    Some(provider_metadata),
+                    title,
+                    artist,
+                    duration_secs,
+                    sumi_app::application::jobs::Cancellation::default(),
+                )?
+                .blocking_result()?;
+            json!({
+                "track_id": track_id,
+                "line_count": lyrics.len(),
+                "first_line": lyrics.first().map(|line| &line.text),
+                "timed_lines": lyrics.iter().filter(|line| line.time.is_finite()).count(),
+            })
+        }
         Command::LibraryRoots => json!({
             "roots": app.library().roots()?.blocking_result()?,
             "tasks": app.analysis().tasks(Some(sumi_app::application::analysis::tasks::TaskKind::LibraryScan), 500)?.blocking_result()?,

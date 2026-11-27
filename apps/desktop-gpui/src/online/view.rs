@@ -13,15 +13,19 @@ use gpui_kit::{
 
 impl OnlineView {
     fn actions(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let catalog = self.route.as_ref().is_some_and(CollectionRoute::is_catalog);
         let disabled = self.visible.is_empty()
-            || self.route.is_some_and(|r| r.albums)
+            || self.route.as_ref().is_some_and(CollectionRoute::albums)
             || self.prepare.is_some()
-            || self
-                .route
-                .is_some_and(|r| r.kind == CollectionKind::Playlist)
+            || !catalog
+                && self
+                    .route
+                    .as_ref()
+                    .is_some_and(|r| r.kind() == CollectionKind::Playlist)
                 && self.more();
         let view = cx.entity().downgrade();
         let owned = self.owned_playlist().is_some();
+        let collection_link = self.route.as_ref().and_then(super::data::collection_url);
         div()
             .h(px(36.))
             .flex()
@@ -44,26 +48,28 @@ impl OnlineView {
                 .disabled(disabled)
                 .on_click(cx.listener(|this, _, _, cx| this.play_all(false, cx))),
             )
-            .child(
-                ActionButton::labeled(
-                    "online-subscribe",
-                    if self
-                        .detail
-                        .as_ref()
-                        .is_some_and(|d| d.subscribed == Some(true))
-                    {
-                        crate::tr!("online.unsubscribe")
-                    } else {
-                        crate::tr!("online.subscribe")
-                    },
-                    36.,
+            .when(!catalog, |el| {
+                el.child(
+                    ActionButton::labeled(
+                        "online-subscribe",
+                        if self
+                            .detail
+                            .as_ref()
+                            .is_some_and(|d| d.subscribed == Some(true))
+                        {
+                            crate::tr!("online.unsubscribe")
+                        } else {
+                            crate::tr!("online.subscribe")
+                        },
+                        36.,
+                    )
+                    .icon(Icon::Heart)
+                    .round()
+                    .glyph(18.)
+                    .disabled(self.subscription.is_some())
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_subscription(cx))),
                 )
-                .icon(Icon::Heart)
-                .round()
-                .glyph(18.)
-                .disabled(self.subscription.is_some())
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_subscription(cx))),
-            )
+            })
             .child(
                 circle(
                     "online-more",
@@ -78,7 +84,6 @@ impl OnlineView {
                 .dropdown_menu(move |menu, _, _| {
                     let enqueue = view.clone();
                     let reload = view.clone();
-                    let copy = view.clone();
                     let batch = view.clone();
                     let rename = view.clone();
                     let delete = view.clone();
@@ -114,43 +119,34 @@ impl OnlineView {
                             )
                             .separator();
                     }
-                    menu.item(
+                    let mut menu = menu.item(
                         MenuItem::new(crate::tr!("library.add_to_play_queue"))
                             .disabled(disabled)
                             .on_click(move |_, _, cx| {
                                 let _ = enqueue.update(cx, |view, cx| view.play_all(true, cx));
                             }),
-                    )
-                    .item(MenuItem::new(crate::tr!("online.copy_link")).on_click(
-                        move |_, _, cx| {
-                            let _ = copy.update(cx, |view, cx| {
-                                if let Some(route) = view.route {
-                                    let kind = match route.kind {
-                                        CollectionKind::Album => "album",
-                                        CollectionKind::Artist => "artist",
-                                        CollectionKind::Playlist => "playlist",
-                                    };
-                                    cx.write_to_clipboard(ClipboardItem::new_string(format!(
-                                        "https://music.163.com/{kind}?id={}",
-                                        route.id
-                                    )));
-                                }
-                            });
-                        },
-                    ))
-                    .separator()
-                    .item(
-                        MenuItem::new(crate::tr!("assets.refresh")).on_click(move |_, _, cx| {
-                            let _ = reload.update(cx, |view, cx| view.reload(cx));
-                        }),
-                    )
+                    );
+                    if let Some(url) = collection_link.as_ref() {
+                        let url = url.clone();
+                        menu = menu.item(MenuItem::new(crate::tr!("online.copy_link")).on_click(
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                            },
+                        ));
+                    }
+                    menu.separator()
+                        .item(MenuItem::new(crate::tr!("assets.refresh")).on_click(
+                            move |_, _, cx| {
+                                let _ = reload.update(cx, |view, cx| view.reload(cx));
+                            },
+                        ))
                 }),
             )
             .child(div().flex_1())
             .child(crate::filter_input::filter_input(
                 "online-filter",
                 &self.input,
-                self.route.is_some_and(|r| r.albums),
+                self.route.as_ref().is_some_and(CollectionRoute::albums),
                 window,
                 cx,
             ))
@@ -159,22 +155,51 @@ impl OnlineView {
         let Some(detail) = &self.detail else {
             return div();
         };
-        let artist = self.route.is_some_and(|r| r.kind == CollectionKind::Artist);
+        let artist = self
+            .route
+            .as_ref()
+            .is_some_and(|route| route.kind() == CollectionKind::Artist);
         let mut fields = Vec::new();
-        if !artist && !detail.entry.artist.is_empty() {
-            fields.push((Icon::Mic, detail.entry.artist.clone()));
+        let artists = detail
+            .collection
+            .related_artists
+            .iter()
+            .map(|artist| artist.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" / ");
+        if !artist && !artists.is_empty() {
+            fields.push((Icon::Mic, artists));
         }
         fields.push((
             Icon::ListMusic,
-            crate::tf!("cloud.tracks", a0 = detail.tracks.len()),
+            crate::tf!(
+                "cloud.tracks",
+                a0 = detail
+                    .collection
+                    .track_count
+                    .unwrap_or(detail.tracks.len() as u64)
+            ),
         ));
         if artist {
-            fields.push((
-                Icon::Disc,
-                crate::tf!("library.albums", a0 = detail.albums.len()),
-            ));
+            let album_count = self.route.as_ref().and_then(|route| {
+                if route.is_catalog() {
+                    detail.collection.album_count.or_else(|| {
+                        (route.albums() && !detail.more_albums)
+                            .then_some(detail.albums.len() as u64)
+                    })
+                } else {
+                    Some(detail.albums.len() as u64)
+                }
+            });
+            if let Some(album_count) = album_count {
+                fields.push((Icon::Disc, crate::tf!("library.albums", a0 = album_count)));
+            }
         }
-        let duration = detail.duration;
+        let duration = detail
+            .tracks
+            .iter()
+            .map(|track| track.duration)
+            .sum::<f64>();
         if duration > 0. {
             fields.push((
                 Icon::Hourglass,
@@ -211,7 +236,11 @@ impl OnlineView {
         let badges = (!artist).then(|| {
             crate::detail_header::badges(
                 Icon::Globe,
-                if self.route.is_some_and(|r| r.kind == CollectionKind::Album) {
+                if self
+                    .route
+                    .as_ref()
+                    .is_some_and(|route| route.kind() == CollectionKind::Album)
+                {
                     Icon::Disc
                 } else {
                     Icon::ListMusic
@@ -221,11 +250,11 @@ impl OnlineView {
             .into_any_element()
         });
         crate::detail_header::DetailHeader {
-            title: detail.entry.name.clone(),
+            title: detail.collection.title.clone(),
             artist,
             image: detail
-                .entry
-                .cover
+                .collection
+                .artwork_url
                 .as_ref()
                 .and_then(|url| self.client.covers.get(url, 160., window)),
             collapsed: self.collapsed,
@@ -238,7 +267,7 @@ impl OnlineView {
         .when(artist, |el| el.child(self.tabs(window, cx)))
     }
     fn tabs(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let albums = self.route.is_some_and(|r| r.albums);
+        let albums = self.route.as_ref().is_some_and(CollectionRoute::albums);
         let x = motion::transition(
             "online-artist-tab",
             if albums { 90. } else { 18. },
@@ -273,9 +302,9 @@ impl OnlineView {
                         .cursor_pointer()
                         .child(label)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(mut route) = this.route {
-                                route.albums = tab;
-                                cx.emit(Navigate(Route::Online(route)));
+                            if let Some(mut route) = this.route.clone() {
+                                route.set_albums(tab);
+                                cx.emit(Navigate(super::data::navigation_route(route)));
                             }
                         }))
                 }),
@@ -295,8 +324,11 @@ impl OnlineView {
         let Some(detail) = &self.detail else {
             return self.status(cx);
         };
-        let albums = self.route.is_some_and(|r| r.albums);
-        let album_column = self.route.is_some_and(|r| r.kind != CollectionKind::Album);
+        let albums = self.route.as_ref().is_some_and(CollectionRoute::albums);
+        let album_column = self
+            .route
+            .as_ref()
+            .is_some_and(|route| route.kind() != CollectionKind::Album);
         let width = f32::from(window.viewport_size().width)
             - crate::theme::sidebar_width(
                 window.viewport_size().width.into(),
@@ -324,7 +356,7 @@ impl OnlineView {
             );
         }
         let observer = self.scroll.observe(cx, |this, y, cx| {
-            let collapsed = this.route.is_some_and(|r| r.albums) || y > px(10.);
+            let collapsed = this.route.as_ref().is_some_and(CollectionRoute::albums) || y > px(10.);
             if this.collapsed != collapsed {
                 this.collapsed = collapsed;
                 cx.notify();
@@ -399,21 +431,24 @@ impl OnlineView {
                                                 .skip(row * columns)
                                                 .take(columns)
                                                 .map(|entry| {
-                                                    let route = DetailRoute::from_entry(entry);
+                                                    let route = CollectionRoute::from_catalog(
+                                                        entry.clone(),
+                                                        false,
+                                                    );
                                                     crate::cover_card::CoverCard {
                                                         id: (
                                                             "artist-album",
-                                                            crate::ncm::entry_key(entry),
+                                                            super::data::collection_key(entry),
                                                         )
                                                             .into(),
-                                                        title: entry.name.clone(),
+                                                        title: entry.title.clone(),
                                                         subtitle: entry
                                                             .track_count
                                                             .map(|n| {
                                                                 crate::tf!("online.tracks", n = n)
                                                             })
                                                             .unwrap_or_default(),
-                                                        image: entry.cover.as_ref().and_then(
+                                                        image: entry.artwork_url.as_ref().and_then(
                                                             |url| {
                                                                 this.client.covers.get(
                                                                     url,
@@ -427,9 +462,11 @@ impl OnlineView {
                                                     }
                                                     .render(window, cx)
                                                     .on_click(cx.listener(move |_, _, _, cx| {
-                                                        if let Some(route) = route {
-                                                            cx.emit(Navigate(Route::Online(route)))
-                                                        }
+                                                        cx.emit(Navigate(
+                                                            super::data::navigation_route(
+                                                                route.clone(),
+                                                            ),
+                                                        ))
                                                     }))
                                                 }),
                                         )

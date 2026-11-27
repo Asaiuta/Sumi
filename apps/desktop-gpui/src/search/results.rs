@@ -1,8 +1,23 @@
 use super::*;
 use crate::assets::Icon;
 use crate::controls::{ActionButton, standard, tint};
-use crate::theme::tokens;
+use crate::theme::{cover, tokens};
 use gpui_kit::base::motion;
+use gpui_kit::base::{Tab, Tabs};
+
+pub(super) fn result_grid_dimensions(
+    kind: Kind,
+    viewport_width: f32,
+    collapsed_sidebar: bool,
+) -> (f32, usize) {
+    let width =
+        viewport_width - crate::theme::sidebar_width(viewport_width, collapsed_sidebar) - 46.;
+    let target_width = if kind == Kind::Artist { 140. } else { 160. };
+    let columns = ((width + 20.) / target_width)
+        .floor()
+        .clamp(1., u16::MAX as f32) as usize;
+    (width, columns)
+}
 
 impl SearchView {
     fn heading(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -69,7 +84,8 @@ impl SearchView {
                                         "search.search_results"
                                     ))),
                             ),
-                    ),
+                    )
+                    .child(provider_tabs(self.provider, cx)),
             )
             .child(
                 div()
@@ -90,6 +106,7 @@ impl SearchView {
                     )
                     .children(Kind::ALL.into_iter().enumerate().map(|(i, kind)| {
                         let query = self.keyword.clone();
+                        let provider = self.provider;
                         div()
                             .id(("search-kind", i))
                             .w(px(tab_width))
@@ -105,22 +122,112 @@ impl SearchView {
                             }))
                             .child(crate::ncm::kind_label(kind))
                             .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(Navigate(Route::Search(query.clone(), kind)))
+                                cx.emit(Navigate(Route::Search(query.clone(), kind, provider)))
                             }))
                     })),
             )
     }
     fn result_row(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        crate::online_track::row(
-            &self.items[index],
-            index,
-            true,
-            self.current_song,
-            &self.client,
-            window,
-            cx,
-        )
-        .into_any_element()
+        match &self.items[index] {
+            CatalogEntry::Track(track) if track.id.provider() == "ncm" => {
+                let entry = super::catalog_track_entry(track);
+                crate::online_track::row(
+                    &entry,
+                    index,
+                    true,
+                    self.current_song,
+                    &self.client,
+                    window,
+                    cx,
+                )
+                .into_any_element()
+            }
+            CatalogEntry::Track(track) => {
+                let entry = CatalogEntry::Track(track.clone());
+                let play = cx.listener(move |this, _, window, cx| {
+                    this.pick_catalog(entry.clone(), window, cx)
+                });
+                let artists = track
+                    .artists
+                    .iter()
+                    .map(|artist| artist.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                let duration = track.duration_secs.unwrap_or_default().max(0.0) as u64;
+                let artwork = track
+                    .artwork_url
+                    .as_deref()
+                    .and_then(|url| {
+                        self.client
+                            .covers
+                            .get(url, crate::track_row::cover_edge(cx), window)
+                    })
+                    .map(|image| {
+                        img(image)
+                            .size(px(crate::track_row::cover_edge(cx)))
+                            .rounded(px(8.))
+                            .into_any_element()
+                    })
+                    .unwrap_or_else(|| {
+                        cover(crate::track_row::cover_edge(cx), 8.).into_any_element()
+                    });
+                crate::track_row::TrackRow {
+                    like: crate::theme::circle(
+                        ("catalog-like", crate::ncm::track_key(track.id)),
+                        "assets.like",
+                        Icon::Heart,
+                        28.,
+                        crate::theme::colors(cx).accent,
+                    )
+                    .glyph(20.)
+                    .on_click(|_, _, cx| {
+                        cx.stop_propagation();
+                        crate::feedback::show(
+                            crate::tr!("search.provider_like_unavailable"),
+                            true,
+                            cx,
+                        );
+                    })
+                    .into_any_element(),
+                    id: ("catalog-track", crate::ncm::track_key(track.id)).into(),
+                    number: index + 1,
+                    current: false,
+                    title: crate::typography::label(track.title.clone()).into_any_element(),
+                    subtitle: div()
+                        .flex()
+                        .items_center()
+                        .min_w_0()
+                        .gap(px(4.))
+                        .when_some(track.quality_label.as_deref(), |el, quality| {
+                            el.child(crate::track_row::quality_tag(
+                                quality.to_owned(),
+                                if matches!(quality, "Lossless" | "Hi-Res") {
+                                    tokens::WARNING
+                                } else {
+                                    crate::theme::colors(cx).muted
+                                },
+                            ))
+                        })
+                        .child(crate::typography::label(artists))
+                        .into_any_element(),
+                    album: Some(
+                        crate::typography::label(
+                            track
+                                .album
+                                .as_ref()
+                                .map_or_else(String::new, |album| album.name.clone()),
+                        )
+                        .into_any_element(),
+                    ),
+                    artwork,
+                    duration: format!("{}:{:02}", duration / 60, duration % 60),
+                    size: None,
+                }
+                .render(window, cx, play)
+                .into_any_element()
+            }
+            CatalogEntry::Collection(_) => div().into_any_element(),
+        }
     }
     fn result_cards(
         &self,
@@ -145,22 +252,34 @@ impl SearchView {
                             .iter()
                             .skip(row * columns)
                             .take(columns)
-                            .map(|entry| {
+                            .filter_map(|entry| {
+                                let CatalogEntry::Collection(collection) = entry else {
+                                    return None;
+                                };
                                 let entry = entry.clone();
-                                crate::cover_card::CoverCard {
-                                    id: ("search-card", crate::ncm::entry_key(&entry)).into(),
-                                    title: entry.name.clone(),
-                                    subtitle: entry.artist.clone(),
-                                    image: entry.cover.as_ref().and_then(|url| {
-                                        self.client.covers.get(url, edge * 1.1, window)
-                                    }),
-                                    artist: self.kind == Kind::Artist,
-                                    edge,
-                                }
-                                .render(window, cx)
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| this.pick(entry.clone(), window, cx),
-                                ))
+                                Some(
+                                    crate::cover_card::CoverCard {
+                                        id: ("search-card", collection_key(collection)).into(),
+                                        title: collection.title.clone(),
+                                        subtitle: collection
+                                            .related_artists
+                                            .iter()
+                                            .map(|artist| artist.name.as_str())
+                                            .collect::<Vec<_>>()
+                                            .join(" / "),
+                                        image: collection.artwork_url.as_ref().and_then(|url| {
+                                            self.client.covers.get(url, edge * 1.1, window)
+                                        }),
+                                        artist: self.kind == Kind::Artist,
+                                        edge,
+                                    }
+                                    .render(window, cx)
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.pick_catalog(entry.clone(), window, cx)
+                                        },
+                                    )),
+                                )
                             }),
                     )
                     .into_any_element()
@@ -168,21 +287,12 @@ impl SearchView {
             .collect()
     }
     pub(super) fn results(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let width = f32::from(window.viewport_size().width)
-            - crate::theme::sidebar_width(
-                window.viewport_size().width.into(),
-                cx.global::<crate::preferences::Preferences>()
-                    .collapsed_sidebar,
-            )
-            - 46.;
-        let columns = ((width + 20.)
-            / (if self.kind == Kind::Artist {
-                140.
-            } else {
-                160.
-            }))
-        .floor()
-        .clamp(1., u16::MAX as f32) as usize;
+        let (width, columns) = result_grid_dimensions(
+            self.kind,
+            f32::from(window.viewport_size().width),
+            cx.global::<crate::preferences::Preferences>()
+                .collapsed_sidebar,
+        );
         let edge = (width - (columns - 1) as f32 * 20.) / columns as f32;
         let song = self.kind == Kind::Song;
         let content_rows = if song {
@@ -213,7 +323,12 @@ impl SearchView {
                             ActionButton::labeled("retry-search", crate::tr!("cloud.retry"), 32.)
                                 .icon(Icon::Refresh)
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.configure(this.keyword.clone(), this.kind, cx)
+                                    this.configure(
+                                        this.keyword.clone(),
+                                        this.kind,
+                                        this.provider,
+                                        cx,
+                                    )
                                 })),
                         ),
                         true,
@@ -246,7 +361,10 @@ impl SearchView {
                             self.scroll
                                 .render("search-list", cx, move |this, i, window, cx| {
                                     if i == content_rows {
-                                        if this.more && !this.loading && this.error.is_none() {
+                                        if this.continuation.is_some()
+                                            && !this.loading
+                                            && this.error.is_none()
+                                        {
                                             let view = cx.entity().downgrade();
                                             cx.defer(move |cx| {
                                                 let _ =
@@ -258,7 +376,7 @@ impl SearchView {
                                                 crate::tr!("account.loading")
                                             } else if this.error.is_some() {
                                                 crate::tr!("cloud.could_not_load_click_to_retry")
-                                            } else if this.more {
+                                            } else if this.continuation.is_some() {
                                                 crate::tr!("favorites.load_more")
                                             } else {
                                                 crate::tr!("cloud.no_more")
@@ -293,5 +411,77 @@ impl Render for SearchView {
         } else {
             div().absolute().w_0().h_0().child(dialog)
         }
+    }
+}
+
+fn provider_tabs(selected: Provider, cx: &mut Context<SearchView>) -> Tabs {
+    let colors = crate::theme::colors(cx);
+    Tabs::new("search-provider-tabs")
+        .w(px(160.))
+        .h(px(36.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .rounded_full()
+        .border_1()
+        .border_color(tint(colors.ink, 0.15))
+        .bg(tint(colors.ink, 0.03))
+        .p(px(2.))
+        .children(
+            [Provider::Ncm, Provider::Qq, Provider::Kugou]
+                .into_iter()
+                .enumerate()
+                .map(|(index, provider)| {
+                    let active = provider == selected;
+                    let label = match provider {
+                        Provider::Ncm => "NCM",
+                        Provider::Qq => "QM",
+                        Provider::Kugou => "KG",
+                    };
+                    Tab::new(("search-provider", index))
+                        .selected(active)
+                        .set_position(index + 1, 3)
+                        .flex_1()
+                        .h_full()
+                        .px(px(12.))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .text_size(px(13.))
+                        .text_color(rgb(colors.ink))
+                        .styles(|styles| {
+                            styles.selected(|style| {
+                                style
+                                    .bg(tint(colors.accent, 0.12))
+                                    .font_weight(FontWeight::MEDIUM)
+                            })
+                        })
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_provider(provider, cx);
+                        }))
+                }),
+        )
+}
+
+fn collection_key(collection: &sumi_app::application::catalog::CatalogCollection) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    collection.id.hash(&mut hasher);
+    hasher.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::result_grid_dimensions;
+    use crate::ncm::Kind;
+
+    #[test]
+    fn collection_grid_columns_match_the_rendered_search_layout() {
+        assert_eq!(result_grid_dimensions(Kind::Album, 1280., false), (994., 6));
+        assert_eq!(
+            result_grid_dimensions(Kind::Artist, 1280., false),
+            (994., 7)
+        );
     }
 }

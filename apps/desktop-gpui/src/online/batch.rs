@@ -6,8 +6,35 @@ use crate::{
 use sumi_app::application::ncm::native_operations::PlaylistEdit;
 
 impl OnlineView {
+    fn play_track(&mut self, row: usize, cx: &mut Context<Self>) {
+        let Some(entry) = self
+            .detail
+            .as_ref()
+            .and_then(|detail| {
+                self.visible
+                    .get(row)
+                    .and_then(|index| detail.tracks.get(*index))
+            })
+            .cloned()
+        else {
+            return;
+        };
+        let Some(track_id) = entry.id.track() else {
+            return;
+        };
+        if track_id.ncm().is_some() {
+            self.client.play_online(track_id);
+            return;
+        }
+        crate::feedback::show(crate::tr!("search.provider_playback_unavailable"), true, cx);
+    }
+
     pub(super) fn owned_playlist(&self) -> Option<(u64, (u64, u64))> {
-        let route = self.route.filter(|r| r.kind == CollectionKind::Playlist)?;
+        let route = self
+            .route
+            .as_ref()?
+            .ncm_route()
+            .filter(|r| r.kind == CollectionKind::Playlist)?;
         let detail = self.detail.as_ref()?;
         let account = detail.account?;
         (!detail.favorite && detail.creator_id == Some(account.0)).then_some((route.id, account))
@@ -43,6 +70,12 @@ impl OnlineView {
         .render(window, cx, Self::batch_action)
     }
     fn batch_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        if self.route.as_ref().is_some_and(CollectionRoute::is_catalog)
+            && !matches!(action, Action::SelectAll | Action::Invert | Action::Exit)
+        {
+            crate::feedback::show(crate::tr!("search.provider_playback_unavailable"), true, cx);
+            return;
+        }
         let Some(detail) = &self.detail else {
             return;
         };
@@ -153,7 +186,11 @@ impl OnlineView {
                     Ok(()) => {
                         if !this
                             .route
-                            .is_some_and(|r| r.id == id && r.kind == CollectionKind::Playlist)
+                            .as_ref()
+                            .and_then(|route| route.ncm_route())
+                            .is_some_and(|route| {
+                                route.id == id && route.kind == CollectionKind::Playlist
+                            })
                         {
                             cx.notify();
                             return;
@@ -214,7 +251,7 @@ impl OnlineView {
         self.edit_open = true;
         if let Some(detail) = &self.detail {
             self.edit_name.update(cx, |input, cx| {
-                input.set_value(detail.entry.name.clone(), window, cx)
+                input.set_value(detail.collection.title.clone(), window, cx)
             });
         }
         self.restore_focus = window.focused(cx);
@@ -343,7 +380,7 @@ impl OnlineView {
                 this.selection.toggle_visible(id);
                 cx.notify();
             } else {
-                this.client.play_online(id);
+                this.play_track(row, cx);
             }
         });
         let row_element = crate::online_track::presentation(
@@ -372,7 +409,7 @@ impl OnlineView {
                 this.selection.toggle_visible(id);
                 cx.notify();
             },
-            move |this, _| this.client.play_online(id),
+            move |this, cx| this.play_track(row, cx),
         )
         .context_menu(move |menu, _, cx| {
             let target = view
