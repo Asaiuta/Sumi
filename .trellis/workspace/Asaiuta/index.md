@@ -7,9 +7,9 @@
 ## Current Status
 
 <!-- @@@auto:current-status -->
-- **Active File**: `journal-1.md`
-- **Total Sessions**: 38
-- **Last Active**: 2026-11-24
+- **Active File**: `journal-2.md`
+- **Total Sessions**: 60
+- **Last Active**: 2026-11-27
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,8 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~1671 | Active |
+| `journal-2.md` | ~365 | Active |
+| `journal-1.md` | ~1973 | Archived |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +30,28 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 60 | 2026-11-27 | QQ 歌手专辑封面真实补缺验收 | - | `master` |
+| 59 | 2026-11-27 | QQ/酷狗歌手统计与详情视觉复验 | - | `master` |
+| 58 | 2026-11-27 | 多平台实时搜索标签与视觉复验 | - | `master` |
+| 57 | 2026-11-26 | QQ 歌手 query-specific 真实响应复核 | - | `master` |
+| 56 | 2026-11-26 | 多平台搜索真实响应与续页复验 | - | `master` |
+| 55 | 2026-11-26 | 多平台搜索 S3 本地验收收口 | - | `master` |
+| 54 | 2026-11-26 | 变速变调实机问题修复与共享target核验 | - | `master` |
+| 53 | 2026-11-26 | 多平台搜索 S3 接入与验收跟进 | - | `master` |
+| 52 | 2026-11-26 | 变速变调真实音乐两端试听确认及 AB 欠载跟进 | - | `master` |
+| 51 | 2026-11-26 | 变速窗口输入适配与 seek 槽争用修复 | - | `master` |
+| 50 | 2026-11-25 | 变速输出暂存移除与 worker 性能复测 | - | `master` |
+| 49 | 2026-11-25 | 本地歌词 P0 收口与多平台前置设计 | `d3416b0` | `master` |
+| 48 | 2026-11-25 | 变速变调生产接入：保留重采样剩余输出源区间 | - | `master` |
+| 47 | 2026-11-25 | GPUI 复制歌词缩放测量复用 | - | `master` |
+| 46 | 2026-11-25 | GPUI 设置搜索元数据投影 | - | `master` |
+| 45 | 2026-11-25 | 修复设置搜索可见性并通过 GPUI release gate | - | `master` |
+| 44 | 2026-11-25 | GPUI平台刷新通道续接 | - | `master` |
+| 43 | 2026-11-25 | 修正 Rust 缓存磁盘边界 | - | `master` |
+| 42 | 2026-11-24 | GPUI结构审查修复继续 | - | `master` |
+| 41 | 2026-11-24 | 复核每日推荐与云盘上传快照 | - | `master` |
+| 40 | 2026-11-24 | 每日推荐菜单与云盘上传状态收敛 | - | `master` |
+| 39 | 2026-11-24 | 每日推荐菜单与过期快照收敛 | - | `master` |
 | 38 | 2026-11-24 | GPUI 远程封面服务边界收敛 | - | `master` |
 | 37 | 2026-11-24 | GPUI 在线队列收敛 | - | `master` |
 | 36 | 2026-11-24 | GPUI 在线 DTO 收敛 | - | `master` |

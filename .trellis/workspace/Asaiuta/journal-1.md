@@ -1669,3 +1669,305 @@ Topics: [.trellis/research/11-24-gpui-structural-audit/online-features.md](../..
 ### Next Steps
 
 - 继续处理 GPUI 结构审查中未修复的问题。
+
+
+## Session 39: 每日推荐菜单与过期快照收敛
+<!-- trellis-session: v=3 fp=586de128e6a6e013 -->
+
+**Date**: 2026-11-24
+**Task**: 每日推荐菜单与过期快照收敛
+**Branch**: `master`
+
+### Summary
+
+每日推荐保留队列专属菜单语义，共用曲目菜单的剪贴板规则并集中账号版本/日期快照校验。复核修正审计中关于非 NCM 分享链接可达的错误描述。
+Topics: [.trellis/research/11-24-gpui-structural-audit/online-features.md](../../research/11-24-gpui-structural-audit/online-features.md)
+
+### Main Changes
+
+- 引入 DailyIdentity/DailySnapshot 和共用 clipboard_value；每日推荐行菜单改为可读的独立构建方法。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- cargo test -p sumi-desktop-gpui：217 passed、6 ignored；daily snapshot targeted test passed；cargo fmt package check、git diff --check passed。
+
+### Next Steps
+
+- 继续复核 online-features.md 的 cloud/upload 发现。
+
+
+## Session 40: 每日推荐菜单与云盘上传状态收敛
+<!-- trellis-session: v=3 fp=61fa2d7694492257 -->
+
+**Date**: 2026-11-24
+**Task**: 每日推荐菜单与云盘上传状态收敛
+**Branch**: `master`
+
+### Summary
+
+集中每日推荐行菜单的账号/日期快照校验并复用共享剪贴板规则。重构云盘上传快照与轮询，修正错误丢弃、行按钮重复、不可达大小分支和无条件重绘；复核纠正非 NCM 分享链接风险判断。
+Topics: [.trellis/research/11-24-gpui-structural-audit/online-features.md](../../research/11-24-gpui-structural-audit/online-features.md)
+
+### Main Changes
+
+- 增加 DailyIdentity/DailySnapshot、曲目菜单剪贴板值函数和云盘上传 RowProgress 快照；空闲等待 watch，传输中采样并按变化通知。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- cargo test -p sumi-app -p sumi-desktop-gpui：sumi-app 814 passed/5 ignored，stretch suites 15 passed；GPUI 218 passed/6 ignored。格式、diff 检查和双语 locale JSON 校验通过。
+
+### Next Steps
+
+- 继续处理 GPUI 结构审查中未修复的条目。
+
+
+## Session 41: 复核每日推荐与云盘上传快照
+<!-- trellis-session: v=3 fp=6f262a884cf6a07b -->
+
+**Date**: 2026-11-24
+**Task**: 复核每日推荐与云盘上传快照
+**Branch**: `master`
+
+### Summary
+
+复核先前的结构修复并发现两处状态身份不够精确：每日推荐按账号和日期无法区分同日刷新前后的结果，云盘 UI 又拆分保存服务已聚合的行与进度。改为以不可变推荐数据实例校验过期菜单，并让 UI 直接保存 RowProgress 快照。定向及联合测试通过，记录同步到审计条目。
+Topics: [.trellis/research/11-24-gpui-structural-audit/online-features.md](../../research/11-24-gpui-structural-audit/online-features.md)
+
+### Main Changes
+
+- 每日推荐菜单与播放回执绑定到确切的 Arc 推荐数据实例，拒绝同账号同日刷新前的过期行号。
+- 云盘上传 UI 统一保存服务 RowProgress 快照，去除 rows 与进度 HashMap 的重复投影状态。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- cargo test -p sumi-app -p sumi-desktop-gpui：sumi-app 814 passed、5 ignored；GPUI 218 passed、6 ignored；stretch 集成 15 passed。
+- 目标包 cargo fmt -- --check 与 git diff --check 通过。
+
+### Next Steps
+
+- 继续按 online-features.md 复核剩余条目。
+
+
+## Session 42: GPUI结构审查修复继续
+<!-- trellis-session: v=3 fp=f51a33b9c7ac2bde -->
+
+**Date**: 2026-11-24
+**Task**: GPUI结构审查修复继续
+**Branch**: `master`
+
+### Summary
+
+继续整份 GPUI 结构审查修复。用户明确要求根因级重构，且非必要不新增测试；若必须新增，先覆盖边界和失败条件并在旧实现上确认失败，再改实现。已从设置偏好移除无消费方字体项、删除永久禁用/无事件占位 UI，并把设置类别从整数索引改成语义枚举。其他专项代理继续歌词、client/model 与平台生命周期切片。
+Topics: [.trellis/spec/frontend/gpui-native.md](../../spec/frontend/gpui-native.md)
+
+### Main Changes
+
+- 已更新 GPUI 测试规则并开始设置分类及占位 UI 重构。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- 并行编译被共享工作区中各专项未收敛的类型变更阻塞，待修改完成后串行验证。
+
+### Next Steps
+
+- 继续完成整份审查中的待处理项，合并各专项后顺序验证并更新审查记录。
+
+
+## Session 43: 修正 Rust 缓存磁盘边界
+<!-- trellis-session: v=3 fp=c47d7eeb2cc62cf2 -->
+
+**Date**: 2026-11-25
+**Task**: 修正 Rust 缓存磁盘边界
+**Branch**: `master`
+
+### Summary
+
+根据业主更正收窄 AGENTS.md 的磁盘边界：允许必要的开发工具与 Codex 记忆位于其他盘，Rust 构建缓存和产物仍固定在项目盘。同步更新 GPUI 规范中的规则入口。
+Topics: [.trellis/spec/frontend/gpui-native.md](../../spec/frontend/gpui-native.md)
+
+### Main Changes
+
+- 更新仓库 AGENTS.md 和 GPUI 规范，保持 Cargo 包装脚本对 CARGO_HOME、target 与构建临时目录的仓库内约束。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- PowerShell 校验两份 locale JSON 均可解析且 1297 个键一致；git diff --check 通过。
+
+
+## Session 44: GPUI平台刷新通道续接
+<!-- trellis-session: v=3 fp=1888d5905c8bb004 -->
+
+**Date**: 2026-11-25
+**Task**: GPUI平台刷新通道续接
+**Branch**: `master`
+
+### Summary
+
+继续 11-24 GPUI 结构审查，完成平台刷新唤醒与请求队列解耦。独立复核未发现并发丢刷新，GPUI 与 sumi-app 测试通过；整份审查与 Windows 原生验收仍未完成。
+Topics: [.trellis/research/11-24-gpui-structural-audit.md](../../research/11-24-gpui-structural-audit.md), [.trellis/research/11-24-gpui-structural-audit/platform-lifecycle.md](../../research/11-24-gpui-structural-audit/platform-lifecycle.md)
+
+### Main Changes
+
+- 以独立容量为 1 的 wake channel 承载刷新 dirty bits，NativeOwner 用 tokio::select! 等待刷新与一般消息。
+- 添加刷新合并、请求队列满和消费期间再次刷新的边界测试，并扩展 owner/native/SMTC 消息发送方到分离通道后的类型。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- cargo check --all-targets -p sumi-desktop-gpui 通过。
+- cargo test -p sumi-desktop-gpui：224 passed，6 ignored。
+- cargo test -p sumi-app：814 passed、5 ignored；stretch candidate 5 passed，stretch delivery 10 passed。
+- 目标包格式检查、1297-key locale 检查与 git diff --check 通过。
+
+### Next Steps
+
+- 继续整份审查，优先复核设置搜索中非当前分类动态行状态可能陈旧的问题；Windows 原生托盘/SMTC 验收仍待完成。
+
+
+## Session 45: 修复设置搜索可见性并通过 GPUI release gate
+<!-- trellis-session: v=3 fp=ab5f0bf6282f1570 -->
+
+**Date**: 2026-11-25
+**Task**: 修复设置搜索可见性并通过 GPUI release gate
+**Branch**: `master`
+
+### Summary
+
+继续整份 GPUI 结构审查。刷新通道已独立复核；设置搜索现在按当前偏好判断条件行的可见性和导航目标。GPUI release gate 与两项原生 integration 通过，审查和原生托盘视觉验收仍待继续。
+Topics: [.trellis/research/11-24-gpui-structural-audit.md](../../research/11-24-gpui-structural-audit.md), [.trellis/research/11-24-gpui-structural-audit/settings-preferences.md](../../research/11-24-gpui-structural-audit/settings-preferences.md), [.trellis/spec/frontend/gpui-native.md](../../spec/frontend/gpui-native.md)
+
+### Main Changes
+
+- 为搜索索引保存语义可见条件，内容行过滤与搜索目标跳转共享最新偏好快照，覆盖频谱、自定义主题、进度提示及桌面歌词蒙层。
+- 清理 release Clippy 报出的四处冗余 clone、借用与测试初始化写法。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- 先加搜索目标的可见性回归用例，旧索引结构无法表达动态条件；实现后定向测试通过。
+- GPUI debug 全量测试 225 passed、6 ignored；check --all-targets 通过。
+- sumi-app 814 passed、5 ignored；stretch candidate 5 passed、stretch delivery 10 passed。
+- build.cmd check 通过 locale、fmt、release 测试 225 passed/6 ignored、all-targets Clippy 与 release 二进制构建。
+- build.cmd integration 两项通过；git diff --check、格式和 locale 检查通过。一次此前的并行 release 运行出现 queue revision 断言不匹配，随后目标测试隔离 6 次及最终标准 release 套件均通过。
+
+### Next Steps
+
+- 继续清理审查剩余结构项，优先评估设置搜索索引在语言变化时仍构建全部分类 UI 的副作用；Windows 原生托盘/SMTC 运行与视觉验收仍待执行。
+
+
+## Session 46: GPUI 设置搜索元数据投影
+<!-- trellis-session: v=3 fp=3ea01fdf3c252315 -->
+
+**Date**: 2026-11-25
+**Task**: GPUI 设置搜索元数据投影
+**Branch**: `master`
+
+### Summary
+
+设置搜索索引现在以共享行元数据遍历未选分类，分类控件和自定义内容仅在当前页面构建。
+Topics: [.trellis/research/11-24-gpui-structural-audit.md](../../research/11-24-gpui-structural-audit.md), [.trellis/spec/frontend/gpui-native.md](../../spec/frontend/gpui-native.md)
+
+### Main Changes
+
+- 为设置行和自定义块增加惰性内容构建，语言刷新以元数据模式索引其他分类。
+- 将缓存预算和频谱宽度 slider 同步限制在当前页面构建中。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- cmd /c apps\desktop-gpui\scripts\build.cmd check: 227 passed, 6 ignored; Clippy all-targets 和 release build 通过。
+- cmd /c apps\desktop-gpui\scripts\build.cmd integration: 2 passed。
+
+### Next Steps
+
+- 继续修复审查中共享订阅生命周期、对话框焦点样板和其他上帝对象等未完成切片；原生 Windows 验收仍待处理。
+
+
+## Session 47: GPUI 复制歌词缩放测量复用
+<!-- trellis-session: v=3 fp=df51a6cd5450c000 -->
+
+**Date**: 2026-11-25
+**Task**: GPUI 复制歌词缩放测量复用
+**Branch**: `master`
+
+### Summary
+
+继续 11-24 GPUI 结构审查。复制歌词弹窗在非受限布局下复用基准排版测量，在受限窗口保留精确折行；GPUI release gate 通过。
+Topics: [.trellis/research/11-24-gpui-structural-audit.md](../../research/11-24-gpui-structural-audit.md), [.trellis/research/11-24-gpui-structural-audit/lyrics-pipeline.md](../../research/11-24-gpui-structural-audit/lyrics-pipeline.md)
+
+### Main Changes
+
+- 缓存非受限动画中的逻辑行高，受限宽度变化时仍重新塑形。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- apps/desktop-gpui/scripts/build.cmd check：229 passed、6 ignored；locale、Clippy all-targets 和 release build 通过。
+
+### Next Steps
+
+- 继续处理共享订阅、对话框焦点和主要视图结构项；安排 Windows 原生验收。
+
+
+## Session 48: 变速变调生产接入：保留重采样剩余输出源区间
+<!-- trellis-session: v=3 fp=c141c171167281b2 -->
+
+**Date**: 2026-11-25
+**Task**: 变速变调生产接入：保留重采样剩余输出源区间
+**Branch**: `master`
+
+### Summary
+
+开始阶段 2 的生产接入。在音频回调为每段重采样输出保留线性源帧区间，跨回调只按已消费前缀推进渲染时钟；生产 worker 与 seek、换曲、预载、AB 交接仍未实现。
+Topics: [.trellis/research/11-12-speed-pitch-time-stretch/research/rust-worker-20261120/integration-boundaries.md](../../research/11-12-speed-pitch-time-stretch/research/rust-worker-20261120/integration-boundaries.md)
+
+### Main Changes
+
+- callback.rs 增加输出源区间记账，保留并清理与 resample_leftover 一致的映射。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- sumi-app callback 单测 48/48 通过。
+- sumi-app lib/tests 严格 Clippy 通过。
+- 修改文件 rustfmt 检查通过。
+- cargo fmt --all --check 被既有 apps/audio-server 格式差异阻塞。
+
+### Next Steps
+
+- 实现生产 worker 的身份、窗口输入及回调消费交接，并针对 seek、预载、AB 与 gapless 建立回归。
