@@ -18,8 +18,27 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use super::state_view::PlaybackSnapshot;
 pub use crate::player::OutputInfo;
+pub use crate::player::PlaybackSpeed;
 pub use ab_loop::{AbLoopAction, AbLoopMode, AbLoopSnapshot};
 pub use sleep_timer::SleepTimerSnapshot;
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct SpeedSnapshot {
+    pub desired: PlaybackSpeed,
+    pub effective: PlaybackSpeed,
+    pub effective_rate: f64,
+    pub failed: bool,
+}
+impl Default for SpeedSnapshot {
+    fn default() -> Self {
+        Self {
+            desired: PlaybackSpeed::default(),
+            effective: PlaybackSpeed::default(),
+            effective_rate: 1.0,
+            failed: false,
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct LoadTrack {
@@ -125,6 +144,23 @@ impl PlaybackService {
 
     pub fn repeat(&self, mode: RepeatMode) -> Result<Ticket<PlaybackSnapshot>, AppError> {
         self.submit(move |state| apply_repeat(state, mode))
+    }
+
+    pub fn speed(&self, controls: PlaybackSpeed) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        controls
+            .validate()
+            .map_err(|error| AppError::InvalidInput(error.to_string()))?;
+        self.submit(move |state| {
+            let snapshot = {
+                let player = state.player.lock();
+                player
+                    .set_playback_speed(controls)
+                    .map_err(AppError::InvalidInput)?;
+                state_view::get_player_state(&player)
+            };
+            state.changes.publish(&[super::changes::Domain::Transport]);
+            Ok(state_view::enrich_player_state(state, snapshot))
+        })
     }
 
     pub fn cycle_repeat(&self) -> Result<Ticket<PlaybackSnapshot>, AppError> {

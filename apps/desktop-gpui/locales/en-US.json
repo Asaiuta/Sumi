@@ -1,4 +1,12 @@
 {
+  "speed.title": "Playback speed",
+  "speed.speed": "Speed",
+  "speed.pitch": "Pitch",
+  "speed.pitchSync": "Preserve pitch",
+  "speed.pitchSyncTip": "Keep the original pitch when changing speed",
+  "speed.semitones": "%{value} semitones",
+  "speed.reset": "Reset",
+  "speed.failed": "Playback speed could not be applied. Reset or try another source.",
   "player.show_lyrics": "Show lyrics",
   "player.center_cover": "Center cover",
   "feedback.additional_errors": "%{count} additional errors occurred. See the application log.",

@@ -93,6 +93,14 @@ struct CrossThreadReport {
 }
 
 #[derive(Debug, Serialize)]
+struct StretchSourceReport {
+    frames_per_read: usize,
+    direct_window_latency_ns: LatencySummary,
+    stretch_source_latency_ns: LatencySummary,
+    stretch_source_warm_allocations: AllocationStats,
+}
+
+#[derive(Debug, Serialize)]
 struct BenchmarkReport {
     schema_version: u32,
     benchmark: &'static str,
@@ -106,6 +114,7 @@ struct BenchmarkReport {
     current_queue: TransportReport,
     pcm_window: TransportReport,
     non_power_of_two_pcm_window: TransportReport,
+    stretch_source_reads: Vec<StretchSourceReport>,
     provenance: Provenance,
 }
 
@@ -151,7 +160,21 @@ fn main() {
     print_transport(&pcm_window);
     print_transport(&non_power_of_two_pcm_window);
 
+    let stretch_source_reads: Vec<_> = [64, 256, 1024]
+        .into_iter()
+        .map(|frames| benchmark_stretch_source(iterations, frames))
+        .collect();
+    for result in &stretch_source_reads {
+        println!("stretch_window_read frames={} direct_p50_ns={} adapter_p50_ns={} adapter_p99_ns={} allocations={}",
+            result.frames_per_read, result.direct_window_latency_ns.p50,
+            result.stretch_source_latency_ns.p50, result.stretch_source_latency_ns.p99,
+            result.stretch_source_warm_allocations.count);
+    }
+
     if enforce {
+        for result in &stretch_source_reads {
+            assert_eq!(result.stretch_source_warm_allocations.count, 0);
+        }
         assert!(
             current_queue.warm_allocations.count >= (iterations as u64) * 2,
             "allocated queue baseline must expose at least one Vec and Arc allocation per slot"
@@ -196,9 +219,76 @@ fn main() {
                 current_queue,
                 pcm_window,
                 non_power_of_two_pcm_window,
+                stretch_source_reads,
                 provenance,
             },
         );
+    }
+}
+
+fn benchmark_stretch_source(iterations: usize, frames: usize) -> StretchSourceReport {
+    use sumi_app::player::bench_support::{
+        read_pcm_window_for_bench, stretch::finite_window_source_for_bench,
+    };
+
+    let geometry = PcmWindowGeometry::for_slot_count(CHANNELS, 2).unwrap();
+    let parts = create_pcm_window_for_bench(geometry, EPOCH, 0).unwrap();
+    let samples = synthetic_slot(geometry.slot_frames(), CHANNELS);
+    let mut writer = parts.writer;
+    for sequence in 0..2 {
+        let mut slot = writer.try_claim_owned(EPOCH, sequence, 0).unwrap();
+        slot.append_interleaved(&samples).unwrap();
+        slot.publish().unwrap();
+    }
+    let source =
+        finite_window_source_for_bench(parts.window, geometry.capacity_frames() as u64).unwrap();
+    let mut reader = parts.reader;
+    let start_frame = (geometry.slot_frames() - frames / 2) as u64;
+    let mut output = vec![0.0; frames * CHANNELS];
+    let mut direct = Vec::with_capacity(iterations);
+    let mut adapted = Vec::with_capacity(iterations);
+    for trial in 0..iterations + 100 {
+        let direct_read = |reader: &mut _, output: &mut _| {
+            let start = Instant::now();
+            assert_eq!(
+                read_pcm_window_for_bench(reader, EPOCH, start_frame, output),
+                frames
+            );
+            black_box(&*output);
+            elapsed_ns(start)
+        };
+        let adapter_read = |output: &mut _| {
+            let start = Instant::now();
+            assert_eq!(source.read(start_frame, output).frames, frames);
+            black_box(&*output);
+            elapsed_ns(start)
+        };
+        // Alternate ordering to avoid always measuring one path with warmer data.
+        let (raw, wrapped) = if trial % 2 == 0 {
+            (
+                direct_read(&mut reader, &mut output),
+                adapter_read(&mut output),
+            )
+        } else {
+            let wrapped = adapter_read(&mut output);
+            (direct_read(&mut reader, &mut output), wrapped)
+        };
+        if trial >= 100 {
+            direct.push(raw);
+            adapted.push(wrapped);
+        }
+    }
+    let allocations = count_allocations(|| {
+        for _ in 0..iterations {
+            assert_eq!(source.read(start_frame, &mut output).frames, frames);
+            black_box(&output);
+        }
+    });
+    StretchSourceReport {
+        frames_per_read: frames,
+        direct_window_latency_ns: summarize_latency(direct),
+        stretch_source_latency_ns: summarize_latency(adapted),
+        stretch_source_warm_allocations: allocations,
     }
 }
 

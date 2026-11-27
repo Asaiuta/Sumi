@@ -205,6 +205,7 @@ fn build_wasapi_callback(
     let cb_spectrum_tx = spectrum_tx.clone();
 
     let mut callback_scratch = CallbackScratch::new(channels);
+    callback_scratch.attach_stretch(shared_state, sample_rate, channels)?;
 
     let (mut wasapi_dsp_chain, convolver_control) =
         LockfreeDspContext::build_dsp_chain_with_eq_preamp(

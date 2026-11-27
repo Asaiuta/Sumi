@@ -275,6 +275,20 @@ impl OutputDialog {
         body.child(stats)
             .child(output_section)
             .child(settings_section)
+            .child(pair(
+                crate::tr!("speed.title"),
+                Some(format!(
+                    "{:.2}x · {:+}",
+                    state.speed.effective.speed,
+                    if state.speed.effective.preserve_pitch {
+                        state.speed.effective.semitones
+                    } else {
+                        0
+                    }
+                )),
+                p,
+                cx,
+            ))
             .into_any_element()
     }
 }

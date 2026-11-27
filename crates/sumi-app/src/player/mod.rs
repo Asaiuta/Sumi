@@ -25,6 +25,7 @@ mod spectrum;
 mod state;
 pub(crate) mod streaming;
 mod stretch;
+pub use stretch::stream::Controls as PlaybackSpeed;
 mod track_loudness;
 #[cfg(windows)]
 mod wasapi_loop;
@@ -161,6 +162,23 @@ enum DecodePathSelection {
 }
 
 impl AudioPlayer {
+    pub fn set_playback_speed(&self, controls: PlaybackSpeed) -> Result<(), String> {
+        let shared = &self.shared_state;
+        let rate = shared.sample_rate.load(Ordering::Acquire) as u32;
+        let channels = shared.channels.load(Ordering::Acquire);
+        if !controls.bypass()
+            && (![44_100, 48_000, 96_000].contains(&rate) || !(1..=2).contains(&channels))
+        {
+            return Err("Playback speed supports 44.1, 48 or 96 kHz mono/stereo sources".into());
+        }
+        if !controls.bypass() {
+            if let Some(rt) = shared.streaming_v2_rt.load().as_ref() {
+                stretch::playback::validate_window(rt, rate)?;
+            }
+        }
+        shared.stretch.set(controls)
+    }
+
     pub fn new(config: EngineSettings) -> Result<Self, String> {
         Self::with_loudness_database(config, None)
     }

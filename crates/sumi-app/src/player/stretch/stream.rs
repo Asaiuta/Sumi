@@ -23,9 +23,11 @@ pub enum StreamError {
     /// Kernel demand exceeded the preallocated stream input buffer.
     #[error("stretch processor input demand exceeds the stream buffer capacity")]
     InputDemandExceedsCapacity,
+    #[error("time-stretch memory admission failed: {0}")]
+    Memory(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Controls {
     pub speed: f32,
     pub semitones: i8,
@@ -75,6 +77,56 @@ pub trait Source: Send + Sync + 'static {
     fn read(&self, source_frame: u64, interleaved: &mut [f64]) -> SourceRead;
 }
 
+fn read_at(
+    source: &dyn Source,
+    frame: u64,
+    fraction: f64,
+    channels: usize,
+    output: &mut [f64],
+) -> Result<SourceRead, StreamError> {
+    if fraction == 0.0 {
+        let read = source.read(frame, output);
+        return if read.frames <= output.len() / channels {
+            Ok(read)
+        } else {
+            Err(StreamError::SourceExceededRequest)
+        };
+    }
+    // Worker stack storage: a fractional restart needs one lookahead frame.
+    // A temporary short read must retain that frame for the next request.
+    let mut scratch = [0.0; 1026];
+    let mut result = SourceRead::default();
+    while result.frames < output.len() / channels {
+        let wanted = (output.len() / channels - result.frames).min(512);
+        let read = source.read(
+            frame + result.frames as u64,
+            &mut scratch[..(wanted + 1) * channels],
+        );
+        if read.frames > wanted + 1 {
+            return Err(StreamError::SourceExceededRequest);
+        }
+        let available = if read.eof {
+            read.frames
+        } else {
+            read.frames.saturating_sub(1)
+        };
+        let count = wanted.min(available);
+        for index in 0..count {
+            for channel in 0..channels {
+                let a = scratch[index * channels + channel];
+                let b = scratch[(index + 1).min(read.frames - 1) * channels + channel];
+                output[(result.frames + index) * channels + channel] = a + (b - a) * fraction;
+            }
+        }
+        result.frames += count;
+        result.eof = read.eof && count == read.frames;
+        if count < wanted || result.eof {
+            break;
+        }
+    }
+    Ok(result)
+}
+
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Rendered {
     pub frames: usize,
@@ -85,10 +137,12 @@ pub struct Rendered {
 }
 
 pub struct Stream {
+    _reservation: Option<crate::player::streaming::memory::DecodedMemoryReservation>,
     processor: Option<StretchProcessor>,
     input: Vec<f64>,
     channels: usize,
-    origin: u64,
+    origin: f64,
+    source_fraction: f64,
     source_cursor: u64,
     source_end: Option<u64>,
     speed: f64,
@@ -107,10 +161,36 @@ impl Stream {
         controls: Controls,
         origin: u64,
     ) -> Result<Self, StreamError> {
+        Self::new_at(rate, channels, controls, origin as f64)
+    }
+
+    /// Keep the fractional source coordinate across parameter boundaries. Input
+    /// is interpolated only for a fractional restart; integer unity is untouched.
+    pub(super) fn new_at(
+        rate: u32,
+        channels: usize,
+        controls: Controls,
+        origin: f64,
+    ) -> Result<Self, StreamError> {
         controls.validate()?;
         if channels == 0 || channels > 2 || rate == 0 {
             return Err(StreamError::InvalidGeometry);
         }
+        // Admission ceiling for the pinned native geometry, including opaque
+        // FFT plans. Two live streams each reserve independently during a fade.
+        let ceiling = if rate == 96_000 { 32 } else { 16 } * 1024 * 1024;
+        let reservation = if controls.bypass() {
+            None
+        } else {
+            Some(
+                crate::player::streaming::memory::process_decoded_memory_ledger()
+                    .try_reserve(
+                        crate::player::streaming::memory::DecodedMemoryOwner::TimeStretch,
+                        ceiling,
+                    )
+                    .map_err(|error| StreamError::Memory(error.to_string()))?,
+            )
+        };
         let mut processor = if controls.bypass() {
             None
         } else {
@@ -130,11 +210,13 @@ impl Stream {
             .as_ref()
             .map_or(0, StretchProcessor::initial_unused_frames);
         Ok(Self {
+            _reservation: reservation,
             processor,
             input: vec![0.0; input_capacity * channels],
             channels,
             origin,
-            source_cursor: origin,
+            source_fraction: origin.fract(),
+            source_cursor: origin as u64,
             source_end: None,
             speed,
             filled: 0,
@@ -166,13 +248,13 @@ impl Stream {
     }
     fn target(&self) -> Option<u64> {
         self.source_end
-            .map(|end| ((end - self.origin) as f64 / self.speed).round() as u64)
+            .map(|end| ((end as f64 - self.origin).max(0.0) / self.speed).round() as u64)
     }
-    fn position(&self) -> f64 {
+    pub(super) fn position(&self) -> f64 {
         if self.target().is_some_and(|n| self.rendered >= n) {
             return self.source_end.expect("finite target") as f64;
         }
-        let frame = self.origin as f64 + self.rendered as f64 * self.speed;
+        let frame = self.origin + self.rendered as f64 * self.speed;
         self.source_end.map_or(frame, |end| frame.min(end as f64))
     }
     /// Each call executes at most one kernel cycle, so cancellation has a bound.
@@ -186,16 +268,22 @@ impl Stream {
         }
         let source_start = self.position();
         if self.processor.is_none() {
-            let read = source.read(self.source_cursor, output);
-            if read.frames > output.len() / self.channels {
-                return Err(StreamError::SourceExceededRequest);
-            }
+            let read = read_at(
+                source,
+                self.source_cursor,
+                self.source_fraction,
+                self.channels,
+                output,
+            )?;
             self.source_cursor += read.frames as u64;
             self.rendered += read.frames as u64;
+            if read.eof {
+                self.source_end = Some(self.source_cursor);
+            }
             return Ok(Rendered {
                 frames: read.frames,
                 source_start,
-                source_end: self.source_cursor as f64,
+                source_end: self.position(),
                 eof: read.eof,
                 stalled: read.frames == 0 && !read.eof,
             });
@@ -213,13 +301,13 @@ impl Stream {
                 return Err(StreamError::InputDemandExceedsCapacity);
             }
             if self.filled < need && self.source_end.is_none() {
-                let read = source.read(
+                let read = read_at(
+                    source,
                     self.source_cursor,
+                    self.source_fraction,
+                    self.channels,
                     &mut self.input[self.filled * self.channels..need * self.channels],
-                );
-                if read.frames > need - self.filled {
-                    return Err(StreamError::SourceExceededRequest);
-                }
+                )?;
                 self.filled += read.frames;
                 self.source_cursor += read.frames as u64;
                 if read.eof {

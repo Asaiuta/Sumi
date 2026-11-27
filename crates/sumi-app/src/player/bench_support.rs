@@ -15,6 +15,53 @@ pub mod stretch {
     pub use super::super::stretch::{delivery, stream};
     pub use delivery::{Consumer, DeliveryIdentity, Metrics, Worker, BLOCK_FRAMES, BUFFER_MS};
     pub use stream::{Controls, Rendered, Source, SourceRead, Stream, StreamError};
+
+    /// Exercise the production owner and callback adapter in paced benchmarks.
+    pub fn attach_playback_for_bench(
+        shared: &std::sync::Arc<super::super::SharedState>,
+        scratch: &mut super::super::CallbackScratch,
+        rate: u32,
+        channels: usize,
+        controls: Controls,
+    ) -> Result<(), String> {
+        shared.stretch.set(controls)?;
+        scratch.attach_stretch(shared, rate, channels)
+    }
+
+    pub fn join_playback_for_bench(shared: &super::super::SharedState) {
+        shared.stretch.reap(true);
+    }
+
+    /// Wrap a fully published benchmark window with the same source adapter
+    /// used for stretch delivery. Construction and ownership are off realtime.
+    pub fn finite_window_source_for_bench(
+        window: std::sync::Arc<super::PcmWindow>,
+        end_frame: u64,
+    ) -> Option<std::sync::Arc<dyn Source>> {
+        use super::super::streaming::rt_view::{
+            ProducerSnapshot, StreamingDecodeState, StreamingRtView, WindowIdentitySnapshot,
+        };
+        use super::super::stretch::window_source::WindowSource;
+        use std::sync::Arc;
+
+        let rt = Arc::new(StreamingRtView::new());
+        let origin = window.origin_frame();
+        if end_frame < origin {
+            return None;
+        }
+        rt.publish_identity(WindowIdentitySnapshot {
+            generation: 1,
+            epoch: window.epoch(),
+            active: true,
+        });
+        rt.install_window(Some(window));
+        rt.publish_producer(ProducerSnapshot {
+            retained_start_frame: origin,
+            produced_end_frame: end_frame,
+            decode_state: StreamingDecodeState::EndOfStream,
+        });
+        Some(Arc::new(WindowSource::capture(rt)?))
+    }
 }
 
 pub fn benchmark_resident_window_seeks_for_bench(
@@ -225,6 +272,17 @@ pub fn create_pcm_window_for_bench(
         origin_frame,
         DecodedMemoryOwner::ActiveWindow,
     )
+}
+
+/// The existing callback's bounded copy, for comparing resident-source costs.
+pub fn read_pcm_window_for_bench(
+    reader: &mut PcmWindowReader,
+    epoch: u64,
+    start_frame: u64,
+    output: &mut [f64],
+) -> usize {
+    super::streaming::callback_window::render_window_frames(reader, epoch, start_frame, output)
+        .rendered_frames
 }
 
 pub type SpectrumBenchSender = crossbeam::channel::Sender<SpectrumBatch>;

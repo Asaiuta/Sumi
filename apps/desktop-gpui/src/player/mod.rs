@@ -22,6 +22,7 @@ mod offset;
 mod output_info;
 mod sleep_timer;
 mod spectrum;
+mod speed;
 mod timed_text;
 mod toolbox;
 use crate::track_menu;
@@ -162,6 +163,15 @@ impl PlayerView {
         (self.full && self.full_visible, self.queue)
     }
 
+    #[cfg(feature = "native-probe")]
+    pub(crate) fn probe_speed(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if open {
+            self.toolbox.open(toolbox::Tool::Speed, window, cx);
+        } else {
+            self.toolbox.dismiss(window, cx);
+        }
+    }
+
     pub fn dismiss_toolbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.toolbox.dismiss(window, cx);
     }
@@ -275,7 +285,7 @@ impl PlayerView {
         let time_full = cx.new(|cx| {
             timed_text::TimedText::new(client.clone(), timed_text::Kind::FullTime, window, cx)
         });
-        let ab_open = [&time_bar, &time_full]
+        let mut ab_open: Vec<_> = [&time_bar, &time_full]
             .into_iter()
             .map(|time| {
                 cx.subscribe_in(
@@ -287,6 +297,15 @@ impl PlayerView {
                 )
             })
             .collect();
+        ab_open.extend([&time_bar, &time_full].into_iter().map(|time| {
+            cx.subscribe_in(
+                time,
+                window,
+                |this, _, _: &timed_text::OpenSpeed, window, cx| {
+                    this.toolbox.open(toolbox::Tool::Speed, window, cx);
+                },
+            )
+        }));
         let subtitle = cx.new(|cx| {
             timed_text::TimedText::new(client.clone(), timed_text::Kind::Subtitle, window, cx)
         });
@@ -700,6 +719,7 @@ impl PlayerView {
                         move |menu, _, _| {
                             let output = owner.clone();
                             let equalizer = owner.clone();
+                            let speed = owner.clone();
                             let ab_loop = owner.clone();
                             let sleep_timer = owner.clone();
                             menu.when(full, |menu| menu.cover(ink))
@@ -726,6 +746,15 @@ impl PlayerView {
                                                     window,
                                                     cx,
                                                 );
+                                            });
+                                        }),
+                                )
+                                .item(
+                                    MenuItem::new(crate::tr!("speed.title"))
+                                        .icon(Icon::SlidersHorizontal)
+                                        .on_click(move |_, window, cx| {
+                                            let _ = speed.update(cx, |this, cx| {
+                                                this.toolbox.open(toolbox::Tool::Speed, window, cx)
                                             });
                                         }),
                                 )

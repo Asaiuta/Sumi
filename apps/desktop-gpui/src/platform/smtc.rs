@@ -299,6 +299,8 @@ impl Smtc {
             self.modes = Some(modes);
         }
         let timeline = SystemMediaTransportControlsTimelineProperties::new()?;
+        self.controls
+            .SetPlaybackRate(playback.speed.effective_rate)?;
         let end = timespan(playback.duration);
         timeline.SetStartTime(TimeSpan::default())?;
         timeline.SetMinSeekTime(TimeSpan::default())?;

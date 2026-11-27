@@ -9,6 +9,7 @@ pub(super) enum Kind {
 }
 
 pub(super) struct OpenAbLoop;
+pub(super) struct OpenSpeed;
 
 pub(super) struct TimedText {
     playback: Playback,
@@ -26,6 +27,7 @@ pub(super) struct TimedText {
 }
 
 impl EventEmitter<OpenAbLoop> for TimedText {}
+impl EventEmitter<OpenSpeed> for TimedText {}
 
 impl TimedText {
     pub fn new(
@@ -48,7 +50,8 @@ impl TimedText {
                     (kind == Kind::Subtitle).then(|| client.lyrics.lock().unwrap().lines.clone());
                 if this
                     .update(cx, |this, cx| {
-                        let ab_changed = this.playback.ab_loop != playback.ab_loop;
+                        let ab_changed = this.playback.ab_loop != playback.ab_loop
+                            || this.playback.speed != playback.speed;
                         this.playback = playback;
                         if ab_changed && this.kind != Kind::Subtitle && this.active && this.visible
                         {
@@ -110,6 +113,17 @@ impl TimedText {
             .on_click(cx.listener(|_, _, _, cx| {
                 cx.stop_propagation();
                 cx.emit(OpenAbLoop);
+            }))
+    }
+
+    fn speed_tag(&self, id: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+        speed_badge(self.ink, self.playback.speed.effective.speed)
+            .id(id)
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(OpenSpeed);
             }))
     }
 
@@ -198,11 +212,38 @@ impl Render for TimedText {
                         .child(format!("{} / {}", self.text[0], self.text[1]))
                         .on_click(cycle),
                 )
-                .when(self.playback.ab_loop.enabled, |el| {
-                    el.child(self.ab_tag("bar-ab-loop", cx))
-                })
+                .when(
+                    self.playback.ab_loop.enabled || !self.playback.speed.effective.bypass(),
+                    |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .when(self.playback.ab_loop.enabled, |el| {
+                                    el.child(self.ab_tag("bar-ab-loop", cx))
+                                })
+                                .when(!self.playback.speed.effective.bypass(), |el| {
+                                    el.child(self.speed_tag("bar-speed", cx))
+                                }),
+                        )
+                    },
+                )
                 .into_any_element(),
             Kind::FullTime => div()
+                .when(!self.playback.speed.effective.bypass(), |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(24.))
+                            .left(px(if self.playback.ab_loop.enabled {
+                                42.
+                            } else {
+                                0.
+                            }))
+                            .child(self.speed_tag("full-speed", cx)),
+                    )
+                })
                 .when(self.playback.ab_loop.enabled, |el| {
                     el.child(
                         div()
@@ -254,6 +295,18 @@ fn ab_badge(ink: u32) -> Div {
         .child("AB")
 }
 
+fn speed_badge(ink: u32, speed: f32) -> Div {
+    div()
+        .px(px(4.))
+        .rounded(px(3.))
+        .bg(tint(ink, 0.12))
+        .text_color(rgb(ink))
+        .text_size(px(10.))
+        .line_height(px(16.))
+        .font_weight(FontWeight::MEDIUM)
+        .child(format!("{speed}x"))
+}
+
 fn next_second(
     playback: &Playback,
     format: crate::preferences::TimeFormat,
@@ -274,7 +327,7 @@ fn next_second(
     playback
         .anchor
         .checked_add(Duration::from_secs_f64(
-            (position + delay - playback.position).max(0.),
+            (position + delay - playback.position).max(0.) / playback.speed.effective_rate,
         ))
         .map(|deadline| deadline.max(now + Duration::from_millis(1)))
 }

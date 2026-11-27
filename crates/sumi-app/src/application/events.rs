@@ -49,7 +49,10 @@ pub(crate) fn spawn_engine_event_bridge(state: &Arc<AppState>) -> tokio::task::J
                 break;
             };
             let data = state;
-            let events = shared_state.event_flags.swap(0, Ordering::AcqRel);
+            let mut events = shared_state.event_flags.swap(0, Ordering::AcqRel);
+            if shared_state.stretch.take_changed() {
+                events |= EVENT_OUTPUT_CHANGED;
+            }
             if events != 0 {
                 handle_control_events(&data, &shared_state, events).await;
             }

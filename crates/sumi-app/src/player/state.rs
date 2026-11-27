@@ -152,6 +152,7 @@ pub(crate) struct CallbackClock {
 
 #[repr(C, align(64))]
 pub(crate) struct RenderClock {
+    render_clock_rate: AtomicU64,
     pub(crate) render_clock_start_frame: AtomicU64,
     pub(crate) render_clock_end_frame: AtomicU64,
     pub(crate) render_clock_anchor_ms: AtomicU64,
@@ -177,6 +178,7 @@ impl PlaybackClock {
                 seek_slot_consumed_serial: AtomicU64::new(0),
             },
             render: RenderClock {
+                render_clock_rate: AtomicU64::new(1.0f64.to_bits()),
                 render_clock_start_frame: AtomicU64::new(0),
                 render_clock_end_frame: AtomicU64::new(0),
                 render_clock_anchor_ms: AtomicU64::new(0),
@@ -503,6 +505,7 @@ type BeforePublishHook = (PublishPoint, Box<dyn FnOnce() + Send>);
 
 /// Shared state between audio thread and main thread
 pub struct SharedState {
+    pub(crate) stretch: super::stretch::playback::State,
     pub state: AtomicPlayerState,
     pub(crate) playback_clock: PlaybackClock,
     /// Lock-free seek-request slot (M1 fix). Non-callback writers must not
@@ -701,6 +704,8 @@ pub struct SharedState {
     pub active_stream_channels: AtomicU64,
     pub active_stream_device_id: std::sync::atomic::AtomicI64,
     pub active_stream_exclusive_mode: AtomicBool,
+    active_stream_requested_device_id: std::sync::atomic::AtomicI64,
+    active_stream_requested_exclusive_mode: AtomicBool,
     pub active_stream_prefer_default_output_config: AtomicBool,
     pub active_stream_running: AtomicBool,
     pub parked_output_stream_count: AtomicU64,
@@ -1068,6 +1073,7 @@ impl SharedState {
 
         Self {
             state: AtomicPlayerState::new(PlayerState::Stopped),
+            stretch: super::stretch::playback::State::default(),
             playback_clock: PlaybackClock::new(),
             sample_rate: AtomicU64::new(44100),
             channels: AtomicU64::new(2),
@@ -1196,6 +1202,8 @@ impl SharedState {
             active_stream_channels: AtomicU64::new(0),
             active_stream_device_id: std::sync::atomic::AtomicI64::new(-1),
             active_stream_exclusive_mode: AtomicBool::new(false),
+            active_stream_requested_device_id: std::sync::atomic::AtomicI64::new(-1),
+            active_stream_requested_exclusive_mode: AtomicBool::new(false),
             active_stream_prefer_default_output_config: AtomicBool::new(false),
             active_stream_running: AtomicBool::new(false),
             parked_output_stream_count: AtomicU64::new(0),
@@ -1444,7 +1452,7 @@ impl SharedState {
             return pos as f64 / sr as f64;
         }
 
-        let Some((start_frame, end_frame, anchor_ms)) = self.render_clock_snapshot() else {
+        let Some((start_frame, end_frame, anchor_ms, rate)) = self.render_clock_snapshot() else {
             return pos as f64 / sr as f64;
         };
         let generation = self.load_generation.load(Ordering::Acquire);
@@ -1456,7 +1464,7 @@ impl SharedState {
         }
 
         let elapsed_ms = playback_phase_time_ms().saturating_sub(anchor_ms);
-        let elapsed_frames = elapsed_ms.saturating_mul(sr) / 1000;
+        let elapsed_frames = (elapsed_ms as f64 * sr as f64 * rate / 1000.0) as u64;
         let display_frame = start_frame.saturating_add(elapsed_frames).min(end_frame);
         display_frame as f64 / sr as f64
     }
@@ -1490,6 +1498,10 @@ impl SharedState {
             .fetch_add(1, Ordering::AcqRel);
         self.playback_clock
             .render
+            .render_clock_rate
+            .store(self.stretch.rate().to_bits(), Ordering::Relaxed);
+        self.playback_clock
+            .render
             .render_clock_start_frame
             .store(start_frame, Ordering::Relaxed);
         self.playback_clock
@@ -1510,7 +1522,7 @@ impl SharedState {
             .fetch_add(1, Ordering::Release);
     }
 
-    fn render_clock_snapshot(&self) -> Option<(u64, u64, u64)> {
+    fn render_clock_snapshot(&self) -> Option<(u64, u64, u64, f64)> {
         for _ in 0..4 {
             let before = self
                 .playback_clock
@@ -1541,13 +1553,19 @@ impl SharedState {
                 .render
                 .render_clock_valid
                 .load(Ordering::Relaxed);
+            let rate = f64::from_bits(
+                self.playback_clock
+                    .render
+                    .render_clock_rate
+                    .load(Ordering::Relaxed),
+            );
             let after = self
                 .playback_clock
                 .render
                 .render_clock_sequence
                 .load(Ordering::Acquire);
             if before == after {
-                return valid.then_some((start_frame, end_frame, anchor_ms));
+                return valid.then_some((start_frame, end_frame, anchor_ms, rate));
             }
         }
         None
@@ -2015,11 +2033,26 @@ impl SharedState {
         );
         self.active_stream_exclusive_mode
             .store(output_settings.exclusive_mode, Ordering::Release);
+        self.accept_active_output_request(output_settings);
         self.active_stream_prefer_default_output_config.store(
             self.prefer_default_output_config.load(Ordering::Relaxed),
             Ordering::Release,
         );
         self.active_stream_running.store(true, Ordering::Release);
+    }
+
+    /// Bind an accepted fallback to the request that opened it. Actual device
+    /// and mode remain in the output readback; later edits still invalidate it.
+    pub(super) fn accept_active_output_request(
+        &self,
+        request: super::settings_runtime::OutputSettingsRequest,
+    ) {
+        self.active_stream_requested_device_id.store(
+            request.device_id.map(|id| id as i64).unwrap_or(-1),
+            Ordering::Release,
+        );
+        self.active_stream_requested_exclusive_mode
+            .store(request.exclusive_mode, Ordering::Release);
     }
 
     /// Publish a complete accepted format on the output control thread.
@@ -2045,6 +2078,10 @@ impl SharedState {
         self.active_stream_channels.store(0, Ordering::Release);
         self.active_stream_device_id.store(-1, Ordering::Release);
         self.active_stream_exclusive_mode
+            .store(false, Ordering::Release);
+        self.active_stream_requested_device_id
+            .store(-1, Ordering::Release);
+        self.active_stream_requested_exclusive_mode
             .store(false, Ordering::Release);
         self.active_stream_prefer_default_output_config
             .store(false, Ordering::Release);
@@ -2128,9 +2165,13 @@ impl SharedState {
             == self.sample_rate.load(Ordering::Relaxed)
             && self.active_stream_source_channels.load(Ordering::Acquire)
                 == self.channels.load(Ordering::Relaxed)
-            && self.active_stream_device_id.load(Ordering::Acquire)
+            && self
+                .active_stream_requested_device_id
+                .load(Ordering::Acquire)
                 == self.device_id.load(Ordering::Relaxed)
-            && self.active_stream_exclusive_mode.load(Ordering::Acquire)
+            && self
+                .active_stream_requested_exclusive_mode
+                .load(Ordering::Acquire)
                 == self.exclusive_mode.load(Ordering::Relaxed)
             && self
                 .active_stream_prefer_default_output_config
@@ -2653,7 +2694,7 @@ mod tests {
         shared.mark_seek_generation_applied(9);
         shared.publish_render_clock(100, 110, 0, true);
 
-        assert_eq!(shared.render_clock_snapshot(), Some((100, 110, 0)));
+        assert_eq!(shared.render_clock_snapshot(), Some((100, 110, 0, 1.0)));
         assert!((0.100..=0.110).contains(&shared.current_time_secs()));
     }
 
@@ -2756,6 +2797,42 @@ mod tests {
         assert_eq!(shared.active_stream_channels.load(Ordering::Relaxed), 2);
 
         shared.channels.store(8, Ordering::Relaxed);
+        assert!(!shared.active_output_stream_matches_current());
+    }
+
+    #[test]
+    fn accepted_shared_fallback_matches_its_request_without_hiding_actual_mode() {
+        use super::super::settings_runtime::OutputSettingsRequest;
+        let shared = SharedState::new();
+        shared.sample_rate.store(44_100, Ordering::Relaxed);
+        shared.channels.store(1, Ordering::Relaxed);
+        shared.device_id.store(3, Ordering::Relaxed);
+        shared.exclusive_mode.store(true, Ordering::Relaxed);
+        shared.mark_active_output_stream_with_settings(
+            44_100,
+            48_000,
+            1,
+            2,
+            OutputSettingsRequest::default(),
+        );
+        assert!(!shared.active_output_stream_matches_current());
+        shared.accept_active_output_request(OutputSettingsRequest {
+            revision: 4,
+            device_id: Some(3),
+            exclusive_mode: true,
+        });
+        assert!(shared.active_output_stream_matches_current());
+        assert!(!shared.active_stream_exclusive_mode.load(Ordering::Acquire));
+        assert_eq!(shared.active_stream_device_id.load(Ordering::Acquire), -1);
+        shared.device_id.store(4, Ordering::Relaxed);
+        assert!(!shared.active_output_stream_matches_current());
+        shared.device_id.store(3, Ordering::Relaxed);
+        shared.exclusive_mode.store(false, Ordering::Relaxed);
+        assert!(!shared.active_output_stream_matches_current());
+        shared.exclusive_mode.store(true, Ordering::Relaxed);
+        shared.channels.store(2, Ordering::Relaxed);
+        assert!(!shared.active_output_stream_matches_current());
+        shared.clear_active_output_stream();
         assert!(!shared.active_output_stream_matches_current());
     }
 }

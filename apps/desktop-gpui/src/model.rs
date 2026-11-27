@@ -38,6 +38,7 @@ pub struct Playback {
     pub paused: bool,
     pub duration: f64,
     pub position: f64,
+    pub speed: sumi_app::application::playback::SpeedSnapshot,
     pub anchor: Instant,
     pub title: String,
     pub artist: String,
@@ -72,6 +73,7 @@ impl Default for Playback {
             paused: false,
             duration: 0.,
             position: 0.,
+            speed: Default::default(),
             anchor: Instant::now(),
             title: String::new(),
             artist: String::new(),
@@ -157,6 +159,7 @@ impl Playback {
     ) -> bool {
         self.duration = state.duration.max(0.);
         self.position = state.current_time.clamp(0., self.duration);
+        self.speed = state.speed;
         self.playing = state.is_playing;
         self.paused = state.is_paused;
         self.ab_loop = state.ab_loop.clone();
@@ -253,7 +256,8 @@ impl Playback {
             || self.heartbeat != next.heartbeat
             || self.fm != next.fm
             || self.shuffle != next.shuffle
-            || self.ab_loop != next.ab_loop;
+            || self.ab_loop != next.ab_loop
+            || self.speed != next.speed;
         let content = !same_track
             || self.playing != next.playing
             || self.paused != next.paused
@@ -262,7 +266,8 @@ impl Playback {
             || self.artist != next.artist
             || self.album != next.album
             || self.has_cover_art != next.has_cover_art;
-        let clock = (self.at(now) - next.at(now)).abs() > 0.05;
+        let clock = (self.at(now) - next.at(now)).abs() > 0.05
+            || self.speed.effective_rate != next.speed.effective_rate;
         if !content && !ancillary && !clock && !seeked {
             return false;
         }
@@ -316,7 +321,7 @@ impl Playback {
             return position;
         }
         let elapsed = if self.playing {
-            now.saturating_duration_since(self.anchor).as_secs_f64()
+            now.saturating_duration_since(self.anchor).as_secs_f64() * self.speed.effective_rate
         } else {
             0.
         };

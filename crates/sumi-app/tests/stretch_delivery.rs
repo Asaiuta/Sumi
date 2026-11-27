@@ -29,8 +29,233 @@ struct Tone {
 const TEST_IDENTITY: DeliveryIdentity = DeliveryIdentity {
     track_identity: 1,
     seek_serial: 0,
+    window_seek_serial: 0,
     parameter_revision: 0,
 };
+
+#[test]
+fn parameter_edits_preserve_queued_audio_and_continuous_source_coordinates() {
+    let source = Arc::new(Tone {
+        rate: 48_000,
+        frames: 96_017,
+        silent: false,
+        available: AtomicBool::new(true),
+        max_fragment: usize::MAX,
+    });
+    let (mut worker, mut consumer) = delivery::Worker::new(48_000, 2).unwrap();
+    let epoch = worker
+        .replace(source, 0, Controls::default(), TEST_IDENTITY)
+        .unwrap();
+    wait_for(&worker, epoch, || {
+        worker.ready_blocks(epoch) * delivery::BLOCK_FRAMES == worker.capacity_frames()
+    });
+    let mut output = [0.0; 274];
+    let before = allocations::snapshot();
+    let first = consumer.read_next(epoch, TEST_IDENTITY, &mut output);
+    allocations::assert_unchanged(before);
+    assert_eq!(first.span.frames, 137);
+    let committed = worker.capacity_frames();
+    let mut consumed = 137;
+    let mut position = first.span.source_end;
+    let mut revision = 1;
+    worker
+        .transition(
+            epoch,
+            Controls {
+                speed: 0.75,
+                semitones: 3,
+                preserve_pitch: true,
+            },
+            DeliveryIdentity {
+                parameter_revision: revision,
+                ..TEST_IDENTITY
+            },
+        )
+        .unwrap();
+    let mut seen = [false; 4];
+    let mut fading = [false; 4];
+    let mut ended = false;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        let before = allocations::snapshot();
+        let delivery = consumer.read_next(epoch, TEST_IDENTITY, &mut output);
+        allocations::assert_unchanged(before);
+        let span = delivery.span;
+        if span.frames == 0 && !span.eof {
+            assert!(!worker.failed(epoch));
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        }
+        assert!(
+            (span.source_start - position).abs() < 1e-6,
+            "source gap: {position} -> {}",
+            span.source_start
+        );
+        assert!(span.source_end >= span.source_start);
+        assert!(output[..span.frames * 2]
+            .iter()
+            .all(|sample| sample.is_finite()));
+        if consumed < committed {
+            assert_eq!(
+                delivery.identity.parameter_revision, 0,
+                "queued output was replaced"
+            );
+        }
+        consumed += span.frames;
+        position = span.source_end;
+        let delivered_revision = delivery.identity.parameter_revision as usize;
+        seen[delivered_revision] = true;
+        fading[delivered_revision] |= delivery.transitioning;
+        if delivered_revision == revision as usize && !delivery.transitioning && revision < 3 {
+            revision += 1;
+            let controls = if revision == 2 {
+                Controls {
+                    speed: 1.5,
+                    ..Controls::default()
+                }
+            } else {
+                Controls::default()
+            };
+            worker
+                .transition(
+                    epoch,
+                    controls,
+                    DeliveryIdentity {
+                        parameter_revision: revision,
+                        ..TEST_IDENTITY
+                    },
+                )
+                .unwrap();
+        }
+        if span.eof {
+            ended = true;
+            break;
+        }
+    }
+    assert!(ended);
+    assert_eq!(position, 96_017.0);
+    assert_eq!(seen, [true; 4]);
+    assert_eq!(&fading[1..], &[true; 3]);
+    worker.shutdown().unwrap();
+}
+
+#[test]
+fn resident_window_reads_preserve_f64_and_allocate_nothing() {
+    use sumi_app::player::bench_support::stretch::finite_window_source_for_bench;
+    use sumi_app::player::bench_support::{create_pcm_window_for_bench, PcmWindowGeometry};
+
+    let parts =
+        create_pcm_window_for_bench(PcmWindowGeometry::for_slot_count(2, 1).unwrap(), 3, 100)
+            .unwrap();
+    let mut writer = parts.writer;
+    let expected = [
+        f64::from_bits(1),
+        -0.0,
+        1.0 + f64::EPSILON,
+        -1.0 - f64::EPSILON,
+    ];
+    let mut slot = writer.try_claim_owned(3, 0, 0).unwrap();
+    slot.append_interleaved(&expected).unwrap();
+    slot.publish().unwrap();
+    let source = finite_window_source_for_bench(parts.window, 102).unwrap();
+    let mut output = [0.0; 8];
+    let before = allocations::snapshot();
+    let read = source.read(100, &mut output);
+    allocations::assert_unchanged(before);
+    assert_eq!((read.frames, read.eof), (2, true));
+    for (actual, expected) in output.iter().zip(expected) {
+        assert_eq!(actual.to_bits(), expected.to_bits());
+    }
+    let mut reader = parts.reader;
+    let held = reader.try_claim_frame(3, 100).unwrap();
+    let before = allocations::snapshot();
+    let read = source.read(100, &mut output);
+    allocations::assert_unchanged(before);
+    assert_eq!((read.frames, read.eof), (0, false));
+    held.release();
+}
+
+#[test]
+fn worker_consumes_resident_windows_with_exact_finite_source_mapping() {
+    use sumi_app::player::bench_support::stretch::finite_window_source_for_bench;
+    use sumi_app::player::bench_support::{create_pcm_window_for_bench, PcmWindowGeometry};
+
+    for channels in [1, 2] {
+        let geometry = PcmWindowGeometry::for_slot_count(channels, 3).unwrap();
+        let frames = geometry.slot_frames() * 2 + 17;
+        let origin = 731;
+        let parts = create_pcm_window_for_bench(geometry, 3, origin).unwrap();
+        let mut writer = parts.writer;
+        let samples: Vec<_> = (0..frames * channels)
+            .map(|sample| {
+                ((sample / channels) as f64 * std::f64::consts::TAU * 440.0 / 48_000.0).sin() * 0.25
+            })
+            .collect();
+        for (sequence, chunk) in samples.chunks(geometry.slot_samples()).enumerate() {
+            let mut slot = writer.try_claim_owned(3, sequence as u64, 0).unwrap();
+            slot.append_interleaved(chunk).unwrap();
+            slot.publish().unwrap();
+        }
+        let source = finite_window_source_for_bench(parts.window, origin + frames as u64).unwrap();
+        for speed in [0.5, 1.0, 2.0] {
+            let (mut worker, mut consumer) = delivery::Worker::new(48_000, channels).unwrap();
+            let epoch = worker
+                .replace(
+                    Arc::clone(&source),
+                    origin,
+                    Controls {
+                        speed,
+                        ..Controls::default()
+                    },
+                    TEST_IDENTITY,
+                )
+                .unwrap();
+            wait_for(&worker, epoch, || worker.ready_blocks(epoch) > 0);
+            let mut output = [0.0; 1024 * 2];
+            let mut total = 0;
+            let mut position = origin as f64;
+            let mut eof = false;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                let before = allocations::snapshot();
+                let span = consumer.read(epoch, TEST_IDENTITY, &mut output[..257 * channels]);
+                allocations::assert_unchanged(before);
+                if span.frames > 0 {
+                    assert!((span.source_start - position).abs() < 1e-6);
+                    position = span.source_end;
+                    assert!(output[..span.frames * channels]
+                        .iter()
+                        .all(|value| value.is_finite()));
+                    if speed == 1.0 {
+                        assert_eq!(
+                            &output[..span.frames * channels],
+                            &samples[total * channels..(total + span.frames) * channels]
+                        );
+                    }
+                    total += span.frames;
+                }
+                if span.eof {
+                    eof = true;
+                    break;
+                }
+                assert!(!worker.failed(epoch));
+                if span.frames == 0 {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            assert!(
+                eof,
+                "finite window worker stalled: channels={channels}, speed={speed}"
+            );
+            assert_eq!(position, (origin + frames as u64) as f64);
+            assert_eq!(
+                total as u64,
+                (frames as f64 / worker.metrics().achieved_speed).round() as u64
+            );
+            worker.shutdown().unwrap();
+        }
+    }
+}
 impl Tone {
     fn new(rate: u32, seconds: u64) -> Self {
         Self {

@@ -7,7 +7,7 @@ use parking_lot::Mutex;
 
 use crate::diagnostics::decode_memory_budget;
 
-const OWNER_COUNT: usize = 7;
+const OWNER_COUNT: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -19,6 +19,7 @@ pub(crate) enum DecodedMemoryOwner {
     LegacyCurrentBuffer = 4,
     LegacyPendingBuffer = 5,
     LoadedResampleCache = 6,
+    TimeStretch = 7,
 }
 
 impl DecodedMemoryOwner {
@@ -30,6 +31,7 @@ impl DecodedMemoryOwner {
         Self::LegacyCurrentBuffer,
         Self::LegacyPendingBuffer,
         Self::LoadedResampleCache,
+        Self::TimeStretch,
     ];
 
     const fn index(self) -> usize {
@@ -45,6 +47,7 @@ impl DecodedMemoryOwner {
             Self::LegacyCurrentBuffer => "legacy current buffer",
             Self::LegacyPendingBuffer => "legacy pending buffer",
             Self::LoadedResampleCache => "loaded resample cache",
+            Self::TimeStretch => "time stretch",
         }
     }
 

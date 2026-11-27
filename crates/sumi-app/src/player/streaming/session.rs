@@ -311,7 +311,15 @@ fn session_window_geometry(
 ) -> Result<PcmWindowGeometry, StreamingSessionError> {
     let limit = PcmWindowGeometry::for_capacity_bytes(channels, capacity_bytes)
         .map_err(|error| StreamingSessionError::Reservation(error.to_string()))?;
-    let ahead_frames = (u128::from(sample_rate) * u128::from(capabilities.target_ahead_millis))
+    // At 2x, the 200 ms output pool needs 400 ms of source plus the
+    // kernel's input lookahead. Reserve at least one second on supported
+    // formats so enabling stretch does not resize a live window.
+    let ahead_millis = if channels <= 2 && [44_100, 48_000, 96_000].contains(&sample_rate) {
+        capabilities.target_ahead_millis.max(1_000)
+    } else {
+        capabilities.target_ahead_millis
+    };
+    let ahead_frames = (u128::from(sample_rate) * u128::from(ahead_millis))
         .div_ceil(1_000)
         .max(u128::from(capabilities.startup_frames));
     let slots = (ahead_frames * 2)

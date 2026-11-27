@@ -14,7 +14,12 @@ impl Source for IndexedSource {
     fn read(&self, source_frame: u64, output: &mut [f64]) -> SourceRead {
         let requested = output.len() / 2;
         let frames = requested.min(self.end_frame.saturating_sub(source_frame) as usize);
-        for (offset, frame) in output[..frames * 2].chunks_exact_mut(2).enumerate() {
+        for (offset, frame) in output[..frames * 2]
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
             let value = (source_frame + offset as u64) as f64;
             frame.copy_from_slice(&[value, -value]);
         }
@@ -52,6 +57,24 @@ fn unity_stream_is_an_exact_source_passthrough() {
 }
 
 #[test]
+fn fractional_restart_rejects_an_oversized_source_reply() {
+    struct Broken;
+    impl Source for Broken {
+        fn read(&self, _: u64, _: &mut [f64]) -> SourceRead {
+            SourceRead {
+                frames: usize::MAX,
+                eof: false,
+            }
+        }
+    }
+    let mut stream = Stream::new_at(48_000, 2, Controls::default(), 0.25).unwrap();
+    assert!(matches!(
+        stream.render(&Broken, &mut [0.; 128]),
+        Err(super::stream::StreamError::SourceExceededRequest)
+    ));
+}
+
+#[test]
 fn consumer_rejects_a_partially_consumed_block_after_epoch_change() {
     let (mut worker, mut consumer) = Worker::with_thread_init(48_000, 2, || {}).unwrap();
     let first = worker
@@ -77,6 +100,7 @@ fn consumer_rejects_a_partially_consumed_block_after_epoch_change() {
             DeliveryIdentity {
                 track_identity: 1,
                 seek_serial: 1,
+                window_seek_serial: 0,
                 parameter_revision: 0,
             },
         )
@@ -87,6 +111,7 @@ fn consumer_rejects_a_partially_consumed_block_after_epoch_change() {
     let identity = DeliveryIdentity {
         track_identity: 1,
         seek_serial: 1,
+        window_seek_serial: 0,
         parameter_revision: 0,
     };
     let consumed = consumer.read(second, identity, &mut output);

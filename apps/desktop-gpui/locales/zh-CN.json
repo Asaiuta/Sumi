@@ -1,4 +1,12 @@
 {
+  "speed.title": "播放速度",
+  "speed.speed": "速度",
+  "speed.pitch": "音调",
+  "speed.pitchSync": "音调同步",
+  "speed.pitchSyncTip": "变速时保持原音调",
+  "speed.semitones": "%{value} 半音",
+  "speed.reset": "重置",
+  "speed.failed": "无法应用播放速度，请重置或尝试其他音源。",
   "player.show_lyrics": "显示歌词",
   "player.center_cover": "居中显示封面",
   "feedback.additional_errors": "另有 %{count} 个错误，请查看应用日志。",

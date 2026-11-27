@@ -460,7 +460,12 @@ fn next_pixel(
         .min(playback.duration);
     playback
         .anchor
-        .checked_add(Duration::try_from_secs_f64(next_position - playback.position).ok()?)
+        .checked_add(
+            Duration::try_from_secs_f64(
+                (next_position - playback.position) / playback.speed.effective_rate,
+            )
+            .ok()?,
+        )
         .map(|deadline| deadline.max(now + Duration::from_millis(1)))
 }
 

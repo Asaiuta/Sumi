@@ -183,6 +183,7 @@ impl AudioThreadRuntime {
             // Free resources the audio callback retired (old buffers, replaced DSP
             // chains, consumed streaming chunks) here on the non-realtime audio thread.
             self.shared_state.drain_retired_audio_resources();
+            self.shared_state.stretch.reap(false);
             self.retry_streaming_retire();
             if self.maintain_streaming_session()
                 && matches!(self.start_playback(), ThreadControl::Shutdown)
@@ -199,6 +200,7 @@ impl AudioThreadRuntime {
         self.retry_streaming_retire();
         self.shared_state.drain_retired_audio_resources();
         self.release_parked_streams();
+        self.shared_state.stretch.reap(true);
     }
 
     fn handle_audio_command(&mut self, command: AudioCommand) -> ThreadControl {
@@ -776,6 +778,8 @@ impl AudioThreadRuntime {
         match requested {
             Ok(()) => {
                 self.shared_state
+                    .accept_active_output_request(output_request);
+                self.shared_state
                     .settings_runtime
                     .acknowledge_output(output_request, output_result);
                 let output_bits = self.shared_state.output_bits.load(Ordering::Relaxed);
@@ -812,6 +816,8 @@ impl AudioThreadRuntime {
 
                 match fallback {
                     Ok(()) => {
+                        self.shared_state
+                            .accept_active_output_request(output_request);
                         self.shared_state
                             .settings_runtime
                             .acknowledge_output(output_request, output_result);

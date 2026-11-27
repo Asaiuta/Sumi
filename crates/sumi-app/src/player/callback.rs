@@ -18,6 +18,7 @@ use super::streaming::callback_window::{
     render_window_frames, CallbackWindowCache, WindowRenderProgress,
 };
 use super::streaming::memory::DecodedMemoryOwner;
+use super::streaming::pcm_window::PcmWindowAccessError;
 use super::streaming::rt_view::{
     AppliedWindowSeek, StreamingRtView, WindowSeekKind, WindowSeekResult,
 };
@@ -34,6 +35,9 @@ use crate::processor::{
 };
 
 mod eq_handoff;
+mod resample_clock;
+#[cfg(test)]
+mod stretch_tests;
 use eq_handoff::{EqGate, EqTransition, GatedEqPreamp, PendingEq};
 
 pub const AUDIO_PROCESS_BUFFER_FRAMES: usize = 8192;
@@ -41,9 +45,11 @@ pub const AUDIO_RESAMPLE_BUFFER_FRAMES: usize = 16384;
 const MIN_RESAMPLE_SOURCE_FRAMES: usize = 256;
 
 pub struct CallbackScratch {
+    stretch: Option<super::stretch::playback::Playback>,
     process_buffer: Vec<f64>,
     resample_leftover: Vec<f64>,
     resample_leftover_pos: usize,
+    resample_clock: resample_clock::ResampleClock,
     streaming_local_generation: u64,
     callback_window: CallbackWindowCache,
     window_seek_serial: u64,
@@ -102,9 +108,11 @@ impl CallbackScratch {
         process_buffer.resize(process_samples, 0.0);
 
         Self {
+            stretch: None,
             process_buffer,
             resample_leftover: Vec::with_capacity(resample_samples),
             resample_leftover_pos: 0,
+            resample_clock: resample_clock::ResampleClock::new(),
             streaming_local_generation: 0,
             callback_window: CallbackWindowCache::default(),
             window_seek_serial: 0,
@@ -114,6 +122,16 @@ impl CallbackScratch {
             pending_abandon_generation: 0,
             spectrum_sequence: 0,
         }
+    }
+
+    pub(crate) fn attach_stretch(
+        &mut self,
+        shared: &Arc<SharedState>,
+        rate: u32,
+        channels: usize,
+    ) -> Result<(), String> {
+        self.stretch = super::stretch::playback::Playback::new(shared, rate, channels)?;
+        Ok(())
     }
 
     /// Grow the `resample_leftover` reserve off the audio thread so a single
@@ -131,6 +149,11 @@ impl CallbackScratch {
             let additional = max_chunk_samples - self.resample_leftover.len();
             self.resample_leftover.reserve_exact(additional);
         }
+    }
+
+    fn clear_resample_leftover(&mut self) {
+        self.resample_leftover.clear();
+        self.resample_leftover_pos = 0;
     }
 
     /// Install a freshly popped chunk into the active slot, stamping its
@@ -238,21 +261,26 @@ fn consume_window_seek_with_before_publish(
     {
         WindowSeekResult::OutsideResidentRange
     } else {
-        match scratch.callback_window.reader_mut().and_then(|reader| {
-            reader
-                .try_claim_frame(identity.epoch, request.target_frame)
-                .ok()
-        }) {
-            Some(slot) => {
-                slot.release();
-                WindowSeekResult::Applied
-            }
+        match scratch.callback_window.reader_mut() {
+            Some(reader) => match reader.try_claim_frame(identity.epoch, request.target_frame) {
+                Ok(slot) => {
+                    slot.release();
+                    WindowSeekResult::Applied
+                }
+                // A worker's bounded copy can own this slot briefly. Leave the
+                // request (and backward retention floor) pending for the next
+                // callback; never spin, wake a worker or acknowledge a miss.
+                Err(PcmWindowAccessError::SlotBusy { .. }) => return false,
+                Err(_) => WindowSeekResult::SlotUnavailable,
+            },
             None => WindowSeekResult::SlotUnavailable,
         }
     };
     before_publish();
     if !rt.is_latest_seek_serial(request.serial) {
         result = WindowSeekResult::Superseded;
+    } else if rt.identity() != identity {
+        result = WindowSeekResult::StaleIdentity;
     }
     scratch.window_seek_serial = request.serial;
     rt.publish_applied_seek(AppliedWindowSeek {
@@ -373,8 +401,8 @@ pub(crate) fn benchmark_resident_window_seeks(iterations: usize) -> Vec<(&'stati
 }
 
 fn clear_streaming_scratch(shared: &SharedState, scratch: &mut CallbackScratch) {
-    scratch.resample_leftover.clear();
-    scratch.resample_leftover_pos = 0;
+    scratch.clear_resample_leftover();
+    scratch.resample_clock.reset();
     let _ = shared;
 }
 
@@ -1517,6 +1545,13 @@ fn try_activate_pending_v2(
         StreamingDecodeState::Ready | StreamingDecodeState::EndOfStream => {}
         StreamingDecodeState::Failed => return GaplessTransition::Unavailable,
     }
+    if scratch
+        .stretch
+        .as_ref()
+        .is_some_and(|stretch| !stretch.successor_ready(Arc::as_ptr(pending_arc) as usize))
+    {
+        return GaplessTransition::Waiting;
+    }
     if !shared.claim_staged_preload() {
         return GaplessTransition::Unavailable;
     }
@@ -1673,8 +1708,8 @@ fn render_audio_output(
                     shared.mark_dsp_stage_error();
                 }
             }
-            scratch.resample_leftover.clear();
-            scratch.resample_leftover_pos = 0;
+            scratch.clear_resample_leftover();
+            scratch.resample_clock.reset();
         }
     }
 
@@ -1705,9 +1740,9 @@ fn render_audio_output(
             }
         }
         scratch.resample_leftover_pos += take;
+        scratch.resample_clock.consume(shared, take / channels);
         if scratch.resample_leftover_pos >= scratch.resample_leftover.len() {
-            scratch.resample_leftover.clear();
-            scratch.resample_leftover_pos = 0;
+            scratch.clear_resample_leftover();
         }
         samples_written = take;
     }
@@ -1797,8 +1832,30 @@ fn render_audio_output(
             frames_needed_out
         };
         let max_frames_from_capacity = scratch.process_buffer.capacity() / channels;
-        let frames_to_read = source_frames_needed.min(max_frames_from_capacity);
-        let frames_read = if !streaming {
+        let mut frames_to_read = source_frames_needed.min(max_frames_from_capacity);
+        if let Some(stretch) = scratch.stretch.as_mut() {
+            stretch.sync(shared, *current_pos as u64);
+            if !stretch.active() {
+                frames_to_read = stretch.direct_limit(*current_pos as u64, frames_to_read);
+            }
+        }
+        let delivery =
+            if let Some(stretch) = scratch.stretch.as_mut().filter(|stretch| stretch.active()) {
+                scratch
+                    .process_buffer
+                    .resize(frames_to_read * channels, 0.0);
+                let delivery = stretch.read(&mut scratch.process_buffer);
+                scratch
+                    .process_buffer
+                    .truncate(delivery.span.frames * channels);
+                stretch.leave_unity(delivery);
+                Some(delivery)
+            } else {
+                None
+            };
+        let frames_read = if let Some(delivery) = delivery {
+            delivery.span.frames
+        } else if !streaming {
             let buffer = shared.audio_buffer.load();
             let end =
                 (shared.total_frames.load(Ordering::Acquire) as usize).min(buffer.len() / channels);
@@ -1848,14 +1905,17 @@ fn render_audio_output(
                 rt.seek_request()
                     .is_none_or(|request| request.serial == scratch.window_seek_serial)
             });
-            let at_eof = !streaming
-                || (identity_active
-                    && seek_applied
-                    && v2_producer.is_some_and(|producer| {
-                        producer.decode_state
-                            == super::streaming::rt_view::StreamingDecodeState::EndOfStream
-                            && (*current_pos as u64) >= producer.produced_end_frame
-                    }));
+            let at_eof = delivery.map_or(
+                !streaming
+                    || (identity_active
+                        && seek_applied
+                        && v2_producer.is_some_and(|producer| {
+                            producer.decode_state
+                                == super::streaming::rt_view::StreamingDecodeState::EndOfStream
+                                && (*current_pos as u64) >= producer.produced_end_frame
+                        })),
+                |delivery| delivery.span.eof,
+            );
             if at_eof {
                 let transition = if swapped {
                     GaplessTransition::Unavailable
@@ -1866,6 +1926,12 @@ fn render_audio_output(
                         .map_or(GaplessTransition::Unavailable, |rt| {
                             try_activate_pending_v2(shared, scratch, rt)
                         })
+                } else if scratch.stretch.as_ref().is_some_and(|stretch| {
+                    shared.pending_buffer.load().as_ref().is_some_and(|buffer| {
+                        !stretch.successor_ready(Arc::as_ptr(buffer) as usize)
+                    })
+                }) {
+                    GaplessTransition::Waiting
                 } else if try_activate_pending_gapless(shared, loudness_state) {
                     GaplessTransition::Activated
                 } else if shared.preload_in_progress() {
@@ -1900,6 +1966,40 @@ fn render_audio_output(
                     }
                 }
                 natural_eof = true;
+                if let Some(rs) = resampler
+                    .as_mut()
+                    .filter(|_| !scratch.resample_clock.finished)
+                {
+                    let capacity = scratch.resample_leftover.capacity();
+                    scratch.resample_leftover.resize(capacity, 0.0);
+                    match resample_stream::drain_into(rs, &mut scratch.resample_leftover, channels)
+                    {
+                        Ok((produced, finished)) => {
+                            scratch.resample_leftover.truncate(produced);
+                            scratch.resample_clock.finished = finished;
+                            let take = produced.min(output_len - samples_written);
+                            for index in 0..take {
+                                if output_path.uses_final_buffer() {
+                                    scratch.final_output[samples_written + index] =
+                                        scratch.resample_leftover[index];
+                                } else {
+                                    data[samples_written + index] =
+                                        scratch.resample_leftover[index] as f32;
+                                }
+                            }
+                            samples_written += take;
+                            scratch.resample_leftover_pos = take;
+                            scratch.resample_clock.consume(shared, take / channels);
+                            if take < produced || !finished {
+                                break;
+                            }
+                        }
+                        Err(_) => {
+                            shared.mark_dsp_stage_error();
+                            scratch.resample_clock.finished = true;
+                        }
+                    }
+                }
                 scratch.gapless_wait_frames = 0;
                 if shared.state.load() == PlayerState::Playing {
                     shared.state.store(PlayerState::Stopped);
@@ -1923,8 +2023,16 @@ fn render_audio_output(
             break;
         }
 
-        let rendered_start_frame = *current_pos as u64;
-        *current_pos += frames_read;
+        let rendered_start =
+            delivery.map_or(*current_pos as f64, |delivery| delivery.span.source_start);
+        let rendered_end = delivery.map_or((*current_pos + frames_read) as f64, |delivery| {
+            delivery.span.source_end
+        });
+        let rendered_start_frame = rendered_start.round() as u64;
+        *current_pos = rendered_end.round() as usize;
+        if let Some(delivery) = delivery.filter(|_| resampler.is_none()) {
+            shared.stretch.publish(delivery.controls, delivery.speed);
+        }
         if let Some(rt) = v2_rt.as_ref().and_then(|guard| guard.as_ref()) {
             rt.publish_render_cursor(*current_pos as u64);
         }
@@ -1943,6 +2051,30 @@ fn render_audio_output(
         }
 
         if let Some(rs) = resampler.as_mut() {
+            let desired = shared.stretch.desired();
+            let (controls, rate) = delivery.map_or(
+                (
+                    if desired.bypass() {
+                        desired
+                    } else {
+                        super::PlaybackSpeed::default()
+                    },
+                    1.,
+                ),
+                |delivery| (delivery.controls, delivery.speed),
+            );
+            if !scratch.resample_clock.push(
+                rs,
+                frames_read,
+                rendered_start,
+                rendered_end,
+                controls,
+                rate,
+                observed_seek_serial,
+            ) {
+                shared.mark_dsp_stage_error();
+                break;
+            }
             let produced = match resample_chunk_into_leftover(
                 rs,
                 &scratch.process_buffer,
@@ -1952,8 +2084,7 @@ fn render_audio_output(
                 Ok(produced) => produced,
                 Err(_) => {
                     shared.mark_dsp_stage_error();
-                    scratch.resample_leftover.clear();
-                    scratch.resample_leftover_pos = 0;
+                    scratch.clear_resample_leftover();
                     break;
                 }
             };
@@ -1970,20 +2101,14 @@ fn render_audio_output(
             }
 
             let rendered_output_frames = chunk_idx / channels;
-            if position_published && rendered_output_frames > 0 && samples_written > 0 {
-                let source_frames_rendered =
-                    frames_read.saturating_mul(rendered_output_frames) / frames_needed_out;
-                shared.mark_render_clock_span(
-                    rendered_start_frame,
-                    rendered_start_frame.saturating_add(source_frames_rendered.max(1) as u64),
-                );
-            }
+            scratch
+                .resample_clock
+                .consume(shared, rendered_output_frames);
 
             if chunk_idx < produced {
                 scratch.resample_leftover_pos = chunk_idx;
             } else {
-                scratch.resample_leftover.clear();
-                scratch.resample_leftover_pos = 0;
+                scratch.clear_resample_leftover();
             }
         } else {
             let take = scratch
@@ -2007,10 +2132,7 @@ fn render_audio_output(
             }
             let rendered_output_frames = take / channels;
             if position_published && rendered_output_frames > 0 {
-                shared.mark_render_clock_span(
-                    rendered_start_frame,
-                    rendered_start_frame.saturating_add(rendered_output_frames as u64),
-                );
+                shared.mark_render_clock_span(rendered_start_frame, rendered_end.round() as u64);
             }
             samples_written += take;
         }
@@ -2123,6 +2245,11 @@ pub fn audio_callback_lockfree(
         scratch,
     );
     shared.mark_output_callback_activity();
+    if shared.state.load() == PlayerState::Paused {
+        if let Some(stretch) = scratch.stretch.as_mut() {
+            stretch.sync(shared, shared.position_frames());
+        }
+    }
 
     // The shaper adapter now syncs its snapshot inside `process`, so the enabled
     // decision is read from the same lock-free parameter source it will observe.
@@ -3722,6 +3849,122 @@ mod tests {
             assert_eq!(rt.applied_seek().unwrap().result, WindowSeekResult::Applied);
             assert!(shared.position_frames() >= 104);
         }
+    }
+
+    #[test]
+    fn paused_window_seek_retries_reader_contention_and_applies_only_the_latest_request() {
+        use crate::player::streaming::pcm_window::{PcmWindow, PcmWindowGeometry};
+        use crate::player::streaming::rt_view::{
+            ProducerSnapshot, StreamingDecodeState, WindowIdentitySnapshot,
+        };
+
+        let geometry = PcmWindowGeometry::for_slot_count(2, 1).unwrap();
+        let parts = PcmWindow::create(geometry, 1, 100, DecodedMemoryOwner::ActiveWindow).unwrap();
+        let mut writer = parts.writer;
+        let mut slot = writer.try_claim_owned(1, 0, 0).unwrap();
+        slot.append_interleaved(&[0.5; 32]).unwrap();
+        slot.publish().unwrap();
+        let mut worker_reader = parts.reader;
+        let rt = Arc::new(StreamingRtView::new());
+        rt.install_window(Some(parts.window));
+        rt.publish_identity(WindowIdentitySnapshot {
+            generation: 1,
+            epoch: 1,
+            active: true,
+        });
+        rt.publish_producer(ProducerSnapshot {
+            retained_start_frame: 100,
+            produced_end_frame: 116,
+            decode_state: StreamingDecodeState::Ready,
+        });
+        let shared = SharedState::new();
+        shared.streaming_active.store(true, Ordering::Release);
+        shared.streaming_v2_enabled.store(true, Ordering::Release);
+        shared.publish_streaming_v2_rt(Some(Arc::clone(&rt)));
+        shared
+            .playback_clock
+            .callback
+            .position_frames
+            .store(100, Ordering::Release);
+        shared.state.store(PlayerState::Paused);
+        let mut scratch = CallbackScratch::new(2);
+        let mut chain = DspChain::with_capacity(0, 44_100).unwrap();
+        let loudness = Arc::new(AtomicLoudnessState::default());
+        let (spectrum_tx, _spectrum_rx) = crossbeam::channel::bounded(4);
+        let mut resampler = None;
+        let mut output = [1.0; 8];
+
+        let held = worker_reader.try_claim_frame(1, 102).unwrap();
+        let first = rt.request_seek(104, 1, 1, WindowSeekKind::Forward);
+        for _ in 0..2 {
+            assert_no_alloc::assert_no_alloc(|| {
+                audio_callback_lockfree(
+                    &mut output,
+                    &shared,
+                    &mut chain,
+                    None,
+                    &loudness,
+                    &spectrum_tx,
+                    2,
+                    &mut resampler,
+                    &mut scratch,
+                );
+            });
+            assert_eq!(output, [0.0; 8]);
+            assert_eq!(shared.position_frames(), 100);
+            assert_eq!(
+                rt.applied_seek(),
+                None,
+                "a short read claim must leave the seek pending"
+            );
+            assert_eq!(scratch.window_seek_serial, 0);
+            assert_eq!(shared.seek_revision.load(Ordering::Acquire), 0);
+            assert_eq!(rt.seek_telemetry().misses, 0);
+        }
+        let latest = rt.request_seek(108, 1, 1, WindowSeekKind::Forward);
+        assert!(latest > first);
+        held.release();
+        audio_callback_lockfree(
+            &mut output,
+            &shared,
+            &mut chain,
+            None,
+            &loudness,
+            &spectrum_tx,
+            2,
+            &mut resampler,
+            &mut scratch,
+        );
+        assert_eq!(output, [0.0; 8]);
+        assert_eq!(shared.position_frames(), 108);
+        let applied = rt.applied_seek().unwrap();
+        assert_eq!(
+            (applied.serial, applied.result),
+            (latest, WindowSeekResult::Applied)
+        );
+        assert_eq!(shared.seek_revision.load(Ordering::Acquire), 1);
+        assert_eq!(rt.seek_telemetry().applied, 1);
+        assert_eq!(shared.state.load(), PlayerState::Paused);
+
+        rt.request_seek(110, 1, 1, WindowSeekKind::Forward);
+        let mut position = 108;
+        assert!(!consume_window_seek_with_before_publish(
+            &shared,
+            &rt,
+            &mut scratch,
+            &mut position,
+            || rt.publish_identity(WindowIdentitySnapshot {
+                generation: 2,
+                epoch: 1,
+                active: true
+            }),
+        ));
+        assert_eq!(position, 108);
+        assert_eq!(
+            rt.applied_seek().unwrap().result,
+            WindowSeekResult::StaleIdentity
+        );
+        assert_eq!(shared.seek_revision.load(Ordering::Acquire), 1);
     }
 
     #[test]

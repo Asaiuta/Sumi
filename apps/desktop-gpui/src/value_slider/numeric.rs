@@ -75,6 +75,13 @@ pub struct NumericSlider {
 impl EventEmitter<NumericSliderEvent> for NumericSlider {}
 
 impl NumericSlider {
+    pub fn set_label(&mut self, label: &'static str, cx: &mut Context<Self>) {
+        if self.label.as_ref() != label {
+            self.label = label.into();
+            cx.notify();
+        }
+    }
+
     /// `step` is in 0..=1 units; for whole dB use 1/24 (preamp) or 1/30 (band).
     pub fn new(step: f32, label: &'static str, cx: &mut Context<Self>) -> Self {
         let state = cx.new(|_| {

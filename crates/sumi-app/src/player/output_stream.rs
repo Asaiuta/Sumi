@@ -444,6 +444,7 @@ fn build_output_stream_with_callback(
     let cb_loudness_state = Arc::clone(context.loudness_state);
     let cb_spectrum_tx = context.spectrum_tx.clone();
     let mut scratch = CallbackScratch::new(channels);
+    scratch.attach_stretch(context.shared_state, source_sample_rate, channels)?;
     if let Some(resampler) = resampler.as_ref() {
         // The render loop feeds at most AUDIO_PROCESS_BUFFER_FRAMES of input per
         // call (callback.rs `.min(AUDIO_PROCESS_BUFFER_FRAMES)`). Per-call output
