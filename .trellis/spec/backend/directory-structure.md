@@ -83,10 +83,13 @@ propose that boundary and get the user's approval before changing the workspace.
 
 ### Library scan workers
 
-`application/analysis/library_worker.rs` owns the local filesystem scan and
-batch-write pipeline. Its private `library_worker/webdav.rs` owns WebDAV
-traversal, remote probing and the remote scan policy; both publish through the
-same scan scheduler and finalization boundary.
+`application/analysis/library_worker.rs` owns local/CUE traversal, scan workers,
+and batch persistence. Its private `library_worker/webdav.rs` owns WebDAV
+traversal, remote probing and remote scan policy; both publish through the same
+scan scheduler and finalization boundary. Local sidecar cover discovery, reads,
+scan-cache writes and cover metadata enrichment belong to
+`application/assets/local_cover.rs`, shared by scanning and asset refresh; the
+scan worker does not own cover I/O.
 
 ### Audio thread output watchdog
 

@@ -1526,3 +1526,49 @@ Topics: [.trellis/spec/backend/quality-guidelines.md](../../spec/backend/quality
 ### Git Commits
 
 (No associated commits)
+
+
+## Session 105: 闭合实时回收并验证近期重构
+<!-- trellis-session: v=3 fp=3a642275f0c86843 -->
+
+**Date**: 2026-11-29
+**Task**: 闭合实时回收并验证近期重构
+**Branch**: `refactor-cleanup-20261129`
+
+### Summary
+
+实现 RT retirement 的 256 个有 credit 有界回收协议，补上 active slot 在空观察后遭 callback 插入的漏记竞争；所有 detach/owner publish 背压并重试，shutdown 在回调退出后强制 drain。落地 manual Next control-lane commit owner、queue/playlist typed errors、WebDAV 与 local cover ownership split、受限普通曲库分页；LibraryView 的状态仍保持现有 owner，不做无意义拆层。
+Topics: [.trellis/research/retired-audio-queue-backpressure.md](../../research/retired-audio-queue-backpressure.md), [.trellis/spec/backend/directory-structure.md](../../spec/backend/directory-structure.md), [.trellis/spec/backend/database-guidelines.md](../../spec/backend/database-guidelines.md), [.trellis/spec/backend/playback-publication.md](../../spec/backend/playback-publication.md), [.trellis/spec/backend/downloads.md](../../spec/backend/downloads.md), [.trellis/spec/backend/quality-guidelines.md](../../spec/backend/quality-guidelines.md)
+
+### Main Changes
+
+- 普通库分页快路径仅适用于无有效过滤、sort no-op、有 range、不返回完整 IDs；同事务完整统计/folder 与仅 page projection。100k/80页 synthetic SQLite subset p50 888.7ms→718.36ms，非生产测量，未测 peak RSS。RT 无听感/硬件 pop 结论。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- cargo check --workspace --all-targets --locked --offline；clippy --workspace --all-targets --locked --offline -- --deny warnings；rustfmt check（Rust 2021 touched files，i18n 2024）；git diff --check；focused RT retirement/WASAPI liveness/active-slot race、library view/CUE、queue path/Next/gapless、playlist reorder/typed queue read、WebDAV、download quota tests 全通过。
+
+### Next Steps
+
+- 后续按 bounded review 继续处理尚未修复的确证热点；不启动全量测试，也不引入 crate。
+
+
+## Session 106: 按风险控制验证范围
+<!-- trellis-session: v=3 fp=84e4e009531ec46a -->
+
+**Date**: 2026-11-29
+**Task**: 按风险控制验证范围
+**Branch**: `codex/refactor-consolidation-20261129`
+
+### Summary
+
+用户明确纠正：相信工程判断，不要每改一处就增加测试、反复核验或默认做 A/B，时间宝贵。已将按具体风险选取必要验证、复用现有证据并及时提交的规则写回现有质量规范。
+Topics: [.trellis/spec/backend/quality-guidelines.md](../../spec/backend/quality-guidelines.md)
+
+### Git Commits
+
+(No associated commits)

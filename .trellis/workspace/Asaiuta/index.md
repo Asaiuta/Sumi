@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 104
+- **Total Sessions**: 106
 - **Last Active**: 2026-11-29
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~1528 | Active |
+| `journal-2.md` | ~1574 | Active |
 | `journal-1.md` | ~1973 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,8 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 106 | 2026-11-29 | 按风险控制验证范围 | - | `codex/refactor-consolidation-20261129` |
+| 105 | 2026-11-29 | 闭合实时回收并验证近期重构 | - | `refactor-cleanup-20261129` |
 | 104 | 2026-11-29 | 并行工作只等待真实依赖 | - | `master` |
 | 103 | 2026-11-29 | 核实高优先级重构问题并启动修复 | - | `master` |
 | 102 | 2026-11-29 | 重构审查标准与 crate 拆分边界 | - | `master` |

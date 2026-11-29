@@ -103,12 +103,17 @@ AudioPlayer has not been released, so compatibility with prior software
 releases is not required. Update active in-repository callers directly when
 changing an internal contract.
 
-When a change can affect runtime or memory performance, define a representative
-workload and record comparable before/after measurements. Separate callback
-cost, worker cost, pool storage, algorithm buffers, adapter buffers, and total
-process memory when each is relevant. Inspect algorithmic complexity and data
-movement for optimization opportunities, then make an optimization only when
-the measurements and behavior contract support it.
+### Proportionate validation (owner clarification, 2026-11-29)
+
+Use engineering judgment and match verification to a concrete risk. Do not add
+new tests, repeat broad suites, or run A/B comparisons by default for every edit.
+Reuse current review and passed checks; run a focused check only when it resolves
+a material uncertainty. Once that evidence is sufficient, commit and continue.
+User time is a constraint. A routine pagination or structural fix does not
+require a native before/after experiment. Comparative measurements are warranted
+when making a quantitative performance claim or investigating a measured regression.
+This clarification takes precedence over blanket validation wording elsewhere
+in the specs; it does not permit claiming checks that were not completed.
 
 ### Refactoring taste and performance review
 
