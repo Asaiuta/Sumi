@@ -14,45 +14,30 @@ use super::{
     LibraryTrackViewSortOrder, MediaItemRecord,
 };
 
-pub(super) const LIBRARY_SUMMARY_STATS_SQL: &str = r#"
-    WITH visible AS (
-        SELECT media_items.media_id,
+pub(super) fn library_summary_stats_sql() -> String {
+    format!(
+        "{LIBRARY_VISIBLE_TRACKS_CTE},
+        per_asset AS (
+            SELECT asset_id, COUNT(*) AS visible_count,
+                   MAX(COALESCE(asset_size, 0)) AS asset_size
+            FROM visible_library_tracks
+            GROUP BY asset_id
+        )
+        SELECT COALESCE(SUM(visible_count), 0), COALESCE(SUM(asset_size), 0),
+               (SELECT revision FROM catalog_revision WHERE id = 1)
+        FROM per_asset"
+    )
+}
+
+const LIBRARY_VISIBLE_TRACKS_CTE: &str = r#"
+    WITH visible_library_tracks AS (
+        SELECT media_items.rowid AS track_key, media_items.*,
                COALESCE(cue_tracks.physical_media_id, media_items.media_id) AS asset_id,
                CASE WHEN cue_tracks.media_id IS NULL
                     THEN media_items.size_bytes ELSE physical_media.size_bytes END AS asset_size
         FROM media_items
         LEFT JOIN cue_tracks ON cue_tracks.media_id = media_items.media_id
         LEFT JOIN media_items physical_media ON physical_media.media_id = cue_tracks.physical_media_id
-        WHERE EXISTS (
-            SELECT 1 FROM library_root_memberships membership
-            WHERE membership.media_id = media_items.media_id
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM cue_tracks
-                  JOIN library_root_memberships cue_membership
-                    ON cue_membership.media_id = cue_tracks.media_id
-                  WHERE cue_tracks.physical_media_id = media_items.media_id
-                    AND cue_membership.root_id = membership.root_id
-              )
-        )
-    ),
-    per_asset AS (
-        SELECT asset_id,
-               COUNT(*) AS visible_count,
-               MAX(COALESCE(asset_size, 0)) AS asset_size
-        FROM visible
-        GROUP BY asset_id
-    )
-    SELECT COALESCE(SUM(visible_count), 0),
-           COALESCE(SUM(asset_size), 0),
-           (SELECT revision FROM catalog_revision WHERE id = 1)
-    FROM per_asset
-"#;
-
-const LIBRARY_VISIBLE_TRACKS_CTE: &str = r#"
-    WITH visible_library_tracks AS (
-        SELECT media_items.rowid AS track_key, media_items.*
-        FROM media_items
         WHERE EXISTS (
             SELECT 1
             FROM library_root_memberships
@@ -433,12 +418,13 @@ fn unique_media_size_bytes(tracks: &[LibraryTrackSummaryRecord]) -> u64 {
     tracks
         .iter()
         .filter_map(|track| {
-            let asset_path = track
-                .source_path
+            // Stored media IDs already normalize path prefixes, separators and case.
+            let asset_id = track
+                .media_id
                 .split_once(crate::cue_sheet::VIRTUAL_SOURCE_MARKER)
-                .map_or(track.source_path.as_str(), |(physical, _)| physical);
+                .map_or(track.media_id.as_str(), |(physical, _)| physical);
             assets
-                .insert(asset_path)
+                .insert(asset_id)
                 .then_some(track.size_bytes.unwrap_or(0))
         })
         .sum()
@@ -522,7 +508,7 @@ impl AppDatabase {
 
     pub fn library_summary_stats(&self) -> Result<LibrarySummaryStatsRecord, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.query_row(LIBRARY_SUMMARY_STATS_SQL, [], |row| {
+        conn.query_row(&library_summary_stats_sql(), [], |row| {
             let total_count = row.get::<_, i64>(0)? as u64;
             let total_size_bytes = row.get::<_, i64>(1)? as u64;
             let revision = row.get::<_, i64>(2)?;
@@ -611,7 +597,7 @@ impl AppDatabase {
                            LIMIT 1
                        ) AS has_cover_art,
                        external_artwork_url,
-                       size_bytes, codec, mtime, disc_number, file_created_at
+                       asset_size, codec, mtime, disc_number, file_created_at
                 FROM visible_library_tracks AS media_items
                 ORDER BY lower(COALESCE(NULLIF(title, ''), source_path)), media_id
                 LIMIT ?1 OFFSET ?2"#
@@ -653,7 +639,7 @@ impl AppDatabase {
         let mut total_size_bytes = 0u64;
         let mut statement = conn
         .prepare(&format!(
-            "{LIBRARY_VISIBLE_TRACKS_CTE} SELECT source_path, size_bytes FROM visible_library_tracks"
+            "{LIBRARY_VISIBLE_TRACKS_CTE} SELECT source_path, asset_size, asset_id FROM visible_library_tracks"
         ))
         .map_err(|error| format!("Failed to prepare library page statistics: {error}"))?;
         let mut rows = statement
@@ -670,10 +656,10 @@ impl AppDatabase {
                 .get(1)
                 .map_err(|error| format!("Failed to decode library page size: {error}"))?;
             total_count += 1;
-            let asset_path = source_path
-                .split_once(crate::cue_sheet::VIRTUAL_SOURCE_MARKER)
-                .map_or(source_path.as_str(), |(physical, _)| physical);
-            if assets.insert(asset_path.to_owned()) {
+            let asset_id: String = row
+                .get(2)
+                .map_err(|error| format!("Failed to decode library page asset: {error}"))?;
+            if assets.insert(asset_id) {
                 total_size_bytes += size_bytes.unwrap_or(0) as u64;
             }
             let (folder_path, folder_label, _) = split_source_path_for_library(&source_path);

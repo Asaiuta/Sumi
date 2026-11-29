@@ -147,7 +147,7 @@ mod query_plan_tests {
         let conn = db.conn.lock().unwrap();
         let explain_sql = format!(
             "EXPLAIN QUERY PLAN {}",
-            library_media::LIBRARY_SUMMARY_STATS_SQL
+            library_media::library_summary_stats_sql()
         );
         let mut statement = conn.prepare(&explain_sql).unwrap();
         let plan = statement

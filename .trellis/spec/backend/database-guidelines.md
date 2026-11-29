@@ -127,6 +127,14 @@ The backend is canonical for local media paths, cover art, and queue expansion. 
 
 Catalog summary counts visible media entries, including visible CUE tracks. A physical entry is hidden for a root that also contains its CUE tracks, but may remain visible through another root. `total_size_bytes` counts each physical asset once; CUE entries use their physical file size. A bundled SQLite query-plan regression test keeps the summary query to one `media_items` scan.
 
+Summary, catalog and plain pagination share `LIBRARY_VISIBLE_TRACKS_CTE` for
+root visibility, physical asset identity and CUE size resolution. Materialized
+CUE rows carry their physical asset size, including when the physical row is
+hidden; deduplication uses canonical media identity rather than display paths.
+Plain pagination still scans the visible catalog for folder/statistics metadata;
+LIMIT/OFFSET bounds only the returned track projection. No constant-time paging
+or measured performance improvement is claimed.
+
 #### Signatures
 
 ```http
