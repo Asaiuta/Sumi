@@ -138,9 +138,11 @@ def run(binary, out, mode, preferences_template):
                     image, *_ = window.capture()
                     rows = ocr(np.asarray(image))[0] or []
                     points = {text: [round((box[0][0]+box[2][0])/(2*scale)), round((box[0][1]+box[2][1])/(2*scale))] for box,text,_ in rows}
+                    def normalize(text):
+                        return text.replace(' ', '').lower()
+
                     found = {}
                     for word in expected:
-                        normalize = lambda s: s.replace(' ', '').lower()
                         found[word] = next((pos for text,pos in points.items() if normalize(text)==normalize(word)), None) or next((pos for text,pos in points.items() if normalize(word) in normalize(text)),None)
                     return image,points,found
                 image,points,found = until(collect, lambda v: all(v[2].values()), 12)
@@ -179,7 +181,7 @@ def run(binary, out, mode, preferences_template):
                 window.click(*read('restart-settings','Configure')['Configure'])
                 read('restart-repository','TTML Library','Add lyric folders')
                 continue
-            baseline=snapshot('sidecar', 'lrc')
+            snapshot('sidecar', 'lrc')
             until(lambda:endpoint.request('/domain/current_lyrics'),lambda v:v['artwork_bytes']>0)
             art=endpoint.request('/domain/current_lyrics')['artwork_revision']
             buttons=settings()
@@ -196,10 +198,15 @@ def run(binary, out, mode, preferences_template):
             assert value['format']=='TTML' and value['artwork_revision']==art
             assert value['lyrics'][0]['translated']=='Correct translation'
             assert 'BACKGROUND' not in json.dumps(value['lyrics'])
-            window.key(27); time.sleep(.3); window.key(27); time.sleep(.3)
-            endpoint.request('/open'); time.sleep(.5)
+            window.key(27)
+            time.sleep(.3)
+            window.key(27)
+            time.sleep(.3)
+            endpoint.request('/open')
+            time.sleep(.5)
             read('player-ttml','TTML','Repository override')
-            endpoint.request('/close'); time.sleep(.3)
+            endpoint.request('/close')
+            time.sleep(.3)
             settings()
             window.click(*read('configure-again','Configure')['Configure'])
             target.write_text(ttml('Updated override'),encoding='utf-8')
@@ -220,20 +227,29 @@ def run(binary, out, mode, preferences_template):
             window.click(800,y+7)
             until(config,lambda v:v['local_lyrics']['directories']==[str(repo_a)])
             snapshot('restored','local-override:ttml','Updated override')
-            window.key(27); time.sleep(.3)
+            window.key(27)
+            time.sleep(.3)
             button=read('before-disable','Enable local lyric overrides')['Enable local lyric overrides']
-            window.click(1036,button[1]); until(config,lambda v:not v['local_lyrics']['enabled'])
-            value=snapshot('disabled','lrc'); assert value['artwork_revision']==art
-            window.click(1036,button[1]); until(config,lambda v:v['local_lyrics']['enabled'])
-            value=snapshot('enabled','local-override:ttml','Updated override'); assert value['artwork_revision']==art
+            window.click(1036,button[1])
+            until(config,lambda v:not v['local_lyrics']['enabled'])
+            value=snapshot('disabled','lrc')
+            assert value['artwork_revision']==art
+            window.click(1036,button[1])
+            until(config,lambda v:v['local_lyrics']['enabled'])
+            value=snapshot('enabled','local-override:ttml','Updated override')
+            assert value['artwork_revision']==art
             read('enabled-settings','Enable local lyric overrides')
-            window.key(27); time.sleep(.5)
-            endpoint.request('/open'); time.sleep(.5)
+            window.key(27)
+            time.sleep(.5)
+            endpoint.request('/open')
+            time.sleep(.5)
             read('player-updated','TTML','Updated override')
-            endpoint.request('/close'); time.sleep(2)
+            endpoint.request('/close')
+            time.sleep(2)
             endpoint.request('/reset')
             process=psutil.Process(child.process.pid)
-            before=process.cpu_times(); start=time.monotonic()
+            before=process.cpu_times()
+            start=time.monotonic()
             time.sleep(7)
             after=process.cpu_times()
             counts=endpoint.request('/counts')['render_counts']
@@ -246,7 +262,8 @@ def run(binary, out, mode, preferences_template):
             raise
         finally:
             child.close((lambda:endpoint.request('/quit')) if endpoint else None)
-            if endpoint: endpoint.close()
+            if endpoint:
+                endpoint.close()
             receipt['exits'].append(child.exit)
             write_json(out/'result.json',receipt)
         if child.exit['terminated_by_harness'] or child.exit['code']:

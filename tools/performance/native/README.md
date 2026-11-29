@@ -230,6 +230,16 @@ keeps stdout/stderr in `<receipt>.log`, records the collector exit, samples fore
 ownership, and reaps the Windows job on failure or timeout. It gives helpers two seconds
 to exit after the collector finishes. The PNG comparison reports pixel differences.
 
+Tray focus, second-instance restore, and normal Quit can require an owned window
+on the interactive desktop. For those explicitly announced runs, use
+`isolated_desktop.py --foreground --receipt <fresh-receipt.json> -- <collector>`.
+This mode records `mode=foreground`, sets `CODEX_ACCEPTANCE_FOREGROUND=1`, permits
+owned foreground windows, and rejects input-desktop changes. It retains the
+timeout, kill-on-close job, orphan checks and foreground history. It is mutually
+exclusive with `--background`; default isolation and background mode still reject
+owned foreground activation. Directed window messages and PrintWindow captures
+prove bounded behavior, not physical input or Explorer hit testing.
+
 ## AudioPlayer GPUI visual matrix
 
 `gpui_visual_probe.py list` maps every scene in

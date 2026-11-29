@@ -1,4 +1,4 @@
-"""Supervise a GUI collector on an inactive desktop or monitor a no-activate session."""
+"""Supervise inactive, no-activate, or explicitly foreground GUI acceptance."""
 
 import argparse
 import json
@@ -73,6 +73,10 @@ def observe(receipt, job, started):
     if receipt["desktop"] and input_name.casefold() == receipt["desktop"].casefold():
         receipt["switched_to_desktop"] = True
         raise RuntimeError("acceptance desktop became the input desktop")
+    if receipt.get("mode") == "foreground":
+        if input_name != receipt["input_desktop_before"]:
+            raise RuntimeError("input desktop changed during foreground acceptance")
+        return
     if foreground["pid"] in members(job):
         try:
             process_name = psutil.Process(foreground["pid"]).name()
@@ -88,10 +92,13 @@ def observe(receipt, job, started):
         raise RuntimeError("owned process became foreground on the user desktop")
 
 
-def run(command, path, timeout, background=False):
+def run(command, path, timeout, background=False, foreground=False):
+    if background and foreground:
+        raise ValueError("background and foreground modes are mutually exclusive")
     path.parent.mkdir(parents=True, exist_ok=True)
     receipt = dict(
         status="starting",
+        mode="foreground" if foreground else "background" if background else "isolated",
         command=command,
         switched_to_desktop=False,
         exit_code=None,
@@ -104,7 +111,7 @@ def run(command, path, timeout, background=False):
     started = time.monotonic()
     process = desktop = job = None
     try:
-        name, desktop = (None, None) if background else windows.create_isolated_desktop()
+        name, desktop = (None, None) if background or foreground else windows.create_isolated_desktop()
         receipt.update(
             desktop=name,
             launch_foreground=windows.foreground_owner(),
@@ -117,7 +124,10 @@ def run(command, path, timeout, background=False):
         env = dict(os.environ, CODEX_ACCEPTANCE_RECEIPT=str(path.resolve()))
         env.pop("CODEX_ACCEPTANCE_DESKTOP", None)
         env.pop("CODEX_ACCEPTANCE_BACKGROUND", None)
-        if background:
+        env.pop("CODEX_ACCEPTANCE_FOREGROUND", None)
+        if foreground:
+            env["CODEX_ACCEPTANCE_FOREGROUND"] = "1"
+        elif background:
             env["CODEX_ACCEPTANCE_BACKGROUND"] = "1"
         else:
             env["CODEX_ACCEPTANCE_DESKTOP"] = name
@@ -181,15 +191,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--timeout", type=float, default=1800)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--background", action="store_true", help="Monitor a no-activate collector on the session desktop"
+    )
+    mode.add_argument(
+        "--foreground", action="store_true", help="Allow owned foreground windows for interactive acceptance"
     )
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command or not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("provide a positive finite timeout and a command after --")
-    return run(command, args.receipt, args.timeout, args.background)
+    return run(command, args.receipt, args.timeout, args.background, args.foreground)
 
 
 if __name__ == "__main__":

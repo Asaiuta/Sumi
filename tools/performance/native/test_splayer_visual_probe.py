@@ -2,7 +2,6 @@ import unittest
 
 from splayer_visual_probe import (
     ACCOUNTS,
-    CATALOG,
     CONTRIBUTORS,
     WINDOW_VIEWPORTS,
     load_catalog,

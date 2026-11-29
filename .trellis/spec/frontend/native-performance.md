@@ -52,6 +52,13 @@ acceptance. Exit 1 is a workload/runner error; 2 is unavailable required metrics
   a no-activate probe. The installed Electron reference can use the inactive desktop.
   Each mode samples foreground ownership and requires an empty job after exit.
   See `tools/performance/native/README.md` for commands and dependencies.
+- Explicit interactive lifecycle acceptance may use `isolated_desktop.py
+  --foreground` after announcing the short owned foreground run. It records the
+  mode and foreground history, permits owned foreground activation, and rejects
+  input-desktop changes. Timeout, kill-on-close job and orphan checks still apply.
+  It is mutually exclusive with `--background`; background/default collectors
+  retain their existing foreground rejection. This mode does not turn directed
+  HWND messages or PrintWindow captures into physical-input or Explorer proof.
 - Background functional capture may opt into `--probe-no-activate` together with
   `--native-probe <fresh-directory>`. Native-probe builds parse these arguments
   before instance admission; normal builds reject all measurement arguments.
