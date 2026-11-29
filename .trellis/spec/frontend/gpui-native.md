@@ -402,7 +402,11 @@ crate::surface::state(
   entity update. The observer belongs to the rendered tree, not to the handle;
   never store a closure capturing a handle in that same handle. Header collapse
   observes actual pixel offset, including scrollbar drags; artist album tabs
-  explicitly request the compact heading.
+  explicitly request the compact heading. The sample includes the maximum scroll offset
+  so viewport/content changes recheck pagination. Reset, layout changes, route
+  activation and accepted favorites-page completion invalidate the sample; an
+  unchanged frame does not schedule another update. Provider pages that add no
+  visible identities still advance the raw offset and recheck the footer.
 - `Client::begin_online_preparation() -> u64` starts a playback intent.
   `online_playback::resolve(&Client, &[u64], generation)` performs bounded serial
   URL resolution away from the transport worker and returns `None` if superseded.

@@ -10,7 +10,7 @@ pub struct PagedList {
     sizes: Rc<Vec<Size<Pixels>>>,
     layout: Option<(usize, Pixels, Pixels, Pixels)>,
     headings: Vec<usize>,
-    observed_y: Rc<Cell<Option<Pixels>>>,
+    observed_geometry: Rc<Cell<Option<(Pixels, Pixels)>>>,
 }
 impl Default for PagedList {
     fn default() -> Self {
@@ -19,12 +19,18 @@ impl Default for PagedList {
             sizes: Rc::new(Vec::new()),
             layout: None,
             headings: Vec::new(),
-            observed_y: Rc::new(Cell::new(None)),
+            observed_geometry: Rc::new(Cell::new(None)),
         }
     }
 }
 impl PagedList {
+    /// A completed request can change pagination eligibility without moving a row.
+    pub fn invalidate_observation(&self) {
+        self.observed_geometry.set(None);
+    }
+
     pub fn reset(&mut self) {
+        self.invalidate_observation();
         self.handle.set_offset(point(px(0.), px(0.)));
         self.handle.scroll_to_item(0, ScrollStrategy::Top);
     }
@@ -56,6 +62,7 @@ impl PagedList {
                 sizes.push(size(px(0.), bottom));
             }
             self.sizes = Rc::new(sizes);
+            self.invalidate_observation();
             if self.layout != layout {
                 self.reset();
             }
@@ -86,6 +93,7 @@ impl PagedList {
         }
         sizes.push(size(px(0.), px(44.)));
         self.sizes = Rc::new(sizes);
+        self.invalidate_observation();
         self.layout = layout;
     }
     pub fn render<T: Render>(
@@ -128,11 +136,12 @@ impl PagedList {
     ) -> AnyElement {
         let view = cx.entity().downgrade();
         let handle = self.handle.clone();
-        let observed_y = self.observed_y.clone();
+        let observed_geometry = self.observed_geometry.clone();
         canvas(
             move |_, _, cx| {
                 let y = -handle.offset().y;
-                if observed_y.replace(Some(y)) != Some(y) {
+                let geometry = (y, handle.max_offset().y);
+                if observed_geometry.replace(Some(geometry)) != Some(geometry) {
                     cx.defer(move |cx| {
                         let _ = view.update(cx, |view, cx| changed(view, y, cx));
                     });

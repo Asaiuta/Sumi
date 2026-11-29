@@ -83,6 +83,7 @@ impl FavoritesView {
     pub fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
         self.active = active;
         if active {
+            self.scroll.invalidate_observation();
             self.sync_account(cx);
             if self.offset == 0 && self.error.is_none() {
                 self.load_more(cx);
@@ -174,6 +175,7 @@ impl FavoritesView {
                 this.task = None;
                 if this.lane.finish(generation) {
                     this.loading = false;
+                    this.scroll.invalidate_observation();
                     match result {
                         Ok(page) => {
                             this.offset += page.consumed;
