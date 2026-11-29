@@ -467,7 +467,9 @@ pub(crate) enum RetiredAudioResource {
     /// A DSP chain replaced on a format change.
     Chain { _chain: DspChain },
     /// A PCM window displaced from the callback's generation-local cache.
-    Window(Arc<super::streaming::pcm_window::PcmWindow>),
+    Window {
+        _window: Arc<super::streaming::pcm_window::PcmWindow>,
+    },
     /// A session realtime view displaced from the shared publication slot.
     StreamingRtView(Arc<super::streaming::rt_view::StreamingRtView>),
 }
@@ -475,6 +477,9 @@ pub(crate) enum RetiredAudioResource {
 /// Commands sent to the audio thread
 #[derive(Debug)]
 pub enum AudioCommand {
+    /// Test fixtures wait for prior control commands before staging callback state.
+    #[cfg(test)]
+    Fence(std::sync::mpsc::SyncSender<()>),
     Play,
     Pause,
     Stop,

@@ -143,7 +143,10 @@ mod tests {
                 || shared.try_reserve_audio_resource(),
                 |credit, window| {
                     on_retire(Arc::clone(&window));
-                    shared.retire_audio_resource(credit, RetiredAudioResource::Window(window));
+                    shared.retire_audio_resource(
+                        credit,
+                        RetiredAudioResource::Window { _window: window },
+                    );
                 },
             )
             .expect("retirement reservation available");

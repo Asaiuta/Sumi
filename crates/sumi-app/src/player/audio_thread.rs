@@ -188,6 +188,11 @@ impl AudioThreadRuntime {
         #[cfg(windows)]
         self.reap_finished_exclusive_output();
         let command = match command {
+            #[cfg(test)]
+            AudioCommand::Fence(reply) => {
+                let _ = reply.send(());
+                return ThreadControl::Continue;
+            }
             AudioCommand::InstallWindowedSession {
                 generation,
                 settings_revision,
@@ -270,9 +275,14 @@ impl AudioThreadRuntime {
                         request_persistent_source_seek(session, time);
                     }
                     #[cfg(windows)]
-                    if let Some(player) = self.exclusive_player.as_ref() {
+                    if let Some(error) = self.exclusive_player.as_ref().and_then(|player| {
                         let frame = (time.max(0.0) * f64::from(session.output_sample_rate)) as u64;
-                        let _ = player.seek(frame);
+                        player.seek(frame).err()
+                    }) {
+                        log::warn!(
+                            "WASAPI seek dispatch failed after source seek; restarting output: {error}"
+                        );
+                        return self.start_playback();
                     }
                     return ThreadControl::Continue;
                 }

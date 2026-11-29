@@ -35,6 +35,8 @@ pub(crate) fn test_app_state_for_analysis(
     let job_runtime = analysis_runtime.handle().expect("test runtime");
     let db_jobs = Arc::new(crate::application::jobs::Jobs::new(job_runtime.clone(), 64));
     let player = AudioPlayer::new(crate::config::EngineSettings::default()).expect("player");
+    // Startup queues preload cancellation; drain it before tests publish synthetic sessions.
+    player.wait_for_commands();
     Arc::new(AppState {
         changes: crate::application::changes::Changes::default(),
         event_jobs: crate::application::ordered::OrderedJobs::new("sumi-test-events", 8)

@@ -78,7 +78,10 @@ impl SourceState {
         let retired = self.callback_window.retire_reader(
             || credit.take(),
             |credit, window| {
-                shared.retire_audio_resource(credit, RetiredAudioResource::Window(window));
+                shared.retire_audio_resource(
+                    credit,
+                    RetiredAudioResource::Window { _window: window },
+                );
             },
         );
         if retired {
@@ -164,7 +167,10 @@ impl SourceState {
             rt,
             || shared.try_reserve_audio_resource(),
             |credit, window| {
-                shared.retire_audio_resource(credit, RetiredAudioResource::Window(window));
+                shared.retire_audio_resource(
+                    credit,
+                    RetiredAudioResource::Window { _window: window },
+                );
             },
         ) else {
             return false;
@@ -256,7 +262,10 @@ impl SourceState {
             rt,
             || shared.try_reserve_audio_resource(),
             |credit, window| {
-                shared.retire_audio_resource(credit, RetiredAudioResource::Window(window));
+                shared.retire_audio_resource(
+                    credit,
+                    RetiredAudioResource::Window { _window: window },
+                );
             },
         ) else {
             self.process_buffer.clear();

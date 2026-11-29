@@ -41,6 +41,7 @@ pub(crate) use playback_config::{
 pub use source_access::MediaSourceAccess;
 pub use spectrum::{SpectrumBatch, SpectrumFrame};
 pub(crate) use state::PreloadClaimPhase;
+#[cfg(test)]
 pub(crate) use state::RetiredAudioResource;
 pub(crate) use state::EVENT_OUTPUT_CHANGED;
 pub(crate) use state::EVENT_PRELOAD_FAILED;
@@ -373,6 +374,16 @@ impl AudioPlayer {
             log::error!("Failed to hydrate initial audio settings: {}", error);
         }
         Ok(player)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wait_for_commands(&self) {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.cmd_tx
+            .send(AudioCommand::Fence(tx))
+            .expect("send audio fence");
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("audio owner must finish prior commands");
     }
 
     pub fn list_devices() -> Vec<AudioDeviceInfo> {

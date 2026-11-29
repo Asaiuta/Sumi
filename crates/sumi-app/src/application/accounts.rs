@@ -477,6 +477,7 @@ mod tests {
             .app_db
             .replace_queue_entries("active", &["local.wav".into()])
             .unwrap();
+        state.player.lock().wait_for_commands();
         let shared = &state.player_shared;
         *shared.file_path.write() = Some(path.into());
         *shared.current_track_path.write() = Some(path.into());
@@ -502,6 +503,8 @@ mod tests {
         );
         assert_eq!(snapshot.duration, 0.);
         assert!(!snapshot.is_playing && !snapshot.is_paused);
+        // Account metadata clears synchronously; the audio owner retires the RT view.
+        state.player.lock().wait_for_commands();
         assert!(shared.streaming.windowed_session_rt.load().is_none());
         assert_eq!(
             services

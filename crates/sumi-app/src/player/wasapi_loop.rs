@@ -55,10 +55,12 @@ impl AudioCommandBackend for WasapiCommandBackend<'_> {
         }
         shared.mark_active_output_stream_paused();
     }
-    fn seek(&mut self, frame: u64) {
-        if let Some(player) = self.player.as_ref() {
-            let _ = player.seek(frame);
-        }
+    fn seek(&mut self, frame: u64) -> Result<(), String> {
+        let player = self
+            .player
+            .as_ref()
+            .ok_or_else(|| "WASAPI output is not active".to_string())?;
+        player.seek(frame)
     }
     fn stop(&mut self, shared: &SharedState) {
         drop(self.player.take());

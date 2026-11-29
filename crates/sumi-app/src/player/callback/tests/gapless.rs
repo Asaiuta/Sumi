@@ -667,6 +667,10 @@ fn obsolete_gapless_promotion_preserves_new_active_track() {
         decode_state: StreamingDecodeState::Ready,
     });
     shared.preload.windowed_pending_rt.store(Some(pending));
+    shared
+        .preload
+        .streaming_pending_ready
+        .store(true, Ordering::Release);
     // Model a control-thread load replacing the active session after the
     // callback took its old RT guard but before it reached the boundary.
     shared.publish_windowed_session_rt(Some(Arc::clone(&next)));
@@ -735,6 +739,10 @@ fn stale_windowed_preload_failure_does_not_suppress_or_requeue_new_successor() {
         .preload
         .windowed_pending_rt
         .store(Some(Arc::clone(&old_pending)));
+    shared
+        .preload
+        .streaming_pending_ready
+        .store(true, Ordering::Release);
 
     let mut scratch = CallbackScratch::new(2);
     let transition = scratch.gapless.activate(

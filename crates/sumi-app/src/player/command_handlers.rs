@@ -38,7 +38,7 @@ pub(super) enum AudioCommandFlow {
 pub(super) trait AudioCommandBackend {
     fn play(&mut self, shared_state: &SharedState) -> AudioCommandFlow;
     fn pause(&mut self, shared_state: &SharedState);
-    fn seek(&mut self, frame: u64);
+    fn seek(&mut self, frame: u64) -> Result<(), String>;
     fn stop(&mut self, shared_state: &SharedState);
     fn stop_for_load(&mut self, shared_state: &SharedState);
     fn replay_playback_progress(&mut self, shared_state: &SharedState) -> AudioCommandFlow;
@@ -113,7 +113,9 @@ impl AudioCommandBackend for CpalCommandBackend<'_> {
         shared_state.mark_active_output_stream_paused();
     }
 
-    fn seek(&mut self, _frame: u64) {}
+    fn seek(&mut self, _frame: u64) -> Result<(), String> {
+        Ok(())
+    }
 
     fn stop(&mut self, shared_state: &SharedState) {
         if should_keep_shared_mode_stream_warm(shared_state) {
@@ -284,6 +286,8 @@ pub(super) fn handle_audio_command<B: AudioCommandBackend>(
     context: &SharedAudioCommandContext<'_>,
 ) -> AudioCommandFlow {
     match command {
+        #[cfg(test)]
+        AudioCommand::Fence(_) => panic!("fence must be handled by the audio runtime owner"),
         AudioCommand::InstallWindowedSession { .. }
         | AudioCommand::InstallPendingWindowedSession { .. }
         | AudioCommand::CancelPendingWindowedSession
@@ -303,7 +307,13 @@ pub(super) fn handle_audio_command<B: AudioCommandBackend>(
             // of a bare `position_frames` store the audio callback could
             // overwrite with a stale callback-derived position.
             context.shared_state.request_seek_to_frame(frame);
-            backend.seek(frame);
+            if let Err(error) = backend.seek(frame) {
+                log::warn!(
+                    "{} seek command was not admitted; recovering output: {error}",
+                    backend.output_label()
+                );
+                return backend.recover_playback(context.shared_state);
+            }
             AudioCommandFlow::Continue
         }
         AudioCommand::EnsurePlaybackProgress {
@@ -648,7 +658,9 @@ mod tests {
 
         fn pause(&mut self, _shared_state: &SharedState) {}
 
-        fn seek(&mut self, _frame: u64) {}
+        fn seek(&mut self, _frame: u64) -> Result<(), String> {
+            Ok(())
+        }
 
         fn stop(&mut self, _shared_state: &SharedState) {}
 
@@ -672,6 +684,8 @@ mod tests {
     struct RecoveryRecordingBackend {
         replay_calls: usize,
         recover_calls: usize,
+        seek_calls: usize,
+        seek_error: Option<String>,
         replay_flow: AudioCommandFlow,
     }
 
@@ -680,6 +694,8 @@ mod tests {
             Self {
                 replay_calls: 0,
                 recover_calls: 0,
+                seek_calls: 0,
+                seek_error: None,
                 replay_flow,
             }
         }
@@ -692,7 +708,10 @@ mod tests {
 
         fn pause(&mut self, _shared_state: &SharedState) {}
 
-        fn seek(&mut self, _frame: u64) {}
+        fn seek(&mut self, _frame: u64) -> Result<(), String> {
+            self.seek_calls += 1;
+            self.seek_error.clone().map_or(Ok(()), Err)
+        }
 
         fn stop(&mut self, _shared_state: &SharedState) {}
 
@@ -718,6 +737,31 @@ mod tests {
         fn output_label(&self) -> &'static str {
             "recovery-recording"
         }
+    }
+
+    #[test]
+    fn failed_seek_delivery_recovers_output_after_publishing_the_target() {
+        let fixture = CommandFixture::new();
+        fixture
+            .shared_state
+            .sample_rate
+            .store(10, Ordering::Relaxed);
+        fixture
+            .shared_state
+            .total_frames
+            .store(100, Ordering::Relaxed);
+        let mut backend = RecoveryRecordingBackend::new(AudioCommandFlow::Continue);
+        backend.seek_error = Some("WASAPI command channel closed".into());
+
+        let flow = handle_audio_command(AudioCommand::Seek(2.0), &mut backend, &fixture.context());
+
+        assert!(matches!(flow, AudioCommandFlow::StartPlayback));
+        assert_eq!(fixture.shared_state.position_frames(), 0);
+        let (_, consumed) = fixture.shared_state.playback_clock.consume_pending_seek();
+        assert!(consumed, "recovery must retain the published seek request");
+        assert_eq!(fixture.shared_state.position_frames(), 20);
+        assert_eq!(backend.seek_calls, 1);
+        assert_eq!(backend.recover_calls, 1);
     }
 
     #[test]

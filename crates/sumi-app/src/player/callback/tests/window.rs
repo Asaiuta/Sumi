@@ -98,7 +98,7 @@ fn callback_source_renders_and_retires_displaced_generation() {
         .expect("displaced window is queued");
     assert!(matches!(
         &retired.resource,
-        RetiredAudioResource::Window(window) if Arc::ptr_eq(window, &first.window)
+        RetiredAudioResource::Window { _window: window } if Arc::ptr_eq(window, &first.window)
     ));
     drop(retired);
 
@@ -172,7 +172,9 @@ fn full_retirement_queue_keeps_valid_reader_and_retries_stale_reader_after_drain
     while let Some(credit) = shared.try_reserve_audio_resource() {
         shared.retire_audio_resource(
             credit,
-            RetiredAudioResource::Window(Arc::clone(&first.window)),
+            RetiredAudioResource::Window {
+                _window: Arc::clone(&first.window),
+            },
         );
         filled += 1;
     }
@@ -216,7 +218,7 @@ fn full_retirement_queue_keeps_valid_reader_and_retries_stale_reader_after_drain
     assert!(shared.retired.retired_resources.pop().is_some_and(|entry| {
         matches!(
             &entry.resource,
-            RetiredAudioResource::Window(window) if Arc::ptr_eq(window, &first.window)
+            RetiredAudioResource::Window { _window: window } if Arc::ptr_eq(window, &first.window)
         )
     }));
 }

@@ -1452,7 +1452,9 @@ pub mod wasapi_exclusive {
             while let Some(credit) = shared.try_reserve_audio_resource() {
                 shared.retire_audio_resource(
                     credit,
-                    RetiredAudioResource::Window(Arc::clone(&first.window)),
+                    RetiredAudioResource::Window {
+                        _window: Arc::clone(&first.window),
+                    },
                 );
                 filled += 1;
             }
@@ -1496,7 +1498,7 @@ pub mod wasapi_exclusive {
                 .expect("old window queued");
             assert!(matches!(
                 &retired.resource,
-                RetiredAudioResource::Window(window) if Arc::ptr_eq(window, &first.window)
+                RetiredAudioResource::Window { _window: window } if Arc::ptr_eq(window, &first.window)
             ));
         }
 
