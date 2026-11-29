@@ -24,18 +24,8 @@ pub(crate) fn create_state(
     runtime_paths: RuntimePaths,
     closing: super::jobs::Cancellation,
 ) -> std::io::Result<Arc<AppState>> {
-    let migration_webdav_fallback = config
-        .server
-        .webdav_fallback
-        .as_ref()
-        .map(|fallback| fallback.base_url.as_str());
-    let app_db = Arc::new(
-        AppDatabase::open_with_webdav_fallback(
-            &runtime_paths.app_db_path,
-            migration_webdav_fallback,
-        )
-        .map_err(std::io::Error::other)?,
-    );
+    let app_db =
+        Arc::new(AppDatabase::open(&runtime_paths.app_db_path).map_err(std::io::Error::other)?);
 
     // Load WebDAV config from domain database first, then env fallback.
     let webdav_fallback_config = || -> WebDavConfig {
@@ -81,15 +71,10 @@ pub(crate) fn create_state(
     };
 
     // Create player with config
-    let player = AudioPlayer::with_runtime(
-        config.settings.clone(),
-        loudness_db.clone(),
-        runtime_paths.cache_dir.clone(),
-        config.server.cache_max_bytes,
-    )
-    .map_err(|error| {
-        std::io::Error::other(format!("Failed to initialize audio player: {error}"))
-    })?;
+    let player = AudioPlayer::with_runtime(config.settings.clone(), loudness_db.clone()).map_err(
+        |error| std::io::Error::other(format!("Failed to initialize audio player: {error}")),
+    )?;
+    let player_shared = player.shared_state();
     let queue_snapshot = app_db.get_queue_snapshot().map_err(std::io::Error::other)?;
     if let Some(snapshot) = queue_snapshot {
         if let Some(entry_id) = snapshot.current_entry_id {
@@ -97,9 +82,7 @@ pub(crate) fn create_state(
                 .queue_entry_exists("active", entry_id)
                 .map_err(std::io::Error::other)?
             {
-                player
-                    .shared_state()
-                    .set_current_queue_entry_id(Some(entry_id));
+                player_shared.set_current_queue_entry_id(Some(entry_id));
             }
         }
         if snapshot.shuffle_enabled {
@@ -147,6 +130,7 @@ pub(crate) fn create_state(
         lyric_library: Default::default(),
         tag_jobs: Jobs::new(tokio::runtime::Handle::current(), 1),
         player: Mutex::new(player),
+        player_shared,
         webdav_config: Mutex::new(webdav_config),
         app_db,
         audio_settings: AudioSettingsCoordinator::new(settings_manager),

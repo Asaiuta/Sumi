@@ -4,7 +4,7 @@ use std::sync::{atomic::Ordering, Arc};
 
 use serde::Serialize;
 
-use super::streaming::pcm_window::{PcmWindow, PcmWindowGeometry, PcmWindowParts};
+use super::streaming::pcm_window::{geometry::PcmWindowGeometry, PcmWindow, PcmWindowParts};
 use super::streaming::rt_view::{StreamingDecodeState, StreamingRtView};
 use super::{AudioCommand, AudioPlayer, SharedState};
 
@@ -57,7 +57,6 @@ pub(super) struct AbLoopState {
     snapshot: AbLoopSnapshot,
     load_generation: u64,
     rt: Option<Arc<StreamingRtView>>,
-    legacy_buffer: Option<Arc<Vec<f64>>>,
     baseline: Option<PcmWindowGeometry>,
     requested_geometry: Option<PcmWindowGeometry>,
     prepare_after_epoch: u64,
@@ -73,29 +72,21 @@ struct RetentionCleanup {
 
 impl AbLoopState {
     fn sync_identity(&mut self, shared: &SharedState) {
-        let load_generation = shared.load_generation.load(Ordering::Acquire);
-        let rt = shared.streaming_v2_rt.load_full();
-        let legacy_buffer = rt.is_none().then(|| shared.audio_buffer.load_full());
+        let load_generation = shared.loading.load_generation.load(Ordering::Acquire);
+        let rt = shared.streaming.windowed_session_rt.load_full();
         let entry_id = shared.current_queue_entry_id();
         let same_rt = match (&self.rt, &rt) {
             (Some(old), Some(new)) => Arc::ptr_eq(old, new),
             (None, None) => true,
             _ => false,
         };
-        let same_buffer = match (&self.legacy_buffer, &legacy_buffer) {
-            (Some(old), Some(new)) => Arc::ptr_eq(old, new),
-            (None, None) => true,
-            _ => false,
-        };
         let identity_changed = load_generation != self.load_generation
             || entry_id != self.snapshot.entry_id
-            || !same_rt
-            || !same_buffer;
+            || !same_rt;
         if identity_changed {
             if load_generation == self.load_generation
                 && entry_id != self.snapshot.entry_id
                 && same_rt
-                && same_buffer
                 && (self.snapshot.enabled || self.requested_geometry.is_some())
             {
                 if let Some(rt) = rt.as_ref() {
@@ -122,7 +113,6 @@ impl AbLoopState {
             };
             self.load_generation = load_generation;
             self.rt = rt;
-            self.legacy_buffer = legacy_buffer;
             self.baseline = None;
             self.requested_geometry = None;
         }
@@ -292,7 +282,7 @@ impl AudioPlayer {
         action: AbLoopAction,
     ) -> Result<(), AbLoopError> {
         let shared = Arc::clone(&self.shared_state);
-        let _publication = shared.load_publication.lock();
+        let _publication = shared.loading.load_publication.lock();
         let mut state = self.ab_loop.lock();
         state.sync_identity(&shared);
         self.flush_ab_loop_cleanup(&mut state);
@@ -455,7 +445,6 @@ impl AudioPlayer {
         state.requested_geometry = None;
         state.pending_cleanup = None;
         state.rt = None;
-        state.legacy_buffer = None;
     }
 }
 
@@ -558,7 +547,7 @@ mod tests {
         });
         player
             .shared_state
-            .publish_streaming_v2_rt(Some(Arc::clone(&rt)));
+            .publish_windowed_session_rt(Some(Arc::clone(&rt)));
         let generation = player.ab_loop_snapshot().generation;
         player
             .apply_ab_loop(generation, AbLoopAction::SetA(0.1))
@@ -604,7 +593,7 @@ mod tests {
         )
         .unwrap();
         rt.install_window(Some(parts.window));
-        player.shared_state.publish_streaming_v2_rt(Some(rt));
+        player.shared_state.publish_windowed_session_rt(Some(rt));
         let generation = set_points(&mut player);
         player
             .apply_ab_loop(generation, AbLoopAction::SetEnabled(true))
@@ -628,7 +617,7 @@ mod tests {
         rt.install_window(Some(parts.window));
         player
             .shared_state
-            .publish_streaming_v2_rt(Some(Arc::clone(&rt)));
+            .publish_windowed_session_rt(Some(Arc::clone(&rt)));
         let generation = set_points(&mut player);
         player.config.streaming_pcm_window_limit_mib = 1;
         player
@@ -665,7 +654,7 @@ mod tests {
         )
         .unwrap();
         rt.install_window(Some(parts.window));
-        player.shared_state.publish_streaming_v2_rt(Some(rt));
+        player.shared_state.publish_windowed_session_rt(Some(rt));
         let generation = set_points(&mut player);
         player.config.streaming_pcm_window_limit_mib = 1;
         player
@@ -727,14 +716,24 @@ mod tests {
             .unwrap();
         player
             .shared_state
-            .pending_ready
+            .preload
+            .streaming_pending_ready
             .store(true, Ordering::Release);
         player
             .apply_ab_loop(generation, AbLoopAction::SetEnabled(true))
             .unwrap();
         assert!(!player.can_preload_next_track());
-        assert!(!player.shared_state.pending_ready.load(Ordering::Acquire));
-        assert!(player.shared_state.pending_file_path.read().is_none());
+        assert!(player
+            .shared_state
+            .preload
+            .cancel_preload_signal
+            .load(Ordering::Acquire));
+        assert!(player
+            .shared_state
+            .preload
+            .pending_file_path
+            .read()
+            .is_none());
         assert_eq!(player.ab_loop_snapshot().mode, AbLoopMode::Resident);
         player
             .apply_ab_loop(generation, AbLoopAction::SetEnabled(false))
@@ -760,7 +759,12 @@ mod tests {
         assert!(!player.ab_loop_snapshot().enabled);
         assert_eq!(player.shared_state.pending_queue_entry_id(), Some(13));
         assert_eq!(
-            player.shared_state.pending_file_path.read().as_deref(),
+            player
+                .shared_state
+                .preload
+                .pending_file_path
+                .read()
+                .as_deref(),
             Some("promoted.wav")
         );
     }
@@ -769,14 +773,22 @@ mod tests {
     fn ab_gapless_identity_changes_token_without_reusing_load_generation() {
         let mut player = player();
         let generation = set_points(&mut player);
-        let load_generation = player.shared_state.load_generation.load(Ordering::Acquire);
+        let load_generation = player
+            .shared_state
+            .loading
+            .load_generation
+            .load(Ordering::Acquire);
         player
             .shared_state
-            .publish_streaming_v2_rt(Some(Arc::new(StreamingRtView::new())));
+            .publish_windowed_session_rt(Some(Arc::new(StreamingRtView::new())));
         let next = player.ab_loop_snapshot();
         assert_ne!(next.generation, generation);
         assert_eq!(
-            player.shared_state.load_generation.load(Ordering::Acquire),
+            player
+                .shared_state
+                .loading
+                .load_generation
+                .load(Ordering::Acquire),
             load_generation
         );
         assert_eq!(next.a, None);
@@ -803,7 +815,7 @@ mod tests {
         rt.install_window(Some(parts.window));
         player
             .shared_state
-            .publish_streaming_v2_rt(Some(Arc::clone(&rt)));
+            .publish_windowed_session_rt(Some(Arc::clone(&rt)));
         let generation = set_points(&mut player);
         player
             .apply_ab_loop(generation, AbLoopAction::SetEnabled(true))
@@ -848,7 +860,7 @@ mod tests {
         )
         .unwrap();
         rt.install_window(Some(parts.window));
-        player.shared_state.publish_streaming_v2_rt(Some(rt));
+        player.shared_state.publish_windowed_session_rt(Some(rt));
         let generation = set_points(&mut player);
         player
             .apply_ab_loop(generation, AbLoopAction::SetEnabled(true))
@@ -876,7 +888,7 @@ mod tests {
         let rt = Arc::new(StreamingRtView::new());
         player
             .shared_state
-            .publish_streaming_v2_rt(Some(Arc::clone(&rt)));
+            .publish_windowed_session_rt(Some(Arc::clone(&rt)));
         let generation = set_points(&mut player);
         rt.publish_identity(WindowIdentitySnapshot {
             generation: 1,

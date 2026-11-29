@@ -31,7 +31,7 @@ impl LibraryService {
                     .app_db
                     .delete_media_items_with_cleanup_report(&ids)
                     .map_err(AppError::Failed)?;
-                crate::application::playback::queue_state::reconcile_runtime_after_library_cleanup(
+                crate::application::playback::queue_order::reconcile_runtime_after_library_cleanup(
                     state, &cleanup,
                 );
                 Ok(cleanup)
@@ -60,7 +60,7 @@ impl LibraryService {
             let commit = owned.clone();
             owned.control.submit_wait(move || {
                 let cleanup = commit.app_db.delete_media_items_with_cleanup_report(std::slice::from_ref(&item.media_id)).map_err(AppError::Failed)?;
-                crate::application::playback::queue_state::reconcile_runtime_after_library_cleanup(&commit, &cleanup);
+                crate::application::playback::queue_order::reconcile_runtime_after_library_cleanup(&commit, &cleanup);
                 commit.changes.publish(&[Domain::Catalog, Domain::Playlists, Domain::Likes, Domain::History, Domain::Listening, Domain::Queue, Domain::Analysis]);
                 Ok(DeletedFile { media_id: item.media_id, source_path: item.source_path, cleanup })
             }).await?.result().await

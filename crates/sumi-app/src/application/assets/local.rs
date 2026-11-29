@@ -1,6 +1,6 @@
 use crate::application::{
-    analysis::library_worker::metadata_with_external_cover, lyrics,
-    playback::queue_state::same_media_identity, state::AppState,
+    assets::local_cover::metadata_with_external_cover, lyrics,
+    playback::source_access::same_media_identity, state::AppState,
 };
 use encoding_rs::{GBK, UTF_16BE, UTF_16LE, UTF_8};
 use std::path::{Path, PathBuf};
@@ -8,8 +8,7 @@ pub(super) fn runtime_cover_art_for_media(
     data: &AppState,
     media_id: &str,
 ) -> Option<(String, Vec<u8>)> {
-    let player = data.player.lock();
-    let shared = player.shared_state();
+    let shared = &data.player_shared;
     let current_track_path = shared.current_track_path.read().clone();
     let file_path = shared.file_path.read().clone();
     let current_path = current_track_path.or(file_path)?;
@@ -59,7 +58,7 @@ pub(super) fn read_current_local_lyrics(
     runtime_lyrics: Option<&str>,
 ) -> Result<Option<(Vec<lyrics::LyricLine>, String)>, String> {
     if let Some((lyric_text, source)) = read_sidecar_lyrics(path)? {
-        let lyric_lines = parse_lyric_text_for_display(&lyric_text, &source);
+        let lyric_lines = parse_lyric_text_for_display(&lyric_text, &source)?;
         if !lyric_lines.is_empty() {
             return Ok(Some((lyric_lines, source)));
         }
@@ -83,12 +82,15 @@ pub(super) fn read_current_local_lyrics(
     }
 }
 
-fn parse_lyric_text_for_display(lyric_text: &str, source: &str) -> Vec<lyrics::LyricLine> {
-    let mut lyric_lines = lyrics::read_lyric_lines_from_source(lyric_text, source);
+fn parse_lyric_text_for_display(
+    lyric_text: &str,
+    source: &str,
+) -> Result<Vec<lyrics::LyricLine>, String> {
+    let mut lyric_lines = lyrics::read_lyric_lines_from_source(lyric_text, source)?;
     if lyric_lines.is_empty() && source != "ttml" {
         lyric_lines = lyrics::read_embedded_lyric_lines(lyric_text);
     }
-    lyric_lines
+    Ok(lyric_lines)
 }
 
 pub(super) fn read_embedded_lyrics_if_present(lyric_text: &str) -> Option<Vec<lyrics::LyricLine>> {

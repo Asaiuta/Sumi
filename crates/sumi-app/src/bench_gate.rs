@@ -9,7 +9,7 @@
 //! Contract:
 //! - **Report** (no flag): measure everything, print everything, never emit a
 //!   verdict; exit 0 unless the bench itself fails to complete.
-//! - **Check** (`--check`, legacy `--enforce` alias): deterministic integrity
+//! - **Check** (`--check`): deterministic integrity
 //!   checks (finite, positive, non-empty output, deadline accounting). No
 //!   timing budgets. Failure -> exit 3.
 //! - **Gate** (`--gate` + `--gate-spec`): evaluate declared budget metrics
@@ -189,26 +189,21 @@ pub struct GateContext {
     pub p9999_ns: Option<f64>,
 }
 
-pub fn parse_args(args: &[String]) -> (GateMode, Option<String>, bool) {
+pub fn parse_args(args: &[String]) -> Result<(GateMode, Option<String>, bool), String> {
     let mut mode = GateMode::Report;
     let mut spec: Option<String> = None;
     let mut self_test = false;
 
-    // Precedence: --gate > --check/--enforce > default (report).
+    // Precedence: --gate > --check > default (report).
     let mut iter = args.iter().peekable();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
-            "--check" | "--enforce" => {
-                if arg == "--enforce" {
-                    eprintln!(
-                        "[bench_gate] --enforce is deprecated: use --check (integrity) or --gate \
-                         (budget). Treating as --check."
-                    );
-                }
+            "--check" => {
                 if mode == GateMode::Report {
                     mode = GateMode::Check;
                 }
             }
+            "--enforce" => return Err("--enforce was removed; use --check or --gate".into()),
             "--gate" => mode = GateMode::Gate,
             "--gate-spec" => {
                 if let Some(path) = iter.next() {
@@ -221,7 +216,21 @@ pub fn parse_args(args: &[String]) -> (GateMode, Option<String>, bool) {
             _ => {}
         }
     }
-    (mode, spec, self_test)
+    Ok((mode, spec, self_test))
+}
+
+#[cfg(test)]
+mod parser_tests {
+    use super::{parse_args, GateMode};
+
+    #[test]
+    fn removed_enforce_alias_is_rejected_and_check_remains_integrity_only() {
+        let removed = vec!["bench".to_string(), "--enforce".to_string()];
+        assert!(parse_args(&removed).is_err());
+
+        let check = vec!["bench".to_string(), "--check".to_string()];
+        assert_eq!(parse_args(&check).unwrap().0, GateMode::Check);
+    }
 }
 
 pub fn current_environment() -> EnvironmentSpec {

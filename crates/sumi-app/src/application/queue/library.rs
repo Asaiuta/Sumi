@@ -1,5 +1,6 @@
 use super::{
-    queue_state, resolve_inputs, AppError, PlaybackSnapshot, QueueService, QueueSource, Ticket,
+    load, queue_order, resolve_inputs, AppError, PlaybackSnapshot, QueueService, QueueSource,
+    Ticket,
 };
 use crate::app_database::QueueEntryInput;
 
@@ -43,11 +44,12 @@ impl QueueService {
                 })
                 .collect::<Vec<_>>();
             let entries = resolve_inputs(state, &sources)?;
+            super::cancel_pending_entry_before_queue_mutation(state, None)?;
             state
                 .app_db
                 .replace_queue_entries_with_sources("active", &entries)
                 .map_err(AppError::Failed)?;
-            queue_state::queue_order_changed(state);
+            queue_order::queue_order_changed(state);
             let entry = state
                 .app_db
                 .queue_entry_at_position("active", index as i64)
@@ -55,7 +57,7 @@ impl QueueService {
                 .ok_or_else(|| {
                     AppError::NotFound("Queue entry not found after replacing library queue".into())
                 })?;
-            let (snapshot, _) = queue_state::load_queue_entry_for_playback(state, entry, true)
+            let (snapshot, _) = load::load_queue_entry_for_playback(state, entry, true)
                 .map_err(AppError::Failed)?;
             Ok(LibraryQueuePlayback {
                 state: snapshot,
@@ -83,7 +85,7 @@ impl QueueService {
                 })
                 .collect::<Vec<_>>();
             let entries = resolve_inputs(state, &sources)?;
-            queue_state::append_queue_entries_with_sources_to_persistent_queue(state, &entries)
+            queue_order::append_queue_entries_with_sources_to_persistent_queue(state, &entries)
                 .map_err(AppError::Failed)
         })
     }
@@ -184,6 +186,9 @@ impl QueueService {
                         return Err(AppError::Conflict("Playlist request was superseded".into()));
                     }
                     let entries = public_playlist_queue_entries(&parsed.entries);
+                    if matches!(mode, PlaylistLoadMode::Replace) {
+                        super::cancel_pending_entry_before_queue_mutation(&commit, None)?;
+                    }
                     match mode {
                         PlaylistLoadMode::Append => commit
                             .app_db
@@ -194,7 +199,7 @@ impl QueueService {
                         PlaylistLoadMode::ParseOnly => Ok(()),
                     }
                     .map_err(AppError::Failed)?;
-                    queue_state::queue_order_changed(&commit);
+                    queue_order::queue_order_changed(&commit);
                     Ok(parsed)
                 })
                 .await?

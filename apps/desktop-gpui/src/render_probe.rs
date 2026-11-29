@@ -43,28 +43,31 @@ pub const SPECTRUM_READ: usize = 13;
 
 #[cfg(feature = "native-probe")]
 mod queue_frames {
-    use std::sync::{Mutex, OnceLock, atomic::AtomicBool};
+    use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, atomic::AtomicBool};
     use std::time::Instant;
 
     static ENABLED: AtomicBool = AtomicBool::new(false);
     static LAST_FRAME: Mutex<Option<Instant>> = Mutex::new(None);
     static INTERVALS_US: OnceLock<Mutex<Vec<u64>>> = OnceLock::new();
 
+    // Probe metrics are best-effort; poison must not crash UI rendering.
+    fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(super) fn enabled() -> bool {
         ENABLED.load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub(super) fn record_frame() {
-        let mut last = LAST_FRAME.lock().unwrap();
+        let mut last = lock_unpoisoned(&LAST_FRAME);
         if !enabled() {
             return;
         }
         let now = Instant::now();
         if let Some(previous) = last.replace(now) {
-            let mut samples = INTERVALS_US
-                .get_or_init(|| Mutex::new(Vec::with_capacity(4096)))
-                .lock()
-                .unwrap();
+            let intervals = INTERVALS_US.get_or_init(|| Mutex::new(Vec::with_capacity(4096)));
+            let mut samples = lock_unpoisoned(intervals);
             if samples.len() < 4096 {
                 samples.push(now.duration_since(previous).as_micros() as u64);
             }
@@ -73,24 +76,18 @@ mod queue_frames {
 
     pub(super) fn start() {
         ENABLED.store(false, std::sync::atomic::Ordering::Release);
-        let mut last = LAST_FRAME.lock().unwrap();
+        let mut last = lock_unpoisoned(&LAST_FRAME);
         *last = None;
-        INTERVALS_US
-            .get_or_init(|| Mutex::new(Vec::with_capacity(4096)))
-            .lock()
-            .unwrap()
-            .clear();
+        let intervals = INTERVALS_US.get_or_init(|| Mutex::new(Vec::with_capacity(4096)));
+        lock_unpoisoned(intervals).clear();
         ENABLED.store(true, std::sync::atomic::Ordering::Release);
     }
 
     pub(super) fn stop() -> Vec<u64> {
         ENABLED.store(false, std::sync::atomic::Ordering::Release);
-        let _last = LAST_FRAME.lock().unwrap();
-        INTERVALS_US
-            .get_or_init(|| Mutex::new(Vec::with_capacity(4096)))
-            .lock()
-            .unwrap()
-            .clone()
+        let _last = lock_unpoisoned(&LAST_FRAME);
+        let intervals = INTERVALS_US.get_or_init(|| Mutex::new(Vec::with_capacity(4096)));
+        lock_unpoisoned(intervals).clone()
     }
 }
 

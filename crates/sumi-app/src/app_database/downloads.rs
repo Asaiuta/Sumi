@@ -130,6 +130,9 @@ impl AppDatabase {
         };
         for text in texts {
             let mut job = decode(text)?;
+            if job.track.track_id.ncm().is_none() {
+                continue;
+            }
             job.status = Status::Failed;
             job.error = Some("账号已切换，请在当前账号下重试".into());
             tx.execute(
@@ -195,6 +198,7 @@ impl AppDatabase {
             if pending + result.added >= MAX_PENDING {
                 return Err("Download queue is full (1000 tasks)".into());
             }
+            let user = track.track_id.ncm().and(user);
             let mut job = DownloadJob {
                 id: 0,
                 track,
@@ -294,7 +298,7 @@ impl AppDatabase {
         let mut claimed = None;
         for text in texts {
             let mut job = decode(text)?;
-            if job.user_id != user {
+            if job.track.track_id.ncm().is_some() && job.user_id != user {
                 job.status = Status::Failed;
                 job.error = Some("账号已切换".into());
             } else if claimed.is_none() {
@@ -438,6 +442,7 @@ mod tests {
             cover_url: None,
             duration_secs: Some(12.),
             download_max_level: None,
+            provider_metadata: crate::application::catalog::ProviderTrackMetadata::Ncm,
         }
     }
 
@@ -478,6 +483,37 @@ mod tests {
         db.store_download(&done).unwrap();
         db.clear_completed_downloads().unwrap();
         assert!(db.download_job(done.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn anonymous_provider_downloads_ignore_ncm_account_binding() {
+        let db = AppDatabase::in_memory().unwrap();
+        let track = DownloadTrack {
+            track_id: crate::TrackId::from_parts("qq", "001qvvgF38HVc4").unwrap(),
+            title: "QQ track".into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            cover_url: None,
+            duration_secs: Some(12.),
+            download_max_level: None,
+            provider_metadata: crate::application::catalog::ProviderTrackMetadata::Qq {
+                numeric_song_id: Some("42".into()),
+                media_mid: Some("media".into()),
+            },
+        };
+        db.enqueue_downloads(vec![track.clone()], DownloadSettings::default(), Some(10))
+            .unwrap();
+        let queued = db
+            .download_page(Filter::Pending, 0, 10)
+            .unwrap()
+            .jobs
+            .remove(0);
+        assert_eq!(queued.user_id, None);
+
+        db.invalidate_download_account(None).unwrap();
+        let claimed = db.claim_download(Some(10)).unwrap().unwrap();
+        assert_eq!(claimed.track.track_id, track.track_id);
+        assert_eq!(claimed.user_id, None);
     }
 
     #[test]

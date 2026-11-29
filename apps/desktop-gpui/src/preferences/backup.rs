@@ -14,9 +14,7 @@ const VERSION: u32 = 2;
 const PORTABLE: &[&str] = &[
     "resample_quality",
     "phase_response",
-    "use_cache",
     "preemptive_resample",
-    "streaming_first_buffer",
     "streaming_pcm_window_limit_mib",
     "use_next_prefetch",
     "eq_type",
@@ -138,6 +136,14 @@ impl Backup {
     }
 
     pub fn apply(&self, paths: &RuntimePaths) -> Result<()> {
+        let online = self
+            .domains
+            .get("online")
+            .context(crate::tm!("preferences.online_settings_are_missing"))?;
+        let history = self
+            .domains
+            .get("search_history")
+            .context(crate::tm!("preferences.search_history_is_missing"))?;
         let current = EngineSettings::load_with_defaults(
             &paths.settings_path,
             EngineSettings::application_defaults(),
@@ -150,12 +156,9 @@ impl Backup {
             &paths
                 .app_data_dir
                 .join(sumi_app::runtime::FILE_ONLINE_SETTINGS),
-            &self.domains["online"],
+            online,
         )?;
-        crate::json_store::write(
-            &paths.app_data_dir.join("search-history.json"),
-            &self.domains["search_history"],
-        )?;
+        crate::json_store::write(&paths.app_data_dir.join("search-history.json"), history)?;
         crate::json_store::write(
             &paths.app_data_dir.join("preferences.json"),
             &self.preferences,

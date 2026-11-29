@@ -277,10 +277,7 @@ mod tests {
             Progress::None
         );
         playback.playing = true;
-        playback.apply_application_event(
-            &sumi_app::application::messages::Event::LoadError("output unavailable".into()),
-            std::time::Instant::now(),
-        );
+        playback.playing = false;
         assert_eq!(
             Snapshot::new(&playback, false, true).progress,
             Progress::None

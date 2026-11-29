@@ -1,4 +1,5 @@
 //! Stable-ID cache for provider lyrics; legacy local-metadata keys stay readable.
+use crate::application::catalog::ProviderTrackMetadata;
 use crate::application::lyrics::LyricLine;
 use std::{
     io::Read,
@@ -10,6 +11,13 @@ const MAX_ENTRY_BYTES: u64 = 2 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum OnlineLyricKey {
     Track(crate::TrackId),
+    CatalogTrack {
+        id: crate::TrackId,
+        metadata: Option<ProviderTrackMetadata>,
+        title: String,
+        artist: Option<String>,
+        duration_secs: Option<u64>,
+    },
     Metadata {
         title: String,
         artist: Option<String>,
@@ -30,7 +38,9 @@ impl OnlineLyricKey {
 
     fn path(&self, cache_dir: &Path) -> PathBuf {
         let name = match self {
-            Self::Track(id) => format!("{}-{}.json", id.provider(), id.local()),
+            Self::Track(id) | Self::CatalogTrack { id, .. } => {
+                format!("{}-{}.json", id.provider(), id.local())
+            }
             Self::Metadata { title, artist } => {
                 use std::{
                     collections::hash_map::DefaultHasher,

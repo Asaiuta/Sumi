@@ -1,4 +1,4 @@
-//! Persistent local streaming session assembled from the isolated v2 planes.
+//! Persistent local streaming session assembled from the isolated windowed planes.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,7 +12,8 @@ use crate::processor::{StreamingProcessor, StreamingResampler};
 
 use super::memory::{process_decoded_memory_ledger, DecodedMemoryOwner, DecodedMemoryReservation};
 use super::pcm_window::{
-    PcmWindow, PcmWindowAccessError, PcmWindowGeometry, PcmWindowParts, PcmWindowWriter,
+    geometry::PcmWindowGeometry, writer::PcmWindowWriter, PcmWindow, PcmWindowAccessError,
+    PcmWindowParts,
 };
 use super::producer::{
     PersistentProducerHandle, ProducerCommand, ProducerCommandKind, ProducerWorkerControl,
@@ -404,30 +405,32 @@ fn run_worker(
             if command.kind == ProducerCommandKind::SourceSeek {
                 if command.generation != rt.identity().generation {
                     log::warn!(
-                        "v2 src-seek: drop gen {} vs identity {}",
+                        "windowed src-seek: drop gen {} vs identity {}",
                         command.generation,
                         rt.identity().generation
                     );
                 } else {
                     apply_source_seek(
                         command,
-                        &mut decoder,
-                        resampler.as_mut(),
-                        &mut publisher,
-                        input_rate,
-                        output_sample_rate,
-                        &mut epoch,
-                        &mut origin_frame,
-                        &mut discard_output_frames,
-                        &mut activation_target,
-                        rt,
+                        SourceSeekState {
+                            decoder: &mut decoder,
+                            resampler: resampler.as_mut(),
+                            publisher: &mut publisher,
+                            input_rate,
+                            output_rate: output_sample_rate,
+                            epoch: &mut epoch,
+                            origin_frame: &mut origin_frame,
+                            discard_output_frames: &mut discard_output_frames,
+                            activation_target: &mut activation_target,
+                            rt,
+                        },
                         control,
                     )?;
                     if control.is_cancelled() {
                         return Ok(());
                     }
                     log::debug!(
-                        "v2 src-seek: applied serial={} target={} epoch={}",
+                        "windowed src-seek: applied serial={} target={} epoch={}",
                         command.serial,
                         command.target_frame,
                         epoch
@@ -558,21 +561,36 @@ fn run_worker(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn apply_source_seek(
-    command: ProducerCommand,
-    decoder: &mut StreamingDecoder,
-    resampler: Option<&mut StreamingResampler>,
-    publisher: &mut WindowSlotPublisher,
+struct SourceSeekState<'a> {
+    decoder: &'a mut StreamingDecoder,
+    resampler: Option<&'a mut StreamingResampler>,
+    publisher: &'a mut WindowSlotPublisher,
     input_rate: u32,
     output_rate: u32,
-    epoch: &mut u64,
-    origin_frame: &mut u64,
-    discard_output_frames: &mut u64,
-    activation_target: &mut Option<u64>,
-    rt: &StreamingRtView,
+    epoch: &'a mut u64,
+    origin_frame: &'a mut u64,
+    discard_output_frames: &'a mut u64,
+    activation_target: &'a mut Option<u64>,
+    rt: &'a StreamingRtView,
+}
+
+fn apply_source_seek(
+    command: ProducerCommand,
+    state: SourceSeekState<'_>,
     control: &ProducerWorkerControl,
 ) -> Result<(), WorkerError> {
+    let SourceSeekState {
+        decoder,
+        resampler,
+        publisher,
+        input_rate,
+        output_rate,
+        epoch,
+        origin_frame,
+        discard_output_frames,
+        activation_target,
+        rt,
+    } = state;
     let target_frame = command.target_frame;
     decoder
         .seek(target_frame as f64 / f64::from(output_rate))
@@ -833,7 +851,9 @@ mod tests {
 
     use super::*;
     use crate::player::streaming::memory::DecodedMemoryOwner;
-    use crate::player::streaming::pcm_window::{PcmWindowGeometry, PcmWindowReader};
+    use crate::player::streaming::pcm_window::{
+        geometry::PcmWindowGeometry, reader::PcmWindowReader,
+    };
     use crate::player::streaming::producer::ProducerReaper;
     use crate::player::streaming::source::{
         LocalFileSourceFactory, OpenRequest, StreamFetchPolicy, StreamOpenIntent,
@@ -1112,7 +1132,16 @@ mod tests {
 
     impl Drop for TempWav {
         fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.path);
+            match std::fs::remove_file(&self.path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    log::warn!(
+                        "Could not remove temporary WAV fixture {:?}: {error}",
+                        self.path
+                    );
+                }
+            }
         }
     }
 
@@ -1261,9 +1290,11 @@ mod tests {
         });
         let shared = crate::player::state::SharedState::new();
         shared
+            .loading
             .is_loading
             .store(true, std::sync::atomic::Ordering::Release);
         shared
+            .streaming
             .streaming_active
             .store(true, std::sync::atomic::Ordering::Release);
         let mut ready_generation = 0;
@@ -1280,7 +1311,10 @@ mod tests {
             &mut ready_generation,
             &mut autoplay_pending,
         ));
-        assert!(shared.is_loading.load(std::sync::atomic::Ordering::Acquire));
+        assert!(shared
+            .loading
+            .is_loading
+            .load(std::sync::atomic::Ordering::Acquire));
 
         session.rt.publish_producer(ProducerSnapshot {
             retained_start_frame: 17,
@@ -1293,7 +1327,10 @@ mod tests {
             &mut ready_generation,
             &mut autoplay_pending,
         ));
-        assert!(!shared.is_loading.load(std::sync::atomic::Ordering::Acquire));
+        assert!(!shared
+            .loading
+            .is_loading
+            .load(std::sync::atomic::Ordering::Acquire));
         assert!(!autoplay_pending);
         assert!(!crate::player::audio_thread::apply_streaming_session_state(
             &shared,
@@ -1314,13 +1351,16 @@ mod tests {
             &mut autoplay_pending,
         ));
         assert!(shared
+            .streaming
             .streaming_decode_finished
             .load(std::sync::atomic::Ordering::Acquire));
         assert!(shared
+            .streaming
             .streaming_active
             .load(std::sync::atomic::Ordering::Acquire));
 
         shared
+            .loading
             .is_loading
             .store(true, std::sync::atomic::Ordering::Release);
         shared
@@ -1338,7 +1378,10 @@ mod tests {
             &mut ready_generation,
             &mut autoplay_pending,
         ));
-        assert!(!shared.is_loading.load(std::sync::atomic::Ordering::Acquire));
+        assert!(!shared
+            .loading
+            .is_loading
+            .load(std::sync::atomic::Ordering::Acquire));
         assert_eq!(
             shared.state.load(),
             crate::player::state::PlayerState::Stopped
@@ -1655,7 +1698,7 @@ mod tests {
         let target_lufs = settings.loudness.target_lufs;
         let player = AudioPlayer::new(settings).expect("player");
         let shared = player.shared_state();
-        shared.load_generation.store(1, Ordering::Release);
+        shared.loading.load_generation.store(1, Ordering::Release);
 
         // A windowed session never holds the whole track, so this table entry is
         // the only thing that can produce a gain. Before the fix it was dropped
@@ -1670,7 +1713,7 @@ mod tests {
 
         player
             .cmd_tx
-            .send(AudioCommand::InstallStreamingV2Session {
+            .send(AudioCommand::InstallWindowedSession {
                 generation: 1,
                 settings_revision: 0,
                 autoplay: false,
@@ -1679,7 +1722,10 @@ mod tests {
             })
             .expect("install");
         wait_until(Duration::from_secs(2), || {
-            shared.streaming_v2_enabled.load(Ordering::Acquire)
+            shared
+                .streaming
+                .windowed_streaming_enabled
+                .load(Ordering::Acquire)
         });
 
         assert!(
@@ -1689,100 +1735,6 @@ mod tests {
         // Published as well as applied: a later target-LUFS edit re-reads this
         // slot, and an empty slot would flat-gain the same track mid-session.
         assert!(shared.current_cached_loudness.read().is_some());
-    }
-
-    #[test]
-    fn full_buffer_load_retires_previous_stream_before_seeking_at_new_rate() {
-        use crate::player::{state::AudioCommand, state::LoadResult, AudioPlayer};
-        use std::sync::atomic::Ordering;
-
-        let _guard = session_test_guard();
-        let fixture = TempWav::pcm16(1, 16_000, &vec![0; 16_000]);
-        let parts = PcmWindow::create(
-            PcmWindowGeometry::for_slot_count(1, 4).expect("geometry"),
-            3,
-            17,
-            DecodedMemoryOwner::ActiveWindow,
-        )
-        .expect("window");
-        let session =
-            PersistentStreamingSession::start_local(fixture.open(1), parts, config(16_000))
-                .expect("session");
-        let old_rt = Arc::clone(&session.rt);
-        let mut player =
-            AudioPlayer::new(crate::config::EngineSettings::default()).expect("player");
-        let shared = player.shared_state();
-        shared.load_generation.store(1, Ordering::Release);
-        player
-            .cmd_tx
-            .send(AudioCommand::InstallStreamingV2Session {
-                generation: 1,
-                settings_revision: 0,
-                autoplay: false,
-                cached_loudness: None,
-                session: Box::new(session),
-            })
-            .expect("install");
-        wait_until(Duration::from_secs(2), || {
-            shared.streaming_v2_enabled.load(Ordering::Acquire)
-        });
-
-        // A normal stop retains the same loaded track. Replacing it must not.
-        player.cmd_tx.send(AudioCommand::Stop).expect("stop");
-        wait_until(Duration::from_secs(2), || {
-            shared
-                .audio_command_stop_completed_ms
-                .load(Ordering::Acquire)
-                > 0
-        });
-        assert!(shared.streaming_v2_enabled.load(Ordering::Acquire));
-
-        shared.load_complete_applied_ms.store(0, Ordering::Release);
-        player.stop_for_track_load();
-        shared.load_generation.store(2, Ordering::Release);
-        player
-            .cmd_tx
-            .send(AudioCommand::LoadComplete {
-                generation: 2,
-                settings_revision: 0,
-                result: LoadResult {
-                    samples: vec![0.; 48_000],
-                    sample_rate: 48_000,
-                    channels: 1,
-                    total_frames: 48_000,
-                    file_path: "replacement.wav".into(),
-                    cached_loudness: None,
-                    metadata: crate::decoder::TrackMetadata::default(),
-                    reservation: None,
-                },
-            })
-            .expect("load");
-        wait_until(Duration::from_secs(2), || {
-            shared.load_complete_applied_ms.load(Ordering::Acquire) > 0
-        });
-        assert!(!shared.streaming_v2_enabled.load(Ordering::Acquire));
-        assert!(shared.streaming_v2_rt.load_full().is_none());
-        wait_until(Duration::from_secs(2), || {
-            old_rt.seek_telemetry().workers_live == 0
-        });
-
-        shared
-            .state
-            .store(crate::player::state::PlayerState::Paused);
-        player.seek(0.75).expect("seek");
-        // Joining after Shutdown drains the preceding seek without an output device.
-        player
-            .cmd_tx
-            .send(AudioCommand::Shutdown)
-            .expect("shutdown");
-        player
-            .audio_thread
-            .take()
-            .expect("audio thread")
-            .join()
-            .expect("join");
-        assert_eq!(shared.current_time_secs(), 0.75);
-        assert_eq!(old_rt.seek_telemetry().requests, 0);
     }
 
     #[test]
@@ -1806,7 +1758,7 @@ mod tests {
         let mut player =
             AudioPlayer::new(crate::config::EngineSettings::default()).expect("player");
         let shared = player.shared_state();
-        shared.load_generation.store(1, Ordering::Release);
+        shared.loading.load_generation.store(1, Ordering::Release);
 
         let gate = CommitGate::default();
         let install_gate = gate.clone();
@@ -1815,7 +1767,7 @@ mod tests {
         });
         player
             .cmd_tx
-            .send(AudioCommand::InstallStreamingV2Session {
+            .send(AudioCommand::InstallWindowedSession {
                 generation: 1,
                 settings_revision: 0,
                 autoplay: false,
@@ -1850,7 +1802,7 @@ mod tests {
             "the superseded install published its metadata into the newer load"
         );
         assert_eq!(shared.total_frames.load(Ordering::Acquire), 0);
-        assert!(!shared.streaming_active.load(Ordering::Acquire));
+        assert!(!shared.streaming.streaming_active.load(Ordering::Acquire));
     }
 
     #[test]
@@ -1884,11 +1836,12 @@ mod tests {
             .expect("newer load admission");
         gate.release();
         wait_until(Duration::from_secs(5), || {
-            player.workers.running(Kind::Decode) == 0 && !shared.is_loading.load(Ordering::Acquire)
+            player.workers.running(Kind::Decode) == 0
+                && !shared.loading.is_loading.load(Ordering::Acquire)
         });
 
         assert_eq!(
-            shared.load_error.read().clone(),
+            shared.loading.load_error.read().clone(),
             None,
             "the superseded load's failure was published into the newer load"
         );

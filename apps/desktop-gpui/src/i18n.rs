@@ -180,7 +180,7 @@ pub fn error(error: &(impl std::fmt::Display + std::any::Any)) -> Message {
         Some(AppError::Unauthorized(_)) => "error.unauthorized",
         Some(AppError::RateLimited(_)) => "error.rate_limited",
         Some(AppError::Upstream(_)) => "error.upstream",
-        Some(AppError::Failed(_)) | None => "error.failed",
+        Some(AppError::QueueEntryRead(_) | AppError::Failed(_)) | None => "error.failed",
     };
     if matches!(
         service,

@@ -25,18 +25,25 @@ crates/
     src/player/          # AudioPlayer, callback, decoder/output worker ownership
     src/app_database/    # SQLite application state
     src/audio_settings/  # Single-writer settings coordinator
-    migrations/          # Schema owned by sumi-app
+    src/app_database/schema.sql # Canonical current SQLite schema
     benches/             # Audio/application benchmarks
+  sumi-mcp/              # Streamable HTTP adapter over AppServices
   audio-runtime-paths/   # Shared path and environment constants
   windows-runtime-stage/ # Windows PE dependency closure verification
 scripts/                 # Workspace build and staging entrypoints
 tools/performance/       # Optional measurement tooling
 ```
 
-GPUI and the optional server both depend on `sumi-app`. The app crate has no
-Actix dependency and builds as a Rust library; it has no Python/cdylib facade.
-The server enables the app's narrow `http-adapter` feature for raw provider
-passthrough. Production desktop has no service child, endpoint or socket.
+`app_database.rs` owns connection/schema initialization and declares focused SQL
+domains. Startup cleanup lives in `app_database/maintenance.rs`. WebDAV
+source CRUD stays in `application/webdav.rs`; remote browse orchestration and
+path validation live in `application/webdav/browse.rs`.
+
+GPUI and the optional server both depend on `sumi-app`. The app crate builds as a
+Rust library with no Python/cdylib facade. Raw provider passthrough is behind
+the server's narrow `http-adapter` feature. The desktop owns its native runtime
+and may enable the loopback MCP adapter; the standalone audio-server owns the
+authenticated Actix HTTP/WS API.
 
 `audio-engine-core` is not in this tree. It is pinned in `[dependencies]`:
 
@@ -52,11 +59,16 @@ with a local path override or edit cached Core sources.
 
 ## Module Organization
 
+For the current refactor, prefer modules within the existing crates. If a new
+workspace crate would enforce a meaningful ownership or dependency boundary,
+propose that boundary and get the user's approval before changing the workspace.
+
 ### Top-level modules in `crates/sumi-app/src/`
 
 - **Single-responsibility files**: Each `.rs` file at the top level handles one domain concern (config, settings, database, etc.)
 - **Submodule directories**: Complex app/server domains (`server/`, `player/`) use directory modules with `mod.rs`
 - **Conditional compilation**: `wasapi_output.rs` uses `#[cfg(windows)]`
+- **Workflow submodules**: keep stable domain entry points in `application/diagnostics.rs` and `application/ncm/resolution.rs`; place substantial playback projections, phase timing, or resolution stages in private child modules. Database cleanup orchestration belongs under `app_database/library_memberships/cleanup/`, where its staged SQL remains inside the caller's transaction.
 
 ### Core dependency boundary
 
@@ -68,6 +80,49 @@ with a local path override or edit cached Core sources.
 - **Resampling**: Keep core default features (`http`, `loudness-db`, `rubato`). In v2.1, `rubato` selects the pure Rust CoreSinc implementation (`RESAMPLER_BACKEND_NAME == "rust"`). Do not enable `soxr` transitively; it would take precedence over the default backend.
 - **Build scripts**: The root has no native-link `build.rs`. Verify the linked PE with `windows-runtime-stage`; no unconditional SoXR installation or DLL staging.
 - **Revision bumps**: Migrate call sites and lockfile together, then verify all targets and the resolved feature graph. Keep dependency changes scoped to the upgrade; do not edit cached core sources.
+
+### Library scan workers
+
+`application/analysis/library_worker.rs` owns the local filesystem scan and
+batch-write pipeline. Its private `library_worker/webdav.rs` owns WebDAV
+traversal, remote probing and the remote scan policy; both publish through the
+same scan scheduler and finalization boundary.
+
+### Audio thread output watchdog
+
+`player/audio_thread/output_watchdog.rs` owns the control-thread heartbeat and
+mid-track output-stall retry state. It is separate from callback rendering and
+is polled by `AudioThreadRuntime`.
+
+### Playback callback ownership
+
+`player/callback/mod.rs` is the realtime entry and constructs per-output storage
+off the callback thread. `CallbackScratch` composes four owners; it does not
+expose a flat shared bag of streaming and output fields.
+
+| Owner | Responsibility |
+|------|------|
+| `callback/source.rs` | PCM-window reader, generation and resident-seek identity, prepared stretch delivery and source-rate PCM buffer |
+| `callback/output.rs` and `output/clock.rs` | Output-rate leftover cursor, preallocated final buffer, resampling, finite-tail drain, consumed-output clock and final noise shaping |
+| `callback/transport.rs` | Seek position publication, preload claim/activation, manual next outcome and bounded EOF wait |
+| `callback/spectrum.rs` | Post-output batches, demand flag and sequence continuity |
+| `callback/stages.rs` | Realtime adoption/retirement and reset of prebuilt stages |
+| `callback/render.rs` | Coordinates source read, loudness gain, source-rate DSP and output delivery |
+| `dsp/` | Control-side chain construction, live convolver registration and EQ/kernel publication; its EQ stage adapter only performs bounded atomic handoff on the callback |
+
+Keep control-side allocation and mutexes out of callback ownership. Resampler
+storage is reserved when constructing the output stream; source and output
+buffers are reused during rendering. Retired chains/windows remain queued for
+off-thread reclamation. A same-format gapless activation replaces the source
+reader while preserving running DSP, resampler history and output-clock spans.
+Seek/generation changes clear the output owner's leftovers and clock together.
+
+Tests live under the owner or `callback/tests/`; test helpers are not alternate
+production render entry points. Changes to these boundaries update the active
+CPAL, WASAPI and benchmark callers directly.
+The unused offline `normalize_channels` export and the duplicate
+`build_dsp_chain_with_eq_preamp` builder are removed. `build_dsp_chain` receives
+the EQ preamp explicitly and has no unused output-noise-shaper parameter.
 
 ### Naming conventions
 

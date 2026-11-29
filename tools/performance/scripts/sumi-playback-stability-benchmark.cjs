@@ -21,7 +21,7 @@ const {
   startAudioServer,
   waitForAudioServer,
   shutdownAudioServer,
-  readEffectiveDecodePath,
+  readEffectivePlaybackConfig,
   writeJsonReport,
   attachReportProvenance
 } = require("./perf-utils.cjs");
@@ -206,7 +206,7 @@ const dspProfile = [
   {
     name: "resampling",
     route: "/domain/output/resampling",
-    body: { quality: "uhq", use_cache: true, preemptive_resample: true }
+    body: { quality: "uhq", preemptive_resample: true }
   },
   {
     name: "normalization",
@@ -273,10 +273,6 @@ const collectDiagnosticsSamples = async (options, report) => {
         audio_buffer_output_shortfall_count: playback.audio_buffer_output_shortfall_count,
         audio_buffer_output_shortfall_frames: playback.audio_buffer_output_shortfall_frames,
         playback_recovery_count: playback.playback_recovery_count,
-        // Reachability, not health: both staying flat across a real run is the
-        // evidence that the legacy whole-track decode can be deleted.
-        legacy_decode_disabled_count: playback.legacy_decode_disabled_count,
-        legacy_decode_scheme_fallback_count: playback.legacy_decode_scheme_fallback_count,
         sample_rate: playback.sample_rate,
         channels: playback.channels
       },
@@ -319,8 +315,6 @@ const summarizeDiagnostics = (samples) => {
       streaming_output_shortfall_frames_delta: null,
       audio_buffer_output_shortfall_delta: null,
       playback_recovery_delta: null,
-      legacy_decode_disabled_delta: null,
-      legacy_decode_scheme_fallback_delta: null,
       playback_false_samples: 0,
       max_state_latency_ms: null,
       current_time_monotonic_resets: null
@@ -352,8 +346,6 @@ const summarizeDiagnostics = (samples) => {
     streaming_output_shortfall_frames_delta: delta("streaming_output_shortfall_frames"),
     audio_buffer_output_shortfall_delta: delta("audio_buffer_output_shortfall_count"),
     playback_recovery_delta: delta("playback_recovery_count"),
-    legacy_decode_disabled_delta: delta("legacy_decode_disabled_count"),
-    legacy_decode_scheme_fallback_delta: delta("legacy_decode_scheme_fallback_count"),
     underrun_delta:
       typeof first.underrun_count === "number" && typeof last.underrun_count === "number"
         ? last.underrun_count - first.underrun_count
@@ -396,7 +388,7 @@ const runBenchmark = async (options) => {
     },
     summary: { pass: false },
     server: null,
-    decode_path: null,
+    playback_config: null,
     setup: {},
     stability: {
       diagnostics_samples: [],
@@ -421,7 +413,6 @@ const runBenchmark = async (options) => {
         pid: server.child.pid,
         server_path: server.serverPath,
         runtime: server.runtime,
-        streaming_first_buffer_env: server.streamingFirstBufferEnv ?? null,
         ready_ms: await waitForAudioServer(options, server.child)
       };
       monitor = createProcessMonitor(server.child.pid, options.sampleMs);
@@ -430,9 +421,7 @@ const runBenchmark = async (options) => {
       report.server = { mode: "external" };
     }
 
-    // Stability numbers only transfer to production when this run used the
-    // production decoder. Record the effective value instead of assuming it.
-    report.decode_path = await readEffectiveDecodePath(options);
+    report.playback_config = await readEffectivePlaybackConfig(options);
     const load = await requestJson(options, "POST", "/domain/playback/load", { path: options.track, autoplay: true });
     const playback = await waitForPlayback(options);
     report.setup.load_latency_ms = Number(load.latencyMs.toFixed(3));
@@ -510,9 +499,9 @@ const main = async () => {
   console.log(
     `[sumi-playback-stability] pass=${report.summary.pass} samples=${diagnostics.sample_count || 0} underruns=${diagnostics.underrun_delta} silent_frames=${diagnostics.underrun_silence_frames_delta}`
   );
-  if (report.decode_path) {
+  if (report.playback_config) {
     console.log(
-      `[sumi-playback-stability] decode_path=${report.decode_path.decode_path} streaming_first_buffer=${report.decode_path.effective ? report.decode_path.effective.streaming_first_buffer : "unknown"} preemptive_resample=${report.decode_path.effective ? report.decode_path.effective.preemptive_resample : "unknown"}`
+      `[sumi-playback-stability] playback_path=${report.playback_config.playback_path} preemptive_resample=${report.playback_config.effective ? report.playback_config.effective.preemptive_resample : "unknown"}`
     );
   }
   if (report.process_metrics && report.process_metrics.summary) {

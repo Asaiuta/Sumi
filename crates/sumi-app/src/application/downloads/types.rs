@@ -1,4 +1,5 @@
 use super::DownloadSettings;
+use crate::application::catalog::ProviderTrackMetadata;
 use crate::TrackId;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -17,12 +18,14 @@ pub struct DownloadTrack {
     pub duration_secs: Option<f64>,
     #[serde(default)]
     pub download_max_level: Option<String>,
+    #[serde(default)]
+    pub provider_metadata: ProviderTrackMetadata,
 }
 
 impl DownloadTrack {
     pub(crate) fn validate(&self) -> Result<(), String> {
-        if self.track_id.provider() != "ncm" {
-            return Err("Downloads currently support NetEase tracks".into());
+        if !self.provider_metadata.matches_track(self.track_id) {
+            return Err("Download provider metadata does not match the track identity".into());
         }
         if [&self.title, &self.artist, &self.album]
             .iter()
@@ -125,7 +128,7 @@ pub struct Enqueued {
     pub existing: usize,
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Progress {
     pub job_id: i64,
     pub received: u64,

@@ -449,7 +449,7 @@ mod tests {
         owner.request_shutdown();
         let _ = ready.blocking_recv();
         let result = owner.shutdown();
-        assert!(result.is_ok() || result == Err(AppError::Cancelled));
+        assert!(matches!(result, Ok(_) | Err(AppError::Cancelled)));
         let lease = DataDirectoryLease::acquire(&directory).unwrap();
         drop(lease);
         std::fs::remove_dir_all(directory).unwrap();

@@ -10,7 +10,9 @@ use parking_lot::Mutex;
 
 #[cfg(test)]
 use super::memory::DecodedMemoryOwner;
-use super::pcm_window::{OwnedWriteSlot, PcmWindowAccessError, PcmWindowWriter, PublishedSlot};
+use super::pcm_window::{
+    writer::OwnedWriteSlot, writer::PcmWindowWriter, PcmWindowAccessError, PublishedSlot,
+};
 
 const REAPER_QUEUE_CAPACITY: usize = 8;
 
@@ -56,7 +58,7 @@ impl WindowSlotPublisher {
         self.reclaim_before_sequence = sequence;
     }
 
-    pub(crate) fn geometry(&self) -> super::pcm_window::PcmWindowGeometry {
+    pub(crate) fn geometry(&self) -> super::pcm_window::geometry::PcmWindowGeometry {
         self.writer.geometry()
     }
 
@@ -407,7 +409,7 @@ impl PersistentProducerHandle {
             ProducerCommandKind::SourceSeek,
         );
         log::debug!(
-            "v2 src-seek: published serial={serial} gen={} target={target_frame}",
+            "windowed src-seek: published serial={serial} gen={} target={target_frame}",
             self.generation
         );
         serial
@@ -560,7 +562,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
-    use crate::player::streaming::pcm_window::{PcmWindow, PcmWindowGeometry};
+    use crate::player::streaming::pcm_window::{geometry::PcmWindowGeometry, PcmWindow};
 
     fn wait_until(timeout: Duration, predicate: impl Fn() -> bool) {
         let deadline = Instant::now() + timeout;

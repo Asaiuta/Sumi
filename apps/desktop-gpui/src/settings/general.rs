@@ -403,9 +403,6 @@ impl SettingsView {
                         |_window, _cx| { ActionButton::labeled("reset-preferences", crate::tr!("assets.reset"), 32.)
                             .scaled(self.scale)
                             .disabled(busy)
-                            .solid(tokens::ERROR, tokens::ERROR)
-                            .fill(0.1)
-                            .hover_fill(0.16)
                             .on_click(move |_, window, cx| {
                                 data.update(cx, |data, cx| data.confirm(Pending::Reset, window, cx))
                             }) },

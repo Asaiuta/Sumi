@@ -23,7 +23,7 @@ impl CloudView {
         self.sync_account(cx);
         if self.user.is_none()
             || self.mutation.is_some()
-            || self.matching.is_some()
+            || self.matching.dialog.is_some()
             || !self.deletion.targets.is_empty()
         {
             return;
@@ -48,8 +48,8 @@ impl CloudView {
         });
         let subscription = cx.subscribe(&input, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
-                this.match_lane.invalidate();
-                if let Some(dialog) = &mut this.matching {
+                this.matching.lane.invalidate();
+                if let Some(dialog) = &mut this.matching.dialog {
                     dialog.candidates.clear();
                     dialog.selected = None;
                     dialog.searching = false;
@@ -61,7 +61,7 @@ impl CloudView {
         });
         let restore = window.focused(cx);
         window.focus(&input.focus_handle(cx), cx);
-        self.matching = Some(MatchDialog {
+        self.matching.dialog = Some(MatchDialog {
             source,
             input,
             focus: cx.focus_handle(),
@@ -79,10 +79,10 @@ impl CloudView {
     }
 
     pub(super) fn dismiss_match(&mut self, cx: &mut Context<Self>) {
-        self.match_lane.invalidate();
-        if let Some(dialog) = self.matching.take() {
-            self.match_exit.remember_owner(dialog.focus);
-            self.match_exit.retain(dialog.restore);
+        self.matching.lane.invalidate();
+        if let Some(dialog) = self.matching.dialog.take() {
+            self.matching.exit.remember_owner(dialog.focus);
+            self.matching.exit.retain(dialog.restore);
             cx.notify();
         }
     }
@@ -92,7 +92,7 @@ impl CloudView {
             return;
         }
         self.dismiss_match(cx);
-        if let Some(focus) = self.match_exit.take_focus(window, cx) {
+        if let Some(focus) = self.matching.exit.take_focus(window, cx) {
             window.focus(&focus, cx);
         }
         self.refresh_providers(cx);
@@ -102,7 +102,7 @@ impl CloudView {
     }
 
     fn search_match(&mut self, cx: &mut Context<Self>) {
-        let Some(dialog) = &mut self.matching else {
+        let Some(dialog) = &mut self.matching.dialog else {
             return;
         };
         let query = dialog.input.read(cx).value().trim().to_owned();
@@ -114,13 +114,13 @@ impl CloudView {
         dialog.selected = None;
         dialog.candidates.clear();
         dialog.error = None;
-        self.match_lane.replace(query);
+        self.matching.lane.replace(query);
         self.pump_match(cx);
         cx.notify();
     }
 
     fn pump_match(&mut self, cx: &mut Context<Self>) {
-        let Some((generation, query)) = self.match_lane.start() else {
+        let Some((generation, query)) = self.matching.lane.start() else {
             return;
         };
         let app = self.client.services.clone();
@@ -128,12 +128,12 @@ impl CloudView {
         let work = cx
             .background_executor()
             .spawn(async move { candidates(&app, user, &query).await });
-        self.match_task = Some(cx.spawn(async move |this, cx| {
+        self.matching.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
-                this.match_task = None;
-                if this.match_lane.finish(generation)
-                    && let Some(dialog) = &mut this.matching
+                this.matching.task = None;
+                if this.matching.lane.finish(generation)
+                    && let Some(dialog) = &mut this.matching.dialog
                 {
                     dialog.searching = false;
                     match result {
@@ -161,7 +161,7 @@ impl CloudView {
         if self.mutation.is_some() {
             return;
         }
-        let Some(dialog) = &mut self.matching else {
+        let Some(dialog) = &mut self.matching.dialog else {
             return;
         };
         if dialog.unknown || dialog.searching {
@@ -216,7 +216,7 @@ impl CloudView {
                             crate::feedback::show(crate::tm!("cloud.match_saved_refreshing_cloud_library"), false, cx);
                         }
                         Err(error) => {
-                            if let Some(dialog) = &mut this.matching {
+                            if let Some(dialog) = &mut this.matching.dialog {
                                 dialog.unknown = result_uncertain(&error);
                                 dialog.error = Some(if dialog.unknown {
                                     crate::tr!("cloud.the_result_could_not_be_confirmed_close_this_dialog_and_refres")
@@ -229,7 +229,7 @@ impl CloudView {
                     }
                 }
                 this.refresh_providers(cx);
-                if !confirmed && this.active && this.matching.is_none() {
+                if !confirmed && this.active && this.matching.dialog.is_none() {
                     this.load_more(cx);
                 }
                 cx.notify();

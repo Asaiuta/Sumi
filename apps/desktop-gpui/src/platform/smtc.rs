@@ -28,33 +28,77 @@ use crate::{
     model::{Playback, RepeatMode, ShuffleMode},
 };
 
+#[derive(PartialEq)]
+struct RefreshKey {
+    path: Option<String>,
+    media: Option<String>,
+    track: Option<sumi_app::TrackId>,
+    title: String,
+    artist: String,
+    album: String,
+    duration: u64,
+    playing: bool,
+    paused: bool,
+    repeat: RepeatMode,
+    shuffle: ShuffleMode,
+    heartbeat: bool,
+    artwork: u64,
+}
+
+impl RefreshKey {
+    fn matches(&self, playback: &Playback, artwork: u64) -> bool {
+        self.path == playback.file_path
+            && self.media == playback.media_id
+            && self.track == playback.track_id
+            && self.title == playback.title
+            && self.artist == playback.artist
+            && self.album == playback.album
+            && self.duration == playback.duration.to_bits()
+            && self.playing == playback.playing
+            && self.paused == playback.paused
+            && self.repeat == playback.repeat
+            && self.shuffle == playback.shuffle
+            && self.heartbeat == playback.heartbeat
+            && self.artwork == artwork
+    }
+
+    fn capture(playback: &Playback, artwork: u64) -> Self {
+        Self {
+            path: playback.file_path.clone(),
+            media: playback.media_id.clone(),
+            track: playback.track_id,
+            title: playback.title.clone(),
+            artist: playback.artist.clone(),
+            album: playback.album.clone(),
+            duration: playback.duration.to_bits(),
+            playing: playback.playing,
+            paused: playback.paused,
+            repeat: playback.repeat,
+            shuffle: playback.shuffle,
+            heartbeat: playback.heartbeat,
+            artwork,
+        }
+    }
+}
+
 /// Sample existing publications; paused sessions need no independent timer.
 #[derive(Default)]
 pub struct RefreshGate {
-    revisions: Option<(u64, RepeatMode, ShuffleMode, u64)>,
+    key: Option<RefreshKey>,
     sent: Option<Instant>,
 }
 impl RefreshGate {
     pub fn due(&self, playback: &Playback, artwork: u64, now: Instant) -> bool {
-        self.revisions
-            != Some((
-                playback.transport_revision,
-                playback.repeat,
-                playback.shuffle,
-                artwork,
-            ))
+        self.key
+            .as_ref()
+            .is_none_or(|key| !key.matches(playback, artwork))
             || (playback.playing
                 && self.sent.is_none_or(|sent| {
                     now.saturating_duration_since(sent) >= Duration::from_secs(5)
                 }))
     }
     pub fn sent(&mut self, playback: &Playback, artwork: u64, now: Instant) {
-        self.revisions = Some((
-            playback.transport_revision,
-            playback.repeat,
-            playback.shuffle,
-            artwork,
-        ));
+        self.key = Some(RefreshKey::capture(playback, artwork));
         self.sent = Some(now);
     }
 }

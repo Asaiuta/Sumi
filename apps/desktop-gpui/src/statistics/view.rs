@@ -63,6 +63,7 @@ impl Render for StatisticsView {
                     ),
             )
             .child(crate::controls::scrollbar(
+                "statistics-scrollbar",
                 &self.scroll,
                 crate::theme::colors(cx).ink,
             ))

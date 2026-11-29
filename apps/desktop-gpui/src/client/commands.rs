@@ -1,25 +1,19 @@
 //! Submit mutations directly to sumi-app and serialize their terminal replies.
-use super::{AppServices, Command, Playback, next, online, reads};
+use super::{AppServices, Command, next, online, reads};
 use anyhow::{Context, Result};
-use std::{
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-        mpsc::{self, SyncSender},
-    },
-    time::Instant,
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    mpsc::{self, SyncSender},
 };
-use sumi_app::application::{
-    AppError, jobs::Ticket, playback::PlaybackSnapshot, queue::QueueSource,
-};
+use sumi_app::application::{AppError, jobs::Ticket, queue::QueueSource};
 
 const MAX_PENDING_REPLIES: usize = 33;
 
-type ReplyWork = Box<dyn FnOnce() -> Result<Option<PlaybackSnapshot>, AppError> + Send + 'static>;
+type ReplyWork = Box<dyn FnOnce() -> Result<(), AppError> + Send + 'static>;
 
 pub(super) struct CommandInputs {
     pub(super) app: AppServices,
-    pub(super) state: Arc<Mutex<Playback>>,
     pub(super) reader: reads::ReadService,
     pub(super) next_track: next::Next,
     pub(super) online_generation: Arc<AtomicU64>,
@@ -29,7 +23,6 @@ pub(super) struct CommandInputs {
 
 enum Message {
     Reply {
-        scope: crate::model::ReplyScope,
         work: ReplyWork,
         _permit: ReplyPermit,
     },
@@ -47,7 +40,6 @@ impl Drop for ReplyPermit {
 #[derive(Clone)]
 pub(super) struct CommandSender {
     app: AppServices,
-    state: Arc<Mutex<Playback>>,
     reader: reads::ReadService,
     next_track: next::Next,
     online_generation: Arc<AtomicU64>,
@@ -62,7 +54,6 @@ impl CommandSender {
     pub fn start(workers: &crate::workers::Workers, inputs: CommandInputs) -> Result<Self> {
         let CommandInputs {
             app,
-            state,
             reader,
             next_track,
             online_generation,
@@ -71,7 +62,6 @@ impl CommandSender {
         } = inputs;
         let (replies, receiver) = mpsc::sync_channel(MAX_PENDING_REPLIES);
         let pending_replies = Arc::new(AtomicUsize::new(0));
-        let worker_state = state.clone();
         let worker_reader = reader.clone();
         let worker_stop = stop.clone();
         let worker_feedback = feedback.clone();
@@ -80,40 +70,21 @@ impl CommandSender {
                 while let Ok(message) = receiver.recv() {
                     match message {
                         Message::Stop => break,
-                        Message::Reply { scope, work, .. }
-                            if worker_stop.load(Ordering::Acquire) =>
-                        {
-                            drop((scope, work));
+                        Message::Reply { work, .. } if worker_stop.load(Ordering::Acquire) => {
+                            drop(work);
                             break;
                         }
-                        Message::Reply { scope, work, .. } => {
-                            let before = worker_state
-                                .lock()
-                                .expect("playback state poisoned")
-                                .stamp();
+                        Message::Reply { work, .. } => {
                             let result = work();
                             if worker_stop.load(Ordering::Acquire) {
                                 break;
                             }
                             match result {
-                                Ok(snapshot) => {
-                                    if let Ok(mut playback) = worker_state.lock() {
-                                        if let Some(snapshot) = snapshot {
-                                            playback.apply_snapshot_reply(
-                                                &snapshot,
-                                                &before,
-                                                scope,
-                                                Instant::now(),
-                                            );
-                                        }
-                                        playback.revision += 1;
-                                    }
-                                }
+                                Ok(()) => worker_reader.refresh(),
                                 Err(error) => {
                                     worker_feedback.report(Self::error_message(&error));
                                 }
                             }
-                            worker_reader.playback_changed();
                         }
                     }
                 }
@@ -129,7 +100,6 @@ impl CommandSender {
 
         Ok(Self {
             app,
-            state,
             reader,
             next_track,
             online_generation,
@@ -142,7 +112,10 @@ impl CommandSender {
     }
 
     pub fn send(&self, command: Command) {
-        let _admission = self.admission.lock();
+        let _admission = self
+            .admission
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.stop.load(Ordering::Acquire) {
             return;
         }
@@ -160,18 +133,11 @@ impl CommandSender {
                 self.reader.library();
                 return;
             }
-            Command::Next => {
-                let stamp = self.state.lock().expect("playback state poisoned").stamp();
-                self.next_track
-                    .submit(
-                        &self.app,
-                        stamp,
-                        self.online_generation.load(Ordering::Acquire),
-                    )
-                    .map_err(|error| AppError::Failed(error.to_string()))
-            }
+            Command::Next => self
+                .next_track
+                .submit(&self.app, self.online_generation.load(Ordering::Acquire))
+                .map_err(|error| AppError::Failed(error.to_string())),
             Command::Load { path, source_key } => self.submit_reply(
-                crate::model::ReplyScope::Snapshot,
                 move |app| {
                     app.playback()
                         .load(sumi_app::application::playback::LoadTrack {
@@ -180,15 +146,13 @@ impl CommandSender {
                             autoplay: true,
                         })
                 },
-                |result| result.map(Some),
+                |result| result.map(|_| ()),
             ),
             Command::TogglePlay => self.submit_reply(
-                crate::model::ReplyScope::Snapshot,
                 |app| app.playback().toggle_play(),
-                |result| result.map(Some),
+                |result| result.map(|_| ()),
             ),
             Command::SetPlaying(playing) => self.submit_reply(
-                crate::model::ReplyScope::Snapshot,
                 move |app| {
                     if playing {
                         app.playback().play()
@@ -196,19 +160,17 @@ impl CommandSender {
                         app.playback().pause()
                     }
                 },
-                |result| result.map(Some),
+                |result| result.map(|_| ()),
             ),
             Command::Seek(position) => self.submit_reply(
-                crate::model::ReplyScope::Snapshot,
                 move |app| app.playback().seek(position),
-                |result| result.map(Some),
+                |result| result.map(|_| ()),
             ),
             Command::Volume(volume) => {
                 if !volume.is_finite() || !(0. ..=1.).contains(&volume) {
                     Err(AppError::InvalidInput("Invalid volume".into()))
                 } else {
                     self.submit_reply(
-                        crate::model::ReplyScope::Volume,
                         move |app| {
                             app.settings().commit(
                                 sumi_app::settings::PersistentSettingsUpdate {
@@ -223,73 +185,59 @@ impl CommandSender {
                             result?.map_err(|error| {
                                 AppError::Failed(crate::i18n::error(&error).to_string())
                             })?;
-                            Ok(None)
+                            Ok(())
                         },
                     )
                 }
             }
             Command::Repeat(mode) => self.submit_reply(
-                crate::model::ReplyScope::Repeat,
                 move |app| app.playback().repeat(mode),
-                |result| result.map(Some),
+                |result| result.map(|_| ()),
             ),
             Command::Shuffle(mode) => self.submit_reply(
-                crate::model::ReplyScope::Shuffle,
                 move |app| app.playback().shuffle(mode),
-                |result| result.map(Some),
+                |result| result.map(|_| ()),
             ),
             Command::CycleRepeat => self.submit_reply(
-                crate::model::ReplyScope::Repeat,
                 |app| app.playback().cycle_repeat(),
-                |result| result.map(Some),
+                |result| result.map(|_| ()),
             ),
             Command::ToggleShuffle => self.submit_reply(
-                crate::model::ReplyScope::Shuffle,
                 |app| app.playback().toggle_shuffle(),
-                |result| result.map(Some),
+                |result| result.map(|_| ()),
             ),
             Command::EnqueueMedia(ids) => self.submit_reply(
-                crate::model::ReplyScope::Snapshot,
                 move |app| app.queue().enqueue_media(ids),
-                |result| result.map(|_| None),
+                |result| result.map(|_| ()),
             ),
             Command::EnqueueNextMedia(ids) => self.submit_reply(
-                crate::model::ReplyScope::Snapshot,
                 move |app| app.queue().insert_media_next(ids),
-                |result| result.map(|_| None),
+                |result| result.map(|_| ()),
             ),
             Command::MoveQueue {
                 entry_id,
                 placement,
             } => self.submit_reply(
-                crate::model::ReplyScope::Snapshot,
                 move |app| app.queue().move_entry(entry_id, placement),
-                |result| result.map(|_| None),
+                |result| result.map(|_| ()),
             ),
-            Command::Previous => self.submit_reply(
-                crate::model::ReplyScope::Snapshot,
-                |app| app.queue().previous(),
-                |result| result.map(Some),
-            ),
+            Command::Previous => {
+                self.submit_reply(|app| app.queue().previous(), |result| result.map(|_| ()))
+            }
             Command::PlayQueue(entry) => self.submit_reply(
-                crate::model::ReplyScope::Snapshot,
                 move |app| app.queue().play(Some(entry), None),
-                |result| result.map(Some),
+                |result| result.map(|_| ()),
             ),
             Command::RemoveQueue(entry) => self.submit_reply(
-                crate::model::ReplyScope::Snapshot,
                 move |app| app.queue().remove(entry),
-                |result| result.map(|_| None),
+                |result| result.map(|_| ()),
             ),
-            Command::ClearQueue => self.submit_reply(
-                crate::model::ReplyScope::Snapshot,
-                |app| app.queue().clear(),
-                |result| result.map(|_| None),
-            ),
+            Command::ClearQueue => {
+                self.submit_reply(|app| app.queue().clear(), |result| result.map(|_| ()))
+            }
             Command::PlayLibrary { ids, start } => self.submit_reply(
-                crate::model::ReplyScope::Snapshot,
                 move |app| app.queue().replace_from_media(ids, Some(start)),
-                |result| result.map(|playback| Some(playback.state)),
+                |result| result.map(|_| ()),
             ),
             Command::PreparedOnline {
                 generation,
@@ -314,15 +262,13 @@ impl CommandSender {
                             .collect::<Vec<_>>();
                         if append {
                             self.submit_reply(
-                                crate::model::ReplyScope::Snapshot,
                                 move |app| app.queue().enqueue(sources),
-                                |result| result.map(|_| None),
+                                |result| result.map(|_| ()),
                             )
                         } else {
                             self.submit_reply(
-                                crate::model::ReplyScope::Snapshot,
                                 move |app| app.queue().replace_and_play(sources, start),
-                                |result| result.map(Some),
+                                |result| result.map(|_| ()),
                             )
                         }
                     }
@@ -341,7 +287,10 @@ impl CommandSender {
         path: String,
         retry: online::OnlineResolver,
     ) {
-        let _admission = self.admission.lock();
+        let _admission = self
+            .admission
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !self.online_preparation_current(intent.generation) {
             return;
         }
@@ -351,7 +300,6 @@ impl CommandSender {
         let retry_path = path.clone();
         let current = self.clone();
         let result = self.submit_reply(
-            crate::model::ReplyScope::Snapshot,
             move |app| {
                 app.playback()
                     .load(sumi_app::application::playback::LoadTrack {
@@ -361,14 +309,14 @@ impl CommandSender {
                     })
             },
             move |result| match result {
-                Ok(snapshot) => Ok(Some(snapshot)),
-                Err(_) if !current.online_preparation_current(generation) => Ok(None),
+                Ok(_snapshot) => Ok(()),
+                Err(_) if !current.online_preparation_current(generation) => Ok(()),
                 Err(_) if failed_source.is_none() => {
                     retry.request(online::Intent {
                         failed_source: Some(retry_path),
                         ..intent
                     });
-                    Ok(None)
+                    Ok(())
                 }
                 Err(error) => Err(error),
             },
@@ -384,7 +332,10 @@ impl CommandSender {
     }
 
     pub fn begin_online_preparation(&self) -> u64 {
-        let _admission = self.admission.lock();
+        let _admission = self
+            .admission
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.online_generation.fetch_add(1, Ordering::AcqRel) + 1
     }
 
@@ -395,18 +346,14 @@ impl CommandSender {
 
     fn submit_reply<T: Send + 'static>(
         &self,
-        scope: crate::model::ReplyScope,
         start: impl FnOnce(&AppServices) -> Result<Ticket<T>, AppError>,
-        finish: impl FnOnce(Result<T, AppError>) -> Result<Option<PlaybackSnapshot>, AppError>
-        + Send
-        + 'static,
+        finish: impl FnOnce(Result<T, AppError>) -> Result<(), AppError> + Send + 'static,
     ) -> Result<(), AppError> {
         let permit = self.reserve_reply()?;
         let ticket = start(&self.app)?;
         let work = Box::new(move || finish(ticket.blocking_result()));
         self.replies
             .try_send(Message::Reply {
-                scope,
                 work,
                 _permit: permit,
             })
@@ -477,13 +424,11 @@ mod tests {
             AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
         let client = crate::client::Client::new(services.clone()).unwrap();
         let workers = crate::workers::Workers::default();
-        let state = Arc::new(Mutex::new(Playback::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let sender = CommandSender::start(
             &workers,
             CommandInputs {
                 app: services,
-                state: state.clone(),
                 reader: client.reads.clone(),
                 next_track: client.commands.next_track.clone(),
                 online_generation: Arc::new(AtomicU64::new(0)),
@@ -505,14 +450,13 @@ mod tests {
         let (reply_started, reply_started_rx) = mpsc::channel();
         let work = Box::new(move || {
             let _ = reply_started.send(());
-            ticket.blocking_result().map(|_| None)
+            ticket.blocking_result().map(|_| ())
         });
         let permit = sender.reserve_reply().unwrap();
         assert!(
             sender
                 .replies
                 .try_send(Message::Reply {
-                    scope: crate::model::ReplyScope::Snapshot,
                     work,
                     _permit: permit,
                 })
@@ -530,7 +474,7 @@ mod tests {
         runtime.block_on(jobs.drain()).unwrap();
         workers.join().unwrap();
 
-        assert_eq!(state.lock().unwrap().revision, 0);
+        assert_eq!(client.state.snapshot().playback.seek_revision, 0);
 
         client.shutdown().unwrap();
         owner.shutdown().unwrap();

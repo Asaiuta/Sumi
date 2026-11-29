@@ -8,38 +8,54 @@ pub(super) struct Heading {
     compact: bool,
     ink: u32,
     likes_revision: (u64, u64),
+    _updates: Task<()>,
 }
 impl Heading {
-    pub fn new(client: Arc<Client>) -> Self {
-        Self {
+    pub fn new(client: Arc<Client>, cx: &mut Context<Self>) -> Self {
+        let updates = client
+            .updates
+            .subscribe(crate::updates::PLAYBACK | crate::updates::LIKES);
+        let task = cx.spawn(async move |this, cx| {
+            while updates.recv().await.is_ok() {
+                if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut heading = Self {
             client,
             title: String::new(),
             identity: None,
             compact: false,
             ink: 0,
             likes_revision: (0, 0),
-        }
+            _updates: task,
+        };
+        heading.refresh(cx);
+        heading
     }
-    pub fn configure(
-        &mut self,
-        playback: &Playback,
-        compact: bool,
-        ink: u32,
-        likes_revision: (u64, u64),
-        cx: &mut Context<Self>,
-    ) {
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let snapshot = self.client.state.snapshot();
+        let playback = &snapshot.playback;
+        let likes_revision = (
+            self.client.likes.snapshot().revision,
+            self.client.online_likes.snapshot().revision,
+        );
         let identity = crate::likes::playback_id(playback);
         if self.title != playback.title
             || self.identity != identity
-            || self.compact != compact
-            || self.ink != ink
             || self.likes_revision != likes_revision
         {
             self.title = playback.title.clone();
             self.identity = identity;
+            self.likes_revision = likes_revision;
+            cx.notify();
+        }
+    }
+    pub fn configure(&mut self, compact: bool, ink: u32, cx: &mut Context<Self>) {
+        if self.compact != compact || self.ink != ink {
             self.compact = compact;
             self.ink = ink;
-            self.likes_revision = likes_revision;
             cx.notify();
         }
     }

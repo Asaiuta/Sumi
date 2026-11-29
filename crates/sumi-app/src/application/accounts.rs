@@ -95,6 +95,7 @@ impl AccountService {
             ));
         }
         self.submit(move |state| {
+            guard_pending_foreign_online_entry(state, Some(input.user_id))?;
             state
                 .app_db
                 .upsert_ncm_account(&input)
@@ -106,6 +107,7 @@ impl AccountService {
 
     pub fn clear(&self) -> Result<Ticket<AccountSnapshot>, AppError> {
         self.submit(|state| {
+            guard_pending_foreign_online_entry(state, None)?;
             state
                 .app_db
                 .clear_active_ncm_account()
@@ -122,6 +124,9 @@ impl AccountService {
                 .active_ncm_account()
                 .map_err(AppError::Failed)?
                 .is_some_and(|account| account.user_id == user_id);
+            if active {
+                guard_pending_foreign_online_entry(state, None)?;
+            }
             state
                 .app_db
                 .delete_ncm_account(user_id)
@@ -213,6 +218,7 @@ impl AccountService {
         let preparation = state.control.submit(move || {
             let account = match action {
                 RemoteAction::Select(user_id) => {
+                    guard_pending_foreign_online_entry(&prepare, Some(user_id))?;
                     let account = prepare
                         .app_db
                         .set_active_ncm_account(user_id)
@@ -221,6 +227,7 @@ impl AccountService {
                     Some(account)
                 }
                 RemoteAction::Logout => {
+                    guard_pending_foreign_online_entry(&prepare, None)?;
                     let account = prepare
                         .app_db
                         .active_ncm_account()
@@ -256,6 +263,29 @@ fn snapshot(state: &Arc<AppState>) -> Result<AccountSnapshot, AppError> {
     })
 }
 
+fn guard_pending_foreign_online_entry(
+    state: &Arc<AppState>,
+    prospective_user: Option<i64>,
+) -> Result<(), AppError> {
+    let shared = &state.player_shared;
+    super::playback::load::release_armed_manual_promote(shared);
+    let prospective_user = prospective_user.and_then(|user| u64::try_from(user).ok());
+    let pending_entry_id = shared.pending_queue_entry_id();
+    let Some(pending_entry_id) = pending_entry_id else {
+        return Ok(());
+    };
+    let pending = state.app_db.queue_entry_by_id("active", pending_entry_id)?;
+    if pending.is_some_and(|entry| {
+        entry.online_user_id.is_some() && entry.online_user_id != prospective_user
+    }) {
+        crate::application::queue::cancel_pending_entry_before_queue_mutation(
+            state,
+            Some(pending_entry_id),
+        )?;
+    }
+    Ok(())
+}
+
 fn identity_changed(state: &Arc<AppState>) -> Result<(), AppError> {
     state.online.account_revision.fetch_add(1, Ordering::AcqRel);
     state.online.uploads.account_changed();
@@ -267,7 +297,7 @@ fn identity_changed(state: &Arc<AppState>) -> Result<(), AppError> {
         .set_heartbeat_user(None)
         .map_err(AppError::Failed)?;
     state.playback.heartbeat_user.store(0, Ordering::Release);
-    let shared = state.player.lock().shared_state();
+    let shared = &state.player_shared;
     let path = shared.file_path.read().clone();
     let online = path
         .as_deref()
@@ -279,7 +309,7 @@ fn identity_changed(state: &Arc<AppState>) -> Result<(), AppError> {
     if online {
         super::playback::stop_after_queue_removal(state)?;
         state.player.lock().clear_stopped_track();
-        super::playback::queue_state::sync_queue_snapshot_from_shared(state, &shared);
+        super::playback::queue_order::sync_queue_snapshot_from_shared(state, shared);
     }
     let user = state
         .app_db
@@ -290,7 +320,7 @@ fn identity_changed(state: &Arc<AppState>) -> Result<(), AppError> {
         .app_db
         .reconcile_online_queue_account(user)
         .map_err(AppError::Failed)?;
-    super::playback::queue_state::queue_order_changed(state);
+    super::playback::queue_order::queue_order_changed(state);
     state
         .changes
         .publish(&[Domain::Accounts, Domain::Transport]);
@@ -447,12 +477,14 @@ mod tests {
             .app_db
             .replace_queue_entries("active", &["local.wav".into()])
             .unwrap();
-        let shared = state.player.lock().shared_state();
+        let shared = &state.player_shared;
         *shared.file_path.write() = Some(path.into());
         *shared.current_track_path.write() = Some(path.into());
         shared.track_metadata.write().title = Some("Old account song".into());
         shared.total_frames.store(44100, Ordering::Relaxed);
-        shared.publish_audio_buffer(Arc::new(vec![0.; 64]));
+        shared.streaming.windowed_session_rt.store(Some(Arc::new(
+            crate::player::streaming::rt_view::StreamingRtView::new(),
+        )));
         services
             .accounts()
             .save(input(8, "fixture"))
@@ -470,7 +502,7 @@ mod tests {
         );
         assert_eq!(snapshot.duration, 0.);
         assert!(!snapshot.is_playing && !snapshot.is_paused);
-        assert!(shared.audio_buffer.load().is_empty());
+        assert!(shared.streaming.windowed_session_rt.load().is_none());
         assert_eq!(
             services
                 .queue()

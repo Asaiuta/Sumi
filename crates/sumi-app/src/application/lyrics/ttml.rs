@@ -12,26 +12,32 @@ pub(crate) struct Metadata {
     pub ncm_ids: Vec<u64>,
 }
 
-pub(crate) fn metadata(text: &str) -> Option<Metadata> {
+pub(crate) fn metadata(text: &str) -> Result<Metadata, String> {
     if text.len() > MAX_BYTES {
-        return None;
+        return Err(format!("TTML metadata exceeds the {MAX_BYTES}-byte limit"));
     }
     let mut reader = Reader::from_str(text);
     let mut result = Metadata::default();
     let mut depth = 0usize;
     loop {
-        let event = reader.read_event().ok()?;
+        let event = reader
+            .read_event()
+            .map_err(|error| format!("Could not read TTML metadata event: {error}"))?;
         match &event {
             Event::Start(_) => {
                 depth += 1;
                 if depth > MAX_DEPTH {
-                    return None;
+                    return Err(format!(
+                        "TTML metadata exceeds the {MAX_DEPTH}-element depth limit"
+                    ));
                 }
             }
             Event::End(_) => {
-                depth = depth.checked_sub(1)?;
+                depth = depth
+                    .checked_sub(1)
+                    .ok_or_else(|| "TTML metadata has an unmatched closing element".to_string())?;
             }
-            Event::DocType(_) => return None,
+            Event::DocType(_) => return Err("TTML metadata cannot contain a document type".into()),
             Event::Eof => break,
             _ => {}
         }
@@ -45,8 +51,13 @@ pub(crate) fn metadata(text: &str) -> Option<Metadata> {
             let mut key = String::new();
             let mut value = String::new();
             for attribute in tag.attributes() {
-                let attribute = attribute.ok()?;
-                let decoded = attribute.decode_and_unescape_value(reader.decoder()).ok()?;
+                let attribute = attribute
+                    .map_err(|error| format!("Could not read TTML metadata attribute: {error}"))?;
+                let decoded = attribute
+                    .decode_and_unescape_value(reader.decoder())
+                    .map_err(|error| {
+                        format!("Could not decode TTML metadata attribute: {error}")
+                    })?;
                 match attribute.key.as_ref() {
                     b"key" => key = decoded.into_owned(),
                     b"value" => value = decoded.into_owned(),
@@ -54,21 +65,30 @@ pub(crate) fn metadata(text: &str) -> Option<Metadata> {
                 }
             }
             if value.len() > 1024 {
-                return None;
+                return Err("TTML metadata value exceeds the 1024-byte limit".into());
             }
             match key.as_str() {
                 "musicName" if result.title.is_empty() => result.title = value,
                 "artists" if result.artists.len() < 16 => result.artists.push(value),
                 "ncmMusicId" if result.ncm_ids.len() < 16 => {
-                    let id = value.parse::<u64>().ok().filter(|id| *id != 0)?;
+                    let id = value.parse::<u64>().map_err(|error| {
+                        format!("TTML metadata has an invalid NCM song ID: {error}")
+                    })?;
+                    if id == 0 {
+                        return Err("TTML metadata NCM song ID must be nonzero".into());
+                    }
                     result.ncm_ids.push(id);
                 }
-                "artists" | "ncmMusicId" => return None,
+                "artists" | "ncmMusicId" => {
+                    return Err(
+                        "TTML metadata contains too many artist or NCM song ID values".into(),
+                    );
+                }
                 _ => {}
             }
         }
     }
-    Some(result)
+    Ok(result)
 }
 
 #[derive(Default)]
@@ -80,16 +100,16 @@ struct Span {
     child_words: bool,
 }
 
-pub(super) fn parse(text: &str) -> Vec<LyricLine> {
-    parse_checked(text).unwrap_or_default()
+pub(super) fn parse(text: &str) -> Result<Vec<LyricLine>, String> {
+    parse_checked(text)
 }
 
-fn parse_checked(text: &str) -> Option<Vec<LyricLine>> {
+fn parse_checked(text: &str) -> Result<Vec<LyricLine>, String> {
     use super::parsers::{
         collapse_whitespace, join_words, normalize_timed_words, parse_clock_timestamp, sort_lines,
     };
     if text.len() > MAX_BYTES {
-        return None;
+        return Err(format!("TTML lyrics exceed the {MAX_BYTES}-byte limit"));
     }
     let mut reader = Reader::from_str(text);
     let mut stack: Vec<Span> = Vec::new();
@@ -100,18 +120,36 @@ fn parse_checked(text: &str) -> Option<Vec<LyricLine>> {
     let mut roman = None;
     let mut lines = Vec::new();
     loop {
-        match reader.read_event().ok()? {
+        let event = reader
+            .read_event()
+            .map_err(|error| format!("Could not read TTML lyric event: {error}"))?;
+        match event {
             Event::Start(tag) => {
                 if stack.len() >= MAX_DEPTH {
-                    return None;
+                    return Err(format!(
+                        "TTML lyrics exceed the {MAX_DEPTH}-element depth limit"
+                    ));
                 }
                 let mut span = Span::default();
                 for attribute in tag.attributes() {
-                    let attribute = attribute.ok()?;
-                    let value = attribute.decode_and_unescape_value(reader.decoder()).ok()?;
+                    let attribute = attribute
+                        .map_err(|error| format!("Could not read TTML lyric attribute: {error}"))?;
+                    let value = attribute
+                        .decode_and_unescape_value(reader.decoder())
+                        .map_err(|error| {
+                            format!("Could not decode TTML lyric attribute: {error}")
+                        })?;
                     match attribute.key.local_name().as_ref() {
-                        b"begin" => span.start = parse_clock_timestamp(&value),
-                        b"end" => span.end = parse_clock_timestamp(&value),
+                        b"begin" => {
+                            span.start = Some(parse_clock_timestamp(&value).ok_or_else(|| {
+                                "TTML lyric element has an invalid begin timestamp".to_string()
+                            })?);
+                        }
+                        b"end" => {
+                            span.end = Some(parse_clock_timestamp(&value).ok_or_else(|| {
+                                "TTML lyric element has an invalid end timestamp".to_string()
+                            })?);
+                        }
                         b"role" => span.role = value.to_ascii_lowercase(),
                         _ => {}
                     }
@@ -122,7 +160,7 @@ fn parse_checked(text: &str) -> Option<Vec<LyricLine>> {
                 }
                 if tag.local_name().as_ref() == b"p" && skipped.is_none() {
                     if paragraph.is_some() {
-                        return None;
+                        return Err("TTML lyrics contain nested paragraphs".into());
                     }
                     paragraph = Some(depth);
                     words.clear();
@@ -132,23 +170,39 @@ fn parse_checked(text: &str) -> Option<Vec<LyricLine>> {
                 stack.push(span);
             }
             Event::Text(value) if paragraph.is_some() && skipped.is_none() => {
-                stack.last_mut()?.text.push_str(&value.unescape().ok()?);
+                let text = value
+                    .unescape()
+                    .map_err(|error| format!("Could not decode TTML lyric text: {error}"))?;
+                stack
+                    .last_mut()
+                    .ok_or_else(|| "TTML lyric text has no containing element".to_string())?
+                    .text
+                    .push_str(&text);
             }
             Event::CData(value) if paragraph.is_some() && skipped.is_none() => {
+                let text = std::str::from_utf8(&value)
+                    .map_err(|error| format!("TTML CDATA contains invalid UTF-8: {error}"))?;
                 stack
-                    .last_mut()?
+                    .last_mut()
+                    .ok_or_else(|| "TTML CDATA has no containing element".to_string())?
                     .text
-                    .push_str(std::str::from_utf8(&value).ok()?);
+                    .push_str(text);
             }
             Event::Empty(tag)
                 if tag.local_name().as_ref() == b"br"
                     && paragraph.is_some()
                     && skipped.is_none() =>
             {
-                stack.last_mut()?.text.push(' ');
+                stack
+                    .last_mut()
+                    .ok_or_else(|| "TTML line break has no containing element".to_string())?
+                    .text
+                    .push(' ');
             }
             Event::End(_) => {
-                let span = stack.pop()?;
+                let span = stack.pop().ok_or_else(|| {
+                    "TTML lyrics contain an unmatched closing element".to_string()
+                })?;
                 let depth = stack.len();
                 if let Some(skip) = skipped {
                     if depth == skip {
@@ -194,8 +248,12 @@ fn parse_checked(text: &str) -> Option<Vec<LyricLine>> {
                             let text = collapse_whitespace(&span.text);
                             if !text.is_empty() {
                                 words.push(LyricWord {
-                                    start_time: span.start?,
-                                    end_time: span.end?,
+                                    start_time: span.start.ok_or_else(|| {
+                                        "Timed TTML lyric word has no start time".to_string()
+                                    })?,
+                                    end_time: span.end.ok_or_else(|| {
+                                        "Timed TTML lyric word has no end time".to_string()
+                                    })?,
                                     text,
                                 });
                             }
@@ -207,8 +265,9 @@ fn parse_checked(text: &str) -> Option<Vec<LyricLine>> {
                     }
                 }
             }
-            Event::DocType(_) => return None,
-            Event::Eof => return stack.is_empty().then(|| sort_lines(lines)),
+            Event::DocType(_) => return Err("TTML lyrics cannot contain a document type".into()),
+            Event::Eof if stack.is_empty() => return Ok(sort_lines(lines)),
+            Event::Eof => return Err("TTML lyrics ended with unclosed elements".into()),
             _ => {}
         }
     }
@@ -230,7 +289,8 @@ mod tests {
     fn nested_background_is_excluded_including_auxiliary_text() {
         let lines = parse(
             r#"<tt><body><p begin="1s" end="4s"><span begin="1s" end="2s">Main</span><span role="x-bg"><span begin="1s" end="2s">Background</span><span role="x-translation">Wrong</span></span><span role="x-translation"><span>Translation</span></span><span role="x-roman"><span>Roman</span></span></p></body></tt>"#,
-        );
+        )
+        .unwrap();
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].text, "Main");
         assert_eq!(lines[0].translated.as_deref(), Some("Translation"));
@@ -238,20 +298,22 @@ mod tests {
         assert_eq!(lines[0].words.as_ref().unwrap().len(), 1);
         let plain = parse(
             r#"<tt><p begin="1s">A<span role="x-bg">B<span>C</span></span>D &amp; E</p></tt>"#,
-        );
+        )
+        .unwrap();
         assert_eq!(plain[0].text, "AD & E");
     }
     #[test]
     fn rejects_invalid_or_unbounded_documents() {
-        assert!(parse("<tt><p begin='1s'>broken</tt>").is_empty());
-        assert!(parse("<!DOCTYPE tt><tt><p begin='1s'>text</p></tt>").is_empty());
+        assert!(parse("<tt><p begin='1s'>broken</tt>").is_err());
+        assert!(parse("<!DOCTYPE tt><tt><p begin='1s'>text</p></tt>").is_err());
+        assert!(parse("<tt><p begin='invalid'>text</p></tt>").is_err());
         let deep = format!(
             "{}<p begin='1s'>text</p>{}",
             "<div>".repeat(65),
             "</div>".repeat(65)
         );
-        assert!(parse(&deep).is_empty());
-        assert!(metadata(&deep).is_none());
+        assert!(parse(&deep).is_err());
+        assert!(metadata(&deep).is_err());
     }
     #[test]
     fn metadata_handles_empty_and_paired_tags_and_entities() {

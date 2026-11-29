@@ -103,7 +103,11 @@ impl OnlineView {
                                 MenuItem::new(crate::tr!("online.rename_playlist")).on_click(
                                     move |_, window, cx| {
                                         let _ = rename.update(cx, |this, cx| {
-                                            this.open_editor(false, window, cx)
+                                            this.open_playlist_editor(
+                                                editor::Intent::Rename,
+                                                window,
+                                                cx,
+                                            )
                                         });
                                     },
                                 ),
@@ -112,7 +116,11 @@ impl OnlineView {
                                 MenuItem::new(crate::tr!("library.delete_playlist")).on_click(
                                     move |_, window, cx| {
                                         let _ = delete.update(cx, |this, cx| {
-                                            this.open_editor(true, window, cx)
+                                            this.open_playlist_editor(
+                                                editor::Intent::Delete,
+                                                window,
+                                                cx,
+                                            )
                                         });
                                     },
                                 ),
@@ -225,7 +233,7 @@ impl OnlineView {
                         .as_ref()
                         .is_some_and(|d| !d.description.is_empty())
                     {
-                        this.restore_focus = window.focused(cx);
+                        this.description_restore = window.focused(cx);
                         this.description_open = true;
                         window.focus(&this.description_focus, cx);
                         cx.notify();
@@ -362,6 +370,11 @@ impl OnlineView {
                 cx.notify();
             }
         });
+        let current_song = if albums {
+            None
+        } else {
+            self.client.state.snapshot().playback.track_id
+        };
         div()
             .relative()
             .child(observer)
@@ -472,13 +485,15 @@ impl OnlineView {
                                         )
                                         .into_any_element()
                                 } else {
-                                    let track = this.track_row(row, album_column, window, cx);
+                                    let track =
+                                        this.track_row(row, album_column, current_song, window, cx);
                                     this.album_layout.wrap(row, track, cx)
                                 }
                             })
                             .h_full(),
                     )
                     .child(crate::controls::scrollbar(
+                        "online-scrollbar",
                         &self.scroll.handle,
                         crate::theme::colors(cx).ink,
                     )),
@@ -523,7 +538,7 @@ impl OnlineView {
             .request_close(move |_, window, cx| {
                 let _ = view.update(cx, |this, cx| {
                     this.description_open = false;
-                    if let Some(focus) = this.restore_focus.take() {
+                    if let Some(focus) = this.description_restore.take() {
                         window.focus(&focus, cx);
                     }
                     cx.notify();
@@ -590,6 +605,6 @@ impl Render for OnlineView {
             .child(self.body(window, cx))
             .child(self.description(window, cx))
             .child(self.picker.clone())
-            .child(self.editor(window, cx))
+            .child(self.editor.clone())
     }
 }

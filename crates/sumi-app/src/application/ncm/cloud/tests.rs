@@ -79,7 +79,14 @@ fn match_checks_business_response_and_publishes_only_confirmed_success() {
             })
             .unwrap()
             .blocking_result();
-        assert_eq!(result, expected);
+        match (result, &expected) {
+            (Ok(()), Ok(())) => {}
+            (Err(AppError::Upstream(actual)), Err(AppError::Upstream(expected)))
+            | (Err(AppError::Failed(actual)), Err(AppError::Failed(expected))) => {
+                assert_eq!(&actual, expected);
+            }
+            (actual, expected) => panic!("expected {expected:?}, got {actual:?}"),
+        }
         assert_eq!(
             app.subscribe().unwrap().initial.providers > before,
             expected.is_ok()

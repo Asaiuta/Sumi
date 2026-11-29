@@ -6,15 +6,19 @@ use std::sync::Arc;
 use sumi_app::application::downloads::{DownloadSettings, DownloadTrack, Filter};
 pub use view::DownloadsView;
 
+const READ_SETTINGS: u8 = 1;
+const READ_DOWNLOADS: u8 = 2;
+
 pub struct State {
     client: Arc<Client>,
     pub settings: DownloadSettings,
     pub active: usize,
     pub completed: std::collections::HashSet<sumi_app::TrackId>,
     refresh: Option<Task<()>>,
-    again: bool,
+    pending_reads: u8,
     enqueue: Option<Task<()>>,
-    _updates: Task<()>,
+    _settings_updates: Task<()>,
+    _download_updates: Task<()>,
 }
 struct Owner(Entity<State>);
 impl Global for Owner {}
@@ -23,23 +27,30 @@ pub fn init(client: Arc<Client>, cx: &mut App) {
         return;
     }
     let entity = cx.new(|cx: &mut Context<State>| {
-        let updates = client
-            .updates
-            .subscribe(crate::updates::SETTINGS | crate::updates::DOWNLOADS);
-        let task = crate::updates::observe(updates, cx, |state, cx| state.refresh(cx));
+        let settings_updates = client.updates.subscribe(crate::updates::SETTINGS);
+        let settings_task = crate::updates::observe(settings_updates, cx, |state, cx| {
+            state.refresh(READ_SETTINGS, cx)
+        });
+        let download_updates = client.updates.subscribe(crate::updates::DOWNLOADS);
+        let download_task = crate::updates::observe(download_updates, cx, |state, cx| {
+            state.refresh(READ_DOWNLOADS, cx)
+        });
         State {
             client,
             settings: DownloadSettings::default(),
             active: 0,
             completed: Default::default(),
             refresh: None,
-            again: false,
+            pending_reads: 0,
             enqueue: None,
-            _updates: task,
+            _settings_updates: settings_task,
+            _download_updates: download_task,
         }
     });
     cx.set_global(Owner(entity.clone()));
-    entity.update(cx, |s, cx| s.refresh(cx));
+    entity.update(cx, |state, cx| {
+        state.refresh(READ_SETTINGS | READ_DOWNLOADS, cx)
+    });
 }
 pub fn owner(cx: &App) -> Entity<State> {
     cx.global::<Owner>().0.clone()
@@ -53,34 +64,51 @@ pub fn downloaded(id: sumi_app::TrackId, cx: &App) -> bool {
         .is_some_and(|s| s.0.read(cx).settings.enabled && s.0.read(cx).completed.contains(&id))
 }
 impl State {
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    fn refresh(&mut self, reads: u8, cx: &mut Context<Self>) {
+        self.pending_reads |= reads;
         if self.refresh.is_some() {
-            self.again = true;
             return;
         }
-        self.again = false;
+        let reads = std::mem::take(&mut self.pending_reads);
         let app = self.client.services.clone();
         let work = cx.background_executor().spawn(async move {
-            let settings = app.downloads().settings()?.result().await?;
-            let page = app
-                .downloads()
-                .page(Filter::Pending, 0, 1)?
-                .result()
-                .await?;
-            let completed = app.downloads().downloaded_ids()?.result().await?;
-            Ok::<_, sumi_app::application::AppError>((settings, page.active, completed))
+            let settings = if reads & READ_SETTINGS != 0 {
+                let result = async { app.downloads().settings()?.result().await }.await;
+                Some(result)
+            } else {
+                None
+            };
+            let downloads = if reads & READ_DOWNLOADS != 0 {
+                let result = async {
+                    let page = app
+                        .downloads()
+                        .page(Filter::Pending, 0, 1)?
+                        .result()
+                        .await?;
+                    let completed = app.downloads().downloaded_ids()?.result().await?;
+                    Ok::<_, sumi_app::application::AppError>((page.active, completed))
+                }
+                .await;
+                Some(result)
+            } else {
+                None
+            };
+            (settings, downloads)
         });
         self.refresh = Some(cx.spawn(async move |this, cx| {
-            let result = work.await;
+            let (settings, downloads) = work.await;
             let _ = this.update(cx, |s, cx| {
                 s.refresh = None;
-                if let Ok((settings, active, completed)) = result {
+                if let Some(Ok(settings)) = settings {
                     s.settings = settings;
+                }
+                if let Some(Ok((active, completed))) = downloads {
                     s.active = active;
                     s.completed = completed.into_iter().collect();
                 }
-                if s.again {
-                    s.refresh(cx);
+                if s.pending_reads != 0 {
+                    let pending_reads = std::mem::take(&mut s.pending_reads);
+                    s.refresh(pending_reads, cx);
                 }
                 cx.notify();
             });
@@ -145,7 +173,7 @@ impl State {
 }
 pub fn track(entry: &sumi_app::application::ncm::browse::Entry) -> Option<DownloadTrack> {
     let id = entry.id.track()?;
-    (id.provider() == "ncm").then(|| DownloadTrack {
+    Some(DownloadTrack {
         track_id: id,
         title: entry.name.clone(),
         artist: entry.artist.clone(),
@@ -153,6 +181,7 @@ pub fn track(entry: &sumi_app::application::ncm::browse::Entry) -> Option<Downlo
         cover_url: entry.cover.clone(),
         duration_secs: Some(entry.duration),
         download_max_level: entry.download_max_level.clone(),
+        provider_metadata: entry.provider_metadata.clone(),
     })
 }
 pub fn enqueue(tracks: Vec<DownloadTrack>, quality: Option<String>, cx: &mut App) {
@@ -173,12 +202,14 @@ pub fn menu(
         return menu;
     };
     menu.item(
-        crate::menu::MenuItem::new(crate::tr!("assets.download_song")).submenu(quality_menu(track)),
+        crate::menu::MenuItem::new(crate::tr!("assets.download_song"))
+            .icon(crate::assets::Icon::Download)
+            .submenu(quality_menu(track)),
     )
 }
 
 pub fn playback_track(playback: &crate::model::Playback) -> Option<DownloadTrack> {
-    let track_id = playback.track_id.filter(|id| id.provider() == "ncm")?;
+    let track_id = playback.track_id?;
     Some(DownloadTrack {
         track_id,
         title: playback.title.clone(),
@@ -187,6 +218,9 @@ pub fn playback_track(playback: &crate::model::Playback) -> Option<DownloadTrack
         cover_url: None,
         duration_secs: Some(playback.duration),
         download_max_level: None,
+        provider_metadata: playback.provider_metadata.clone().unwrap_or_else(|| {
+            sumi_app::application::catalog::ProviderTrackMetadata::for_track(track_id)
+        }),
     })
 }
 pub fn quality_menu(track: DownloadTrack) -> crate::menu::Menu {
@@ -217,4 +251,52 @@ pub fn quality_menu(track: DownloadTrack) -> crate::menu::Menu {
                 }));
     }
     submenu
+}
+
+#[cfg(test)]
+mod tests {
+    use super::playback_track;
+    use crate::model::Playback;
+    use sumi_app::TrackId;
+    use sumi_app::application::catalog::{KugouQuality, KugouQualityHash, ProviderTrackMetadata};
+
+    #[test]
+    fn playback_download_uses_the_current_provider_metadata() {
+        let metadata = ProviderTrackMetadata::Kugou {
+            album_audio_id: Some("audio-1".into()),
+            album_id: Some("album-1".into()),
+            quality_hashes: vec![KugouQualityHash {
+                quality: KugouQuality::Flac,
+                hash: [7; 16],
+            }],
+        };
+        let playback = Playback {
+            track_id: Some(TrackId::Kugou([1; 16])),
+            provider_metadata: Some(metadata.clone()),
+            ..Playback::default()
+        };
+
+        let track = playback_track(&playback).expect("online playback is downloadable");
+
+        assert_eq!(track.track_id, TrackId::Kugou([1; 16]));
+        assert_eq!(track.provider_metadata, metadata);
+    }
+
+    #[test]
+    fn playback_download_defaults_metadata_from_its_provider_identity() {
+        let playback = Playback {
+            track_id: Some(TrackId::Qq(*b"001qvvgF38HVc4")),
+            ..Playback::default()
+        };
+
+        let track = playback_track(&playback).expect("online playback is downloadable");
+
+        assert_eq!(
+            track.provider_metadata,
+            ProviderTrackMetadata::Qq {
+                numeric_song_id: None,
+                media_mid: None,
+            }
+        );
+    }
 }

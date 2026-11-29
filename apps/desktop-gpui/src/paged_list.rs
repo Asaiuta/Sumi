@@ -3,13 +3,14 @@ use gpui_kit::{
     base::{VirtualList, VirtualListScrollHandle, v_virtual_list},
     *,
 };
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 pub struct PagedList {
     pub handle: VirtualListScrollHandle,
     sizes: Rc<Vec<Size<Pixels>>>,
     layout: Option<(usize, Pixels, Pixels, Pixels)>,
     headings: Vec<usize>,
+    observed_y: Rc<Cell<Option<Pixels>>>,
 }
 impl Default for PagedList {
     fn default() -> Self {
@@ -18,6 +19,7 @@ impl Default for PagedList {
             sizes: Rc::new(Vec::new()),
             layout: None,
             headings: Vec::new(),
+            observed_y: Rc::new(Cell::new(None)),
         }
     }
 }
@@ -126,12 +128,15 @@ impl PagedList {
     ) -> AnyElement {
         let view = cx.entity().downgrade();
         let handle = self.handle.clone();
+        let observed_y = self.observed_y.clone();
         canvas(
             move |_, _, cx| {
                 let y = -handle.offset().y;
-                cx.defer(move |cx| {
-                    let _ = view.update(cx, |view, cx| changed(view, y, cx));
-                });
+                if observed_y.replace(Some(y)) != Some(y) {
+                    cx.defer(move |cx| {
+                        let _ = view.update(cx, |view, cx| changed(view, y, cx));
+                    });
+                }
             },
             |_, _, _, _| {},
         )

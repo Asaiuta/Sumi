@@ -140,7 +140,11 @@ fn main() {
     let args = std::env::args().collect::<Vec<_>>();
     let quick = args.iter().any(|arg| arg == "--quick");
     let heavy = args.iter().any(|arg| arg == "--heavy");
-    let (gate_mode, gate_spec, gate_self_test) = bench_gate::parse_args(&args);
+    let (gate_mode, gate_spec, gate_self_test) =
+        bench_gate::parse_args(&args).unwrap_or_else(|error| {
+            eprintln!("{error}");
+            std::process::exit(2);
+        });
     if gate_self_test {
         bench_gate::gate_self_test().expect("gate self-test failed");
         println!("bench_gate self_test=passed");
@@ -358,9 +362,12 @@ fn benchmark_scenario(
 fn build_fixture(scenario: Scenario, frames: usize, callback_count: usize) -> BenchFixture {
     let source_frames = source_frames_for_bench(scenario, frames, callback_count);
     let shared = SharedState::new();
-    shared
-        .audio_buffer
-        .store(Arc::new(synthetic_buffer(source_frames, CHANNELS)));
+    sumi_app::player::bench_support::install_pcm_window_for_bench(
+        &shared,
+        &synthetic_buffer(source_frames, CHANNELS),
+        CHANNELS,
+        SOURCE_SAMPLE_RATE,
+    );
     shared
         .total_frames
         .store(source_frames as u64, Ordering::Relaxed);
@@ -547,14 +554,16 @@ fn run_callback_once(fixture: &mut BenchFixture, frames: usize) {
     debug_assert_eq!(fixture.output.len(), frames * CHANNELS);
     audio_callback_lockfree(
         black_box(&mut fixture.output),
-        &fixture.shared,
-        &mut fixture.chain,
-        Some(&mut fixture.final_noise_shaper),
-        &fixture.loudness,
-        &fixture.spectrum_tx,
-        CHANNELS,
-        &mut fixture.resampler,
-        &mut fixture.scratch,
+        sumi_app::player::CallbackContext {
+            shared: &fixture.shared,
+            dsp_chain: &mut fixture.chain,
+            final_noise_shaper: Some(&mut fixture.final_noise_shaper),
+            loudness_state: &fixture.loudness,
+            spectrum_tx: &fixture.spectrum_tx,
+            channels: CHANNELS,
+            resampler: &mut fixture.resampler,
+            scratch: &mut fixture.scratch,
+        },
     );
     black_box(&fixture.output);
 }

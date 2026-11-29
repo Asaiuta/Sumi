@@ -3,11 +3,14 @@
 ## 1. Scope / Trigger
 
 Apply when changing desktop external control, local catalog projection, MCP
-authentication or client configuration. The desktop is a native GPUI process;
-MCP is an optional adapter over `AppServices`, independent of audio-server and VCP.
+authentication or client configuration. `sumi-mcp` owns the Streamable HTTP
+protocol adapter over `AppServices`; GPUI owns user settings and joined listener
+lifecycle. MCP remains independent of the audio-server process and VCP.
 
 ## 2. Signatures
 
+- `sumi_mcp::serve(listener, AppServices, key, cancellation)` owns protocol
+  negotiation, authentication, request bounds and accepted tool execution.
 - `Mcp::open(directory: PathBuf)`, `change(Change) -> Result<Status>`,
   `request_shutdown()`, `shutdown() -> Result<()>` own startup and joined teardown.
 - `Change::{Enabled(bool), Port(u16), Restart}`; `Status` distinguishes saved

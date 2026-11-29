@@ -9,7 +9,6 @@ use crate::{
     typography::label,
 };
 use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
-use std::time::Duration;
 use sumi_app::application::{
     AppError,
     cloud_upload::{Account, Action, CloudUpload, Row, RowProgress, Stage},
@@ -38,11 +37,6 @@ impl Snapshot {
             }
         }
     }
-    fn uploading(&self) -> bool {
-        self.rows
-            .iter()
-            .any(|progress| progress.row.stage == Stage::Uploading)
-    }
 }
 
 pub(super) struct UploadDialog {
@@ -55,7 +49,7 @@ pub(super) struct UploadDialog {
     restore: Option<FocusHandle>,
     pending_restore: Option<FocusHandle>,
     scroll: UniformListScrollHandle,
-    poll: Option<Task<()>>,
+    updates: Option<Task<()>>,
     operation: Option<Task<()>>,
     picker: Option<Task<()>>,
 }
@@ -71,7 +65,7 @@ impl UploadDialog {
             restore: None,
             pending_restore: None,
             scroll: UniformListScrollHandle::new(),
-            poll: None,
+            updates: None,
             operation: None,
             picker: None,
         }
@@ -110,14 +104,14 @@ impl UploadDialog {
         self.open = true;
         window.focus(&self.focus, cx);
         self.operation_error = None;
-        self.start_poll(cx);
+        self.start_updates(cx);
         cx.notify();
     }
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let restore =
             take_focus_if_owned(&mut self.restore, self.focus.contains_focused(window, cx));
         self.open = false;
-        self.poll = None;
+        self.updates = None;
         self.picker = None;
         self.pending_restore = None;
         if let Some(focus) = restore {
@@ -127,7 +121,7 @@ impl UploadDialog {
     }
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
         self.open = false;
-        self.poll = None;
+        self.updates = None;
         self.picker = None;
         if let Some(restore) = self.restore.take() {
             self.pending_restore = Some(restore);
@@ -148,7 +142,7 @@ impl UploadDialog {
         };
         self.snapshot.apply(self.service.snapshot(account))
     }
-    fn start_poll(&mut self, cx: &mut Context<Self>) {
+    fn start_updates(&mut self, cx: &mut Context<Self>) {
         let mut updates = match self.service.subscribe() {
             Ok(updates) => updates,
             Err(error) => {
@@ -157,17 +151,9 @@ impl UploadDialog {
             }
         };
         self.refresh();
-        let mut uploading = self.snapshot.uploading();
-        self.poll = Some(cx.spawn(async move |this, cx| {
-            loop {
-                if uploading {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(200))
-                        .await;
-                } else if updates.changed().await.is_err() {
-                    break;
-                }
-                let Some(next_uploading) = this
+        self.updates = Some(cx.spawn(async move |this, cx| {
+            while updates.changed().await.is_ok() {
+                let Some(()) = this
                     .update(cx, |this, cx| {
                         if !this.open {
                             return None;
@@ -175,13 +161,12 @@ impl UploadDialog {
                         if this.refresh() {
                             cx.notify();
                         }
-                        Some(this.snapshot.uploading())
+                        Some(())
                     })
                     .unwrap_or(None)
                 else {
                     break;
                 };
-                uploading = next_uploading;
             }
         }));
     }

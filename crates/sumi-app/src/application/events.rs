@@ -24,7 +24,7 @@ fn now_millis() -> u64 {
 pub(crate) fn spawn_engine_event_bridge(state: &Arc<AppState>) -> tokio::task::JoinHandle<()> {
     let weak_state = Arc::downgrade(state);
     let cancel = state.closing.clone();
-    let shared_state = state.player.lock().shared_state();
+    let shared_state = Arc::clone(&state.player_shared);
     let mut settings_rx = state.audio_settings.subscribe();
     tokio::spawn(async move {
         let mut timer = interval(Duration::from_millis(ENGINE_TICK_INTERVAL_MS));
@@ -49,7 +49,7 @@ pub(crate) fn spawn_engine_event_bridge(state: &Arc<AppState>) -> tokio::task::J
                 break;
             };
             let data = state;
-            let mut events = shared_state.event_flags.swap(0, Ordering::AcqRel);
+            let mut events = shared_state.events.event_flags.swap(0, Ordering::AcqRel);
             if shared_state.stretch.take_changed() {
                 events |= EVENT_OUTPUT_CHANGED;
             }
@@ -96,12 +96,12 @@ async fn handle_control_events(
     }
 
     if events & EVENT_LOAD_ERROR != 0 {
-        super::playback::queue_state::refresh_failed_queue_source(data, shared_state);
+        super::playback::queue_source::refresh_failed_queue_source(data, shared_state);
         payloads.push(handle_load_error_event(shared_state));
     }
 
     if events & EVENT_PRELOAD_FAILED != 0 {
-        super::playback::queue_state::handle_preload_failures(data, shared_state).await;
+        super::playback::queue_preload::handle_preload_failures(data, shared_state).await;
     }
 
     if events & EVENT_TRACK_CHANGED != 0 {
@@ -148,7 +148,10 @@ async fn handle_control_events(
         payloads.push(Event::Seek {
             position: shared_state.current_time_secs(),
             timestamp,
-            revision: shared_state.seek_revision.load(Ordering::Acquire),
+            revision: shared_state
+                .diagnostics
+                .seek_revision
+                .load(Ordering::Acquire),
         });
     }
 
@@ -168,6 +171,7 @@ async fn handle_control_events(
 fn handle_load_error_event(shared_state: &Arc<crate::player::SharedState>) -> Event {
     Event::LoadError(
         shared_state
+            .loading
             .load_error
             .read()
             .clone()
@@ -179,7 +183,7 @@ async fn handle_load_complete_event(
     data: &Arc<AppState>,
     shared_state: &Arc<crate::player::SharedState>,
 ) -> Event {
-    let error = shared_state.load_error.read().clone();
+    let error = shared_state.loading.load_error.read().clone();
     let file_path = shared_state.file_path.read().clone();
     if error.is_none() {
         persist_current_runtime_metadata(data, shared_state, file_path.as_deref(), true).await;
@@ -215,54 +219,81 @@ async fn apply_gapless_swap_side_effects(
     data: &Arc<AppState>,
     shared_state: &Arc<crate::player::SharedState>,
 ) -> bool {
-    let generation = shared_state.load_generation.load(Ordering::Acquire);
-    let preload_generation = shared_state.preload_generation.load(Ordering::Acquire);
+    let load_generation = shared_state.loading.load_generation.load(Ordering::Acquire);
+    let preload_generation = shared_state
+        .preload
+        .gapless_swap_preload_generation
+        .load(Ordering::Acquire);
+    if preload_generation == 0 {
+        return false;
+    }
+    let mut owner_receipt = shared_state.preload.manual_promote_receipt.subscribe();
+    loop {
+        if shared_state.loading.load_generation.load(Ordering::Acquire) != load_generation {
+            return false;
+        }
+        if !shared_state
+            .preload
+            .gapless_swap_pending
+            .load(Ordering::Acquire)
+        {
+            return super::playback::load::gapless_generation_published(
+                shared_state,
+                preload_generation,
+                None,
+            );
+        }
+        if shared_state
+            .preload
+            .gapless_swap_preload_generation
+            .load(Ordering::Acquire)
+            != preload_generation
+        {
+            return false;
+        }
+        let (claim_generation, phase) = shared_state.preload_claim_snapshot();
+        if claim_generation == preload_generation
+            && matches!(
+                phase,
+                crate::player::PreloadClaimPhase::InstalledNatural
+                    | crate::player::PreloadClaimPhase::InstalledManual
+            )
+            && *owner_receipt.borrow() == (preload_generation, crate::player::OUTCOME_ACTIVATED)
+        {
+            break;
+        }
+        if claim_generation != preload_generation
+            || phase == crate::player::PreloadClaimPhase::Cancelled
+        {
+            return false;
+        }
+        if phase == crate::player::PreloadClaimPhase::Withdrawn {
+            break;
+        }
+        tokio::select! {
+            biased;
+            _ = data.closing.cancelled() => return false,
+            changed = owner_receipt.changed() => {
+                if changed.is_err() {
+                    return false;
+                }
+            }
+        }
+    }
+
     let owned = data.clone();
     let shared = shared_state.clone();
     let work = data
         .control
         .submit_wait(move || {
-            let _publication = shared.preload_publication.lock();
-            // Clear only while owning publication. Otherwise a new preload can
-            // overwrite the just-promoted track's path and metadata while this
-            // event waits for the ordered control lane.
-            if !shared.finish_gapless_swap()
-                || shared.load_generation.load(Ordering::Acquire) != generation
-                || shared.preload_generation.load(Ordering::Acquire) != preload_generation
-            {
-                // No swap, or a track replacement already discarded its identity.
-                return Ok(false);
-            }
-            let Some(next_path) = shared.pending_file_path.write().take() else {
-                return Ok(false);
-            };
-            owned.playback.intent.fetch_add(1, Ordering::AcqRel);
-            let previous_queue_entry_id = shared.current_queue_entry_id();
-            let next_queue_entry_id = shared.take_pending_queue_entry_id();
-            if let Some(metadata) = shared.pending_metadata.write().take() {
-                *shared.track_metadata.write() = metadata;
-            }
-            let next_cached_loudness = shared.pending_cached_loudness.write().take();
-            *shared.current_cached_loudness.write() = next_cached_loudness;
-            *shared.file_path.write() = Some(next_path.clone());
-            *shared.current_track_path.write() = Some(next_path);
-            shared.set_current_queue_entry_id(next_queue_entry_id);
-            if let Some(entry_id) = previous_queue_entry_id {
-                owned
-                    .app_db
-                    .mark_queue_entry_status("active", entry_id, "played")
-                    .map_err(AppError::Failed)?;
-                shared
-                    .event_flags
-                    .fetch_or(EVENT_QUEUE_UPDATED, Ordering::Release);
-            }
-            if let Some(entry_id) = next_queue_entry_id {
-                owned
-                    .app_db
-                    .mark_queue_entry_playing("active", entry_id)
-                    .map_err(AppError::Failed)?;
-            }
-            Ok(true)
+            super::playback::load::publish_gapless_swap_for_playback(
+                &owned,
+                &shared,
+                load_generation,
+                preload_generation,
+                None,
+            )
+            .map(|result| result != super::playback::load::GaplessPublication::NotReady)
         })
         .await;
     let result = match work {
@@ -272,7 +303,6 @@ async fn apply_gapless_swap_side_effects(
     match result {
         Ok(applied) => applied,
         Err(error) => {
-            // Shutdown closes control admission after draining accepted effects.
             data.event_failure.lock().get_or_insert(error);
             false
         }
@@ -298,7 +328,7 @@ async fn persist_current_runtime_metadata(
     let channels = shared_state.channels.load(Ordering::Relaxed) as usize;
     let owned = data.clone();
     let shared = shared_state.clone();
-    let generation = shared.load_generation.load(Ordering::Acquire);
+    let generation = shared.loading.load_generation.load(Ordering::Acquire);
     let entry_id = shared.current_queue_entry_id();
     run_event_job(data, move || {
         let mut metadata = metadata;
@@ -309,7 +339,7 @@ async fn persist_current_runtime_metadata(
                 // each have identity guards. Commit while holding the player
                 // control lock so a concurrent load cannot pass the old check.
                 let _player = owned.player.lock();
-                if shared.load_generation.load(Ordering::Acquire) == generation
+                if shared.loading.load_generation.load(Ordering::Acquire) == generation
                     && shared.current_queue_entry_id() == entry_id
                     && shared.current_track_path.read().as_deref() == Some(&path)
                 {
@@ -369,12 +399,46 @@ pub(crate) fn publish(data: &AppState, event: Event) {
 mod tests {
     use super::*;
 
+    fn finish_test_gapless_owner_install(shared: &crate::player::SharedState, token: u64) {
+        let (generation, phase) = shared.preload_claim_snapshot();
+        assert_eq!(generation, token);
+        match phase {
+            crate::player::PreloadClaimPhase::Staged => {
+                let manual = shared.claim_preload_for_activation(token).unwrap();
+                shared
+                    .preload
+                    .gapless_swap_pending
+                    .store(true, Ordering::Release);
+                assert!(shared.mark_preload_swapped(token, manual));
+            }
+            crate::player::PreloadClaimPhase::ClaimedNatural
+            | crate::player::PreloadClaimPhase::ClaimedManual => {
+                shared
+                    .preload
+                    .gapless_swap_pending
+                    .store(true, Ordering::Release);
+                assert!(shared.mark_preload_swapped(
+                    token,
+                    phase == crate::player::PreloadClaimPhase::ClaimedManual
+                ));
+            }
+            crate::player::PreloadClaimPhase::SwappedNatural
+            | crate::player::PreloadClaimPhase::SwappedManual => {}
+            _ => panic!("expected callback-claimed swap, got {phase:?}"),
+        }
+        assert!(shared.mark_preload_installed(token).is_some());
+        shared
+            .preload
+            .manual_promote_receipt
+            .send_replace((token, crate::player::OUTCOME_ACTIVATED));
+    }
+
     #[tokio::test]
     async fn progress_clock_advances_without_receivers_and_late_subscriber_gets_positions() {
         let root =
             std::env::temp_dir().join(format!("sumi-position-bridge-{}", rand::random::<u64>()));
         let state = crate::application::test_support::test_app_state_for_analysis(&root, 1, 1);
-        let shared = state.player.lock().shared_state();
+        let shared = Arc::clone(&state.player_shared);
         shared.sample_rate.store(48_000, Ordering::Relaxed);
         shared.total_frames.store(480_000, Ordering::Relaxed);
         shared.state.store(crate::player::PlayerState::Playing);
@@ -405,11 +469,11 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("sumi-gapless-publish-{}", rand::random::<u64>()));
         let state = crate::application::test_support::test_app_state_for_analysis(&root, 1, 1);
-        let shared = state.player.lock().shared_state();
-        shared
+        let shared = Arc::clone(&state.player_shared);
+        let token = shared
             .begin_preload("promoted.wav".into(), Some(7))
             .unwrap();
-        shared.gapless_swap_pending.store(true, Ordering::Release);
+        finish_test_gapless_owner_install(&shared, token);
         let (release, wait) = std::sync::mpsc::channel();
         let blocker = state
             .control
@@ -424,12 +488,15 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(shared.gapless_swap_pending.load(Ordering::Acquire));
+        assert!(shared.preload.gapless_swap_pending.load(Ordering::Acquire));
         assert!(shared
             .begin_preload("following.wav".into(), Some(8))
             .is_err());
         // A replacement load invalidates the queued completion before control resumes.
-        shared.load_generation.fetch_add(1, Ordering::AcqRel);
+        shared
+            .loading
+            .load_generation
+            .fetch_add(1, Ordering::AcqRel);
         state.player.lock().cancel_preload();
         *shared.current_track_path.write() = Some("replacement.wav".into());
         release.send(()).unwrap();
@@ -441,7 +508,6 @@ mod tests {
             Some("replacement.wav")
         );
         assert!(state.event_failure.lock().is_none());
-        drop(shared);
         drop(state);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -459,7 +525,7 @@ mod tests {
             .replace_queue_entries("active", &["first.wav".into(), "second.wav".into()])
             .unwrap();
         let entries = state.app_db.list_queue_entries("active").unwrap();
-        let shared = state.player.lock().shared_state();
+        let shared = Arc::clone(&state.player_shared);
         *shared.current_track_path.write() = Some("first.wav".into());
         shared.set_current_queue_entry_id(Some(entries[0].entry_id));
         stage_ready_gapless_preload(&shared, "second.wav", entries[1].entry_id);
@@ -472,6 +538,11 @@ mod tests {
                 .all(|sample| (*sample - STAGED_NEXT_SAMPLE).abs() < 0.001),
             "fixture: the second track must be audible, got {output:?}"
         );
+        let token = shared
+            .preload
+            .gapless_swap_preload_generation
+            .load(Ordering::Acquire);
+        finish_test_gapless_owner_install(&shared, token);
         // A control-side cancel lands before the bridge publishes the swap.
         state.player.lock().cancel_preload();
         apply_gapless_swap_side_effects(&state, &shared).await;
@@ -483,7 +554,6 @@ mod tests {
         );
         assert_eq!(shared.current_queue_entry_id(), Some(entries[1].entry_id));
         assert!(state.event_failure.lock().is_none());
-        drop(shared);
         drop(state);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -496,7 +566,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("sumi-gapless-no-swap-{}", rand::random::<u64>()));
         let state = crate::application::test_support::test_app_state_for_analysis(&root, 1, 1);
-        let shared = state.player.lock().shared_state();
+        let shared = Arc::clone(&state.player_shared);
         *shared.current_track_path.write() = Some("first.wav".into());
         stage_ready_gapless_preload(&shared, "second.wav", 2);
 
@@ -515,7 +585,6 @@ mod tests {
             shared.current_track_path.read().as_deref(),
             Some("first.wav")
         );
-        drop(shared);
         drop(state);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -531,9 +600,9 @@ mod tests {
             .replace_queue_entries("active", &[path.clone(), path.clone()])
             .unwrap();
         let entries = state.app_db.list_queue_entries("active").unwrap();
-        let shared = state.player.lock().shared_state();
+        let shared = Arc::clone(&state.player_shared);
         shared.set_current_queue_entry_id(Some(entries[0].entry_id));
-        shared
+        let token = shared
             .begin_preload(path.clone(), Some(entries[1].entry_id))
             .unwrap();
         shared
@@ -543,10 +612,16 @@ mod tests {
                 title: Some("Second occurrence".into()),
                 ..Default::default()
             });
-        shared.gapless_swap_pending.store(true, Ordering::Release);
+        finish_test_gapless_owner_install(&shared, token);
         assert_eq!(state.playback.events.receiver_count(), 0);
         assert!(apply_gapless_swap_side_effects(&state, &shared).await);
-        assert!(!apply_gapless_swap_side_effects(&state, &shared).await);
+        assert_eq!(
+            super::super::playback::load::publish_gapless_swap_for_playback(
+                &state, &shared, 0, token, None,
+            )
+            .unwrap(),
+            super::super::playback::load::GaplessPublication::AlreadyCommitted,
+        );
         assert_eq!(shared.current_queue_entry_id(), Some(entries[1].entry_id));
         assert_eq!(
             shared.current_track_path.read().as_deref(),
@@ -559,10 +634,18 @@ mod tests {
         let saved = state.app_db.list_queue_entries("active").unwrap();
         assert_eq!(saved[0].status, "played");
         assert_eq!(saved[1].status, "playing");
+        assert_eq!(
+            state
+                .app_db
+                .get_queue_snapshot()
+                .unwrap()
+                .unwrap()
+                .current_entry_id,
+            Some(entries[1].entry_id)
+        );
         assert!(shared
             .begin_preload("following.wav".into(), Some(8))
             .is_ok());
-        drop(shared);
         drop(state);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -574,14 +657,17 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("sumi-output-events-{}", rand::random::<u64>()));
         let data = crate::application::test_support::test_app_state_for_analysis(&root, 1, 1);
-        let shared = data.player.lock().shared_state();
+        let shared = Arc::clone(&data.player_shared);
         assert!(get_player_state(&data.player.lock()).output.is_none());
         // Source/configuration and quantizer values must never fabricate an endpoint.
         shared.sample_rate.store(192_000, Ordering::Relaxed);
         shared.channels.store(6, Ordering::Relaxed);
         shared.device_id.store(7, Ordering::Relaxed);
         shared.exclusive_mode.store(true, Ordering::Relaxed);
-        shared.output_bits.store(16, Ordering::Relaxed);
+        shared
+            .output_runtime
+            .output_bits
+            .store(16, Ordering::Relaxed);
         assert!(get_player_state(&data.player.lock()).output.is_none());
         let mut events = data.playback.events.subscribe();
         shared.state.store(PlayerState::Playing);
@@ -598,7 +684,12 @@ mod tests {
             exclusive_mode: false,
         };
         shared.publish_output(Some(accepted.clone()));
-        handle_control_events(&data, &shared, shared.event_flags.swap(0, Ordering::AcqRel)).await;
+        handle_control_events(
+            &data,
+            &shared,
+            shared.events.event_flags.swap(0, Ordering::AcqRel),
+        )
+        .await;
         let started = tokio::time::timeout(Duration::from_secs(1), revisions.changed())
             .await
             .unwrap()
@@ -626,7 +717,12 @@ mod tests {
             .unwrap();
         assert_eq!(get_player_state(&data.player.lock()).output, Some(accepted));
         shared.clear_active_output_stream();
-        handle_control_events(&data, &shared, shared.event_flags.swap(0, Ordering::AcqRel)).await;
+        handle_control_events(
+            &data,
+            &shared,
+            shared.events.event_flags.swap(0, Ordering::AcqRel),
+        )
+        .await;
         let cleared = tokio::time::timeout(Duration::from_secs(1), revisions.changed())
             .await
             .unwrap()
@@ -641,7 +737,6 @@ mod tests {
         );
         assert!(get_player_state(&data.player.lock()).output.is_none());
         assert!(events.try_recv().is_err());
-        drop(shared);
         drop(data);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -651,7 +746,7 @@ mod tests {
         use crate::player::PlayerState;
         let root = std::env::temp_dir().join(format!("sumi-event-order-{}", rand::random::<u64>()));
         let data = crate::application::test_support::test_app_state_for_analysis(&root, 30, 1);
-        let shared = data.player.lock().shared_state();
+        let shared = Arc::clone(&data.player_shared);
         let mut first = data.playback.events.subscribe();
         let mut second = data.playback.events.subscribe();
         let flags = EVENT_QUEUE_UPDATED
@@ -690,7 +785,6 @@ mod tests {
         shared.state.store(PlayerState::Stopped);
         handle_control_events(&data, &shared, EVENT_PLAYBACK_ENDED).await;
         assert!(matches!(first.try_recv().unwrap(), Event::PlaybackEnded(_)));
-        drop(shared);
         drop(data);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -758,7 +852,7 @@ mod tests {
             rand::random::<u64>()
         ));
         let state = crate::application::test_support::test_app_state_for_analysis(&root, 1, 1);
-        let shared = state.player.lock().shared_state();
+        let shared = Arc::clone(&state.player_shared);
         let path = root
             .join("local-fixture.wav")
             .to_string_lossy()
@@ -771,6 +865,7 @@ mod tests {
         assert_eq!(state.playback.events.receiver_count(), 0);
         let bridge = spawn_engine_event_bridge(&state);
         shared
+            .events
             .event_flags
             .fetch_or(EVENT_LOAD_COMPLETE, Ordering::Release);
         tokio::time::timeout(Duration::from_secs(2), async {

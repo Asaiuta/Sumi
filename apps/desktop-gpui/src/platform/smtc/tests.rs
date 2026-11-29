@@ -34,13 +34,12 @@ fn clock_ticks_are_coalesced_but_transport_and_artwork_are_immediate() {
     gate.sent(&playback, 0, now);
     assert!(!gate.due(&playback, 0, now + Duration::from_secs(60)));
     playback.playing = true;
-    playback.transport_revision += 1;
     assert!(gate.due(&playback, 0, now));
     gate.sent(&playback, 0, now);
     assert!(!gate.due(&playback, 0, now + Duration::from_secs(4)));
     assert!(gate.due(&playback, 0, now + Duration::from_secs(5)));
     assert!(gate.due(&playback, 1, now));
-    playback.transport_revision += 1;
+    playback.title = "changed".into();
     assert!(gate.due(&playback, 0, now));
 }
 
@@ -78,7 +77,6 @@ fn only_current_media_artwork_can_be_published() {
     assert!(!current_artwork(&playback, &art));
     playback.media_id = art.media_id.clone();
     assert!(current_artwork(&playback, &art));
-    playback.transport_revision += 1;
     assert!(current_artwork(&playback, &art));
 }
 

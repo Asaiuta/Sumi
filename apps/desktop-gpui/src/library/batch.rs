@@ -2,6 +2,7 @@ use super::*;
 use crate::model::TrackPresentation as _;
 use crate::{
     batch_toolbar::{Action, BatchToolbar},
+    client::Catalog,
     local_actions::Operation,
     selection::TrackRef,
 };
@@ -13,7 +14,7 @@ pub(super) struct PendingConfirmation {
 
 impl LibraryView {
     pub(super) fn sort_changed(&mut self, cx: &mut Context<Self>) {
-        self.filter_playlist(cx);
+        self.filter_tracks(cx);
         self.scroll.reset();
         cx.notify();
     }
@@ -23,22 +24,25 @@ impl LibraryView {
                 .iter()
                 .filter(|&&i| {
                     self.selection
-                        .contains(self.catalog.library.tracks[i].track_key)
+                        .contains(self.snapshot.catalog.library.tracks[i].track_key)
                 })
                 .count(),
         );
     }
     pub(super) fn retain_selection(&mut self, next: &Catalog) {
-        if Arc::ptr_eq(&self.catalog.library, &next.library) {
+        if Arc::ptr_eq(&self.snapshot.catalog.library, &next.library) {
             return;
         }
         self.selection
             .retain_available(next.library.tracks.iter().filter_map(|track| {
-                self.catalog
+                self.snapshot
+                    .catalog
                     .collections
                     .media_indices
                     .get(&track.media_id)
-                    .filter(|&&i| self.catalog.library.tracks[i].track_key == track.track_key)
+                    .filter(|&&i| {
+                        self.snapshot.catalog.library.tracks[i].track_key == track.track_key
+                    })
                     .map(|_| track.track_key)
             }));
     }
@@ -46,7 +50,7 @@ impl LibraryView {
         self.visible
             .iter()
             .filter_map(|&i| {
-                let track = &self.catalog.library.tracks[i];
+                let track = &self.snapshot.catalog.library.tracks[i];
                 self.selection
                     .contains(track.track_key)
                     .then(|| (track.media_id.clone(), track.label().into()))
@@ -57,7 +61,7 @@ impl LibraryView {
         self.visible
             .iter()
             .filter_map(|&i| {
-                let track = &self.catalog.library.tracks[i];
+                let track = &self.snapshot.catalog.library.tracks[i];
                 (self.selection.contains(track.track_key)
                     && crate::metadata_editor::supports_file(&track.source_path))
                 .then(|| (track.media_id.clone(), track.label().into()))
@@ -66,7 +70,7 @@ impl LibraryView {
     }
     pub(super) fn batch_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let editable = self.visible.iter().any(|&i| {
-            let track = &self.catalog.library.tracks[i];
+            let track = &self.snapshot.catalog.library.tracks[i];
             self.selection.contains(track.track_key)
                 && crate::metadata_editor::supports_file(&track.source_path)
         });
@@ -94,7 +98,7 @@ impl LibraryView {
                 let keys = self
                     .visible
                     .iter()
-                    .map(|&i| self.catalog.library.tracks[i].track_key);
+                    .map(|&i| self.snapshot.catalog.library.tracks[i].track_key);
                 if action == Action::SelectAll {
                     self.selection.toggle_all(keys);
                 } else {
@@ -219,7 +223,8 @@ impl LibraryView {
                         let removed: std::collections::HashSet<_> =
                             result.removed.into_iter().collect();
                         this.selection.retain_available(
-                            this.catalog
+                            this.snapshot
+                                .catalog
                                 .library
                                 .tracks
                                 .iter()

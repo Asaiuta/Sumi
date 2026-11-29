@@ -344,7 +344,11 @@ impl Render for FontDialog {
                                 .flex_1()
                                 .min_h_0()
                                 .child(content)
-                                .child(crate::controls::scrollbar(&self.scroll, colors.ink)),
+                                .child(crate::controls::scrollbar(
+                                    "settings-fonts-scrollbar",
+                                    &self.scroll,
+                                    colors.ink,
+                                )),
                         )
                         .child(
                             p.footer().child(p.cancel(false)).child(

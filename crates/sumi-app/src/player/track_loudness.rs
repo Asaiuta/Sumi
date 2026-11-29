@@ -77,7 +77,7 @@ fn ebu_r128_gain_for_target(
 pub(super) struct LoadedTrackLoudness<'a> {
     pub metadata: &'a crate::decoder::TrackMetadata,
     pub cached_loudness: Option<&'a CachedLoudness>,
-    pub samples: &'a Arc<Vec<f64>>,
+    pub samples: Option<&'a Arc<Vec<f64>>>,
     pub channels: usize,
     pub sample_rate: u32,
     pub target_lufs: f64,
@@ -172,19 +172,21 @@ pub(super) fn apply_loaded_track_loudness(
 
     loudness_state.set_target_gain(0.0);
     shared_state.mark_loudness_finished();
-    if samples.is_empty() {
+    let Some(samples) = samples.filter(|samples| !samples.is_empty()) else {
         return;
-    }
+    };
     spawn_background_ebu_r128_analysis(
         workers,
-        Arc::clone(shared_state),
-        Arc::clone(loudness_state),
-        Arc::clone(samples),
-        channels,
-        sample_rate,
-        target_lufs,
-        shared_state.load_generation.load(Ordering::Acquire),
-        preamp,
+        BackgroundLoudnessAnalysis {
+            shared_state: Arc::clone(shared_state),
+            loudness_state: Arc::clone(loudness_state),
+            samples: Arc::clone(samples),
+            channels,
+            sample_rate,
+            target_lufs,
+            generation: shared_state.loading.load_generation.load(Ordering::Acquire),
+            preamp,
+        },
     );
 }
 
@@ -195,11 +197,6 @@ pub(super) fn refresh_loaded_loudness(
     target_lufs: f64,
     replaygain_reference_lufs: f64,
 ) {
-    let samples = shared_state.audio_buffer.load_full();
-    if samples.is_empty() {
-        return;
-    }
-
     let channels = shared_state.channels.load(Ordering::Relaxed).max(1) as usize;
     let sample_rate = shared_state.sample_rate.load(Ordering::Relaxed).max(1) as u32;
     let metadata = shared_state.track_metadata.read().clone();
@@ -211,7 +208,7 @@ pub(super) fn refresh_loaded_loudness(
         crate::player::track_loudness::LoadedTrackLoudness {
             metadata: &metadata,
             cached_loudness: cached_loudness.as_ref(),
-            samples: &samples,
+            samples: None,
             channels,
             sample_rate,
             target_lufs,
@@ -220,9 +217,7 @@ pub(super) fn refresh_loaded_loudness(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-fn spawn_background_ebu_r128_analysis(
-    workers: &super::workers::Workers,
+struct BackgroundLoudnessAnalysis {
     shared_state: Arc<SharedState>,
     loudness_state: Arc<AtomicLoudnessState>,
     samples: Arc<Vec<f64>>,
@@ -231,7 +226,22 @@ fn spawn_background_ebu_r128_analysis(
     target_lufs: f64,
     generation: u64,
     preamp: f64,
+}
+
+fn spawn_background_ebu_r128_analysis(
+    workers: &super::workers::Workers,
+    analysis: BackgroundLoudnessAnalysis,
 ) {
+    let BackgroundLoudnessAnalysis {
+        shared_state,
+        loudness_state,
+        samples,
+        channels,
+        sample_rate,
+        target_lufs,
+        generation,
+        preamp,
+    } = analysis;
     let reservation = match workers.reserve(super::workers::Kind::Loudness) {
         Ok(reservation) => reservation,
         Err(error) => {
@@ -242,7 +252,7 @@ fn spawn_background_ebu_r128_analysis(
     let cancel = reservation.cancellation();
     let result = reservation.spawn(move || {
         let cancelled = || cancel.load(Ordering::Acquire)
-            || shared_state.load_generation.load(Ordering::Acquire) != generation;
+            || shared_state.loading.load_generation.load(Ordering::Acquire) != generation;
         if cancelled() {
             return;
         }
@@ -345,7 +355,7 @@ mod tests {
             crate::player::track_loudness::LoadedTrackLoudness {
                 metadata: &metadata,
                 cached_loudness: None,
-                samples: &samples,
+                samples: Some(&samples),
                 channels: 2,
                 sample_rate: 44_100,
                 target_lufs: -14.0,
@@ -377,7 +387,7 @@ mod tests {
             crate::player::track_loudness::LoadedTrackLoudness {
                 metadata: &metadata,
                 cached_loudness: Some(&cached),
-                samples: &samples,
+                samples: Some(&samples),
                 channels: 2,
                 sample_rate: 44_100,
                 target_lufs: -14.0,
@@ -413,7 +423,7 @@ mod tests {
             crate::player::track_loudness::LoadedTrackLoudness {
                 metadata: &metadata,
                 cached_loudness: Some(&cached),
-                samples: &samples,
+                samples: Some(&samples),
                 channels: 2,
                 sample_rate: 44_100,
                 target_lufs: -14.0,
@@ -445,7 +455,7 @@ mod tests {
             crate::player::track_loudness::LoadedTrackLoudness {
                 metadata: &metadata,
                 cached_loudness: Some(&cached),
-                samples: &samples,
+                samples: Some(&samples),
                 channels: 2,
                 sample_rate: 44_100,
                 target_lufs: -14.0,
@@ -461,7 +471,10 @@ mod tests {
     fn background_loudness_apply_is_generation_guarded() {
         let shared_state = SharedState::new();
         let loudness_state = AtomicLoudnessState::default();
-        shared_state.load_generation.store(2, Ordering::Release);
+        shared_state
+            .loading
+            .load_generation
+            .store(2, Ordering::Release);
 
         assert!(!apply_background_loudness_gain_if_current(
             &shared_state,
@@ -472,6 +485,7 @@ mod tests {
         assert_eq!(loudness_state.target_gain_db(), 0.0);
         assert_eq!(
             shared_state
+                .diagnostics
                 .background_loudness_applied_ms
                 .load(Ordering::Relaxed),
             0
@@ -486,6 +500,7 @@ mod tests {
         assert_eq!(loudness_state.target_gain_db(), 6.0);
         assert!(
             shared_state
+                .diagnostics
                 .background_loudness_applied_ms
                 .load(Ordering::Relaxed)
                 > 0

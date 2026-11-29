@@ -3,8 +3,25 @@ use super::{
     *,
 };
 use crate::lyric_timing::Wake;
-use crate::model::LyricLine;
 use crate::theme::tokens;
+use crate::{client::Lyrics, model::LyricLine};
+
+type RowSample = (usize, f32, f32, f32, f32);
+
+struct Frame<'a> {
+    panel_width: f32,
+    panel_height: f32,
+    style: crate::preferences::LyricStyle,
+    font_revision: u64,
+    fonts: crate::preferences::fonts::LyricFonts,
+    font_size: f32,
+    secondary_size: f32,
+    text_width: f32,
+    offset: i32,
+    clock: crate::lyric_clock::LyricClock<'a>,
+    position: f64,
+    active: Option<usize>,
+}
 
 #[derive(Default)]
 struct Hover {
@@ -20,7 +37,7 @@ struct Layout {
     rows: Vec<Row>,
     motion: Vec<LineMotion>,
     moving: Vec<usize>,
-    samples: Vec<(usize, f32, f32, f32, f32)>,
+    samples: Vec<RowSample>,
     samples_dirty: bool,
     active: Option<usize>,
     frame: Option<Instant>,
@@ -119,8 +136,8 @@ impl Layout {
 
 pub(super) struct LyricView {
     client: Arc<Client>,
-    playback: Playback,
-    lyrics: Lyrics,
+    playback: Arc<Playback>,
+    lyrics: Arc<Lyrics>,
     ink: u32,
     geometry: [f32; 4],
     active: bool,
@@ -144,8 +161,9 @@ impl LyricView {
         let source = client.clone();
         let task = cx.spawn(async move |this, cx| {
             while updates.recv().await.is_ok() {
-                let playback = source.playback.lock().unwrap().clone();
-                let lyrics = source.lyrics.lock().unwrap().clone();
+                let snapshot = source.state.snapshot();
+                let playback = snapshot.playback.clone();
+                let lyrics = snapshot.lyrics.clone();
                 if this
                     .update(cx, |this, cx| {
                         let now = Instant::now();
@@ -169,8 +187,8 @@ impl LyricView {
         });
         Self {
             client,
-            playback: Playback::default(),
-            lyrics: Lyrics::default(),
+            playback: Arc::new(Playback::default()),
+            lyrics: Arc::new(Lyrics::default()),
             ink: 0,
             geometry: [0.; 4],
             active: false,
@@ -271,80 +289,90 @@ impl LyricView {
         });
     }
 
-    fn panel(
-        &self,
-        left: f32,
-        width: f32,
-        height: f32,
-        top: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> (Div, Wake) {
+    fn frame(&self, cx: &App) -> Frame<'_> {
+        let [left, width, height, top] = self.geometry;
         let panel_width = width - left - 80.;
         let panel_height = (height - top - 80.).max(1.);
-        let style = cx.global::<crate::preferences::Preferences>().lyrics;
+        let preferences = cx.global::<crate::preferences::Preferences>();
+        let style = preferences.lyrics;
         let resolved = cx.global::<crate::preferences::fonts::ResolvedFonts>();
-        let font_revision = resolved.revision;
         let fonts = resolved.lyrics.weighted(style.weight);
         let (font_size, secondary_size) = style.sizes(height);
-        let text_width = panel_width - 2. * font_size;
-        let layout = self.layout.clone();
-        let offset = cx
-            .global::<crate::preferences::Preferences>()
-            .lyric_offsets
-            .get(&self.playback);
+        let offset = preferences.lyric_offsets.get(&self.playback);
         let clock = crate::lyric_clock::LyricClock::new(&self.playback, offset);
         let position = clock.at(Instant::now());
-        let active = active_line(&self.lyrics.lines, position);
+        Frame {
+            panel_width,
+            panel_height,
+            style,
+            font_revision: resolved.revision,
+            fonts,
+            font_size,
+            secondary_size,
+            text_width: panel_width - 2. * font_size,
+            offset,
+            clock,
+            position,
+            active: active_line(&self.lyrics.lines, position),
+        }
+    }
+
+    fn prepare_layout(
+        &self,
+        frame: &Frame<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Vec<RowSample>, Wake) {
+        let layout = &self.layout;
         let mut wake = line_wake(
             &self.lyrics.lines,
-            position,
-            clock.end(),
+            frame.position,
+            frame.clock.end(),
             self.playback.playing,
         );
         let changed = !Arc::ptr_eq(&layout.read(cx).lines, &self.lyrics.lines)
-            || layout.read(cx).width != text_width
-            || layout.read(cx).measured_sizes != (font_size, secondary_size)
-            || layout.read(cx).style.weight != style.weight
-            || layout.read(cx).style.translation != style.translation
-            || layout.read(cx).style.romanization != style.romanization
-            || layout.read(cx).font_revision != font_revision;
+            || layout.read(cx).width != frame.text_width
+            || layout.read(cx).measured_sizes != (frame.font_size, frame.secondary_size)
+            || layout.read(cx).style.weight != frame.style.weight
+            || layout.read(cx).style.translation != frame.style.translation
+            || layout.read(cx).style.romanization != frame.style.romanization
+            || layout.read(cx).font_revision != frame.font_revision;
         if changed {
             let rows = layout_rows(
                 &self.lyrics.lines,
-                text_width,
-                font_size,
-                secondary_size,
-                style,
-                &fonts,
+                frame.text_width,
+                frame.font_size,
+                frame.secondary_size,
+                frame.style,
+                &frame.fonts,
                 window,
             );
             layout.update(cx, |layout, _| {
                 *layout = Layout {
                     lines: self.lyrics.lines.clone(),
-                    width: text_width,
-                    height: panel_height,
+                    width: frame.text_width,
+                    height: frame.panel_height,
                     motion: rows
                         .iter()
                         .map(|_| LineMotion::new(0., false, 0.2))
                         .collect(),
                     plain: rows.iter().map(|_| Default::default()).collect(),
                     rows,
-                    position,
-                    offset_ms: offset,
+                    position: frame.position,
+                    offset_ms: frame.offset,
                     seek_revision: self.playback.seek_revision,
-                    style,
-                    font_revision,
-                    measured_sizes: (font_size, secondary_size),
+                    style: frame.style,
+                    font_revision: frame.font_revision,
+                    measured_sizes: (frame.font_size, frame.secondary_size),
                     ..Default::default()
                 };
-                layout.retarget(active, true);
+                layout.retarget(frame.active, true);
             });
         }
         let samples = layout.update(cx, |layout, cx| {
-            if layout.style != style {
+            if layout.style != frame.style {
                 layout.dirty = true;
-                layout.style = style;
+                layout.style = frame.style;
             }
             let now = Instant::now();
             let dt = layout
@@ -352,22 +380,33 @@ impl LyricView {
                 .map(|last| now.duration_since(last).as_secs_f32())
                 .unwrap_or(0.);
             layout.frame = Some(now);
-            let seek = layout.offset_ms != offset
+            let seek = layout.offset_ms != frame.offset
                 || layout.seek_revision != self.playback.seek_revision
-                || (position - layout.position).abs() > dt as f64 + 0.5;
-            layout.offset_ms = offset;
+                || (frame.position - layout.position).abs() > dt as f64 + 0.5;
+            layout.offset_ms = frame.offset;
             layout.seek_revision = self.playback.seek_revision;
-            layout.position = position;
-            if layout.advance_frame(dt, active, seek, cx.reduce_motion(), panel_height) {
+            layout.position = frame.position;
+            if layout.advance_frame(
+                dt,
+                frame.active,
+                seek,
+                cx.reduce_motion(),
+                frame.panel_height,
+            ) {
                 wake = Wake::Frame;
             }
             std::mem::take(&mut layout.samples)
         });
-        let scroll_layout = layout.clone();
-        let mut panel = div()
+        (samples, wake)
+    }
+
+    fn scroll_panel(&self, frame: &Frame<'_>) -> Div {
+        let scroll_layout = self.layout.clone();
+        let font_size = frame.font_size;
+        div()
             .relative()
-            .w(px(panel_width))
-            .h(px(panel_height))
+            .w(px(frame.panel_width))
+            .h(px(frame.panel_height))
             .overflow_hidden()
             .on_scroll(move |event, _, cx| {
                 let delta = f32::from(event.delta.pixel_delta(px(font_size)).y);
@@ -395,202 +434,225 @@ impl LyricView {
                     }));
                 });
                 cx.stop_propagation();
-            });
-        for &(index, y, row_height, scale, alpha) in &samples {
-            if style.hide_played && active.is_some_and(|active| index < active) {
-                continue;
-            }
-            let scale = if style.scale {
-                super::lyric_motion::paint_scale(scale)
-            } else {
+            })
+    }
+
+    fn line(
+        &self,
+        sample: RowSample,
+        frame: &Frame<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Div, Wake) {
+        let (index, y, row_height, scale, alpha) = sample;
+        let layout = &self.layout;
+        let mut wake = Wake::Idle;
+        let scale = if frame.style.scale {
+            super::lyric_motion::paint_scale(scale)
+        } else {
+            1.
+        };
+        let line = &self.lyrics.lines[index];
+        let content_width = layout.read(cx).rows[index].width;
+        let anchor = match frame.style.alignment {
+            crate::preferences::LyricAlignment::Left => 0.,
+            crate::preferences::LyricAlignment::Center => 0.5,
+            crate::preferences::LyricAlignment::Right => 1.,
+        };
+        let hover = window.use_keyed_state(("lyric-hover", index), cx, |_, _| Hover::default());
+        let hover_alpha = motion::transition(
+            (ElementId::from(("lyric", index)), "hover"),
+            if hover.read(cx).inside { 0.14 } else { 0. },
+            ease(350),
+            window,
+            cx,
+        );
+        let hover_scale = motion::transition(
+            (ElementId::from(("lyric", index)), "hover-scale"),
+            if hover.read(cx).pressed {
+                0.95
+            } else if hover.read(cx).inside {
                 1.
-            };
-            let line = &self.lyrics.lines[index];
-            let content_width = layout.read(cx).rows[index].width;
-            let anchor = match style.alignment {
-                crate::preferences::LyricAlignment::Left => 0.,
-                crate::preferences::LyricAlignment::Center => 0.5,
-                crate::preferences::LyricAlignment::Right => 1.,
-            };
-            let hover = window.use_keyed_state(("lyric-hover", index), cx, |_, _| Hover::default());
-            let hover_alpha = motion::transition(
-                (ElementId::from(("lyric", index)), "hover"),
-                if hover.read(cx).inside { 0.14 } else { 0. },
-                ease(350),
-                window,
-                cx,
-            );
-            let hover_scale = motion::transition(
-                (ElementId::from(("lyric", index)), "hover-scale"),
-                if hover.read(cx).pressed {
-                    0.95
-                } else if hover.read(cx).inside {
-                    1.
-                } else {
-                    1.05
-                },
-                ease(350),
-                window,
-                cx,
-            );
-            let down = hover.clone();
-            let up = hover.clone();
-            let outside = hover.clone();
-            let hover_width = (content_width + font_size * 0.9) * scale;
-            let hover_height = (row_height - font_size * 0.5) * scale;
-            let fade = edge_alpha((y + row_height / 2.) / panel_height);
-            let time = clock.seek(line.time);
-            let text_style = super::lyric_text::TextStyle {
-                fonts: &fonts,
-                width: content_width * scale,
-                size: font_size * scale,
-                weight: style.weight,
-                ink: self.ink,
-                opacity: fade,
-                inactive: style.inactive_opacity,
-                alignment: style.alignment,
-                fade_width: style.word_fade_width,
-            };
-            let text = div()
-                .relative()
-                .w(px(content_width * scale))
-                .when(
-                    style.alignment == crate::preferences::LyricAlignment::Center,
-                    |el| el.text_center(),
-                )
-                .when(
-                    style.alignment == crate::preferences::LyricAlignment::Right,
-                    |el| el.text_right(),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(
-                            -font_size * 0.45 * scale + hover_width * (1. - hover_scale) / 2.
-                        ))
-                        .top(px(
-                            -font_size * 0.09 * scale + hover_height * (1. - hover_scale) / 2.
-                        ))
-                        .w(px(hover_width * hover_scale))
-                        .h(px(hover_height * hover_scale))
-                        .rounded(px(8. * scale * hover_scale))
-                        .bg(tint(self.ink, hover_alpha)),
-                )
-                .child(
-                    if active == Some(index) && style.word_highlight && !line.words.is_empty() {
-                        let (element, word_wake) = layout.update(cx, |layout, _| {
-                            super::lyric_text::karaoke(
-                                &mut layout.karaoke,
-                                index,
-                                line,
-                                position,
-                                text_style,
-                                window,
-                            )
-                        });
-                        if self.playback.playing && position < clock.end() {
-                            wake = wake.merge(word_wake);
-                        }
-                        element
-                    } else {
-                        layout.update(cx, |layout, _| {
-                            super::lyric_text::plain(
-                                &mut layout.plain[index][0],
-                                &line.text,
-                                super::lyric_text::TextStyle {
-                                    opacity: alpha * fade,
-                                    ..text_style
-                                },
-                                1.25,
-                                window,
-                            )
-                        })
-                    },
-                )
-                .children(
-                    crate::lyric_content::secondary_lines(
-                        line,
-                        style.translation,
-                        style.romanization,
-                    )
-                    .enumerate()
-                    .map(|(secondary, (_, text))| {
-                        layout.update(cx, |layout, _| {
-                            super::lyric_text::plain(
-                                &mut layout.plain[index][secondary + 1],
-                                text,
-                                super::lyric_text::TextStyle {
-                                    size: secondary_size * scale,
-                                    opacity: style.inactive_opacity * fade,
-                                    ..text_style
-                                },
-                                1.5,
-                                window,
-                            )
-                        })
-                    }),
-                );
-            panel = panel.child(
+            } else {
+                1.05
+            },
+            ease(350),
+            window,
+            cx,
+        );
+        let down = hover.clone();
+        let up = hover.clone();
+        let outside = hover.clone();
+        let hover_width = (content_width + frame.font_size * 0.9) * scale;
+        let hover_height = (row_height - frame.font_size * 0.5) * scale;
+        let fade = edge_alpha((y + row_height / 2.) / frame.panel_height);
+        let time = frame.clock.seek(line.time);
+        let text_style = super::lyric_text::TextStyle {
+            fonts: &frame.fonts,
+            width: content_width * scale,
+            size: frame.font_size * scale,
+            weight: frame.style.weight,
+            ink: self.ink,
+            opacity: fade,
+            inactive: frame.style.inactive_opacity,
+            alignment: frame.style.alignment,
+            fade_width: frame.style.word_fade_width,
+        };
+        let text = div()
+            .relative()
+            .w(px(content_width * scale))
+            .when(
+                frame.style.alignment == crate::preferences::LyricAlignment::Center,
+                |el| el.text_center(),
+            )
+            .when(
+                frame.style.alignment == crate::preferences::LyricAlignment::Right,
+                |el| el.text_right(),
+            )
+            .child(
                 div()
                     .absolute()
-                    .left(px(panel_width * (1. - scale) * anchor))
-                    .top(px(y + row_height * (1. - scale) / 2.))
-                    .w(px(panel_width * scale))
-                    .h(px(row_height * scale))
-                    .px(px(font_size * scale))
-                    .py(px(font_size * 0.4 * scale))
-                    .text_size(px(font_size * scale))
-                    .line_height(px(font_size * 1.25 * scale))
-                    .font_weight(FontWeight(style.weight))
-                    .flex()
-                    .when(
-                        style.alignment == crate::preferences::LyricAlignment::Center,
-                        |el| el.justify_center(),
-                    )
-                    .when(
-                        style.alignment == crate::preferences::LyricAlignment::Right,
-                        |el| el.justify_end(),
-                    )
-                    .items_start()
-                    .child(
-                        div()
-                            .id(("lyric", index))
-                            .cursor_pointer()
-                            .child(text)
-                            .on_hover(move |value, _, cx| {
-                                hover.update(cx, |hover, cx| {
-                                    hover.inside = *value;
-                                    if !value {
-                                        hover.pressed = false;
-                                    }
-                                    cx.notify();
-                                })
-                            })
-                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                down.update(cx, |state, cx| {
-                                    state.pressed = true;
-                                    cx.notify();
-                                });
-                            })
-                            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                                up.update(cx, |state, cx| {
-                                    state.pressed = false;
-                                    cx.notify();
-                                });
-                            })
-                            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
-                                outside.update(cx, |state, cx| {
-                                    state.pressed = false;
-                                    cx.notify();
-                                });
-                            })
-                            .on_click(cx.listener(move |this, _, _, _| {
-                                this.client.send(Command::Seek(time))
-                            })),
+                    .left(px(
+                        -frame.font_size * 0.45 * scale + hover_width * (1. - hover_scale) / 2.
+                    ))
+                    .top(px(
+                        -frame.font_size * 0.09 * scale + hover_height * (1. - hover_scale) / 2.
+                    ))
+                    .w(px(hover_width * hover_scale))
+                    .h(px(hover_height * hover_scale))
+                    .rounded(px(8. * scale * hover_scale))
+                    .bg(tint(self.ink, hover_alpha)),
+            )
+            .child(
+                if frame.active == Some(index)
+                    && frame.style.word_highlight
+                    && !line.words.is_empty()
+                {
+                    let (element, word_wake) = layout.update(cx, |layout, _| {
+                        super::lyric_text::karaoke(
+                            &mut layout.karaoke,
+                            index,
+                            line,
+                            frame.position,
+                            text_style,
+                            window,
+                        )
+                    });
+                    if self.playback.playing && frame.position < frame.clock.end() {
+                        wake = wake.merge(word_wake);
+                    }
+                    element
+                } else {
+                    layout.update(cx, |layout, _| {
+                        super::lyric_text::plain(
+                            &mut layout.plain[index][0],
+                            &line.text,
+                            super::lyric_text::TextStyle {
+                                opacity: alpha * fade,
+                                ..text_style
+                            },
+                            1.25,
+                            window,
+                        )
+                    })
+                },
+            )
+            .children(
+                crate::lyric_content::secondary_lines(
+                    line,
+                    frame.style.translation,
+                    frame.style.romanization,
+                )
+                .enumerate()
+                .map(|(secondary, (_, text))| {
+                    layout.update(cx, |layout, _| {
+                        super::lyric_text::plain(
+                            &mut layout.plain[index][secondary + 1],
+                            text,
+                            super::lyric_text::TextStyle {
+                                size: frame.secondary_size * scale,
+                                opacity: frame.style.inactive_opacity * fade,
+                                ..text_style
+                            },
+                            1.5,
+                            window,
+                        )
+                    })
+                }),
+            );
+        let row = div()
+            .absolute()
+            .left(px(frame.panel_width * (1. - scale) * anchor))
+            .top(px(y + row_height * (1. - scale) / 2.))
+            .w(px(frame.panel_width * scale))
+            .h(px(row_height * scale))
+            .px(px(frame.font_size * scale))
+            .py(px(frame.font_size * 0.4 * scale))
+            .text_size(px(frame.font_size * scale))
+            .line_height(px(frame.font_size * 1.25 * scale))
+            .font_weight(FontWeight(frame.style.weight))
+            .flex()
+            .when(
+                frame.style.alignment == crate::preferences::LyricAlignment::Center,
+                |el| el.justify_center(),
+            )
+            .when(
+                frame.style.alignment == crate::preferences::LyricAlignment::Right,
+                |el| el.justify_end(),
+            )
+            .items_start()
+            .child(
+                div()
+                    .id(("lyric", index))
+                    .cursor_pointer()
+                    .child(text)
+                    .on_hover(move |value, _, cx| {
+                        hover.update(cx, |hover, cx| {
+                            hover.inside = *value;
+                            if !value {
+                                hover.pressed = false;
+                            }
+                            cx.notify();
+                        })
+                    })
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        down.update(cx, |state, cx| {
+                            state.pressed = true;
+                            cx.notify();
+                        });
+                    })
+                    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                        up.update(cx, |state, cx| {
+                            state.pressed = false;
+                            cx.notify();
+                        });
+                    })
+                    .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                        outside.update(cx, |state, cx| {
+                            state.pressed = false;
+                            cx.notify();
+                        });
+                    })
+                    .on_click(
+                        cx.listener(move |this, _, _, _| this.client.send(Command::Seek(time))),
                     ),
             );
+        (row, wake)
+    }
+
+    fn panel(&self, window: &mut Window, cx: &mut Context<Self>) -> (Div, Wake) {
+        let frame = self.frame(cx);
+        let (samples, mut wake) = self.prepare_layout(&frame, window, cx);
+        let mut panel = self.scroll_panel(&frame);
+        for &sample in &samples {
+            if frame.style.hide_played && frame.active.is_some_and(|active| sample.0 < active) {
+                continue;
+            }
+            let (line, line_wake) = self.line(sample, &frame, window, cx);
+            panel = panel.child(line);
+            wake = wake.merge(line_wake);
         }
-        layout.update(cx, |layout, _| layout.samples = samples);
+        self.layout.update(cx, |layout, _| layout.samples = samples);
         (panel, wake)
     }
 }
@@ -602,8 +664,7 @@ impl Render for LyricView {
             self.wake = None;
             return div();
         }
-        let [left, width, height, top] = self.geometry;
-        let (panel, wake) = self.panel(left, width, height, top, window, cx);
+        let (panel, wake) = self.panel(window, cx);
         self.schedule(wake, window, cx);
         panel
     }

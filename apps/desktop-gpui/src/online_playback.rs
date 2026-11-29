@@ -19,6 +19,25 @@ pub async fn queue(
     identity: Option<(Option<u64>, u64)>,
     action: QueueAction,
 ) -> Result<Option<()>> {
+    let catalog_only = !tracks.is_empty()
+        && tracks.iter().all(|track| {
+            track
+                .id
+                .track()
+                .is_some_and(|track_id| track_id.ncm().is_none())
+        });
+    if catalog_only {
+        if !client.online_preparation_current(generation) {
+            return Ok(None);
+        }
+        client
+            .services
+            .ncm()
+            .queue_tracks(None, 0, tracks, action)?
+            .result()
+            .await?;
+        return Ok(Some(()));
+    }
     let account = client.services.accounts().snapshot()?.result().await?;
     if !client.online_preparation_current(generation) {
         return Ok(None);
@@ -99,6 +118,23 @@ pub async fn resolve_track(
     id: TrackId,
     failed_source: Option<&str>,
 ) -> Result<String> {
+    if id.ncm().is_none() {
+        anyhow::ensure!(
+            failed_source.is_none(),
+            "Provider stream refresh requires its catalog metadata"
+        );
+        return Ok(app
+            .catalog()
+            .resolve_stream(
+                id,
+                None,
+                None,
+                sumi_app::application::jobs::Cancellation::default(),
+            )?
+            .result()
+            .await?
+            .url);
+    }
     Ok(app
         .ncm()
         .resolve_track(request(id, failed_source))?

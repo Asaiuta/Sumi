@@ -7,5 +7,7 @@
 
 # Publication and recorded evidence use original byte-level SHA-256 identities.
 vendor/gpui-base/** -text
+vendor/gpui-pre/** -text
+vendor/gpui-pre-windows/** -text
 .trellis/research/11-12-desktop-system-integration/research/p2-*/** -text
 .trellis/research/11-12-desktop-system-integration/research/p2-*.log -text -whitespace

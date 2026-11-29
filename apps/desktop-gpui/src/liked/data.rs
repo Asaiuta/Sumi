@@ -9,11 +9,11 @@ pub async fn load(
     app: &AppServices,
     user: u64,
     ids: &[TrackId],
-    known: Vec<Entry>,
+    known: Arc<Vec<Arc<Entry>>>,
     generation: u64,
     current: &Arc<AtomicU64>,
-) -> Result<Option<Vec<Entry>>> {
-    let mut rows: Rows = known.into_iter().filter_map(keyed).collect();
+) -> Result<Option<Vec<Arc<Entry>>>> {
+    let mut rows: Rows = known.iter().cloned().filter_map(keyed).collect();
     let missing = missing_ids(ids, &rows);
     for batch in missing.chunks(200) {
         if current.load(Ordering::Acquire) != generation {
@@ -25,19 +25,20 @@ pub async fn load(
                 .result()
                 .await?
                 .into_iter()
+                .map(Arc::new)
                 .filter_map(keyed),
         );
     }
     Ok((current.load(Ordering::Acquire) == generation).then(|| ordered_rows(ids, rows)))
 }
 
-type Rows = std::collections::HashMap<TrackId, Entry>;
+type Rows = std::collections::HashMap<TrackId, Arc<Entry>>;
 
-fn keyed(entry: Entry) -> Option<(TrackId, Entry)> {
+fn keyed(entry: Arc<Entry>) -> Option<(TrackId, Arc<Entry>)> {
     Some((entry.id.track()?, entry))
 }
 
-fn ordered_rows(ids: &[TrackId], mut rows: Rows) -> Vec<Entry> {
+fn ordered_rows(ids: &[TrackId], mut rows: Rows) -> Vec<Arc<Entry>> {
     ids.iter().filter_map(|id| rows.remove(id)).collect()
 }
 
@@ -61,6 +62,7 @@ mod tests {
             duration: 1.,
             quality: None,
             download_max_level: None,
+            provider_metadata: sumi_app::application::catalog::ProviderTrackMetadata::Ncm,
             vip: false,
             cloud: false,
             alias: String::new(),
@@ -71,15 +73,16 @@ mod tests {
     }
     #[test]
     fn like_delta_only_fetches_insertions_and_preserves_new_order() {
-        let mut rows: Rows = [1, 2, 3]
-            .into_iter()
-            .filter_map(|id| keyed(entry(id)))
-            .collect();
+        let known = [1, 2, 3].map(|id| Arc::new(entry(id)));
+        let mut rows: Rows = known.iter().cloned().filter_map(keyed).collect();
         let ids = [3, 4, 1].map(TrackId::Ncm);
         assert_eq!(missing_ids(&ids, &rows), vec![TrackId::Ncm(4)]);
-        rows.extend(keyed(entry(4)));
+        rows.extend(keyed(Arc::new(entry(4))));
+        let ordered = ordered_rows(&ids, rows);
+        assert!(Arc::ptr_eq(&ordered[0], &known[2]));
+        assert!(Arc::ptr_eq(&ordered[2], &known[0]));
         assert_eq!(
-            ordered_rows(&ids, rows)
+            ordered
                 .iter()
                 .filter_map(|entry| entry.id.track())
                 .collect::<Vec<_>>(),

@@ -19,7 +19,7 @@ const KUGOU_COMMENT_ENDPOINT: &str = "https://gateway.kugou.com/mcomment/v1/cmtl
 struct ProviderTrack {
     id: String,
     title: String,
-    artist: String,
+    artist: Option<String>,
     hash: Option<String>,
 }
 
@@ -28,7 +28,7 @@ pub(super) async fn comments(
     limit: usize,
     offset: i64,
 ) -> Result<CommentPage, AppError> {
-    let title = request.title.as_deref().unwrap_or_default().trim();
+    let title = request.title.as_deref().map(str::trim);
     let artist = request
         .artist
         .as_deref()
@@ -46,7 +46,9 @@ pub(super) async fn comments(
     match request.source {
         CommentSource::Netease => unreachable!("Netease requests use the SDK path"),
         CommentSource::QqMusic => {
-            let page = usize::try_from(offset).unwrap_or_default() / limit + 1;
+            let offset = usize::try_from(offset)
+                .map_err(|_| AppError::InvalidInput("Comment offset cannot be negative".into()))?;
+            let page = offset / limit + 1;
             read_qq_comments(&provider_track.id, request.kind, page, limit).await
         }
         CommentSource::Kugou => {
@@ -55,7 +57,9 @@ pub(super) async fn comments(
                     "Kugou currently provides hot comments only".into(),
                 ));
             }
-            let page = usize::try_from(offset).unwrap_or_default() / limit + 1;
+            let offset = usize::try_from(offset)
+                .map_err(|_| AppError::InvalidInput("Comment offset cannot be negative".into()))?;
+            let page = offset / limit + 1;
             read_kugou_comments(&provider_track.id, page, limit).await
         }
     }
@@ -63,20 +67,20 @@ pub(super) async fn comments(
 
 async fn find_qq_track(
     track_id: Option<TrackId>,
-    title: &str,
+    title: Option<&str>,
     artist: Option<&str>,
 ) -> Result<Option<ProviderTrack>, AppError> {
     if let Some(TrackId::Qq(mid)) = track_id {
         return Ok(Some(ProviderTrack {
             id: String::from_utf8_lossy(&mid).into_owned(),
-            title: title.to_owned(),
-            artist: artist.unwrap_or_default().to_owned(),
+            title: title.unwrap_or("").to_owned(),
+            artist: artist.map(str::to_owned),
             hash: None,
         }));
     }
-    if title.is_empty() {
+    let Some(title) = title.filter(|title| !title.is_empty()) else {
         return Ok(None);
-    }
+    };
 
     let query = match artist {
         Some(artist) => format!("{title} {artist}"),
@@ -88,19 +92,15 @@ async fn find_qq_track(
 
 async fn find_kugou_track(
     track_id: Option<TrackId>,
-    title: &str,
+    title: Option<&str>,
     artist: Option<&str>,
 ) -> Result<Option<ProviderTrack>, AppError> {
-    let query = if title.trim().is_empty() {
-        match track_id {
-            Some(TrackId::Kugou(hash)) => hex::encode(hash),
-            _ => return Ok(None),
-        }
-    } else {
-        match artist {
-            Some(artist) => format!("{} {artist}", title.trim()),
-            None => title.trim().to_owned(),
-        }
+    let title = title.filter(|title| !title.is_empty());
+    let query = match (title, artist, track_id) {
+        (Some(title), Some(artist), _) => format!("{title} {artist}"),
+        (Some(title), None, _) => title.to_owned(),
+        (None, _, Some(TrackId::Kugou(hash))) => hex::encode(hash),
+        _ => return Ok(None),
     };
     let tracks = read_kugou_search(&query).await?;
     if let Some(TrackId::Kugou(hash)) = track_id {
@@ -114,9 +114,9 @@ async fn find_kugou_track(
             return Ok(Some(track.clone()));
         }
     }
-    if title.trim().is_empty() {
+    let Some(title) = title else {
         return Ok(None);
-    }
+    };
     Ok(best_match(&tracks, title, artist))
 }
 
@@ -129,7 +129,7 @@ fn best_match(
     let mut best = None;
     let mut best_score = i32::MIN;
     for track in tracks {
-        let score = matcher.score(Some(&track.title), Some(&track.artist));
+        let score = matcher.score(Some(&track.title), track.artist.as_deref());
         if score > best_score {
             best = Some(track.clone());
             best_score = score;
@@ -141,7 +141,7 @@ fn best_match(
 async fn read_qq_search(query: &str) -> Result<Vec<ProviderTrack>, AppError> {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
+        .map_err(|error| AppError::Failed(format!("System clock is before Unix epoch: {error}")))?
         .as_millis() as u64;
     let search_id = ((rand::random::<u64>() % 20 + 1) << 54)
         + ((rand::random::<u32>() as u64 % 4_194_305) << 32)
@@ -167,8 +167,7 @@ async fn read_qq_search(query: &str) -> Result<Vec<ProviderTrack>, AppError> {
     let songs = response
         .pointer("/request/data/body/item_song")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .ok_or_else(|| AppError::Upstream("QQ search response is missing item_song".into()))?;
     Ok(songs.iter().filter_map(parse_qq_search_track).collect())
 }
 
@@ -260,8 +259,7 @@ async fn read_kugou_search(query: &str) -> Result<Vec<ProviderTrack>, AppError> 
     let tracks = payload
         .pointer("/data/info")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .ok_or_else(|| AppError::Upstream("Kugou search response is missing data.info".into()))?;
     Ok(tracks.iter().filter_map(parse_kugou_search_track).collect())
 }
 
@@ -277,7 +275,7 @@ async fn read_kugou_comments_at(
 ) -> Result<CommentPage, AppError> {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
+        .map_err(|error| AppError::Failed(format!("System clock is before Unix epoch: {error}")))?
         .as_secs();
     let mid = kugou_mid();
     let mut params = BTreeMap::from([
@@ -342,7 +340,7 @@ fn parse_qq_search_track(value: &Value) -> Option<ProviderTrack> {
     Some(ProviderTrack {
         id,
         title,
-        artist,
+        artist: (!artist.is_empty()).then_some(artist),
         hash: None,
     })
 }
@@ -367,9 +365,9 @@ fn parse_kugou_search_track(value: &Value) -> Option<ProviderTrack> {
         artist: value
             .get("singername")
             .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_owned(),
+            .map(str::trim)
+            .filter(|artist| !artist.is_empty())
+            .map(str::to_owned),
         hash: value
             .get("hash")
             .and_then(Value::as_str)
@@ -381,36 +379,52 @@ fn parse_qq_page(payload: &Value) -> Result<CommentPage, AppError> {
     check_qq_code(payload)?;
     let data = payload
         .pointer("/request/data/CommentList")
-        .unwrap_or(payload);
+        .ok_or_else(|| AppError::Upstream("QQ Music response is missing CommentList".into()))?;
     let comments = data
         .get("Comments")
         .and_then(Value::as_array)
         .ok_or_else(|| AppError::Upstream("QQ Music response is missing comments".into()))?;
     let items = comments
         .iter()
-        .filter_map(parse_qq_comment)
-        .collect::<Vec<_>>();
+        .map(parse_qq_comment)
+        .collect::<Result<Vec<_>, _>>()?;
     let total = data
         .get("Total")
         .and_then(Value::as_u64)
-        .and_then(|value| usize::try_from(value).ok())
-        .unwrap_or(items.len());
+        .ok_or_else(|| AppError::Upstream("QQ Music response is missing a valid total".into()))?;
+    let total = usize::try_from(total)
+        .map_err(|_| AppError::Upstream("QQ Music comment total is too large".into()))?;
     Ok(CommentPage { items, total })
 }
 
-fn parse_qq_comment(value: &Value) -> Option<Comment> {
-    let id = value.get("CmId").and_then(non_empty_value)?;
-    let content = value.get("Content").and_then(non_empty_string)?;
-    let replies = value
+fn parse_qq_comment(value: &Value) -> Result<Comment, AppError> {
+    let id = value
+        .get("CmId")
+        .and_then(non_empty_value)
+        .ok_or_else(|| AppError::Upstream("QQ Music comment is missing CmId".into()))?;
+    let content = value
+        .get("Content")
+        .and_then(non_empty_string)
+        .ok_or_else(|| AppError::Upstream("QQ Music comment is missing Content".into()))?;
+    let reply_rows = value
         .get("RepliedComments")
         .filter(|value| value.as_array().is_some_and(|rows| !rows.is_empty()))
-        .or_else(|| value.get("SubComments"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(parse_qq_comment_reply)
-        .collect();
-    Some(Comment {
+        .or_else(|| value.get("SubComments"));
+    let replies = match reply_rows {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(rows)) => rows
+            .iter()
+            .map(parse_qq_comment_reply)
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => {
+            return Err(AppError::Upstream(
+                "QQ Music comment replies must be an array".into(),
+            ));
+        }
+    };
+    let liked_count = optional_comment_count(value.get("PraiseNum"), "QQ Music PraiseNum")?;
+    let images = optional_single_image(value.get("Pic"), "QQ Music Pic")?;
+    Ok(Comment {
         id,
         user: value.get("Nick").and_then(non_empty_string),
         avatar_url: value
@@ -423,24 +437,20 @@ fn parse_qq_comment(value: &Value) -> Option<Comment> {
             .and_then(Value::as_i64)
             .map(|seconds| seconds.saturating_mul(1000)),
         location: value.get("Location").and_then(non_empty_string),
-        liked_count: value
-            .get("PraiseNum")
-            .and_then(Value::as_u64)
-            .unwrap_or_default(),
+        liked_count,
         liked: false,
-        images: value
-            .get("Pic")
-            .and_then(non_empty_string)
-            .map(|url| vec![url.replace("http://", "https://")])
-            .unwrap_or_default(),
+        images,
         replies,
     })
 }
 
-fn parse_qq_comment_reply(value: &Value) -> Option<CommentReply> {
-    Some(CommentReply {
+fn parse_qq_comment_reply(value: &Value) -> Result<CommentReply, AppError> {
+    Ok(CommentReply {
         user: value.get("Nick").and_then(non_empty_string),
-        content: value.get("Content").and_then(non_empty_string)?,
+        content: value
+            .get("Content")
+            .and_then(non_empty_string)
+            .ok_or_else(|| AppError::Upstream("QQ Music reply is missing Content".into()))?,
     })
 }
 
@@ -450,39 +460,60 @@ fn parse_kugou_page(payload: &Value) -> Result<CommentPage, AppError> {
         .or_else(|| payload.get("errcode"))
         .or_else(|| payload.get("err_code"))
         .and_then(Value::as_i64)
-        .unwrap_or_default();
+        .ok_or_else(|| AppError::Upstream("Kugou response is missing a valid error code".into()))?;
     if error_code != 0 && error_code != 200 {
         return Err(AppError::Upstream(format!("Kugou error code {error_code}")));
     }
-    let data = payload.get("data").unwrap_or(payload);
+    let data = payload
+        .get("data")
+        .ok_or_else(|| AppError::Upstream("Kugou response is missing data".into()))?;
     let comments = data
         .get("list")
         .and_then(Value::as_array)
         .ok_or_else(|| AppError::Upstream("Kugou response is missing comments".into()))?;
     let items = comments
         .iter()
-        .filter_map(parse_kugou_comment)
-        .collect::<Vec<_>>();
-    let total = data
-        .get("count")
-        .and_then(Value::as_u64)
-        .and_then(|value| usize::try_from(value).ok())
-        .unwrap_or(items.len());
+        .map(parse_kugou_comment)
+        .collect::<Result<Vec<_>, _>>()?;
+    let total = data.get("count").and_then(Value::as_u64).ok_or_else(|| {
+        AppError::Upstream("Kugou response is missing a valid comment count".into())
+    })?;
+    let total = usize::try_from(total)
+        .map_err(|_| AppError::Upstream("Kugou comment count is too large".into()))?;
     Ok(CommentPage { items, total })
 }
 
-fn parse_kugou_comment(value: &Value) -> Option<Comment> {
-    let id = value.get("id").and_then(non_empty_value)?;
-    let content = value.get("content").and_then(non_empty_string)?;
-    let images = value
-        .get("images")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|image| image.get("url").and_then(non_empty_string))
-        .map(|url| url.replace("http://", "https://"))
-        .collect();
-    Some(Comment {
+fn parse_kugou_comment(value: &Value) -> Result<Comment, AppError> {
+    let id = value
+        .get("id")
+        .and_then(non_empty_value)
+        .ok_or_else(|| AppError::Upstream("Kugou comment is missing id".into()))?;
+    let content = value
+        .get("content")
+        .and_then(non_empty_string)
+        .ok_or_else(|| AppError::Upstream("Kugou comment is missing content".into()))?;
+    let image_rows = match value.get("images") {
+        None | Some(Value::Null) => &[][..],
+        Some(Value::Array(rows)) => rows.as_slice(),
+        Some(_) => {
+            return Err(AppError::Upstream(
+                "Kugou comment images must be an array".into(),
+            ));
+        }
+    };
+    let images = image_rows
+        .iter()
+        .map(|image| {
+            image
+                .get("url")
+                .and_then(non_empty_string)
+                .map(|url| url.replace("http://", "https://"))
+                .ok_or_else(|| AppError::Upstream("Kugou comment image is missing url".into()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let time = optional_kugou_time(value.get("addtime"))?;
+    let liked_count = optional_comment_count(value.pointer("/like/count"), "Kugou like/count")?;
+    Ok(Comment {
         id,
         user: value.get("user_name").and_then(non_empty_string),
         avatar_url: value
@@ -490,45 +521,76 @@ fn parse_kugou_comment(value: &Value) -> Option<Comment> {
             .and_then(non_empty_string)
             .map(|url| url.replace("http://", "https://")),
         content,
-        time: value
-            .get("addtime")
-            .and_then(non_empty_string)
-            .and_then(parse_kugou_time),
+        time,
         location: value.get("location").and_then(non_empty_string),
-        liked_count: value
-            .pointer("/like/count")
-            .and_then(Value::as_u64)
-            .unwrap_or_default(),
+        liked_count,
         liked: false,
         images,
         replies: Vec::new(),
     })
 }
 
-fn parse_kugou_time(value: String) -> Option<i64> {
+fn optional_comment_count(value: Option<&Value>, field: &str) -> Result<u64, AppError> {
+    match value {
+        None | Some(Value::Null) => Ok(0),
+        Some(value) => value.as_u64().ok_or_else(|| {
+            AppError::Upstream(format!(
+                "Comment response field {field} is not a nonnegative integer"
+            ))
+        }),
+    }
+}
+
+fn optional_single_image(value: Option<&Value>, field: &str) -> Result<Vec<String>, AppError> {
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::String(url)) if url.trim().is_empty() => Ok(Vec::new()),
+        Some(Value::String(url)) => Ok(vec![url.replace("http://", "https://")]),
+        Some(_) => Err(AppError::Upstream(format!(
+            "Comment response field {field} is not a string"
+        ))),
+    }
+}
+
+fn optional_kugou_time(value: Option<&Value>) -> Result<Option<i64>, AppError> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => {
+            let value = value.as_str().ok_or_else(|| {
+                AppError::Upstream("Kugou comment addtime is not a string".into())
+            })?;
+            parse_kugou_time(value).map(Some)
+        }
+    }
+}
+
+fn parse_kugou_time(value: &str) -> Result<i64, AppError> {
     let value = value.replace(' ', "T");
     let format = time::format_description::parse_borrowed::<3>(
         "[year]-[month]-[day]T[hour]:[minute]:[second]",
     )
-    .ok()?;
-    time::PrimitiveDateTime::parse(&value, &format)
-        .ok()?
+    .map_err(|error| AppError::Failed(format!("Invalid Kugou time format: {error}")))?;
+    let timestamp = time::PrimitiveDateTime::parse(&value, &format)
+        .map_err(|error| AppError::Upstream(format!("Invalid Kugou comment addtime: {error}")))?
         .assume_utc()
         .unix_timestamp_nanos()
-        .checked_div(1_000_000)?
-        .try_into()
-        .ok()
+        .checked_div(1_000_000)
+        .ok_or_else(|| AppError::Upstream("Kugou comment addtime is out of range".into()))?;
+    i64::try_from(timestamp)
+        .map_err(|_| AppError::Upstream("Kugou comment addtime is out of range".into()))
 }
 
 fn check_qq_code(payload: &Value) -> Result<(), AppError> {
     let outer = payload
         .get("code")
         .and_then(Value::as_i64)
-        .unwrap_or_default();
+        .ok_or_else(|| AppError::Upstream("QQ Music response is missing its outer code".into()))?;
     let inner = payload
         .pointer("/request/code")
         .and_then(Value::as_i64)
-        .unwrap_or_default();
+        .ok_or_else(|| {
+            AppError::Upstream("QQ Music response is missing its request code".into())
+        })?;
     if outer != 0 || inner != 0 {
         return Err(AppError::Upstream(format!(
             "QQ Music business error outer={outer} inner={inner}"
@@ -555,7 +617,8 @@ pub(crate) fn qq_sign(body: &[u8]) -> String {
         .iter()
         .enumerate()
         .map(|(index, mask)| {
-            mask ^ u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16).unwrap_or_default()
+            mask ^ u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16)
+                .expect("SHA-1 digest formatting always produces hexadecimal bytes")
         })
         .collect::<Vec<_>>();
     let middle = base64::engine::general_purpose::STANDARD
@@ -658,25 +721,61 @@ mod tests {
         assert_eq!(page.items[0].time, Some(7_000));
         assert_eq!(page.items[0].images, ["https://img.example/p"]);
         assert_eq!(page.items[0].replies[0].content, "Thanks");
+        assert!(parse_qq_page(&json!({
+            "code": 0,
+            "request": {"code": 0, "data": {"CommentList": {
+                "Total": 1,
+                "Comments": [{"CmId": "c1", "Content": "Nice", "PraiseNum": "invalid"}]
+            }}}
+        }))
+        .is_err());
         assert!(parse_qq_page(&json!({"code": 1, "request": {"code": 0}})).is_err());
+        assert!(parse_qq_page(&json!({"request": {"data": {"CommentList": {
+            "Total": 0, "Comments": []
+        }}}}))
+        .is_err());
+        assert!(
+            parse_qq_page(&json!({"code": 0, "request": {"code": 0, "data": {
+                "CommentList": {"Comments": []}
+            }}}))
+            .is_err()
+        );
     }
 
     #[test]
-    fn kugou_parser_handles_nested_pages_and_malformed_rows() {
+    fn kugou_parser_requires_valid_nested_comment_rows() {
         let page = parse_kugou_page(&json!({
             "error_code": 0,
             "data": {"count": 4, "current_page": 2, "list": [{
                 "id": 17, "content": "Great", "addtime": "2024-01-02 03:04:05",
                 "user_name": "Listener", "like": {"count": 5},
                 "images": [{"url": "http://img.example/a"}]
-            }, {"content": "invalid"}]}
+            }]}
         }))
         .unwrap();
         assert_eq!(page.total, 4);
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].id, "17");
         assert_eq!(page.items[0].images, ["https://img.example/a"]);
+        assert!(parse_kugou_page(&json!({
+            "error_code": 0,
+            "data": {"count": 1, "list": [{"content": "invalid"}]}
+        }))
+        .is_err());
+        assert!(parse_kugou_page(&json!({
+            "error_code": 0,
+            "data": {"count": 1, "list": [{"id": 17, "content": "Great", "like": {"count": "invalid"}}]}
+        }))
+        .is_err());
+        assert!(parse_kugou_page(&json!({
+            "error_code": 0,
+            "count": 0,
+            "list": []
+        }))
+        .is_err());
         assert!(parse_kugou_page(&json!({"error_code": 500})).is_err());
+        assert!(parse_kugou_page(&json!({"data": {"count": 0, "list": []}})).is_err());
+        assert!(parse_kugou_page(&json!({"error_code": 0, "data": {"list": []}})).is_err());
     }
 
     #[test]
@@ -700,13 +799,13 @@ mod tests {
             ProviderTrack {
                 id: "live".into(),
                 title: "Song (Live)".into(),
-                artist: "Other Artist".into(),
+                artist: Some("Other Artist".into()),
                 hash: None,
             },
             ProviderTrack {
                 id: "exact".into(),
                 title: "Song".into(),
-                artist: "Artist".into(),
+                artist: Some("Artist".into()),
                 hash: None,
             },
         ];

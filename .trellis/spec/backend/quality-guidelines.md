@@ -94,9 +94,10 @@ See `src/processor/lockfree_params.rs` for the pattern.
 ### Implementation ownership and performance evidence
 
 Before implementing behavior, identify its existing owner and normal entry
-points. Extend or refactor that owner so there is one authoritative algorithm;
-avoid parallel implementations, compatibility layers without a current caller,
-and additive fixes that leave the original path in place.
+points. Refactor that owner so there is one authoritative algorithm. Delete
+obsolete paths and update active in-repository callers directly when changing
+an internal contract; do not retain compatibility layers or transitional
+implementations. Avoid additive fixes that leave the original path in place.
 
 AudioPlayer has not been released, so compatibility with prior software
 releases is not required. Update active in-repository callers directly when
@@ -108,6 +109,36 @@ cost, worker cost, pool storage, algorithm buffers, adapter buffers, and total
 process memory when each is relevant. Inspect algorithmic complexity and data
 movement for optimization opportunities, then make an optimization only when
 the measurements and behavior contract support it.
+
+### Refactoring taste and performance review
+
+Judge maintainability by ownership boundaries and behavior, not by line count.
+Extract code when it separates cohesive responsibilities or makes a stable
+contract explicit; do not split solely to shorten a file, add layers around a
+simple operation, or preserve duplicate paths for compatibility. Keep UI
+presentation separate from domain decisions and persistence. Give state one clear
+owner, make side effects and failures observable at the owning boundary, and use
+named types when they prevent ambiguous values or invalid state combinations.
+Prefer one authoritative implementation for repeated business behavior; do not
+merge code merely because its syntax looks similar when its invariants differ.
+Review names, nesting, magic values, dead paths and comment accuracy alongside
+ownership; prefer direct control flow over defensive layers or failures that
+only stay hidden because of timing. Keep dependencies and docs aligned with the
+current implementation.
+
+Review complexity, data movement, and resource bounds alongside correctness:
+check nested scans, repeated sorting/serialization, avoidable allocations and copies,
+unbounded queues/caches, N+1 access, SQL query shape and batching, and I/O while
+holding locks. Keep heavy work off audio and UI/render hot paths. Hold locks only
+across the transition they protect; check transaction duration, lock granularity,
+work admission, contention, and cache-line sharing where relevant. For GPUI also
+check main-thread work, invalidation scope, input cadence, virtualization and
+asset loading. Keep the design testable and traceable. Verify production
+entry points; add or broaden tests only when risk warrants it.
+
+Use at most five concurrent subagents for the current refactor and keep their
+write scopes separate. Continue independent work while subagents or checks run;
+wait only when the next step depends on their result.
 
 When reporting a completed task, explain the algorithm and its data flow, name
 the measured metrics for performance-sensitive work, and state the validation
@@ -355,10 +386,10 @@ Do not call helpers that acquire `data.player.lock()` from inside an existing pl
 
 ### Async playback generation guards
 
-#### V2 to full-buffer load ownership
+#### windowed to full-buffer load ownership
 
-`AudioThreadRuntime::clear_streaming_sessions()` retires active and pending V2
-producers, unpublishes their RT views, disables V2 dispatch and clears autoplay
+`AudioThreadRuntime::clear_streaming_sessions()` retires active and pending windowed
+producers, unpublishes their RT views, disables windowed dispatch and clears autoplay
 readiness. Call it after `StopForLoad` has stopped output and at thread shutdown.
 An ordinary `Stop` retains the loaded session for stopped seeks/resume.
 
@@ -368,7 +399,7 @@ Leaving the previous session alive makes seek address old PCM with its old rate
 while `current_time_secs()` divides by the replacement buffer rate.
 
 Validation: stream 16 kHz, replace with a 48 kHz full buffer, pause and seek.
-Assert V2 disabled, RT slot empty, old producer reaped, exact 48 kHz position and
+Assert windowed disabled, RT slot empty, old producer reaped, exact 48 kHz position and
 no old-window seek requests. Also assert ordinary Stop preserves the session.
 See `full_buffer_load_retires_previous_stream_before_seeking_at_new_rate` and
 `continuation-qa/seek-retirement-runtime.json` (20, 12, 3 seconds exact).
@@ -419,7 +450,12 @@ shared.pending_buffer.store(Some(Arc::new(samples)));
 
 ```rust
 let generation = shared.load_generation.fetch_add(1, Ordering::AcqRel) + 1;
-let _ = cmd_tx.send(AudioCommand::LoadComplete { generation, result });
+if cmd_tx
+    .send(AudioCommand::LoadComplete { generation, result })
+    .is_err()
+{
+    log::debug!("Audio command loop ended before load completion was delivered");
+}
 
 if shared.preload_generation.load(Ordering::Acquire) != generation {
     return;
@@ -457,10 +493,10 @@ buffer promotion path.
 - All decoded PCM capacity, slot metadata, staging, resampler carry, current and
   pending buffers must hold an RAII reservation from the process-wide decoded
   memory ledger before allocation.
-- Streaming diagnostics live under the nested `streaming_v2` object and report
+- Streaming diagnostics live under the nested `windowed_streaming` object and report
   window geometry/residency, seek outcomes/latency, source seeks, worker
   lifecycle, shortfalls, and memory ownership. Do not expose queue-era fields.
-- Gapless pending full buffers may remain as a compatibility path, but they use
+- Gapless buffered PCM results are used for buffered-load cases, but they use
   the same memory ledger and must not become a second streaming transport.
 
 Required validation includes exact first audible frame after resident and source
@@ -594,103 +630,6 @@ fn recover_playback(&mut self, shared_state: &SharedState) -> AudioCommandFlow {
 
 The replacement stream is built first; parked streams are released only after
 playback is inactive or the audio thread exits.
-
----
-
-## Resample cache bulk I/O contract
-
-### 1. Scope / Trigger
-
-Apply this contract when changing decoded/resampled PCM disk-cache serialization
-in `crates/sumi-app/src/player/cache.rs`. A cache hit must not replace decoder/resampler work
-with millions of 8-byte filesystem calls.
-
-### 2. Signatures
-
-```rust
-pub fn save_cache_with_header(
-    path: &Path,
-    samples: &[f64],
-    sample_rate: u32,
-    channels: u32,
-) -> std::io::Result<()>;
-
-pub fn load_cache_with_header(
-    path: &Path,
-    expected_sr: u32,
-    expected_ch: u32,
-) -> Option<Vec<f64>>;
-```
-
-### 3. Contracts
-
-- Convert and transfer samples in reusable bounded chunks. The conversion
-  buffer must not exceed 8 MiB and must never scale to the whole track.
-- Do not call `File::write_all` or `File::read_exact` once per sample. Bulk I/O
-  must happen at the encoded chunk boundary.
-- V1 payload samples remain little-endian `f64` bytes and CRC32 covers the
-  payload bytes in file order.
-- Preserve the current bytes when the optimized implementation can do so
-  directly. Do not add a legacy slow path or migration adapter merely for
-  compatibility. If a future requirement truly changes the format, bump the
-  version and invalidate the disposable cache instead of accumulating readers.
-- Keep file I/O off the realtime audio callback; cache load/save belongs to the
-  existing background load path.
-
-### 4. Validation & Error Matrix
-
-| Condition | Required behavior |
-| --- | --- |
-| Zero channels or samples not divisible by channels | Save returns `InvalidInput` |
-| Magic, version, sample rate, or channel mismatch | Load rejects the cache |
-| Frame/sample arithmetic overflow | Load rejects before allocation |
-| File length differs from header layout | Load rejects before payload decode |
-| Truncated chunk read | Load rejects without publishing partial samples |
-| Payload CRC mismatch | Load rejects the complete decoded buffer |
-
-### 5. Good/Base/Bad Cases
-
-- Good: one 1 MiB conversion buffer is reused for chunked writes and one for
-  chunked reads; old V1 bytes load without a production compatibility branch.
-- Base: a small cache uses one right-sized chunk and preserves the same header,
-  payload bytes, and CRC.
-- Bad: wrapping the file while retaining per-sample conversion/I/O calls, or
-  reading the whole encoded track into a second track-sized byte vector.
-
-### 6. Tests Required
-
-- Compare the optimized writer against the legacy V1 byte shape across at least
-  one full chunk boundary plus a partial tail.
-- Load legacy V1 bytes through the optimized reader across the same boundary.
-- Reject checksum corruption, truncation, invalid layouts, and arithmetic
-  overflow.
-- Run the ignored 100 MiB cache benchmark before and after on the same host and
-  profile. Record all trials and medians; keep the change only when save and load
-  both materially improve.
-- Run `cargo test --lib` and check Clippy output for new warnings in the touched
-  module.
-
-### 7. Wrong vs Correct
-
-#### Wrong
-
-```rust
-for sample in samples {
-    file.write_all(&sample.to_le_bytes())?;
-}
-```
-
-#### Correct
-
-```rust
-for sample_chunk in samples.chunks(CHUNK_SAMPLES) {
-    encoded.clear();
-    for sample in sample_chunk {
-        encoded.extend_from_slice(&sample.to_le_bytes());
-    }
-    file.write_all(&encoded)?;
-}
-```
 
 ---
 
@@ -867,7 +806,7 @@ pub(crate) fn flush_append(/* reused scratch + owned buffer */) -> Result<(), St
 | Capacity exhaustion | Return an error rather than silently dropping or duplicating input frames. |
 | Resampler replacement | Never swap the resampler inside the callback; a new rate domain requires a new reserve computed off-thread. |
 | Default backend | Core defaults select `rubato` (pure Rust CoreSinc in 2.1). Test `RESAMPLER_BACKEND_NAME == "rust"` and verify that neither `soxr` nor `libsoxr-sys` appears in the resolved dependency graph. |
-| Cache identity | Persisted resampled PCM keys include the numerical implementation version and selected backend, in addition to source/rate/quality/phase. Bump that identity when core output changes so old SoXR PCM cannot bypass a new backend. |
+| Resampled PCM cache | No application-owned disk cache is active. Keep cache policy with the component that owns any future cache; do not retain readers for removed pre-release formats. |
 | Adapter memory | `working_buffer_bytes` counts reusable adapter PCM scratch only; core 2.1's Rust backend returns zero. Test exact ledger deltas across seek and teardown; do not infer zero total resampler memory (kernel/history setup storage is separate). |
 
 ### 4. Validation & Error Matrix
@@ -931,6 +870,19 @@ scratch.truncate(produced);
 - Each `processor/` module should have `#[cfg(test)] mod tests`
 - Use `AppDatabase::in_memory()` for database tests
 - Use `assert!((value - expected).abs() < 1e-10)` for floating-point comparisons
+
+Projection/model tests construct explicit input snapshots without starting an
+`AppRuntime`. Runtime startup, service subscriptions and device interaction stay
+in their integration tests. Schema layout assertions live in `app_database::schema::tests`;
+database entry-point tests exercise connection behavior and domain operations.
+See [test execution guide](../../../docs/testing.md) for ordinary, Loom, fixture,
+device and performance suites. Ignored acceptance tests keep explicit entrypoints
+and prerequisites; a normal workspace test run does not execute them.
+
+Use the smallest verification that covers the changed behavior and its risks.
+Run focused checks after a local fix; use the workspace suite for broad changes.
+Classify failures before changing production code or test expectations. Do not
+repeat an unchanged broad suite just to make a flaky test pass.
 
 ### What to test
 
@@ -1015,7 +967,7 @@ preserve that empty value and Cargo rejects it).
 
 - **Report** (no flag): complete measurements, no verdict, never fails on timing.
 - **`--check`**: deterministic integrity (finite/positive/non-empty); failure = exit 3.
-  `--enforce` is a deprecated alias of `--check`.
+  `bench_gate` accepts only `--check` for deterministic integrity or `--gate` for timing budgets. Rejecting `--enforce` prevents a removed alias from silently falling back to Report. Standalone benches may define unrelated measurement-specific flags.
 - **`--gate`**: budget gate against `benches/gate-specs/<bench>.gate.json`
   (override with `--gate-spec <path>`). Exit 0 passed, 1 budget failed,
   2 unsupported env / misconfigured spec, 3 integrity failed.
@@ -1099,6 +1051,7 @@ backpressure, source starvation without EOF, finite tails and joined shutdown.
 Keep source read-ahead separate from the callback's audible cursor, and observe
 allocation/free on both threads (thread-local observers do not aggregate them).
 
+
 Record the scheduler policy and concurrent build activity with paced delivery
 results. If the harness moves its next deadline after a late wake, it can consume
 slower than a real device; zero queue shortfalls does not qualify a continuously
@@ -1129,3 +1082,11 @@ stop/drop the stream before reading final counters, then join its worker.
 | `serde` / `serde_json` | Serialization | All JSON handling |
 | `rusqlite` | SQLite | All database operations |
 | `log` | Logging facade | All logging (use `log::info!`, `log::warn!`, etc.) |
+
+## Refactor Defaults
+
+Refactor along business ownership and actual caller boundaries, not file size alone. Prefer the smallest direct design that makes state ownership, validation, and side effects explicit. Extract shared logic only when its behavior and invariants are genuinely the same; do not add generic layers or wrappers for hypothetical reuse. For this unreleased product, update active in-repository callers and delete superseded code rather than preserving old-version shims.
+
+Validate external input once at the boundary and convert it into typed domain values. Keep state transitions testable apart from I/O. Use guard clauses, named constants, enums, bounded workers, and event-driven waits where they clarify the contract; do not replace an unnecessary wait with a polling loop or introduce locks in the real-time callback. Log errors once at the owning boundary with enough operation context to trace them; never swallow failures or recover panics into apparently valid state.
+
+Use characterization tests for behavior-changing cuts and add regression tests for demonstrated failures. Enforce the project's formatter, Clippy, and Python linter in CI. Measure performance changes with representative workloads; use batching, paging, bounded caches, and allocation profiling where observations show repeated work or resource pressure, rather than adding speculative caches.

@@ -1,4 +1,4 @@
-//! Streaming playback v2 primitives.
+//! Streaming playback windowed primitives.
 //!
 //! The player callback, persistent producer, and audio runtime consume these
 //! modules in production (`player/mod.rs`, `player/playback_config.rs`,

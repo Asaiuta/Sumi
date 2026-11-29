@@ -1,10 +1,8 @@
 //! Optional loopback control adapter; disabled instances own no thread or socket.
 pub mod config;
-mod http;
 mod secret;
 #[cfg(test)]
 mod tests;
-mod tools;
 
 use anyhow::{Context, Result, ensure};
 use rand::RngCore;
@@ -12,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     net::{Ipv4Addr, TcpListener},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::Mutex,
     thread::JoinHandle,
 };
 use sumi_app::application::AppServices;
@@ -184,18 +182,14 @@ impl Mcp {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let tools = tools::Tools {
-            services: self.services.clone(),
-            permits: Arc::new(tokio::sync::Semaphore::new(4)),
-            work: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
-        };
+        let services = self.services.clone();
         // Restart cancels only this server generation. Application shutdown
         // reaches it through the parent without acquiring the configuration lock.
         let cancellation = self.closing.child_token();
         let cancel = cancellation.clone();
         let worker = std::thread::Builder::new()
             .name("sumi-mcp".into())
-            .spawn(move || runtime.block_on(http::serve(listener, tools, key, cancel)))?;
+            .spawn(move || runtime.block_on(sumi_mcp::serve(listener, services, key, cancel)))?;
         state.running = Some(Running {
             cancellation,
             worker,

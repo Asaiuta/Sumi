@@ -61,7 +61,11 @@ fn main() {
     let args = std::env::args().collect::<Vec<_>>();
     let quick = args.iter().any(|arg| arg == "--quick");
     let heavy = args.iter().any(|arg| arg == "--heavy");
-    let (gate_mode, gate_spec, gate_self_test) = bench_gate::parse_args(&args);
+    let (gate_mode, gate_spec, gate_self_test) =
+        bench_gate::parse_args(&args).unwrap_or_else(|error| {
+            eprintln!("{error}");
+            std::process::exit(2);
+        });
     if gate_self_test {
         bench_gate::gate_self_test().expect("gate self-test failed");
         println!("bench_gate self_test=passed");
@@ -236,16 +240,18 @@ fn build_chain_bundle(scenario: Scenario) -> ChainBundle {
     );
 
     let (ctx, chain) = LockfreeDspContext::new(
+        sumi_app::player::DspContextParameters {
+            eq_params,
+            saturation_params,
+            crossfeed_params,
+            limiter_params,
+            volume_params,
+            noise_shaper_params,
+            dynamic_loudness_params,
+            dynamic_loudness_telemetry,
+        },
         CHANNELS,
         SAMPLE_RATE,
-        eq_params,
-        saturation_params,
-        crossfeed_params,
-        limiter_params,
-        volume_params,
-        noise_shaper_params,
-        dynamic_loudness_params,
-        dynamic_loudness_telemetry,
     )
     .expect("valid benchmark DSP context");
 

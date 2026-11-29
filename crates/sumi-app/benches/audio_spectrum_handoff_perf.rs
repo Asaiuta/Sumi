@@ -25,7 +25,11 @@ fn main() {
     let args = std::env::args().collect::<Vec<_>>();
     let quick = args.iter().any(|arg| arg == "--quick");
     let heavy = args.iter().any(|arg| arg == "--heavy");
-    let (gate_mode, gate_spec, gate_self_test) = bench_gate::parse_args(&args);
+    let (gate_mode, gate_spec, gate_self_test) =
+        bench_gate::parse_args(&args).unwrap_or_else(|error| {
+            eprintln!("{error}");
+            std::process::exit(2);
+        });
     if gate_self_test {
         bench_gate::gate_self_test().expect("gate self-test failed");
         println!("bench_gate self_test=passed");
@@ -260,10 +264,13 @@ fn consume_batch(
 
         analyzer.push(buffer);
         let spectrum = analyzer.spectrum().expect("complete spectrum window");
-        shared.spectrum_data.store(Arc::new(SpectrumFrame {
-            sample_rate: SAMPLE_RATE,
-            data: spectrum.to_vec(),
-        }));
+        sumi_app::player::bench_support::publish_spectrum_frame_for_bench(
+            shared,
+            SpectrumFrame {
+                sample_rate: SAMPLE_RATE,
+                data: spectrum.to_vec(),
+            },
+        );
         buffer.clear();
     }
 }

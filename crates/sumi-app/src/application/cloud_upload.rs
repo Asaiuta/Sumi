@@ -101,6 +101,8 @@ struct Active {
     id: u64,
     cancel: Cancellation,
     sent: Arc<AtomicU64>,
+    changed: watch::Sender<u64>,
+    last_progress: Arc<Mutex<Option<std::time::Instant>>>,
 }
 
 impl Queue {
@@ -377,6 +379,8 @@ fn claim(queue: &Queue) -> Option<(Account, Active, PathBuf)> {
         id: entry.row.id,
         cancel: Cancellation::default(),
         sent: Arc::default(),
+        changed: queue.changed.clone(),
+        last_progress: Arc::new(Mutex::new(None)),
     };
     let path = entry.path.clone();
     data.active = Some(active.clone());
@@ -501,6 +505,8 @@ mod tests {
             id: 2,
             cancel: active_cancel.clone(),
             sent: Arc::default(),
+            changed: queue.changed.clone(),
+            last_progress: Arc::new(Mutex::new(None)),
         };
         {
             let mut state = queue.state.lock();
@@ -560,6 +566,8 @@ mod tests {
                 id: 2,
                 cancel: Cancellation::default(),
                 sent: active_sent,
+                changed: queue.changed.clone(),
+                last_progress: Arc::new(Mutex::new(None)),
             });
         }
 

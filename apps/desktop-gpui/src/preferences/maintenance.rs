@@ -329,14 +329,15 @@ mod tests {
         prepare(&mut paths).unwrap();
         assert_eq!(paths.cache_dir, external.canonicalize().unwrap());
         assert!(!original.join("ncm-audio/song.part").exists());
-        fs::write(paths.cache_dir.join("decoded.bin"), []).unwrap();
+        fs::create_dir(paths.cache_dir.join("ncm-audio")).unwrap();
+        fs::write(paths.cache_dir.join("ncm-audio/song.flac"), []).unwrap();
         fs::write(&foreign, b"keep").unwrap();
         stage(&data, Action::ChangeCache(Some(original.clone()))).unwrap();
         prepare(&mut paths).unwrap();
         assert_eq!(paths.cache_dir, original);
         assert!(!data.join(LOCATION).exists());
         assert!(!original.join(OWNER).exists());
-        assert!(!external.join("decoded.bin").exists());
+        assert!(!external.join("ncm-audio/song.flac").exists());
         assert!(paths.cover_cache_dir.join("cover").exists());
         for file in [
             &paths.app_db_path,

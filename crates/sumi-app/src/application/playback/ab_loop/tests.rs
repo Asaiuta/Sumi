@@ -1,4 +1,5 @@
 use super::*;
+use crate::application::playback::lifecycle;
 use crate::application::test_support::{stage_ready_gapless_preload, test_app_state_for_analysis};
 use std::path::PathBuf;
 
@@ -11,11 +12,16 @@ impl Fixture {
     fn new() -> Self {
         let directory = std::env::temp_dir().join(format!("sumi-ab-api-{}", rand::random::<u64>()));
         let state = test_app_state_for_analysis(&directory, 30, 1);
-        let shared = state.player.lock().shared_state();
+        let shared = std::sync::Arc::clone(&state.player_shared);
         shared.sample_rate.store(8_000, Ordering::Release);
         shared.channels.store(1, Ordering::Release);
         shared.total_frames.store(8_000 * 60, Ordering::Release);
-        shared.audio_buffer.store(Arc::new(vec![0.0; 8_000 * 60]));
+        crate::player::bench_support::install_pcm_window_for_bench(
+            &shared,
+            &vec![0.0; 8_000 * 60],
+            1,
+            8_000,
+        );
         *shared.file_path.write() = Some("ab-fixture.wav".into());
         *shared.current_track_path.write() = Some("ab-fixture.wav".into());
         shared.state.store(PlayerState::Playing);
@@ -68,7 +74,7 @@ impl Drop for Fixture {
 fn ab_capture_uses_ordered_position_and_rejects_late_track_edits() {
     let fixture = Fixture::new();
     let state = fixture.state();
-    let shared = state.player.lock().shared_state();
+    let shared = std::sync::Arc::clone(&state.player_shared);
     let playback = fixture.services().playback();
     let generation = fixture.generation();
     let (release, wait) = std::sync::mpsc::channel();
@@ -91,7 +97,10 @@ fn ab_capture_uses_ordered_position_and_rejects_late_track_edits() {
     held.blocking_result().unwrap();
     assert_eq!(capture.blocking_result().unwrap().ab_loop.a, Some(3.0));
 
-    shared.load_generation.fetch_add(1, Ordering::AcqRel);
+    shared
+        .loading
+        .load_generation
+        .fetch_add(1, Ordering::AcqRel);
     assert!(matches!(
         playback
             .update_ab_loop(generation, AbLoopAction::SetB(6.0))
@@ -125,11 +134,11 @@ fn ab_single_point_clear_disables_atomically_and_preserves_the_other_point() {
 }
 
 #[test]
-fn ab_laps_do_not_write_history_sessions_or_transport_intent() {
+fn ab_seek_admission_does_not_write_history_sessions_or_transport_intent() {
     let fixture = Fixture::new();
     fixture.enable();
     let state = fixture.state();
-    let shared = state.player.lock().shared_state();
+    let shared = std::sync::Arc::clone(&state.player_shared);
     let runtime = state_view::build_runtime_snapshot(&state.player.lock());
     let session = state
         .app_db
@@ -139,8 +148,8 @@ fn ab_laps_do_not_write_history_sessions_or_transport_intent() {
     let sessions_before =
         serde_json::to_value(state.app_db.recent_playback_sessions(10).unwrap()).unwrap();
     let intent = state.playback.intent.load(Ordering::Acquire);
-    let revision = shared.seek_revision.load(Ordering::Acquire);
-    for lap in 0..3 {
+    let revision = shared.diagnostics.seek_revision.load(Ordering::Acquire);
+    for tick in 0..3 {
         shared
             .playback_clock
             .callback
@@ -148,11 +157,26 @@ fn ab_laps_do_not_write_history_sessions_or_transport_intent() {
             .store(48_000, Ordering::Release);
         assert!(supervise_tick(
             state,
-            Instant::now() + Duration::from_millis(lap * 50),
+            Instant::now() + Duration::from_millis(tick * 50),
             false
         ));
     }
-    assert_eq!(shared.seek_revision.load(Ordering::Acquire), revision + 3);
+    assert_eq!(
+        shared.diagnostics.seek_revision.load(Ordering::Acquire),
+        revision,
+        "seek revision belongs to the callback, not the supervisor"
+    );
+    assert_eq!(
+        state
+            .playback
+            .ab_loop
+            .pending
+            .lock()
+            .as_ref()
+            .unwrap()
+            .revision,
+        revision
+    );
     assert_eq!(state.playback.intent.load(Ordering::Acquire), intent);
     assert!(state
         .app_db
@@ -171,14 +195,14 @@ fn ab_pending_seek_has_one_request_and_timeout_disables_with_visible_error() {
     let fixture = Fixture::new();
     fixture.enable();
     let state = fixture.state();
-    let shared = state.player.lock().shared_state();
+    let shared = std::sync::Arc::clone(&state.player_shared);
     shared
         .playback_clock
         .callback
         .position_frames
         .store(48_000, Ordering::Release);
     let snapshot = state.player.lock().ab_loop_snapshot();
-    let revision = shared.seek_revision.load(Ordering::Acquire);
+    let revision = shared.diagnostics.seek_revision.load(Ordering::Acquire);
     let now = Instant::now();
     *state.playback.ab_loop.pending.lock() = Some(PendingSeek {
         generation: snapshot.generation,
@@ -190,7 +214,10 @@ fn ab_pending_seek_has_one_request_and_timeout_disables_with_visible_error() {
     for tick in 1..10 {
         supervise_tick(state, now + Duration::from_millis(tick * 50), false);
     }
-    assert_eq!(shared.seek_revision.load(Ordering::Acquire), revision);
+    assert_eq!(
+        shared.diagnostics.seek_revision.load(Ordering::Acquire),
+        revision
+    );
     assert_eq!(state.playback.intent.load(Ordering::Acquire), intent);
     supervise_tick(state, now + SEEK_TIMEOUT, false);
     let snapshot = state.player.lock().ab_loop_snapshot();
@@ -205,14 +232,14 @@ fn ab_pause_at_boundary_does_not_seek_resume_or_finalize_natural_end() {
     let fixture = Fixture::new();
     fixture.enable();
     let state = fixture.state();
-    let shared = state.player.lock().shared_state();
+    let shared = std::sync::Arc::clone(&state.player_shared);
     shared.state.store(PlayerState::Paused);
     shared
         .playback_clock
         .callback
         .position_frames
         .store(48_000, Ordering::Release);
-    let revision = shared.seek_revision.load(Ordering::Acquire);
+    let revision = shared.diagnostics.seek_revision.load(Ordering::Acquire);
     let runtime = state_view::build_runtime_snapshot(&state.player.lock());
     let session = state
         .app_db
@@ -220,9 +247,12 @@ fn ab_pause_at_boundary_does_not_seek_resume_or_finalize_natural_end() {
         .unwrap();
     *state.playback.active_session_id.lock() = Some(session);
     supervise_tick(state, Instant::now(), false);
-    queue_state::handle_natural_playback_end(state);
+    lifecycle::handle_natural_playback_end(state);
     assert_eq!(shared.state.load(), PlayerState::Paused);
-    assert_eq!(shared.seek_revision.load(Ordering::Acquire), revision);
+    assert_eq!(
+        shared.diagnostics.seek_revision.load(Ordering::Acquire),
+        revision
+    );
     assert_eq!(*state.playback.active_session_id.lock(), Some(session));
     assert!(state
         .app_db
@@ -235,7 +265,7 @@ fn ab_pause_at_boundary_does_not_seek_resume_or_finalize_natural_end() {
 fn ab_enable_withdraws_preload_and_disable_rearms_last_five_seconds() {
     let fixture = Fixture::new();
     let state = fixture.state();
-    let shared = state.player.lock().shared_state();
+    let shared = std::sync::Arc::clone(&state.player_shared);
     state
         .app_db
         .replace_queue_entries("active", &["ab-fixture.wav".into(), "next.wav".into()])
@@ -250,7 +280,10 @@ fn ab_enable_withdraws_preload_and_disable_rearms_last_five_seconds() {
     shared.total_frames.store(44_100 * 60, Ordering::Release);
     fixture.enable();
     assert!(!state.player.lock().can_preload_next_track());
-    assert!(!shared.pending_ready.load(Ordering::Acquire));
+    assert_eq!(
+        crate::player::current_preload_readiness(&shared),
+        crate::player::PendingPromotionReadiness::Unavailable
+    );
     assert_eq!(
         state.app_db.list_queue_entries("active").unwrap()[1].status,
         "queued"
@@ -260,10 +293,10 @@ fn ab_enable_withdraws_preload_and_disable_rearms_last_five_seconds() {
         .callback
         .position_frames
         .store(44_100 * 58, Ordering::Release);
-    shared.needs_preload.store(false, Ordering::Release);
+    shared.preload.needs_preload.store(false, Ordering::Release);
     fixture.update(AbLoopAction::SetEnabled(false));
     assert!(state.player.lock().can_preload_next_track());
-    assert!(shared.needs_preload.load(Ordering::Acquire));
+    assert!(shared.preload.needs_preload.load(Ordering::Acquire));
 }
 
 #[test]
@@ -310,13 +343,16 @@ async fn ab_supervisor_disabled_state_is_idle_and_shutdown_is_joined() {
     let fixture = Fixture::new();
     let state = fixture.state();
     let supervisor = spawn_supervisor(state);
-    let shared = state.player.lock().shared_state();
-    let revision = shared.seek_revision.load(Ordering::Acquire);
+    let shared = std::sync::Arc::clone(&state.player_shared);
+    let revision = shared.diagnostics.seek_revision.load(Ordering::Acquire);
     state.closing.cancel();
     tokio::time::timeout(Duration::from_secs(1), supervisor)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(shared.seek_revision.load(Ordering::Acquire), revision);
+    assert_eq!(
+        shared.diagnostics.seek_revision.load(Ordering::Acquire),
+        revision
+    );
     assert!(!*state.playback.ab_loop.active.borrow());
 }

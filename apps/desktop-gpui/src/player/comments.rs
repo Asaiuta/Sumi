@@ -4,7 +4,6 @@ use crate::{
     controls::{ActionButton, tint},
     menu::MenuItem,
     modal::{FocusRestore, Presentation},
-    model::Playback,
     theme::{circle, colors},
     typography::label,
 };
@@ -155,17 +154,24 @@ impl CommentsDialog {
         }
     }
 
-    pub fn open(&mut self, playback: &Playback, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open(
+        &mut self,
+        title: &str,
+        artist: &str,
+        track_id: Option<TrackId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.generation = self.generation.wrapping_add(1);
         self.open = true;
-        self.title = if playback.title.trim().is_empty() {
+        self.title = if title.trim().is_empty() {
             crate::tr!("library.songs").to_owned()
         } else {
-            playback.title.clone()
+            title.to_owned()
         };
-        self.song_id = playback.track_id;
-        self.artist = (!playback.artist.trim().is_empty()).then(|| playback.artist.clone());
-        self.source = CommentSource::for_track(playback.track_id);
+        self.song_id = track_id;
+        self.artist = (!artist.trim().is_empty()).then(|| artist.to_owned());
+        self.source = CommentSource::for_track(track_id);
         self.tab = Tab::Hot;
         self.pages = std::array::from_fn(|_| PageState::default());
         self.restore_focus.capture(window, cx);

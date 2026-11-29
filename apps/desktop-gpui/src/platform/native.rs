@@ -283,7 +283,8 @@ impl NativeHost {
             } else {
                 SW_SHOW
             };
-            let _ = ShowWindow(self.hwnd, command);
+            // ShowWindow returns the previous visibility state, not a status.
+            let _previous_visibility = ShowWindow(self.hwnd, command);
         }
         self.ensure_window()?;
         unsafe {
@@ -303,8 +304,9 @@ impl NativeHost {
     pub fn hide(&self) -> Result<()> {
         self.ensure_window()?;
         unsafe {
-            let _ = SendMessageW(self.hwnd, WM_CANCELMODE, None, None);
-            let _ = ShowWindow(self.hwnd, SW_HIDE);
+            SendMessageW(self.hwnd, WM_CANCELMODE, None, None);
+            // ShowWindow returns the previous visibility state, not a status.
+            let _previous_visibility = ShowWindow(self.hwnd, SW_HIDE);
         }
         self.ensure_window()?;
         ensure!(
@@ -369,7 +371,11 @@ impl NativeHost {
             self.tray_present = true;
             data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
             if !Shell_NotifyIconW(NIM_SETVERSION, &data).as_bool() {
-                let _ = Shell_NotifyIconW(NIM_DELETE, &data);
+                if !Shell_NotifyIconW(NIM_DELETE, &data).as_bool() {
+                    log::debug!(
+                        "Could not remove the notification icon after version setup failed"
+                    );
+                }
                 self.tray_present = false;
                 bail!("notification icon version 4 is unavailable");
             }
@@ -404,12 +410,16 @@ impl Drop for NativeHost {
         self.media = None;
         self.taskbar = None;
         unsafe {
-            let _ = super::taskbar_preview::set_window_preview(self.hwnd.0.cast(), false);
+            if let Err(error) =
+                super::taskbar_preview::set_window_preview(self.hwnd.0.cast(), false)
+            {
+                log::debug!("Could not disable the taskbar preview during shutdown: {error}");
+            }
             *self.callback.as_ref().cover_preview.borrow_mut() = Default::default();
             // NIM_DELETE identifies a shell resource by (HWND, id); it remains
             // necessary even if the owner HWND has already been destroyed.
-            if self.tray_present {
-                let _ = Shell_NotifyIconW(NIM_DELETE, &self.notify_data());
+            if self.tray_present && !Shell_NotifyIconW(NIM_DELETE, &self.notify_data()).as_bool() {
+                log::debug!("Could not remove the notification icon during shutdown");
             }
             let state = self.callback.as_ref();
             if state.attached.get()
@@ -446,7 +456,9 @@ unsafe extern "system" fn subclass_proc(
         state.attached.set(false);
         let reclaim = !state.owned_by_host.get();
         unsafe {
-            let _ = RemoveWindowSubclass(hwnd, Some(subclass_proc), id);
+            if !RemoveWindowSubclass(hwnd, Some(subclass_proc), id).as_bool() {
+                log::debug!("Could not remove the native subclass during WM_NCDESTROY");
+            }
             if reclaim {
                 drop(Box::from_raw(pointer));
             }
@@ -548,8 +560,8 @@ impl OwnedIcon {
 }
 impl Drop for OwnedIcon {
     fn drop(&mut self) {
-        unsafe {
-            let _ = DestroyIcon(self.0);
+        if let Err(error) = unsafe { DestroyIcon(self.0) } {
+            log::warn!("Could not destroy an owned tray icon: {error}");
         }
     }
 }
@@ -760,8 +772,12 @@ pub(super) fn show_popup(hwnd: isize, rect: [i32; 4]) -> Result<()> {
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
             )?;
         }
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        let _ = SetForegroundWindow(hwnd);
+        // ShowWindow returns the previous visibility state, not a status.
+        let _previous_visibility = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        ensure!(
+            SetForegroundWindow(hwnd).as_bool() || GetForegroundWindow() == hwnd,
+            "Windows denied tray popup activation"
+        );
         ensure!(
             GetForegroundWindow() == hwnd,
             "Windows denied tray popup activation"
@@ -823,8 +839,9 @@ mod tests {
         struct HiddenWindow(HWND);
         impl Drop for HiddenWindow {
             fn drop(&mut self) {
-                unsafe {
-                    let _ = DestroyWindow(self.0);
+                // SAFETY: this test owns the hidden HWND and destroys it once in Drop.
+                if let Err(error) = unsafe { DestroyWindow(self.0) } {
+                    log::warn!("Could not destroy the hidden test window: {error}");
                 }
             }
         }

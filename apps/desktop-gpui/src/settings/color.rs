@@ -208,6 +208,177 @@ impl ColorField {
             )
     }
 }
+impl ColorField {
+    fn palette_panel(
+        &mut self,
+        scale: f32,
+        colors: crate::theme::Colors,
+        progress: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let u = |value| px(value * scale);
+        let hue = from_hsv([self.hsv[0], 1., 1.]);
+        let thumb = |diameter: f32| {
+            div()
+                .absolute()
+                .size(u(diameter))
+                .rounded_full()
+                .border(u(2.))
+                .border_color(rgb(tokens::WHITE))
+                .shadow_sm()
+        };
+        let plane = self
+            .region(Axis::Plane, cx)
+            .size(u(176.))
+            .rounded(u(8.))
+            .overflow_hidden()
+            .cursor_crosshair()
+            .bg(linear_gradient(
+                90.,
+                linear_color_stop(rgb(tokens::WHITE), 0.),
+                linear_color_stop(rgb(hue), 1.),
+            ))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(u(8.))
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(tint(tokens::BLACK, 0.), 0.),
+                        linear_color_stop(rgb(tokens::BLACK), 1.),
+                    )),
+            )
+            .child(
+                thumb(14.)
+                    .left(u((176. * self.hsv[1]).clamp(7., 169.) - 7.))
+                    .top(u((176. * (1. - self.hsv[2])).clamp(7., 169.) - 7.)),
+            );
+        let stops = [
+            0xff0000, 0xffff00, 0x00ff00, 0x00ffff, 0x0000ff, 0xff00ff, 0xff0000,
+        ];
+        let hue_bar = self
+            .region(Axis::Hue, cx)
+            .w_full()
+            .h(u(12.))
+            .cursor_pointer()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded_full()
+                    .overflow_hidden()
+                    .flex()
+                    .children(stops.windows(2).enumerate().map(|(i, c)| {
+                        div()
+                            .h_full()
+                            .flex_1()
+                            .when(i == 0, |el| el.rounded_l(u(6.)))
+                            .when(i == 5, |el| el.rounded_r(u(6.)))
+                            .bg(linear_gradient(
+                                90.,
+                                linear_color_stop(rgb(c[0]), 0.),
+                                linear_color_stop(rgb(c[1]), 1.),
+                            ))
+                    })),
+            )
+            .child(
+                thumb(16.)
+                    .top(u(-2.))
+                    .left(u((176. * self.hsv[0]).clamp(8., 168.) - 8.))
+                    .bg(rgb(hue)),
+            );
+        let alpha_bar = self
+            .region(Axis::Alpha, cx)
+            .w_full()
+            .h(u(12.))
+            .cursor_pointer()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded_full()
+                    .overflow_hidden()
+                    .child(checkerboard(scale).absolute().size_full())
+                    .child(div().absolute().inset_0().bg(linear_gradient(
+                        90.,
+                        linear_color_stop(tint(self.color.rgb, 0.), 0.),
+                        linear_color_stop(rgb(self.color.rgb), 1.),
+                    ))),
+            )
+            .child(
+                thumb(16.)
+                    .top(u(-2.))
+                    .left(u((176. * self.color.alpha).clamp(8., 168.) - 8.))
+                    .bg(tint(self.color.rgb, self.color.alpha)),
+            );
+        let events = cx.entity().downgrade();
+        div()
+            .id("theme-color-panel")
+            .role(Role::Dialog)
+            .track_focus(&self.focus)
+            .key_context("ColorPicker")
+            .w(u(200.))
+            .p(u(12.))
+            .rounded(u(12.))
+            .bg(rgb(colors.bright))
+            .shadow_lg()
+            .occlude()
+            .opacity(progress)
+            .relative()
+            .top(u(-4. * (1. - progress)))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(plane)
+            .child(hue_bar)
+            .when(self.target.alpha(), |el| el.child(alpha_bar))
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        let moved = events.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Bubble {
+                                let _ = moved.update(cx, |this, cx| {
+                                    match (this.drag, event.dragging()) {
+                                        (Some(axis), true) => {
+                                            this.pick(axis, event.position, window, cx)
+                                        }
+                                        (Some(_), false) => this.finish_drag(cx),
+                                        (None, _) => {}
+                                    }
+                                });
+                            }
+                        });
+                        let released = events.clone();
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                                let _ = released.update(cx, |this, cx| {
+                                    if let Some(axis) = this.drag {
+                                        this.pick(axis, event.position, window, cx);
+                                    }
+                                    this.finish_drag(cx);
+                                });
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                if this.open && !this.trigger_bounds.contains(event.position) {
+                    this.close(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Cancel, window, cx| {
+                this.close(window, cx);
+                cx.stop_propagation();
+            }))
+    }
+}
+
 impl Render for ColorField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scale = self.scale;
@@ -270,172 +441,7 @@ impl Render for ColorField {
             .anchor(Anchor::TopRight)
             .offset(u(8.));
         if presence.should_render() {
-            let hue = from_hsv([self.hsv[0], 1., 1.]);
-            let thumb = |diameter: f32| {
-                div()
-                    .absolute()
-                    .size(u(diameter))
-                    .rounded_full()
-                    .border(u(2.))
-                    .border_color(rgb(tokens::WHITE))
-                    .shadow_sm()
-            };
-            let plane = self
-                .region(Axis::Plane, cx)
-                .size(u(176.))
-                .rounded(u(8.))
-                .overflow_hidden()
-                .cursor_crosshair()
-                .bg(linear_gradient(
-                    90.,
-                    linear_color_stop(rgb(tokens::WHITE), 0.),
-                    linear_color_stop(rgb(hue), 1.),
-                ))
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded(u(8.))
-                        .bg(linear_gradient(
-                            180.,
-                            linear_color_stop(tint(tokens::BLACK, 0.), 0.),
-                            linear_color_stop(rgb(tokens::BLACK), 1.),
-                        )),
-                )
-                .child(
-                    thumb(14.)
-                        .left(u((176. * self.hsv[1]).clamp(7., 169.) - 7.))
-                        .top(u((176. * (1. - self.hsv[2])).clamp(7., 169.) - 7.)),
-                );
-            let stops = [
-                0xff0000, 0xffff00, 0x00ff00, 0x00ffff, 0x0000ff, 0xff00ff, 0xff0000,
-            ];
-            let hue_bar = self
-                .region(Axis::Hue, cx)
-                .w_full()
-                .h(u(12.))
-                .cursor_pointer()
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded_full()
-                        .overflow_hidden()
-                        .flex()
-                        .children(stops.windows(2).enumerate().map(|(i, c)| {
-                            div()
-                                .h_full()
-                                .flex_1()
-                                .when(i == 0, |el| el.rounded_l(u(6.)))
-                                .when(i == 5, |el| el.rounded_r(u(6.)))
-                                .bg(linear_gradient(
-                                    90.,
-                                    linear_color_stop(rgb(c[0]), 0.),
-                                    linear_color_stop(rgb(c[1]), 1.),
-                                ))
-                        })),
-                )
-                .child(
-                    thumb(16.)
-                        .top(u(-2.))
-                        .left(u((176. * self.hsv[0]).clamp(8., 168.) - 8.))
-                        .bg(rgb(hue)),
-                );
-            let alpha_bar = self
-                .region(Axis::Alpha, cx)
-                .w_full()
-                .h(u(12.))
-                .cursor_pointer()
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded_full()
-                        .overflow_hidden()
-                        .child(checkerboard(scale).absolute().size_full())
-                        .child(div().absolute().inset_0().bg(linear_gradient(
-                            90.,
-                            linear_color_stop(tint(self.color.rgb, 0.), 0.),
-                            linear_color_stop(rgb(self.color.rgb), 1.),
-                        ))),
-                )
-                .child(
-                    thumb(16.)
-                        .top(u(-2.))
-                        .left(u((176. * self.color.alpha).clamp(8., 168.) - 8.))
-                        .bg(tint(self.color.rgb, self.color.alpha)),
-                );
-            let events = cx.entity().downgrade();
-            let panel = div()
-                .id("theme-color-panel")
-                .role(Role::Dialog)
-                .track_focus(&self.focus)
-                .key_context("ColorPicker")
-                .w(u(200.))
-                .p(u(12.))
-                .rounded(u(12.))
-                .bg(rgb(colors.bright))
-                .shadow_lg()
-                .occlude()
-                .opacity(presence.progress)
-                .relative()
-                .top(u(-4. * (1. - presence.progress)))
-                .flex()
-                .flex_col()
-                .gap(u(10.))
-                .child(plane)
-                .child(hue_bar)
-                .when(self.target.alpha(), |el| el.child(alpha_bar))
-                .child(
-                    canvas(
-                        |_, _, _| {},
-                        move |_, _, window, _| {
-                            let moved = events.clone();
-                            window.on_mouse_event(
-                                move |event: &MouseMoveEvent, phase, window, cx| {
-                                    if phase == DispatchPhase::Bubble {
-                                        let _ = moved.update(cx, |this, cx| {
-                                            match (this.drag, event.dragging()) {
-                                                (Some(axis), true) => {
-                                                    this.pick(axis, event.position, window, cx)
-                                                }
-                                                (Some(_), false) => this.finish_drag(cx),
-                                                (None, _) => {}
-                                            }
-                                        });
-                                    }
-                                },
-                            );
-                            let released = events.clone();
-                            window.on_mouse_event(
-                                move |event: &MouseUpEvent, phase, window, cx| {
-                                    if phase == DispatchPhase::Bubble
-                                        && event.button == MouseButton::Left
-                                    {
-                                        let _ = released.update(cx, |this, cx| {
-                                            if let Some(axis) = this.drag {
-                                                this.pick(axis, event.position, window, cx);
-                                            }
-                                            this.finish_drag(cx);
-                                        });
-                                    }
-                                },
-                            );
-                        },
-                    )
-                    .absolute()
-                    .size_full(),
-                )
-                .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    if this.open && !this.trigger_bounds.contains(event.position) {
-                        this.close(window, cx);
-                    }
-                }))
-                .on_action(cx.listener(|this, _: &Cancel, window, cx| {
-                    this.close(window, cx);
-                    cx.stop_propagation();
-                }));
-            popup = popup.content(panel);
+            popup = popup.content(self.palette_panel(scale, colors, presence.progress, cx));
         }
         div().flex().items_center().gap(u(8.)).child(popup).child(
             div()

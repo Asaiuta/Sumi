@@ -26,7 +26,7 @@ pub(crate) mod event_type {
     pub(crate) const AUDIO_SETTINGS_CHANGED: &str = "audio_settings_changed";
 }
 
-#[allow(dead_code)] // canonical registry of WS event names; consumed by tests and used as the contract surface
+#[cfg(test)]
 pub(crate) const KNOWN_EVENT_TYPES: &[&str] = &[
     event_type::LOADING_PROGRESS,
     event_type::LOAD_COMPLETE,

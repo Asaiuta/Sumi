@@ -190,11 +190,7 @@ impl TrackRow {
             window,
             cx,
         );
-        let ink = if self.current && selection.is_none() {
-            crate::theme::colors(cx).accent
-        } else {
-            crate::theme::colors(cx).ink
-        };
+        let ink = if active { colors.accent } else { colors.ink };
         let id = self.id.clone();
         let hover = pointer.clone();
         let down = pointer.clone();
@@ -208,11 +204,7 @@ impl TrackRow {
             .flex()
             .justify_center()
             .font_weight(FontWeight::BOLD)
-            .text_color(rgb(if active {
-                crate::theme::colors(cx).accent
-            } else {
-                crate::theme::colors(cx).muted
-            }));
+            .text_color(rgb(if active { colors.accent } else { colors.muted }));
         let index = if let Some(selected) = selection {
             index.child(
                 crate::controls::checkbox(
@@ -260,7 +252,7 @@ impl TrackRow {
                     .gap(px(12.))
                     .rounded(px(if compact { 8. } else { 12. }))
                     .when(!compact, |el| el.border_2())
-                    .border_color(tint(crate::theme::colors(cx).accent, border))
+                    .border_color(tint(colors.accent, border))
                     .bg(fill)
                     .relative()
                     .cursor_pointer()
@@ -286,93 +278,102 @@ impl TrackRow {
                         })
                     })
                     .child(index)
+                    .child(self.columns(compact, active, selection, cover, colors)),
+            )
+    }
+
+    fn columns(
+        self,
+        compact: bool,
+        active: bool,
+        selection: Option<bool>,
+        cover: f32,
+        colors: crate::theme::Colors,
+    ) -> Div {
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .size(px(cover))
+                    .flex_shrink_0()
+                    .rounded(px(if compact { 6. } else { 8. }))
+                    .overflow_hidden()
+                    .child(self.artwork),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(if compact { 2. } else { 4. }))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .text_size(px(if compact { 14. } else { 16. }))
+                            .line_height(px(if compact { 20. } else { 24. }))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if active { colors.accent } else { colors.ink }))
+                            .truncate()
+                            .child(self.title),
+                    )
+                    .child(
+                        div()
                             .flex()
                             .items_center()
-                            .gap(px(12.))
-                            .child(
-                                div()
-                                    .size(px(cover))
-                                    .flex_shrink_0()
-                                    .rounded(px(if compact { 6. } else { 8. }))
-                                    .overflow_hidden()
-                                    .child(self.artwork),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(if compact { 2. } else { 4. }))
-                                    .child(
-                                        div()
-                                            .text_size(px(if compact { 14. } else { 16. }))
-                                            .line_height(px(if compact { 20. } else { 24. }))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(ink))
-                                            .truncate()
-                                            .child(self.title),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(4.))
-                                            .text_size(px(if compact { 12. } else { 14. }))
-                                            .line_height(px(if compact { 16. } else { 20. }))
-                                            .text_color(if active {
-                                                tint(crate::theme::colors(cx).accent, 0.7)
-                                            } else {
-                                                rgb(crate::theme::colors(cx).muted).into()
-                                            })
-                                            .child(self.subtitle),
-                                    ),
-                            ),
-                    )
-                    .when_some(self.album, |el, album| {
-                        el.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(if active {
-                                    tint(crate::theme::colors(cx).accent, 0.7)
-                                } else {
-                                    rgb(crate::theme::colors(cx).ink).into()
-                                })
-                                .child(album),
-                        )
-                    })
-                    .child(
-                        div()
-                            .w(px(48.))
-                            .flex_shrink_0()
-                            .flex()
-                            .justify_center()
-                            .when(selection.is_none(), |el| el.child(self.like)),
-                    )
-                    .child(
-                        div()
-                            .w(px(64.))
-                            .flex_shrink_0()
-                            .text_center()
-                            .text_color(rgb(crate::theme::colors(cx).muted))
-                            .child(self.duration),
-                    )
-                    .when_some(self.size, |el, size| {
-                        el.child(
-                            div()
-                                .w(px(64.))
-                                .flex_shrink_0()
-                                .text_center()
-                                .text_color(rgb(crate::theme::colors(cx).muted))
-                                .child(size),
-                        )
-                    }),
+                            .gap(px(4.))
+                            .text_size(px(if compact { 12. } else { 14. }))
+                            .line_height(px(if compact { 16. } else { 20. }))
+                            .text_color(if active {
+                                tint(colors.accent, 0.7)
+                            } else {
+                                rgb(colors.muted).into()
+                            })
+                            .child(self.subtitle),
+                    ),
             )
+            .when_some(self.album, |el, album| {
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(if active {
+                            tint(colors.accent, 0.7)
+                        } else {
+                            rgb(colors.ink).into()
+                        })
+                        .child(album),
+                )
+            })
+            .child(
+                div()
+                    .w(px(48.))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .when(selection.is_none(), |el| el.child(self.like)),
+            )
+            .child(
+                div()
+                    .w(px(64.))
+                    .flex_shrink_0()
+                    .text_center()
+                    .text_color(rgb(colors.muted))
+                    .child(self.duration),
+            )
+            .when_some(self.size, |el, size| {
+                el.child(
+                    div()
+                        .w(px(64.))
+                        .flex_shrink_0()
+                        .text_center()
+                        .text_color(rgb(colors.muted))
+                        .child(size),
+                )
+            })
     }
 }

@@ -14,10 +14,10 @@ impl CloudView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if let Some(focus) = self.match_exit.take_focus(window, cx) {
+        if let Some(focus) = self.matching.exit.take_focus(window, cx) {
             window.focus(&focus, cx);
         }
-        let Some(dialog) = &self.matching else {
+        let Some(dialog) = &self.matching.dialog else {
             return div().into_any_element();
         };
         let p = Presentation::sample("cloud-match", true, window, cx);
@@ -144,6 +144,7 @@ impl CloudView {
                 let _ = view.update(cx, |this, cx| {
                     let input_focused = this
                         .matching
+                        .dialog
                         .as_ref()
                         .is_some_and(|d| d.input.focus_handle(cx).contains_focused(window, cx));
                     if input_focused {
@@ -173,7 +174,7 @@ impl CloudView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(dialog) = &self.matching else {
+        let Some(dialog) = &self.matching.dialog else {
             return div().into_any_element();
         };
         let entry = &dialog.candidates[index];
@@ -231,7 +232,7 @@ impl CloudView {
                     .child(crate::model::timestamp(entry.duration)),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
-                if let Some(dialog) = &mut this.matching {
+                if let Some(dialog) = &mut this.matching.dialog {
                     dialog.selected = Some(index);
                     dialog.error = None;
                     window.focus(&dialog.focus, cx);

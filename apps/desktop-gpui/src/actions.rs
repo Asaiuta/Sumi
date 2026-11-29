@@ -22,6 +22,12 @@ pub enum Action {
     SetShuffle(crate::model::ShuffleMode),
     ToggleLike,
     DesktopLyricsSettings,
+    Navigate(crate::navigation::Route),
+    SongComments {
+        title: String,
+        artist: String,
+        track_id: Option<sumi_app::TrackId>,
+    },
     #[cfg(all(windows, feature = "native-probe"))]
     Probe(crate::native_probe::UiRequest),
 }
@@ -100,9 +106,8 @@ pub fn dispatch(action: Action, cx: &mut App) {
         }
         Action::ToggleLike => {
             let client = owner.client.clone();
-            let track = crate::likes::playback_id(
-                &client.playback.lock().expect("playback state poisoned"),
-            );
+            let playback = client.state.snapshot().playback.clone();
+            let track = crate::likes::playback_id(&playback);
             let result = match track {
                 Some(crate::selection::TrackRef::Local(id)) => client.likes.toggle(id),
                 Some(crate::selection::TrackRef::Online(id)) => client
@@ -128,15 +133,8 @@ pub fn dispatch(action: Action, cx: &mut App) {
             return;
         }
         let owner = cx.global::<Controller>();
-        let command = shortcut_command(
-            *shortcut,
-            &owner
-                .client
-                .playback
-                .lock()
-                .expect("playback state poisoned"),
-            Instant::now(),
-        );
+        let snapshot = owner.client.state.snapshot();
+        let command = shortcut_command(*shortcut, &snapshot.playback, Instant::now());
         if let Some(command) = command {
             owner.client.send(command);
             return;
@@ -163,29 +161,68 @@ pub(crate) fn dispatch_view(action: Action, cx: &mut App) {
             crate::native_probe::run_ui(request.clone(), &shell, &settings, &player, window, cx);
             return;
         }
-        let _ = player.update(cx, |player, cx| player.dismiss_toolbox(window, cx));
+        if let Err(error) = player.update(cx, |player, cx| player.dismiss_toolbox(window, cx)) {
+            log::warn!("Could not dismiss the player toolbox before dispatch: {error}");
+        }
         crate::menu::dismiss(window, cx);
         match action {
+            Action::Navigate(ref route) => {
+                if let Err(error) =
+                    shell.update(cx, |shell, cx| shell.navigate(route.clone(), window, cx))
+                {
+                    log::warn!("Could not navigate to {route:?}: {error}");
+                }
+            }
+            Action::SongComments {
+                ref title,
+                ref artist,
+                track_id,
+            } => {
+                if let Err(error) = player.update(cx, |player, cx| {
+                    player.open_track_comments(title, artist, track_id, window, cx)
+                }) {
+                    log::warn!("Could not open track comments: {error}");
+                }
+            }
             Action::RequestClose => {
-                let _ = close.update(cx, |close, cx| close.open(window, cx));
+                if let Err(error) = close.update(cx, |close, cx| close.open(window, cx)) {
+                    log::warn!("Could not open the close dialog: {error}");
+                }
             }
             Action::DesktopLyricsSettings => {
-                let _ = shell.update(cx, |shell, cx| shell.open_external_lyrics(window, cx));
+                if let Err(error) =
+                    shell.update(cx, |shell, cx| shell.open_external_lyrics(window, cx))
+                {
+                    log::warn!("Could not open desktop lyrics settings: {error}");
+                }
             }
             Action::Shortcut(shortcut) => match shortcut {
                 shortcuts::Action::Settings => {
-                    let _ = settings.update(cx, |settings, cx| settings.open(window, cx));
+                    if let Err(error) =
+                        settings.update(cx, |settings, cx| settings.open(window, cx))
+                    {
+                        log::warn!("Could not open settings: {error}");
+                    }
                 }
                 shortcuts::Action::Search => {
-                    let _ = shell.update(cx, |shell, cx| shell.open_search(window, cx));
+                    if let Err(error) = shell.update(cx, |shell, cx| shell.open_search(window, cx))
+                    {
+                        log::warn!("Could not open search: {error}");
+                    }
                 }
                 shortcuts::Action::OpenPlayer | shortcuts::Action::ClosePlayer => {
-                    let _ = player.update(cx, |player, cx| {
+                    if let Err(error) = player.update(cx, |player, cx| {
                         player.show_player(shortcut == shortcuts::Action::OpenPlayer, window, cx);
-                    });
+                    }) {
+                        log::warn!("Could not update player visibility: {error}");
+                    }
                 }
                 shortcuts::Action::Queue => {
-                    let _ = player.update(cx, |player, cx| player.toggle_queue(window, cx));
+                    if let Err(error) =
+                        player.update(cx, |player, cx| player.toggle_queue(window, cx))
+                    {
+                        log::warn!("Could not toggle the playback queue: {error}");
+                    }
                 }
                 _ => unreachable!("window-free shortcut already dispatched"),
             },

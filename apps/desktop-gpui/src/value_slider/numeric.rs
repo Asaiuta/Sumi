@@ -60,6 +60,7 @@ fn normalized(value: f32) -> f32 {
 /// dropping a view cannot deliver a cancellation event to an already dropped owner.
 pub struct NumericSlider {
     state: Entity<SliderState>,
+    focus: FocusHandle,
     style: SliderStyle,
     fill: super::SliderFill,
     label: SharedString,
@@ -111,6 +112,7 @@ impl NumericSlider {
         });
         Self {
             state,
+            focus: cx.focus_handle().tab_stop(true),
             style: SliderStyle {
                 ink: 0,
                 track: tint(tokens::BLACK, 0.25),
@@ -236,21 +238,44 @@ impl Render for NumericSlider {
             .h(px(self.style.height))
             .cursor_pointer()
             .when(self.disabled, |el| el.cursor_not_allowed())
-            .child(primitive::render(
-                &self.state,
-                primitive::Appearance {
-                    style: self.style,
-                    ratio: self.state.read(cx).value().end(),
-                    thumb: self.style.thumb,
-                    fill: self.fill,
-                    disabled: self.disabled,
-                    label: self.label.clone(),
-                    vertical_bleed: self.style.rail * 0.4,
-                    overlay: None,
-                    horizontal_thumb_x: None,
-                },
-                |_, _, _| {},
-            ))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.disabled || !this.active || !this.visible {
+                    return;
+                }
+                let state = this.state.read(cx);
+                let step = state.accessibility_step();
+                let delta = match event.keystroke.key.as_str() {
+                    "up" | "right" => step,
+                    "down" | "left" => -step,
+                    "pageup" => step * 10.,
+                    "pagedown" => -step * 10.,
+                    "home" => state.min_value() - state.value().end(),
+                    "end" => state.max_value() - state.value().end(),
+                    _ => return,
+                };
+                this.state.update(cx, |state, cx| {
+                    state.step_thumb(false, delta, window, cx);
+                });
+                cx.stop_propagation();
+            }))
+            .child(
+                primitive::render(
+                    &self.state,
+                    primitive::Appearance {
+                        style: self.style,
+                        ratio: self.state.read(cx).value().end(),
+                        thumb: self.style.thumb,
+                        fill: self.fill,
+                        disabled: self.disabled,
+                        label: self.label.clone(),
+                        vertical_bleed: self.style.rail * 0.4,
+                        overlay: None,
+                        horizontal_thumb_x: None,
+                    },
+                    |_, _, _| {},
+                )
+                .when(!self.disabled, |slider| slider.track_focus(&self.focus)),
+            )
     }
 }
 

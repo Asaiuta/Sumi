@@ -1,4 +1,5 @@
 use super::*;
+use crate::application::playback::lifecycle;
 use crate::application::test_support::{
     render_across_track_end, stage_ready_gapless_preload, test_app_state_for_analysis,
 };
@@ -13,11 +14,16 @@ impl Fixture {
     fn new() -> Self {
         let directory = std::env::temp_dir().join(format!("sumi-timer-{}", rand::random::<u64>()));
         let state = test_app_state_for_analysis(&directory, 30, 1);
-        let shared = state.player.lock().shared_state();
+        let shared = std::sync::Arc::clone(&state.player_shared);
         shared.sample_rate.store(8000, Ordering::Release);
         shared.channels.store(1, Ordering::Release);
         shared.total_frames.store(8000 * 60, Ordering::Release);
-        shared.audio_buffer.store(Arc::new(vec![0.; 8000 * 60]));
+        crate::player::bench_support::install_pcm_window_for_bench(
+            &shared,
+            &vec![0.; 8000 * 60],
+            1,
+            8_000,
+        );
         *shared.file_path.write() = Some("current.wav".into());
         *shared.current_track_path.write() = Some("current.wav".into());
         shared.state.store(PlayerState::Playing);
@@ -106,13 +112,7 @@ fn timer_pauses_once_and_paused_expiry_has_no_extra_transport_intent() {
         PlayerState::Paused,
         PlayerState::Stopped,
     ] {
-        fixture
-            .app()
-            .player
-            .lock()
-            .shared_state()
-            .state
-            .store(initial);
+        fixture.app().player_shared.state.store(initial);
         let (revision, deadline) = fixture.arm(false);
         let intent = fixture.app().playback.intent.load(Ordering::Acquire);
         expire(fixture.app(), revision, deadline).unwrap();
@@ -142,7 +142,7 @@ fn pending_timer_cancels_preload_and_wins_over_all_repeat_modes_at_real_callback
             .replace_queue_entries("active", &["current.wav".into(), "next.wav".into()])
             .unwrap();
         let entries = app.app_db.list_queue_entries("active").unwrap();
-        let shared = app.player.lock().shared_state();
+        let shared = std::sync::Arc::clone(&app.player_shared);
         shared.set_current_queue_entry_id(Some(entries[0].entry_id));
         app.app_db
             .mark_queue_entry_status("active", entries[1].entry_id, "preloading")
@@ -157,12 +157,15 @@ fn pending_timer_cancels_preload_and_wins_over_all_repeat_modes_at_real_callback
             app.app_db.list_queue_entries("active").unwrap()[1].status,
             "queued"
         );
-        let generation = shared.load_generation.load(Ordering::Acquire);
+        let generation = shared.loading.load_generation.load(Ordering::Acquire);
         render_across_track_end(&shared);
         assert_eq!(shared.state.load(), PlayerState::Stopped);
-        queue_state::handle_natural_playback_end(app);
+        lifecycle::handle_natural_playback_end(app);
         assert_eq!(shared.state.load(), PlayerState::Stopped);
-        assert_eq!(shared.load_generation.load(Ordering::Acquire), generation);
+        assert_eq!(
+            shared.loading.load_generation.load(Ordering::Acquire),
+            generation
+        );
         assert_eq!(shared.current_queue_entry_id(), Some(entries[0].entry_id));
         assert!(!app.playback.sleep_timer.snapshot().enabled);
         assert!(app.player.lock().can_preload_next_track());
@@ -173,7 +176,7 @@ fn pending_timer_cancels_preload_and_wins_over_all_repeat_modes_at_real_callback
 fn claimed_gapless_swap_is_paused_without_discarding_its_identity() {
     let fixture = Fixture::new();
     let app = fixture.app();
-    let shared = app.player.lock().shared_state();
+    let shared = std::sync::Arc::clone(&app.player_shared);
     stage_ready_gapless_preload(&shared, "next.wav", 42);
     render_across_track_end(&shared);
     assert!(shared.preload_swap_claimed());
@@ -181,8 +184,11 @@ fn claimed_gapless_swap_is_paused_without_discarding_its_identity() {
     expire(app, revision, deadline).unwrap();
     assert_eq!(shared.state.load(), PlayerState::Paused);
     assert_eq!(shared.pending_queue_entry_id(), Some(42));
-    assert!(shared.gapless_swap_pending.load(Ordering::Acquire));
-    assert_eq!(shared.pending_file_path.read().as_deref(), Some("next.wav"));
+    assert!(shared.preload.gapless_swap_pending.load(Ordering::Acquire));
+    assert_eq!(
+        shared.preload.pending_file_path.read().as_deref(),
+        Some("next.wav")
+    );
     assert!(!app.playback.sleep_timer.snapshot().enabled);
 }
 
@@ -192,8 +198,11 @@ fn pending_timer_survives_manual_track_identity_change_and_cancel_rearms_preload
     let app = fixture.app();
     let (revision, deadline) = fixture.arm(true);
     expire(app, revision, deadline).unwrap();
-    let shared = app.player.lock().shared_state();
-    shared.load_generation.fetch_add(1, Ordering::AcqRel);
+    let shared = std::sync::Arc::clone(&app.player_shared);
+    shared
+        .loading
+        .load_generation
+        .fetch_add(1, Ordering::AcqRel);
     shared.set_current_queue_entry_id(Some(123));
     *shared.file_path.write() = Some("manual-next.wav".into());
     assert!(app.playback.sleep_timer.snapshot().pending_end);
@@ -210,7 +219,7 @@ fn pending_timer_survives_manual_track_identity_change_and_cancel_rearms_preload
         .blocking_result()
         .unwrap();
     assert!(app.player.lock().can_preload_next_track());
-    assert!(shared.needs_preload.load(Ordering::Acquire));
+    assert!(shared.preload.needs_preload.load(Ordering::Acquire));
     assert!(!take_pending_end(app));
 }
 

@@ -1,11 +1,9 @@
 use super::{native_operations::checked, ncm_id, parsers::*, types::*, AppError, RequestContext};
-use crate::application::{
-    changes::Domain,
-    lyrics,
-    online::quality::{quality_fallback_ladder, select_quality_batch},
-};
-use futures_util::{stream, StreamExt};
+use crate::application::{changes::Domain, lyrics};
 use ncm_api_rs::{NcmError, Query};
+
+mod resolve;
+pub(super) use resolve::resolve;
 
 async fn persist_resolved_track(
     context: &RequestContext,
@@ -110,273 +108,6 @@ async fn fetch_ncm_detail(
     }
 }
 
-pub(super) async fn resolve(
-    data: &RequestContext,
-    request: ResolveNcmTrackRequest,
-    bypass_cache: bool,
-) -> Result<ResolvedNcmTrack, AppError> {
-    let ncm = ncm_id(request.song_id)?;
-
-    // Application-level online configuration (cache / fallback / trial).
-    let online = data.state.online.online_settings.get();
-
-    let level = request
-        .level
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(online.default_level.as_str());
-    let cookie = data.cookie.clone();
-
-    if !bypass_cache {
-        let state = data.state.clone();
-        let id = request.song_id;
-        let quality = level.to_owned();
-        let downloaded = data
-            .state
-            .db_jobs
-            .spawn_blocking(move |cancel| {
-                cancel.check()?;
-                state
-                    .app_db
-                    .downloaded_file_for(id, &quality)
-                    .map_err(AppError::Failed)
-            })?
-            .result()
-            .await?;
-        if let Some((path, quality)) = downloaded {
-            if let Ok(local_path) = crate::source_policy::validate_path(&path.to_string_lossy()) {
-                return Ok(ResolvedNcmTrack {
-                    song_id: request.song_id,
-                    stream_url: local_path,
-                    source_page_url: request.source_page_url,
-                    title: request.title,
-                    artist: request.artist,
-                    album: request.album,
-                    cover_url: request.artwork_url,
-                    duration_secs: request.duration_secs,
-                    actual_level: Some(quality),
-                });
-            }
-        }
-    }
-
-    // Fallback descends the quality ladder when a tier yields no playable URL;
-    // trial-only (grey) previews are rejected (unless explicitly allowed) so we
-    // never play a 30s clip as if it were the full track.
-    let fallback_enabled = online.quality_fallback_enabled;
-    let allow_trial = online.allow_trial_playback;
-
-    let cache = data.state.online.ncm_audio_cache.clone();
-    let song_id = request.song_id;
-    let requested_level = level.to_string();
-    let failed_source = request.failed_source.clone();
-    let cached = data
-        .state
-        .db_jobs
-        .spawn_blocking(move |cancel| {
-            cancel.check()?;
-            if bypass_cache {
-                if let Some(source) = failed_source {
-                    if let Err(error) =
-                        cache.discard_failed_source(song_id, &requested_level, &source)
-                    {
-                        log::warn!("Failed to discard NCM cache for song {song_id}: {error}");
-                    }
-                }
-                Ok(None)
-            } else {
-                Ok(cache.lookup(song_id, &requested_level))
-            }
-        })?
-        .result()
-        .await?;
-
-    // A. Cache hit: serve the locally cached file (at or above the requested
-    // tier) and skip URL resolution entirely. Metadata still comes from the
-    // detail endpoint so the UI stays consistent. Skipped when `bypass_cache`
-    // is set (e.g. a retry after a stale cached file failed to open).
-    if !bypass_cache {
-        if let Some(cached) = cached {
-            match crate::source_policy::validate_path(&cached.path.to_string_lossy()) {
-                Ok(local_path) => {
-                    let detail = if needs_track_detail(&request) {
-                        fetch_ncm_detail(data, ncm, cookie.as_deref()).await
-                    } else {
-                        NcmTrackDetail::default()
-                    };
-                    let track = ResolvedNcmTrack {
-                        song_id: request.song_id,
-                        stream_url: local_path,
-                        source_page_url: request.source_page_url,
-                        title: detail.title.or(request.title),
-                        artist: detail.artist.or(request.artist),
-                        album: detail.album.or(request.album),
-                        cover_url: detail.cover_url.or(request.artwork_url),
-                        duration_secs: request.duration_secs,
-                        actual_level: Some(cached.level),
-                    };
-                    persist_resolved_track(data, &track, level).await?;
-                    log::info!("NCM resolve track {} -> CACHE HIT", track.song_id);
-                    return Ok(track);
-                }
-                Err(err) => {
-                    // Stale/invalid cached path: fall through to a fresh resolve.
-                    log::warn!(
-                        "NCM cached path for song {} rejected ({}); resolving fresh",
-                        request.song_id,
-                        err
-                    );
-                }
-            }
-        }
-    }
-
-    let detail_query = {
-        let mut detail_query = Query::new().param("ids", &ncm.to_string());
-        if let Some(cookie) = cookie.as_deref() {
-            detail_query.cookie = Some(cookie.to_string());
-        }
-        detail_query
-    };
-
-    let start = std::time::Instant::now();
-
-    // First attempt at the requested tier, resolved in parallel with the song
-    // detail lookup (which is tier-independent).
-    let first_url_future = fetch_ncm_url_info(data, ncm, level, cookie.as_deref());
-    let (first_url_result, detail_result) =
-        tokio::join!(first_url_future, data.client.song_detail(&detail_query));
-
-    // A transport-level failure on the first call surfaces as an upstream error,
-    // matching the prior behaviour (do not mask infrastructure problems).
-    let first_info = match first_url_result {
-        Ok(info) => info,
-        Err(err) => {
-            log::warn!(
-                "NCM resolve track {} URL -> ERROR: {} ({:.1?})",
-                request.song_id,
-                err,
-                start.elapsed()
-            );
-            return Err(AppError::from(err));
-        }
-    };
-
-    let mut chosen = accept_ncm_url(first_info, allow_trial);
-
-    // Walk the rest of the ladder only when the requested tier was unusable.
-    if chosen.is_none() && fallback_enabled {
-        let tiers: Vec<_> = quality_fallback_ladder(level)
-            .into_iter()
-            .filter(|tier| !tier.eq_ignore_ascii_case(level))
-            .collect();
-        for batch in tiers.chunks(2) {
-            let requests = batch
-                .iter()
-                .copied()
-                .enumerate()
-                .map(|(index, tier): (usize, &'static str)| {
-                    let data = data.clone();
-                    let cookie = cookie.clone();
-                    async move {
-                        (
-                            index,
-                            tier,
-                            fetch_ncm_url_info(&data, ncm, tier, cookie.as_deref()).await,
-                        )
-                    }
-                })
-                .collect::<Vec<_>>();
-            let requests =
-                stream::iter(requests)
-                    .buffer_unordered(2)
-                    .map(|(index, tier, result)| {
-                        let result = match result {
-                            Ok(info) => Ok(accept_ncm_url(info, allow_trial)),
-                            Err(err) => {
-                                log::warn!(
-                                    "NCM resolve track {} fallback tier {} -> ERROR: {}",
-                                    request.song_id,
-                                    tier,
-                                    err
-                                );
-                                Ok::<_, AppError>(None)
-                            }
-                        };
-                        (index, result)
-                    });
-            chosen = select_quality_batch(requests, batch.len()).await?;
-            if chosen.is_some() {
-                break;
-            }
-        }
-    }
-
-    let chosen = match chosen {
-        Some(info) => info,
-        None => {
-            return Err(AppError::Upstream(
-                "NCM song URL unavailable after fallback".to_string(),
-            ));
-        }
-    };
-
-    let raw_url = match chosen.url.as_deref() {
-        Some(url) => url,
-        None => {
-            return Err(AppError::Upstream("NCM song URL unavailable".to_string()));
-        }
-    };
-
-    let stream_url = match crate::source_policy::validate_path(raw_url) {
-        Ok(value) => value,
-        Err(err) => {
-            return Err(AppError::Upstream(format!(
-                "NCM song URL rejected: {}",
-                err
-            )));
-        }
-    };
-    let actual_level = chosen.level.clone();
-
-    let detail = match detail_result {
-        Ok(response) => read_song_detail(&response.body, ncm),
-        Err(err) => {
-            log::warn!(
-                "NCM resolve track {} detail -> ERROR: {} ({:.1?})",
-                request.song_id,
-                err,
-                start.elapsed()
-            );
-            None
-        }
-    }
-    .unwrap_or_default();
-
-    let track = ResolvedNcmTrack {
-        song_id: request.song_id,
-        stream_url,
-        source_page_url: request.source_page_url,
-        title: detail.title.or(request.title),
-        artist: detail.artist.or(request.artist),
-        album: detail.album.or(request.album),
-        cover_url: detail.cover_url.or(request.artwork_url),
-        duration_secs: request.duration_secs,
-        actual_level,
-    };
-
-    persist_resolved_track(data, &track, level).await?;
-
-    log::info!(
-        "NCM resolve track {} -> OK ({:.1?})",
-        track.song_id,
-        start.elapsed()
-    );
-
-    Ok(track)
-}
-
 fn needs_track_detail(request: &ResolveNcmTrackRequest) -> bool {
     [&request.title, &request.artist, &request.album]
         .into_iter()
@@ -476,7 +207,8 @@ pub(super) async fn resolve_ncm_track_lyrics(
     let start = std::time::Instant::now();
     match data.client.lyric_new(&lyrics_query).await {
         Ok(response) => {
-            let lyrics = lyrics::read_lyric_lines_from_payload(&response.body);
+            let lyrics =
+                lyrics::read_lyric_lines_from_payload(&response.body).map_err(AppError::Failed)?;
             log::info!(
                 "NCM lyrics track {} -> OK ({:.1?})",
                 request.song_id,
@@ -534,23 +266,24 @@ pub(super) async fn fetch_online_lyrics_for_metadata(
     data: &RequestContext,
     title: &str,
     artist: Option<&str>,
-) -> Vec<crate::application::lyrics::LyricLine> {
+) -> Result<Vec<crate::application::lyrics::LyricLine>, AppError> {
     let song_id = match search_ncm_song_for_metadata(data, title, artist, 10).await {
         Ok(Some(song_id)) => song_id,
-        Ok(None) => return Vec::new(),
+        Ok(None) => return Ok(Vec::new()),
         Err(error) => {
             log::warn!("Online lyric search for '{title}' -> ERROR: {error}");
-            return Vec::new();
+            return Ok(Vec::new());
         }
     };
 
     let mut lyric_query = Query::new().param("id", &song_id.local());
     super::inject_active_ncm_cookie(data, &mut lyric_query);
     match data.client.lyric_new(&lyric_query).await {
-        Ok(response) => crate::application::lyrics::read_lyric_lines_from_payload(&response.body),
+        Ok(response) => crate::application::lyrics::read_lyric_lines_from_payload(&response.body)
+            .map_err(AppError::Failed),
         Err(err) => {
             log::warn!("Online lyric fetch for song {song_id} -> ERROR: {err}");
-            Vec::new()
+            Ok(Vec::new())
         }
     }
 }

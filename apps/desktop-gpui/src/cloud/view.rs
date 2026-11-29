@@ -180,6 +180,130 @@ impl CloudView {
     }
 }
 
+impl CloudView {
+    fn list_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+        crate::paged_list::footer(
+            if self.loading {
+                crate::tr!("cloud.loading")
+            } else if self.error.is_some() {
+                crate::tr!("cloud.could_not_load_click_to_retry")
+            } else if self.more {
+                crate::tr!("cloud.load_more")
+            } else {
+                crate::tr!("cloud.no_more")
+            },
+            cx,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.load_more(cx)))
+        .into_any_element()
+    }
+
+    fn track_row(
+        &self,
+        row: usize,
+        current_song: Option<sumi_app::TrackId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = self.tracks[self.visible[row]].id.track();
+        let actions = self.row_actions.downgrade();
+        let client = self.client.clone();
+        let revision = self.account_revision;
+        let view = cx.entity().downgrade();
+        let activate = cx.listener(move |this, _, _, cx| {
+            if this.selection.active {
+                this.toggle_row(row, cx);
+            } else if let Some(id) = this.tracks[this.visible[row]].id.track() {
+                this.client.play_online(id);
+            }
+        });
+        let row_element = crate::online_track::presentation(
+            &self.tracks[self.visible[row]],
+            row,
+            current_song,
+            &self.client,
+            crate::online_track::PresentationOptions {
+                show_album: true,
+                metadata_links: !self.selection.active,
+            },
+            window,
+            cx,
+        )
+        .render_selection(
+            self.selection
+                .active
+                .then(|| self.selected(&self.tracks[self.visible[row]])),
+            window,
+            cx,
+            activate,
+        );
+        crate::online_track::selection_or_double_click(
+            row_element,
+            cx,
+            |this| this.selection.active,
+            move |this, cx| this.toggle_row(row, cx),
+            move |this, _| {
+                if let Some(id) = this.tracks[this.visible[row]].id.track() {
+                    this.client.play_online(id);
+                }
+            },
+        )
+        .context_menu(move |menu, _, cx| {
+            let target = view
+                .read_with(cx, |this, _| {
+                    this.visible
+                        .get(row)
+                        .and_then(|&index| this.tracks.get(index))
+                        .filter(|entry| entry.id.track() == id)
+                        .map(crate::list_actions::Target::online)
+                })
+                .ok()
+                .flatten();
+            let Some(target) = target else {
+                return menu;
+            };
+            let busy = view
+                .read_with(cx, |this, _| {
+                    this.mutation.is_some() || this.matching.dialog.is_some()
+                })
+                .unwrap_or(true);
+            let delete = view.clone();
+            let title = target.title.clone();
+            let view = view.clone();
+            let menu = menu.item(
+                MenuItem::new(crate::tr!("assets.remove_from_cloud"))
+                    .icon(Icon::CloudOff)
+                    .disabled(busy || id.is_none())
+                    .on_click(move |_, window, cx| {
+                        let _ = delete.update(cx, |this, cx| {
+                            if this.account.read(cx).revision() == revision
+                                && let Some(id) = id
+                            {
+                                this.deletion.open(vec![(id, title.clone())], window, cx);
+                                cx.notify();
+                            }
+                        });
+                    }),
+            );
+            crate::list_actions::menu(menu, target, client.clone(), actions.clone(), cx).item(
+                MenuItem::new(crate::tr!("cloud.match_track"))
+                    .icon(Icon::Search)
+                    .disabled(busy || id.is_none())
+                    .on_click(move |_, window, cx| {
+                        if let Some(id) = id {
+                            let _ = view.update(cx, |this, cx| {
+                                if this.account.read(cx).revision() == revision {
+                                    this.open_match(id, window, cx);
+                                }
+                            });
+                        }
+                    }),
+            )
+        })
+        .into_any_element()
+    }
+}
+
 impl Render for CloudView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.deletion.restore_pending_focus(window, cx);
@@ -198,12 +322,7 @@ impl Render for CloudView {
             return page.child(self.empty(cx));
         }
         let count = self.visible.len();
-        let current_song = self
-            .client
-            .playback
-            .lock()
-            .ok()
-            .and_then(|playback| playback.track_id);
+        let current_song = self.client.state.snapshot().playback.track_id;
         self.scroll
             .sync(count, 1, px(crate::track_row::row_height(cx)));
         page.child(if self.selection.active {
@@ -226,133 +345,15 @@ impl Render for CloudView {
                     cx,
                     move |this, row, window, cx| {
                         if row == count {
-                            return crate::paged_list::footer(
-                                if this.loading {
-                                    crate::tr!("cloud.loading")
-                                } else if this.error.is_some() {
-                                    crate::tr!("cloud.could_not_load_click_to_retry")
-                                } else {
-                                    if this.more {
-                                        crate::tr!("cloud.load_more")
-                                    } else {
-                                        crate::tr!("cloud.no_more")
-                                    }
-                                },
-                                cx,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.load_more(cx)))
-                            .into_any_element();
+                            return this.list_footer(cx);
                         }
-                        let id = this.tracks[this.visible[row]].id.track();
-                        let actions = this.row_actions.downgrade();
-                        let client = this.client.clone();
-                        let revision = this.account_revision;
-                        let view = cx.entity().downgrade();
-                        let activate = cx.listener(move |this, _, _, cx| {
-                            if this.selection.active {
-                                this.toggle_row(row, cx);
-                            } else if let Some(id) = this.tracks[this.visible[row]].id.track() {
-                                this.client.play_online(id);
-                            }
-                        });
-                        let row_element = crate::online_track::presentation(
-                            &this.tracks[this.visible[row]],
-                            row,
-                            current_song,
-                            &this.client,
-                            crate::online_track::PresentationOptions {
-                                show_album: true,
-                                metadata_links: !this.selection.active,
-                            },
-                            window,
-                            cx,
-                        )
-                        .render_selection(
-                            this.selection
-                                .active
-                                .then(|| this.selected(&this.tracks[this.visible[row]])),
-                            window,
-                            cx,
-                            activate,
-                        );
-                        crate::online_track::selection_or_double_click(
-                            row_element,
-                            cx,
-                            |this| this.selection.active,
-                            move |this, cx| this.toggle_row(row, cx),
-                            move |this, _| {
-                                if let Some(id) = this.tracks[this.visible[row]].id.track() {
-                                    this.client.play_online(id);
-                                }
-                            },
-                        )
-                        .context_menu(move |menu, _, cx| {
-                            let target = view
-                                .read_with(cx, |this, _| {
-                                    this.visible
-                                        .get(row)
-                                        .and_then(|&index| this.tracks.get(index))
-                                        .filter(|entry| entry.id.track() == id)
-                                        .map(crate::list_actions::Target::online)
-                                })
-                                .ok()
-                                .flatten();
-                            let Some(target) = target else {
-                                return menu;
-                            };
-                            let busy = view
-                                .read_with(cx, |this, _| {
-                                    this.mutation.is_some() || this.matching.is_some()
-                                })
-                                .unwrap_or(true);
-                            let delete = view.clone();
-                            let title = target.title.clone();
-                            let view = view.clone();
-                            let menu = menu.item(
-                                MenuItem::new(crate::tr!("assets.remove_from_cloud"))
-                                    .disabled(busy || id.is_none())
-                                    .on_click(move |_, window, cx| {
-                                        let _ = delete.update(cx, |this, cx| {
-                                            if this.account.read(cx).revision() == revision
-                                                && let Some(id) = id
-                                            {
-                                                this.deletion.open(
-                                                    vec![(id, title.clone())],
-                                                    window,
-                                                    cx,
-                                                );
-                                                cx.notify();
-                                            }
-                                        });
-                                    }),
-                            );
-                            crate::list_actions::menu(
-                                menu,
-                                target,
-                                client.clone(),
-                                actions.clone(),
-                                cx,
-                            )
-                            .item(
-                                MenuItem::new(crate::tr!("cloud.match_track"))
-                                    .disabled(busy || id.is_none())
-                                    .on_click(move |_, window, cx| {
-                                        if let Some(id) = id {
-                                            let _ = view.update(cx, |this, cx| {
-                                                if this.account.read(cx).revision() == revision {
-                                                    this.open_match(id, window, cx);
-                                                }
-                                            });
-                                        }
-                                    }),
-                            )
-                        })
-                        .into_any_element()
+                        this.track_row(row, current_song, window, cx)
                     },
                 )))
                 .child(
                     div().absolute().inset_0().child(
                         crate::controls::scrollbar(
+                            "cloud-scrollbar",
                             &self.scroll.handle,
                             crate::theme::colors(cx).ink,
                         )

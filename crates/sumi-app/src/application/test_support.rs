@@ -34,6 +34,7 @@ pub(crate) fn test_app_state_for_analysis(
     );
     let job_runtime = analysis_runtime.handle().expect("test runtime");
     let db_jobs = Arc::new(crate::application::jobs::Jobs::new(job_runtime.clone(), 64));
+    let player = AudioPlayer::new(crate::config::EngineSettings::default()).expect("player");
     Arc::new(AppState {
         changes: crate::application::changes::Changes::default(),
         event_jobs: crate::application::ordered::OrderedJobs::new("sumi-test-events", 8)
@@ -45,14 +46,13 @@ pub(crate) fn test_app_state_for_analysis(
         db_jobs: Arc::clone(&db_jobs),
         lyric_library: Default::default(),
         tag_jobs: crate::application::jobs::Jobs::new(job_runtime.clone(), 1),
-        player: Mutex::new(
-            AudioPlayer::new(crate::config::EngineSettings::default()).expect("player"),
-        ),
+        player_shared: player.shared_state(),
+        player: Mutex::new(player),
         webdav_config: Mutex::new(WebDavConfig::default()),
         app_db,
-        audio_settings: AudioSettingsCoordinator::new(crate::settings::create_settings_manager(
-            &runtime_paths.settings_path,
-        )),
+        audio_settings: AudioSettingsCoordinator::new(Arc::new(Mutex::new(
+            crate::settings::SettingsManager::new(runtime_paths.settings_path.clone()),
+        ))),
         analysis: AnalysisState {
             background_jobs: crate::application::jobs::Jobs::new(
                 job_runtime.clone(),
@@ -133,15 +133,68 @@ pub(crate) fn test_app_state_for_analysis(
 /// Sample value of the track staged by [`stage_ready_gapless_preload`].
 pub(crate) const STAGED_NEXT_SAMPLE: f32 = 0.25;
 
-/// Leave `shared` playing a two-frame full-buffer track with `path` decoded
-/// and ready behind it, as the legacy preload worker publishes it.
+/// Leave `shared` at the end of a windowed track with a ready successor.
 pub(crate) fn stage_ready_gapless_preload(
     shared: &crate::player::SharedState,
     path: &str,
     entry_id: i64,
 ) {
+    use crate::player::streaming::{
+        memory::DecodedMemoryOwner,
+        pcm_window::{geometry::PcmWindowGeometry, PcmWindow},
+        rt_view::{
+            PendingPreloadIdentity, ProducerSnapshot, StreamingDecodeState, StreamingRtView,
+            WindowIdentitySnapshot,
+        },
+    };
     use std::sync::atomic::Ordering;
-    shared.audio_buffer.store(Arc::new(vec![0.5; 4]));
+
+    let geometry = PcmWindowGeometry::for_slot_count(2, 1).expect("test window geometry");
+    let make_rt = |sample, owner| {
+        let parts = PcmWindow::create(geometry, 1, 0, owner).expect("test PCM window");
+        let mut writer = parts.writer;
+        let mut slot = writer
+            .try_claim_owned(1, 0, 0)
+            .expect("claim test PCM slot");
+        slot.append_interleaved(&vec![sample; geometry.slot_samples()])
+            .expect("fill test PCM slot");
+        slot.publish().expect("publish test PCM slot");
+
+        let rt = Arc::new(StreamingRtView::new());
+        rt.install_window(Some(parts.window));
+        rt.publish_identity(WindowIdentitySnapshot {
+            generation: shared.loading.load_generation.load(Ordering::Acquire),
+            epoch: 1,
+            active: true,
+        });
+        rt.publish_producer(ProducerSnapshot {
+            retained_start_frame: 0,
+            produced_end_frame: geometry.slot_frames() as u64,
+            decode_state: StreamingDecodeState::EndOfStream,
+        });
+        rt
+    };
+
+    let active = make_rt(0.5, DecodedMemoryOwner::ActiveWindow);
+    active.publish_producer(ProducerSnapshot {
+        retained_start_frame: 0,
+        produced_end_frame: 2,
+        decode_state: StreamingDecodeState::EndOfStream,
+    });
+    shared.publish_windowed_session_rt(Some(active));
+    shared
+        .streaming
+        .windowed_streaming_enabled
+        .store(true, Ordering::Release);
+    shared
+        .streaming
+        .streaming_active
+        .store(true, Ordering::Release);
+    shared
+        .playback_clock
+        .callback
+        .position_frames
+        .store(0, Ordering::Release);
     shared.total_frames.store(2, Ordering::Release);
     shared.sample_rate.store(44_100, Ordering::Release);
     shared.channels.store(2, Ordering::Release);
@@ -152,17 +205,36 @@ pub(crate) fn stage_ready_gapless_preload(
     let _publication = shared
         .lock_preload_publication(generation)
         .expect("preload publication");
-    shared.pending_total_frames.store(8, Ordering::Release);
-    shared.pending_sample_rate.store(44_100, Ordering::Release);
-    shared.pending_channels.store(2, Ordering::Release);
+    let pending = make_rt(
+        f64::from(STAGED_NEXT_SAMPLE),
+        DecodedMemoryOwner::PendingPlayback,
+    );
+    pending.publish_pending_preload_identity(PendingPreloadIdentity {
+        load_generation: shared.loading.load_generation.load(Ordering::Acquire),
+        preload_generation: generation,
+        queue_entry_id: Some(entry_id),
+    });
+    shared
+        .preload
+        .streaming_pending_total_frames
+        .store(geometry.slot_frames() as u64, Ordering::Release);
+    shared.preload.streaming_pending_generation.store(
+        shared.loading.load_generation.load(Ordering::Acquire),
+        Ordering::Release,
+    );
+    shared
+        .preload
+        .streaming_pending_channels
+        .store(2, Ordering::Release);
     *shared.pending_metadata.write() = Some(crate::decoder::TrackMetadata {
         title: Some(path.to_string()),
         ..Default::default()
     });
+    shared.preload.windowed_pending_rt.store(Some(pending));
     shared
-        .pending_buffer
-        .store(Some(Arc::new(vec![f64::from(STAGED_NEXT_SAMPLE); 16])));
-    shared.pending_ready.store(true, Ordering::Release);
+        .preload
+        .streaming_pending_ready
+        .store(true, Ordering::Release);
 }
 
 /// Run one output callback that crosses the current track's last frame. The
@@ -175,14 +247,16 @@ pub(crate) fn render_across_track_end(shared: &crate::player::SharedState) -> [f
     let mut output = [0.0; 8];
     crate::player::audio_callback_lockfree(
         &mut output,
-        shared,
-        &mut chain,
-        None,
-        &loudness,
-        &spectrum_tx,
-        2,
-        &mut None,
-        &mut scratch,
+        crate::player::CallbackContext {
+            shared,
+            dsp_chain: &mut chain,
+            final_noise_shaper: None,
+            loudness_state: &loudness,
+            spectrum_tx: &spectrum_tx,
+            channels: 2,
+            resampler: &mut None,
+            scratch: &mut scratch,
+        },
     );
     output
 }
@@ -254,4 +328,18 @@ pub(crate) fn serve_http_once(
         request
     });
     (endpoint, server)
+}
+
+pub(crate) fn playback_test_state(name: &str) -> (std::sync::Arc<AppState>, std::path::PathBuf) {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "audio-player-playback-{name}-{}-{nonce}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let data = test_app_state_for_analysis(&temp_dir, 1, 1);
+    (data, temp_dir)
 }

@@ -53,6 +53,7 @@ pub struct SearchView {
     result_fetch: Option<Task<()>>,
     hot_fetch: Option<Task<()>>,
     debounce: Option<Task<()>>,
+    prepare: Option<Task<()>>,
     _input: Subscription,
     cover_revision: u64,
     likes_revision: u64,
@@ -93,7 +94,7 @@ impl SearchView {
         let updates_task = crate::updates::observe(updates, cx, |this, cx| {
             let revision = this.client.covers.revision();
             let likes_revision = this.client.online_likes.snapshot().revision;
-            let current_song = this.client.playback.lock().ok().and_then(|p| p.track_id);
+            let current_song = this.client.state.snapshot().playback.clone().track_id;
             if revision != this.cover_revision
                 || likes_revision != this.likes_revision
                 || current_song != this.current_song
@@ -169,6 +170,7 @@ impl SearchView {
             result_fetch: None,
             hot_fetch: None,
             debounce: None,
+            prepare: None,
             _input: subscription,
             cover_revision: 0,
             likes_revision: 0,
@@ -373,7 +375,24 @@ impl SearchView {
                     self.pick(entry, window, cx);
                     return;
                 }
-                crate::feedback::show(crate::tr!("search.provider_playback_unavailable"), true, cx);
+                if self.prepare.is_some() {
+                    return;
+                }
+                self.close(window, cx);
+                self.prepare = crate::online_playback::queue_task(
+                    self.client.clone(),
+                    vec![entry],
+                    None,
+                    crate::online_playback::QueueAction::Play(0),
+                    cx,
+                    move |this, result, cx| {
+                        this.prepare = None;
+                        if let Err(error) = result {
+                            crate::feedback::show(crate::i18n::error(&error), true, cx);
+                        }
+                        cx.notify();
+                    },
+                );
             }
             CatalogEntry::Collection(collection) => {
                 if collection.id.provider() != Provider::Ncm {
@@ -405,6 +424,7 @@ impl SearchView {
                     duration: 0.0,
                     quality: None,
                     download_max_level: None,
+                    provider_metadata: sumi_app::application::catalog::ProviderTrackMetadata::Ncm,
                     vip: false,
                     cloud: false,
                     alias: String::new(),
@@ -505,6 +525,7 @@ pub(super) fn catalog_track_entry(track: &sumi_app::application::catalog::Catalo
     entry.cover.clone_from(&track.artwork_url);
     entry.duration = track.duration_secs.unwrap_or_default();
     entry.quality.clone_from(&track.quality_label);
+    entry.provider_metadata.clone_from(&track.provider_metadata);
     entry
 }
 

@@ -7,11 +7,9 @@ mod ab_loop;
 mod audio_thread;
 #[doc(hidden)]
 pub mod bench_support;
-mod buffer_budget;
-mod cache;
-pub(crate) use cache::is_resample_cache_file;
 pub(crate) mod callback;
 mod command_handlers;
+mod dsp;
 mod effects_api;
 mod fir_eq_api;
 mod gapless;
@@ -34,16 +32,16 @@ mod workers;
 pub use ab_loop::{AbLoopAction, AbLoopError, AbLoopMode, AbLoopSnapshot};
 
 // Re-exports
-pub use callback::{
-    audio_callback_lockfree, normalize_channels, CallbackScratch, FinalNoiseShaper,
-    LockfreeDspContext,
-};
+pub use callback::{audio_callback_lockfree, CallbackContext, CallbackScratch, FinalNoiseShaper};
+pub use dsp::{DspContextParameters, LockfreeDspContext};
 pub use gapless::GaplessManager;
 pub(crate) use playback_config::{
     current_preload_readiness, pending_promotion_readiness, PendingPromotionReadiness,
 };
 pub use source_access::MediaSourceAccess;
 pub use spectrum::{SpectrumBatch, SpectrumFrame};
+pub(crate) use state::PreloadClaimPhase;
+pub(crate) use state::RetiredAudioResource;
 pub(crate) use state::EVENT_OUTPUT_CHANGED;
 pub(crate) use state::EVENT_PRELOAD_FAILED;
 pub use state::{
@@ -81,7 +79,6 @@ use crate::processor::{
 
 // Import internal modules
 use audio_thread::{audio_thread_main, AudioThreadStartup};
-use loading::decode_file_internal;
 use spectrum::{spectrum_thread_main, WindowSpectrum};
 
 /// The main audio player - thread-safe wrapper
@@ -136,29 +133,12 @@ pub struct AudioPlayer {
     device_id: Option<usize>,
     current_load_cancel: Option<Arc<AtomicBool>>,
     loudness_db: Option<Arc<LoudnessDatabase>>,
-    cache: loading::CachePolicy,
     ab_loop: Mutex<ab_loop::AbLoopState>,
     pub(crate) stop_after_current: bool,
 }
 
 fn is_remote_http_path(path: &str) -> bool {
     path.starts_with("http://") || path.starts_with("https://")
-}
-
-fn is_streaming_first_buffer_source_candidate(path: &str) -> bool {
-    !path.is_empty() && (is_remote_http_path(path) || !path.contains("://"))
-}
-
-/// How a load will be decoded, together with the reason.
-///
-/// The distinction is what makes removal decisions evidence-based: a fallback
-/// because the window engine cannot open the source names a real input, while a
-/// fallback from the settings rollback only names a flipped switch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DecodePathSelection {
-    StreamingWindowed,
-    LegacySettingsDisabled,
-    LegacyUnsupportedSource,
 }
 
 impl AudioPlayer {
@@ -172,7 +152,7 @@ impl AudioPlayer {
             return Err("Playback speed supports 44.1, 48 or 96 kHz mono/stereo sources".into());
         }
         if !controls.bypass() {
-            if let Some(rt) = shared.streaming_v2_rt.load().as_ref() {
+            if let Some(rt) = shared.streaming.windowed_session_rt.load().as_ref() {
                 stretch::playback::validate_window(rt, rate)?;
             }
         }
@@ -187,19 +167,12 @@ impl AudioPlayer {
         config: EngineSettings,
         loudness_db: Option<Arc<LoudnessDatabase>>,
     ) -> Result<Self, String> {
-        Self::with_runtime(
-            config,
-            loudness_db,
-            crate::runtime::RuntimePaths::resolve().cache_dir,
-            cache::configured_cache_max_bytes(),
-        )
+        Self::with_runtime(config, loudness_db)
     }
 
     pub(crate) fn with_runtime(
         config: EngineSettings,
         loudness_db: Option<Arc<LoudnessDatabase>>,
-        cache_directory: std::path::PathBuf,
-        cache_max_bytes: u64,
     ) -> Result<Self, String> {
         let initial_config = config.clone();
         log::info!("Initializing AudioPlayer (lock-free mode)...");
@@ -294,11 +267,12 @@ impl AudioPlayer {
                 exclusive_mode: config.exclusive_mode,
             };
         shared_state
+            .output_runtime
             .output_bits
             .store(config.output_bits, Ordering::Relaxed);
         shared_state.set_resample_quality(config.resample_quality);
-        *shared_state.noise_shaper_curve.write() = config.dither.noise_shaper_curve;
-        *shared_state.eq_type.write() = config.eq_type.clone();
+        *shared_state.dsp.noise_shaper_curve.write() = config.dither.noise_shaper_curve;
+        *shared_state.dsp.eq_type.write() = config.eq_type.clone();
 
         // ═══════════════════════════════════════════════════════════════
         // Spawn audio thread (lock-free only)
@@ -394,10 +368,6 @@ impl AudioPlayer {
             device_id,
             current_load_cancel: None,
             loudness_db,
-            cache: loading::CachePolicy {
-                directory: cache_directory,
-                max_bytes: cache_max_bytes,
-            },
         };
         if let Err(error) = player.synchronize_engine_settings(&initial_config) {
             log::error!("Failed to hydrate initial audio settings: {}", error);
@@ -493,17 +463,17 @@ impl AudioPlayer {
         // One commit: a publication of the outgoing load either completed
         // before this reset or finds the new generation and is dropped. Taken
         // before the worker reservation, the order the audio thread uses.
-        let commit = shared.load_publication.lock();
+        let commit = shared.loading.load_publication.lock();
         let reservation = workers.reserve(workers::Kind::Decode)?;
         let load_cancel = reservation.cancellation();
         let generation = {
             let _commit = commit;
             self.clear_ab_loop_for_load();
-            self.stop_for_track_load();
+            self.stop_for_track_load()?;
             GaplessManager::discard_preload(&shared);
             self.retire_current_load();
             self.current_load_cancel = Some(Arc::clone(&load_cancel));
-            let generation = shared.load_generation.fetch_add(1, Ordering::AcqRel) + 1;
+            let generation = shared.next_load_generation();
             self.begin_loading_track(identity_path, autoplay);
             generation
         };
@@ -515,112 +485,76 @@ impl AudioPlayer {
         let cmd_tx = self.cmd_tx.clone();
         let config = self.config.clone();
         let settings_revision = self.settings_revision;
-        let device_id = self.device_id;
-        let cache = self.cache.clone();
         let loudness_db = self.loudness_db.clone();
 
-        // Counted at the decision, not in the spawned branch: a load that is
-        // cancelled before decoding still proves the legacy path was selected.
-        let decode_path = self.record_decode_path_selection(path, access, autoplay);
-        let use_streaming_v2 = decode_path == DecodePathSelection::StreamingWindowed;
-
-        // Spawn background thread for decoding
+        // All playback loads use the bounded windowed decoder.
         let started = reservation.spawn(move || {
-            let result = if use_streaming_v2 {
-                (|| {
-                    use crate::player::streaming::source::StreamSourceFactory;
+            use crate::player::streaming::source::StreamSourceFactory;
 
-                    let open_request = crate::player::streaming::source::OpenRequest {
-                        generation,
-                        intent: crate::player::streaming::source::StreamOpenIntent::InitialPlayback,
-                        path: std::path::Path::new(&path_owned),
-                        cancel: crate::decoder::DecodeCancelToken::from_flag(Arc::clone(
-                            &load_cancel,
-                        )),
-                        source_access: &access_owned,
-                        expected_identity: None,
-                        fetch_policy: if is_remote_http_path(&path_owned) {
-                            crate::player::streaming::source::StreamFetchPolicy::AllowRemote
-                        } else {
-                            crate::player::streaming::source::StreamFetchPolicy::LocalOnly
-                        },
-                    };
-                    let opened = if is_remote_http_path(&path_owned) {
-                        crate::player::streaming::source::RemoteHttpSourceFactory.open(open_request)
+            let result = (|| {
+                let open_request = crate::player::streaming::source::OpenRequest {
+                    generation,
+                    intent: crate::player::streaming::source::StreamOpenIntent::InitialPlayback,
+                    path: std::path::Path::new(&path_owned),
+                    cancel: crate::decoder::DecodeCancelToken::from_flag(Arc::clone(
+                        &load_cancel,
+                    )),
+                    source_access: &access_owned,
+                    expected_identity: None,
+                    fetch_policy: if is_remote_http_path(&path_owned) {
+                        crate::player::streaming::source::StreamFetchPolicy::AllowRemote
                     } else {
-                        crate::player::streaming::source::LocalFileSourceFactory.open(open_request)
-                    }
-                    .map_err(|error| error.to_string())?;
-                    let capacity_bytes = usize::try_from(config.streaming_pcm_window_limit_mib)
-                        .ok()
-                        .and_then(|mib| mib.checked_mul(1024 * 1024))
-                        .ok_or_else(|| "streaming PCM window capacity overflow".to_string())?;
-                    let session = crate::player::streaming::session::PersistentStreamingSession::start_local_with_capacity_and_range(
-                        opened,
-                        capacity_bytes,
-                        crate::player::streaming::session::LocalSessionConfig {
-                            target_output_sample_rate: config.target_samplerate,
-                            epoch: 1,
-                            origin_frame: 0,
-                            phase_response: config.phase_response,
-                            resample_quality: config.resample_quality,
-                            window_owner: crate::player::streaming::memory::DecodedMemoryOwner::ActiveWindow,
-                        },
-                        frame_range_ticks,
-                    )
+                        crate::player::streaming::source::StreamFetchPolicy::LocalOnly
+                    },
+                };
+                let opened = if is_remote_http_path(&path_owned) {
+                    crate::player::streaming::source::RemoteHttpSourceFactory.open(open_request)
+                } else {
+                    crate::player::streaming::source::LocalFileSourceFactory.open(open_request)
+                }
                 .map_err(|error| error.to_string())?;
-                    // Resolved here, not on the audio thread: the lookup is
-                    // blocking SQLite and `loudness_db` lives on the loading
-                    // side. The windowed engine holds ~4 MiB, never the full
-                    // track, so this table is the only source of a gain.
-                    let cached_loudness = loading::cached_loudness_from_db(
-                        loudness_db.as_deref(),
-                        &identity_path_owned,
-                        &access_owned,
-                    );
-                    cmd_tx
-                        .send(AudioCommand::InstallStreamingV2Session {
-                            generation,
-                            settings_revision,
-                            autoplay,
-                            cached_loudness,
-                            session: Box::new(session),
-                        })
-                        .map_err(|error| error.to_string())?;
-                    Ok(None)
-                })()
-            } else {
-                decode_file_internal(crate::player::loading::DecodeSource { path: &path_owned, identity_path: &identity_path_owned, frame_range_ticks, source_access: &access_owned, config: &config, device_id }, &shared_state, &cache, &load_cancel, loudness_db.clone())
-                .map(Some)
-            };
+                let capacity_bytes = usize::try_from(config.streaming_pcm_window_limit_mib)
+                    .ok()
+                    .and_then(|mib| mib.checked_mul(1024 * 1024))
+                    .ok_or_else(|| "streaming PCM window capacity overflow".to_string())?;
+                let session = crate::player::streaming::session::PersistentStreamingSession::start_local_with_capacity_and_range(
+                    opened,
+                    capacity_bytes,
+                    crate::player::streaming::session::LocalSessionConfig {
+                        target_output_sample_rate: config.target_samplerate,
+                        epoch: 1,
+                        origin_frame: 0,
+                        phase_response: config.phase_response,
+                        resample_quality: config.resample_quality,
+                        window_owner: crate::player::streaming::memory::DecodedMemoryOwner::ActiveWindow,
+                    },
+                    frame_range_ticks,
+                )
+                .map_err(|error| error.to_string())?;
+                // Resolve loudness before publication. The windowed decoder
+                // keeps memory bounded independently of track duration.
+                let cached_loudness = loading::cached_loudness_from_db(
+                    loudness_db.as_deref(),
+                    &identity_path_owned,
+                    &access_owned,
+                );
+                cmd_tx
+                    .send(AudioCommand::InstallWindowedSession {
+                        generation,
+                        settings_revision,
+                        autoplay,
+                        cached_loudness,
+                        session: Box::new(session),
+                    })
+                    .map_err(|error| error.to_string())
+            })();
 
             // Early outs only. The audio thread commits or drops the result
             // against the generation when it handles the command.
-            let is_current = shared_state.load_generation.load(Ordering::Acquire) == generation;
+            let is_current = shared_state.loading.load_generation.load(Ordering::Acquire) == generation;
 
             match result {
-                Ok(Some(load_result)) => {
-                    if load_cancel.load(Ordering::Acquire) || !is_current {
-                        log::info!(
-                            "Discarding cancelled async load result for '{}' (generation {})",
-                            path_owned,
-                            generation
-                        );
-                        return;
-                    }
-                    let _ = cmd_tx.send(AudioCommand::LoadComplete {
-                        generation,
-                        settings_revision,
-                        result: load_result,
-                    });
-                    if autoplay
-                        && shared_state.load_generation.load(Ordering::Acquire) == generation
-                        && shared_state.state.load() != PlayerState::Paused
-                    {
-                        let _ = cmd_tx.send(AudioCommand::Play);
-                    }
-                }
-                Ok(None) => {}
+                Ok(()) => {}
                 Err(e) => {
                     if load_cancel.load(Ordering::Acquire) || !is_current {
                         log::info!(
@@ -634,10 +568,16 @@ impl AudioPlayer {
                     log::error!("Async load failed for '{}': {}", identity_path_owned, e);
                     #[cfg(test)]
                     shared_state.before_publish(state::PublishPoint::LoadWorkerError);
-                    let _ = cmd_tx.send(AudioCommand::LoadError {
+                    if let Err(error) = cmd_tx.send(AudioCommand::LoadError {
                         generation,
                         message: e,
-                    });
+                    }) {
+                        log::error!(
+                            "Audio command thread rejected load failure for '{}': {}",
+                            identity_path_owned,
+                            error
+                        );
+                    }
                 }
             }
         });
@@ -651,67 +591,6 @@ impl AudioPlayer {
         Ok(())
     }
 
-    fn select_decode_path(
-        &self,
-        path: &str,
-        _access: &MediaSourceAccess,
-        _autoplay: bool,
-    ) -> DecodePathSelection {
-        // Windowed decoding is chosen by this switch alone. It must not be
-        // disabled by `use_cache`: the resample cache only exists inside the
-        // legacy full-buffer path, and silently selecting that path turns a
-        // duration-independent ~4 MiB window into a whole-track f64 decode
-        // (tens of MiB for a song, gigabytes for a long set). The cache is
-        // therefore skipped for streamed tracks, which costs CPU on replay but
-        // never memory.
-        if !self.config.streaming_first_buffer {
-            return DecodePathSelection::LegacySettingsDisabled;
-        }
-        if is_streaming_first_buffer_source_candidate(path) {
-            DecodePathSelection::StreamingWindowed
-        } else {
-            DecodePathSelection::LegacyUnsupportedSource
-        }
-    }
-
-    /// Classify this load's decode path and record why it was chosen.
-    fn record_decode_path_selection(
-        &self,
-        path: &str,
-        access: &MediaSourceAccess,
-        autoplay: bool,
-    ) -> DecodePathSelection {
-        let selection = self.select_decode_path(path, access, autoplay);
-        match selection {
-            DecodePathSelection::StreamingWindowed => {}
-            DecodePathSelection::LegacySettingsDisabled => {
-                self.shared_state
-                    .legacy_decode_disabled_count
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            DecodePathSelection::LegacyUnsupportedSource => {
-                self.shared_state
-                    .legacy_decode_scheme_fallback_count
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        selection
-    }
-
-    /// Readable form of the same decision, kept for policy tests. Production
-    /// goes through `record_decode_path_selection`, which must not drop the
-    /// reason: losing it turns a product gap and a flipped switch into one
-    /// indistinguishable number.
-    #[cfg(test)]
-    fn should_use_streaming_first_buffer(
-        &self,
-        path: &str,
-        access: &MediaSourceAccess,
-        autoplay: bool,
-    ) -> bool {
-        self.select_decode_path(path, access, autoplay) == DecodePathSelection::StreamingWindowed
-    }
-
     #[cfg(test)]
     fn create_load_cancel_token(&mut self) -> Arc<AtomicBool> {
         let cancel = Arc::new(AtomicBool::new(false));
@@ -721,22 +600,30 @@ impl AudioPlayer {
 
     fn cancel_current_load(&mut self) {
         let shared = Arc::clone(&self.shared_state);
-        let _commit = shared.load_publication.lock();
+        let _commit = shared.loading.load_publication.lock();
         self.retire_current_load();
     }
 
     /// Caller holds `load_publication`.
     fn retire_current_load(&mut self) {
-        let was_loading = self.shared_state.is_loading.swap(false, Ordering::AcqRel);
+        let was_loading = self
+            .shared_state
+            .loading
+            .is_loading
+            .swap(false, Ordering::AcqRel);
         if let Some(cancel) = self.current_load_cancel.take() {
             cancel.store(true, Ordering::Release);
         }
         self.shared_state.reset_streaming_state();
         if was_loading {
             self.shared_state
+                .loading
                 .load_generation
                 .fetch_add(1, Ordering::AcqRel);
-            self.shared_state.load_progress.store(0, Ordering::Relaxed);
+            self.shared_state
+                .loading
+                .load_progress
+                .store(0, Ordering::Relaxed);
         }
     }
 
@@ -753,9 +640,15 @@ impl AudioPlayer {
         } else {
             PlayerState::Stopped
         });
-        self.shared_state.is_loading.store(true, Ordering::Release);
-        self.shared_state.load_progress.store(0, Ordering::Relaxed);
-        *self.shared_state.load_error.write() = None;
+        self.shared_state
+            .loading
+            .is_loading
+            .store(true, Ordering::Release);
+        self.shared_state
+            .loading
+            .load_progress
+            .store(0, Ordering::Relaxed);
+        *self.shared_state.loading.load_error.write() = None;
         *self.shared_state.file_path.write() = Some(path.to_string());
         *self.shared_state.current_track_path.write() = Some(path.to_string());
         *self.shared_state.track_metadata.write() = crate::decoder::TrackMetadata::default();
@@ -764,23 +657,27 @@ impl AudioPlayer {
 
     /// Check if a file is currently being loaded
     pub fn is_loading(&self) -> bool {
-        self.shared_state.is_loading.load(Ordering::Relaxed)
+        self.shared_state.loading.is_loading.load(Ordering::Relaxed)
     }
 
     /// Get loading progress (0-100)
     pub fn load_progress(&self) -> u64 {
-        self.shared_state.load_progress.load(Ordering::Relaxed)
+        self.shared_state
+            .loading
+            .load_progress
+            .load(Ordering::Relaxed)
     }
 
     /// Get load error if any
     pub fn load_error(&self) -> Option<String> {
-        self.shared_state.load_error.read().clone()
+        self.shared_state.loading.load_error.read().clone()
     }
 
     fn can_resume_inline_on_warm_shared_stream(&self) -> bool {
         !self.shared_state.exclusive_mode.load(Ordering::Relaxed)
             && self
                 .shared_state
+                .output_runtime
                 .active_stream_running
                 .load(Ordering::Acquire)
             && self.shared_state.active_output_stream_matches_current()
@@ -798,23 +695,31 @@ impl AudioPlayer {
                 return Ok(());
             }
         }
-        let _ = self.cmd_tx.send(AudioCommand::Play);
-        Ok(())
+        self.cmd_tx
+            .send(AudioCommand::Play)
+            .map_err(|error| format!("Failed to send play command: {error}"))
     }
 
     pub fn pause(&mut self) -> Result<(), String> {
         self.shared_state.state.store(PlayerState::Paused);
         self.shared_state
+            .events
             .event_flags
             .fetch_or(EVENT_PLAYBACK_PAUSED, Ordering::Release);
         if self.shared_state.exclusive_mode.load(Ordering::Relaxed) {
-            let _ = self.cmd_tx.send(AudioCommand::Pause);
+            self.cmd_tx
+                .send(AudioCommand::Pause)
+                .map_err(|error| format!("Failed to send pause command: {error}"))?;
         }
         Ok(())
     }
 
     pub fn stop(&mut self) {
-        let _ = self.apply_ab_loop(self.ab_loop_snapshot().generation, AbLoopAction::Clear);
+        if let Err(error) =
+            self.apply_ab_loop(self.ab_loop_snapshot().generation, AbLoopAction::Clear)
+        {
+            log::warn!("Could not clear AB loop while stopping playback: {error}");
+        }
         self.clear_ab_loop_for_load();
         self.cancel_current_load();
         self.shared_state.reset_streaming_state();
@@ -822,9 +727,12 @@ impl AudioPlayer {
         self.shared_state.request_seek_to_frame(0);
         self.shared_state.state.store(PlayerState::Stopped);
         self.shared_state
+            .events
             .event_flags
             .fetch_or(EVENT_PLAYBACK_STOPPED, Ordering::Release);
-        let _ = self.cmd_tx.send(AudioCommand::Stop);
+        if let Err(error) = self.cmd_tx.send(AudioCommand::Stop) {
+            log::warn!("Audio command thread rejected stop command: {error}");
+        }
     }
 
     /// Retire an account-owned source so it cannot be displayed or resumed.
@@ -832,32 +740,39 @@ impl AudioPlayer {
     pub(crate) fn clear_stopped_track(&mut self) {
         self.cancel_preload();
         let shared = self.shared_state.clone();
-        let _publication = shared.load_publication.lock();
-        shared.load_generation.fetch_add(1, Ordering::AcqRel);
+        let _publication = shared.loading.load_publication.lock();
+        shared.next_load_generation();
         self.retire_current_load();
         shared.set_current_queue_entry_id(None);
         shared.total_frames.store(0, Ordering::Relaxed);
-        shared.publish_audio_buffer(Arc::new(Vec::new()));
+        shared.reset_streaming_state();
         *shared.file_path.write() = None;
         *shared.current_track_path.write() = None;
         *shared.track_metadata.write() = Default::default();
         *shared.current_cached_loudness.write() = None;
-        *shared.load_error.write() = None;
+        *shared.loading.load_error.write() = None;
+        // The audio owner removes its callback-visible slot after reserving
+        // retirement capacity; never detach it from this control-side lock path.
+        if let Err(error) = self.stop_for_track_load() {
+            log::warn!("Could not queue stopped-track retirement: {error}");
+        }
     }
 
-    fn stop_for_track_load(&self) {
+    fn stop_for_track_load(&self) -> Result<(), String> {
         self.shared_state.reset_streaming_state();
         // Slot-published reset: also invalidates any unconsumed seek request.
         self.shared_state.request_seek_to_frame(0);
         self.shared_state.state.store(PlayerState::Stopped);
-        let _ = self.cmd_tx.send(AudioCommand::StopForLoad);
+        self.cmd_tx
+            .send(AudioCommand::StopForLoad)
+            .map_err(|error| format!("Failed to send stop-for-load command: {error}"))
     }
 
     /// A tag edit needs the stopped decoder retired before replacing its file.
     /// Reuse the normal load retirement path; the caller restores playback.
-    pub(crate) fn release_stopped_file(&mut self) {
+    pub(crate) fn release_stopped_file(&mut self) -> Result<(), String> {
         self.cancel_preload();
-        self.stop_for_track_load();
+        self.stop_for_track_load()
     }
 
     pub fn seek(&mut self, time_secs: f64) -> Result<(), String> {
@@ -865,24 +780,26 @@ impl AudioPlayer {
             return Err("Seek position must be finite and nonnegative".into());
         }
         log::info!(
-            "v2 src-seek: player.seek entry t={time_secs} v2={}",
+            "windowed src-seek: player.seek entry t={time_secs} windowed={}",
             self.shared_state
-                .streaming_v2_enabled
+                .streaming
+                .windowed_streaming_enabled
                 .load(Ordering::Acquire)
         );
         self.shared_state.reset_seek_phase_timestamps();
-        // V2 seeks are handled by the audio thread against the resident window
-        // session. Keep routing through that path while the engine is v2 even
+        // Windowed seeks are handled by the audio thread against the resident window
+        // session. Keep routing through that path while the engine is windowed even
         // after a stop (the session is retained), so a stopped seek updates
         // the position exactly like the legacy path does.
         if self
             .shared_state
-            .streaming_v2_enabled
+            .streaming
+            .windowed_streaming_enabled
             .load(Ordering::Acquire)
         {
             self.cmd_tx
                 .send(AudioCommand::Seek(time_secs))
-                .map_err(|error| format!("Failed to send v2 seek command: {error}"))?;
+                .map_err(|error| format!("Failed to send windowed seek command: {error}"))?;
             // Admission is asynchronous. The callback publishes the seek
             // revision/event only after applying the authoritative position.
             self.shared_state.mark_seek_request_returned();
@@ -895,9 +812,11 @@ impl AudioPlayer {
         // `position_frames` store the callback could clobber.
         self.shared_state.request_seek_to_frame(new_pos);
         self.shared_state
+            .diagnostics
             .seek_revision
             .fetch_add(1, Ordering::AcqRel);
         self.shared_state
+            .events
             .event_flags
             .fetch_or(EVENT_PLAYBACK_SEEKED, Ordering::Release);
         self.cmd_tx
@@ -970,6 +889,7 @@ impl AudioPlayer {
         self.config.use_next_prefetch
             && !self
                 .shared_state
+                .preload
                 .queue_preload_disabled
                 .load(Ordering::Acquire)
             && !self.shared_state.settings_runtime.requires_fresh_load()
@@ -992,7 +912,9 @@ impl AudioPlayer {
         self.workers.close();
         self.stop();
         GaplessManager::discard_preload(&self.shared_state);
-        let _ = self.cmd_tx.send(AudioCommand::Shutdown);
+        if let Err(error) = self.cmd_tx.send(AudioCommand::Shutdown) {
+            log::warn!("Audio command thread rejected shutdown command: {error}");
+        }
     }
 
     /// Join every owned worker off the UI and executor threads.
@@ -1020,18 +942,14 @@ impl AudioPlayer {
 mod tests {
     use super::*;
 
-    fn build_streaming_policy_player(use_cache: bool) -> AudioPlayer {
-        AudioPlayer::new(EngineSettings {
-            streaming_first_buffer: true,
-            use_cache,
-            ..EngineSettings::default()
-        })
-        .expect("player construction with default settings")
+    fn build_streaming_policy_player() -> AudioPlayer {
+        AudioPlayer::new(EngineSettings::default())
+            .expect("player construction with default settings")
     }
 
     #[test]
     fn output_setters_keep_runtime_request_parameters_current() {
-        let mut player = build_streaming_policy_player(false);
+        let mut player = build_streaming_policy_player();
         player.select_device(Some(3)).unwrap();
         player.set_exclusive_mode(true);
         let request = *player.shared_state.settings_runtime.output_requested.read();
@@ -1041,162 +959,24 @@ mod tests {
     }
 
     #[test]
-    fn streaming_first_buffer_allows_local_and_http_autoplay_without_cache_or_credentials() {
-        let player = build_streaming_policy_player(false);
-
-        let public = MediaSourceAccess::public_only();
-        assert!(player.should_use_streaming_first_buffer(r"D:\Music\song.flac", &public, true));
-        assert!(player.should_use_streaming_first_buffer(
-            "http://media.example.test/song.flac",
-            &public,
-            true
-        ));
-        assert!(player.should_use_streaming_first_buffer(
-            "https://m701.music.126.net/song.flac",
-            &public,
-            true
-        ));
-    }
-
-    #[test]
-    fn streaming_first_buffer_supports_credentials_and_paused_load_but_ignores_resample_cache() {
-        let player = build_streaming_policy_player(false);
-        let cached_player = build_streaming_policy_player(true);
-        let credentials = crate::decoder::HttpCredentials {
-            username: "user".to_string(),
-            password: "pass".to_string(),
-        };
-        let authenticated = MediaSourceAccess::trusted_origin(
-            "https://dav.example.test/song.flac",
-            Some(credentials),
-            "test-source",
-        )
-        .unwrap();
-        let public = MediaSourceAccess::public_only();
-
-        assert!(player.should_use_streaming_first_buffer(
-            "https://dav.example.test/song.flac",
-            &authenticated,
-            true
-        ));
-        // A paused load streams too; only non-http schemes fall back.
-        assert!(player.should_use_streaming_first_buffer(
-            "https://m701.music.126.net/song.flac",
-            &public,
-            false
-        ));
-        assert!(!player.should_use_streaming_first_buffer(
-            "ftp://media.example.test/song.flac",
-            &public,
-            true
-        ));
-        assert!(!cached_player.should_use_streaming_first_buffer(
-            "ftp://media.example.test/song.flac",
-            &public,
-            true
-        ));
-        // The resample cache lives in the legacy path, but enabling it must not
-        // drag an http/local track back into whole-track decoding.
-        assert!(cached_player.should_use_streaming_first_buffer(
-            "https://m701.music.126.net/song.flac",
-            &public,
-            true
-        ));
-        assert!(cached_player.should_use_streaming_first_buffer(
-            r"D:\Music\song.flac",
-            &public,
-            true
-        ));
-    }
-
-    #[test]
-    fn decode_path_selection_records_only_legacy_fallbacks() {
-        let player = build_streaming_policy_player(false);
-        let public = MediaSourceAccess::public_only();
-
-        // The pure selector is used by policy tests; it must not move counters.
-        assert_eq!(
-            player.select_decode_path(r"D:\Music\song.flac", &public, true),
-            DecodePathSelection::StreamingWindowed
-        );
-        assert_eq!(
-            player
-                .shared_state
-                .legacy_decode_scheme_fallback_count
-                .load(Ordering::Relaxed),
-            0
-        );
-
-        assert_eq!(
-            player.record_decode_path_selection(r"D:\Music\song.flac", &public, true),
-            DecodePathSelection::StreamingWindowed
-        );
-        assert_eq!(
-            player.record_decode_path_selection(
-                "ftp://media.example.test/song.flac",
-                &public,
-                true
-            ),
-            DecodePathSelection::LegacyUnsupportedSource
-        );
-        assert_eq!(
-            player
-                .shared_state
-                .legacy_decode_scheme_fallback_count
-                .load(Ordering::Relaxed),
-            1
-        );
-        assert_eq!(
-            player
-                .shared_state
-                .legacy_decode_disabled_count
-                .load(Ordering::Relaxed),
-            0
-        );
-
-        // A scheme fallback is a product gap; a flipped switch is not. Keeping
-        // them in one counter would hide which question the number answers.
-        let disabled = AudioPlayer::new(EngineSettings {
-            streaming_first_buffer: false,
-            ..EngineSettings::default()
-        })
-        .expect("player construction with streaming disabled");
-        assert_eq!(
-            disabled.record_decode_path_selection(r"D:\Music\song.flac", &public, true),
-            DecodePathSelection::LegacySettingsDisabled
-        );
-        assert_eq!(
-            disabled
-                .shared_state
-                .legacy_decode_disabled_count
-                .load(Ordering::Relaxed),
-            1
-        );
-        assert_eq!(
-            disabled
-                .shared_state
-                .legacy_decode_scheme_fallback_count
-                .load(Ordering::Relaxed),
-            0
-        );
-    }
-
-    #[test]
     fn cancelling_current_load_clears_streaming_state_and_signals_decode_thread() {
-        let mut player = build_streaming_policy_player(false);
+        let mut player = build_streaming_policy_player();
         let shared = player.shared_state();
         let cancel = player.create_load_cancel_token();
 
-        shared.is_loading.store(true, Ordering::Release);
-        shared.load_generation.store(7, Ordering::Release);
-        shared.streaming_active.store(true, Ordering::Release);
+        shared.loading.is_loading.store(true, Ordering::Release);
+        shared.loading.load_generation.store(7, Ordering::Release);
+        shared
+            .streaming
+            .streaming_active
+            .store(true, Ordering::Release);
 
         player.cancel_current_load();
 
         assert!(cancel.load(Ordering::Acquire));
-        assert!(!shared.streaming_active.load(Ordering::Acquire));
-        assert_eq!(shared.load_generation.load(Ordering::Acquire), 8);
-        assert_eq!(shared.load_progress.load(Ordering::Relaxed), 0);
+        assert!(!shared.streaming.streaming_active.load(Ordering::Acquire));
+        assert_eq!(shared.loading.load_generation.load(Ordering::Acquire), 8);
+        assert_eq!(shared.loading.load_progress.load(Ordering::Relaxed), 0);
     }
 
     fn build_resume_player() -> (AudioPlayer, Arc<SharedState>) {
@@ -1209,7 +989,7 @@ mod tests {
         shared
             .prefer_default_output_config
             .store(false, Ordering::Relaxed);
-        shared.load_generation.store(7, Ordering::Release);
+        shared.loading.load_generation.store(7, Ordering::Release);
         shared.mark_active_output_stream(44_100, 44_100, 2, 2);
         (player, shared)
     }
@@ -1236,19 +1016,28 @@ mod tests {
     fn play_from_paused_warm_shared_stream_resumes_inline() {
         let (mut player, shared) = build_resume_player();
         shared.state.store(PlayerState::Paused);
-        shared.event_flags.store(0, Ordering::Release);
+        shared.events.event_flags.store(0, Ordering::Release);
 
         player.play().expect("warm shared resume should succeed");
 
         assert_eq!(shared.state.load(), PlayerState::Playing);
         assert_ne!(
-            shared.event_flags.load(Ordering::Acquire) & EVENT_PLAYBACK_STARTED,
+            shared.events.event_flags.load(Ordering::Acquire) & EVENT_PLAYBACK_STARTED,
             0
         );
-        assert!(shared.stream_play_returned_ms.load(Ordering::Acquire) > 0);
+        assert!(
+            shared
+                .diagnostics
+                .stream_play_returned_ms
+                .load(Ordering::Acquire)
+                > 0
+        );
         assert_eq!(
-            shared.stream_play_generation.load(Ordering::Acquire),
-            shared.load_generation.load(Ordering::Acquire)
+            shared
+                .diagnostics
+                .stream_play_generation
+                .load(Ordering::Acquire),
+            shared.loading.load_generation.load(Ordering::Acquire)
         );
     }
 
@@ -1256,24 +1045,30 @@ mod tests {
     fn shared_pause_keeps_warm_output_stream_running() {
         let (mut player, shared) = build_resume_player();
         shared.state.store(PlayerState::Playing);
-        shared.event_flags.store(0, Ordering::Release);
-        assert!(shared.active_stream_running.load(Ordering::Acquire));
+        shared.events.event_flags.store(0, Ordering::Release);
+        assert!(shared
+            .output_runtime
+            .active_stream_running
+            .load(Ordering::Acquire));
 
         player.pause().expect("pause should succeed");
 
         assert_eq!(shared.state.load(), PlayerState::Paused);
         assert_ne!(
-            shared.event_flags.load(Ordering::Acquire) & EVENT_PLAYBACK_PAUSED,
+            shared.events.event_flags.load(Ordering::Acquire) & EVENT_PLAYBACK_PAUSED,
             0
         );
         assert!(
-            shared.active_stream_running.load(Ordering::Acquire),
+            shared
+                .output_runtime
+                .active_stream_running
+                .load(Ordering::Acquire),
             "shared-mode pause keeps the CPAL stream warm and lets the callback output silence"
         );
     }
 
     #[test]
-    fn plain_full_buffer_seek_publishes_through_seek_slot() {
+    fn seek_without_a_window_publishes_through_the_callback_slot() {
         let mut player = AudioPlayer::new(EngineSettings::default()).expect("player");
         let shared = player.shared_state();
         shared.sample_rate.store(44_100, Ordering::Relaxed);
@@ -1303,16 +1098,11 @@ mod tests {
                 .load(Ordering::Acquire),
             88_200
         );
-        assert_eq!(
-            shared
-                .playback_clock
-                .callback
-                .position_frames
-                .load(Ordering::Relaxed),
-            88_200
-        );
+        assert_eq!(shared.position_frames(), 0);
+        assert!(shared.playback_clock.consume_pending_seek().1);
+        assert_eq!(shared.position_frames(), 88_200);
         assert_ne!(
-            shared.event_flags.load(Ordering::Relaxed) & EVENT_PLAYBACK_SEEKED,
+            shared.events.event_flags.load(Ordering::Relaxed) & EVENT_PLAYBACK_SEEKED,
             0
         );
     }
@@ -1321,31 +1111,26 @@ mod tests {
     fn rapid_loads_stops_and_cancels_do_not_deadlock() {
         let (done, finished) = std::sync::mpsc::channel();
         let driver = std::thread::spawn(move || {
-            // One player per decode path: the load commit differs between them.
-            for streaming_first_buffer in [true, false] {
-                let mut player = AudioPlayer::new(EngineSettings {
-                    streaming_first_buffer,
-                    ..EngineSettings::default()
-                })
-                .expect("player");
-                let missing = std::env::temp_dir()
-                    .join(format!("sumi-missing-stress-{}.wav", rand::random::<u64>()));
-                let missing = missing.to_string_lossy();
-                let mut admitted = 0;
-                for round in 0..200 {
-                    // "Workers are busy" is a valid admission result here.
-                    admitted += usize::from(player.load(&missing).is_ok());
-                    match round % 4 {
-                        0 => player.stop(),
-                        1 => player.cancel_preload(),
-                        // Let the audio thread commit a result against the next load.
-                        2 => std::thread::sleep(std::time::Duration::from_millis(1)),
-                        _ => {}
+            let mut player = AudioPlayer::new(EngineSettings::default()).expect("player");
+            let missing = std::env::temp_dir()
+                .join(format!("sumi-missing-stress-{}.wav", rand::random::<u64>()));
+            let missing = missing.to_string_lossy();
+            let mut admitted = 0;
+            for round in 0..200 {
+                // "Workers are busy" is a valid admission result here.
+                admitted += usize::from(player.load(&missing).is_ok());
+                match round % 4 {
+                    0 => player.stop(),
+                    1 => {
+                        player.cancel_preload();
                     }
+                    // Let the audio thread commit a result against the next load.
+                    2 => std::thread::sleep(std::time::Duration::from_millis(1)),
+                    _ => {}
                 }
-                assert!(admitted >= 50, "only {admitted} loads were admitted");
-                player.shutdown().expect("shutdown");
             }
+            assert!(admitted >= 50, "only {admitted} loads were admitted");
+            player.shutdown().expect("shutdown");
             let _ = done.send(());
         });
         finished
@@ -1356,7 +1141,7 @@ mod tests {
 
     #[test]
     fn failed_load_is_counted_once() {
-        let mut player = build_streaming_policy_player(false);
+        let mut player = build_streaming_policy_player();
         let shared = player.shared_state();
         let missing = std::env::temp_dir().join(format!(
             "sumi-missing-load-{}-{}.wav",
@@ -1369,7 +1154,7 @@ mod tests {
             .expect("load admission");
         // The command handler raises this flag last, after its own count.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while shared.event_flags.load(Ordering::Acquire) & EVENT_LOAD_ERROR == 0 {
+        while shared.events.event_flags.load(Ordering::Acquire) & EVENT_LOAD_ERROR == 0 {
             assert!(
                 std::time::Instant::now() < deadline,
                 "the failed load was never reported"
@@ -1377,9 +1162,9 @@ mod tests {
             std::thread::yield_now();
         }
 
-        assert!(shared.load_error.read().is_some());
+        assert!(shared.loading.load_error.read().is_some());
         assert_eq!(
-            shared.load_error_count.load(Ordering::Relaxed),
+            shared.diagnostics.load_error_count.load(Ordering::Relaxed),
             1,
             "one failed load must be counted once"
         );

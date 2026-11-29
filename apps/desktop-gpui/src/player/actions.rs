@@ -10,9 +10,10 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) -> Div {
         self.offset.update(cx, |control, cx| {
-            control.configure(&self.playback, self.ink, self.full, window, cx);
+            control.configure(&self.snapshot.playback, self.ink, self.full, window, cx);
         });
-        let visible = !self.immersive && (self.full_hovered || self.offset.read(cx).is_open());
+        let visible = !self.immersive.read(cx).active()
+            && (self.full_hovered || self.offset.read(cx).is_open());
         let alpha = motion::transition(
             "lyric-actions-opacity",
             if visible { 1. } else { 0. },
@@ -37,10 +38,15 @@ impl PlayerView {
                 circle("lyric-copy", "assets.copy_lyrics", Icon::Copy, 40., ink)
                     .glyph(20.)
                     .hover_fill(0.1)
-                    .disabled(self.lyrics.lines.is_empty())
+                    .disabled(self.snapshot.lyrics.lines.is_empty())
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.copy_lyrics.update(cx, |dialog, cx| {
-                            dialog.open(&this.playback, this.lyrics.lines.clone(), window, cx)
+                            dialog.open(
+                                &this.snapshot.playback,
+                                this.snapshot.lyrics.lines.clone(),
+                                window,
+                                cx,
+                            )
                         });
                     })),
             )
@@ -78,8 +84,8 @@ impl PlayerView {
     }
     fn shift_lyrics(&self, delta: i32, cx: &mut App) {
         crate::preferences::change(cx, |p| {
-            let value = p.lyric_offsets.get(&self.playback);
-            p.lyric_offsets.set(&self.playback, value + delta);
+            let value = p.lyric_offsets.get(&self.snapshot.playback);
+            p.lyric_offsets.set(&self.snapshot.playback, value + delta);
         });
     }
 }

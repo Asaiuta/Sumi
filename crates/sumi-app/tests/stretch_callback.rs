@@ -54,17 +54,17 @@ fn production_callback_matrix() {
                     let shared = Arc::new(SharedState::new());
                     shared.sample_rate.store(u64::from(rate), Ordering::Release);
                     shared.channels.store(2, Ordering::Release);
-                    shared.load_generation.store(1, Ordering::Release);
+                    shared.next_load_generation();
                     let source_frames = rate as usize * 5;
-                    shared.audio_buffer.store(Arc::new(
-                        (0..source_frames * 2)
-                            .map(|i| {
-                                ((i / 2) as f64 * std::f64::consts::TAU * 440. / f64::from(rate))
-                                    .sin()
-                                    * 0.1
-                            })
-                            .collect(),
-                    ));
+                    let samples = (0..source_frames * 2)
+                        .map(|i| {
+                            ((i / 2) as f64 * std::f64::consts::TAU * 440. / f64::from(rate)).sin()
+                                * 0.1
+                        })
+                        .collect::<Vec<_>>();
+                    sumi_app::player::bench_support::install_pcm_window_for_bench(
+                        &shared, &samples, 2, rate,
+                    );
                     shared
                         .total_frames
                         .store(source_frames as u64, Ordering::Release);
@@ -82,16 +82,9 @@ fn production_callback_matrix() {
                     }
                     let setup_ms = setup_start.elapsed().as_secs_f64() * 1000.;
                     let (_context, mut chain) = LockfreeDspContext::new(
+                        sumi_app::player::DspContextParameters::default(),
                         2,
                         rate,
-                        Arc::default(),
-                        Arc::default(),
-                        Arc::default(),
-                        Arc::default(),
-                        Arc::default(),
-                        Arc::default(),
-                        Arc::default(),
-                        Arc::default(),
                     )
                     .unwrap();
                     let loudness = Arc::new(AtomicLoudnessState::default());
@@ -110,14 +103,16 @@ fn production_callback_matrix() {
                         let start = Instant::now();
                         audio_callback_lockfree(
                             &mut output,
-                            &shared,
-                            &mut chain,
-                            None,
-                            &loudness,
-                            &spectrum,
-                            2,
-                            &mut resampler,
-                            &mut scratch,
+                            sumi_app::player::CallbackContext {
+                                shared: &shared,
+                                dsp_chain: &mut chain,
+                                final_noise_shaper: None,
+                                loudness_state: &loudness,
+                                spectrum_tx: &spectrum,
+                                channels: 2,
+                                resampler: &mut resampler,
+                                scratch: &mut scratch,
+                            },
                         );
                         let elapsed = start.elapsed().as_nanos() as u64;
                         let after = allocations::snapshot();
@@ -143,8 +138,8 @@ fn production_callback_matrix() {
                         "setup_ms":setup_ms,
                         "callbacks":count,"p99_ns":timings[(count-1)*99/100],"max_ns":timings[count-1],
                         "deadline_misses":timings.iter().filter(|ns| **ns > deadline_ns).count(),
-                        "underruns":shared.audio_underrun_count.load(Ordering::Acquire),
-                        "dsp_errors":shared.dsp_stage_error_count.load(Ordering::Acquire),
+                        "underruns":shared.audio_underrun_count(),
+                        "dsp_errors":shared.dsp_stage_error_count(),
                         "allocations":allocation_count,"deallocations":deallocation_count,
                         "source_frames":shared.position_frames(),"wall_seconds":anchor.elapsed().as_secs_f64()}));
                     drop(scratch);

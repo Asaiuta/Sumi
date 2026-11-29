@@ -262,7 +262,8 @@
       "visual": "partial",
       "behavior": "partial",
       "remaining": [
-        "full row-menu artwork and other-task actions (metadata, downloads, comments, plugins)",
+        "R3/P4 row-menu header/icons/grouping and selected-track search/comments implemented with bounded runtime evidence on 2026-11-28; final candidate, fresh-profile catalog and folder-entry regression remain open because concurrent shared audio-state refactoring blocks the current build",
+        "other-task action implementations (metadata, downloads, comments, plugins) retain their owners; library-removal remains an explicitly approved difference",
         "broader theme, responsive and motion acceptance"
       ],
       "evidence": "tmp/gpui-rewrite/continuation-qa",
@@ -271,9 +272,11 @@
         "ten-field scoped persistent pinyin/numeric sorting and bounded latest-query filtering",
         "separate membership removal, library removal and confirmed file deletion",
         "incremental scan refresh with terminal task evidence",
-        "task-control paired screenshots and narrow-window toolbar capture"
+        "task-control paired screenshots and narrow-window toolbar capture",
+        "song-row artwork/title/artist header, supported action icons/grouping, selected-track search/comments and page-level batch entry (bounded candidate evidence; final gate open)"
       ],
-      "organization_evidence": ".trellis/research/11-12-library-playlist-batch-sort/research/completion-20261120.md"
+      "organization_evidence": ".trellis/research/11-12-library-playlist-batch-sort/research/completion-20261120.md",
+      "row_menu_reopening_evidence": ".trellis/research/11-12-library-playlist-batch-sort/research/row-menu-reopen-20261128/README.md"
     },
     {
       "route": "recent",
@@ -379,7 +382,7 @@
         "shared upward right-aligned more-controls menu and read-only output dialog",
         "CPAL output readback requires instance callback confirmation after play request; exclusive WASAPI uses its startup receipt",
         "terminal output errors clear readback while playing, paused or warm-stopped; recoverable non-Windows errors preserve prior recovery",
-        "owned-HWND menu/dialog screenshots and six-field readback checked across three layouts; compact/full run quit normally, physical focus/parity remain pending",
+        "owned-HWND menu/dialog screenshots and six-field readback checked across three layouts; compact/full run quit normally; physical focus and paired states outside the explicitly accepted subsets remain pending",
         "read subscription exists only while the dialog is open and visible",
         "EQ panel shares center-fill slider geometry with seek/volume; preset names and gains use the backend table",
         "EQ enabled/mode/preamp/bands persist independently; full previews use session ordering, cancellation, TTL and explicit final commit",
@@ -396,14 +399,16 @@
         "application-owned revision-checked sleep timer uses a joined deadline supervisor; no idle polling or callback work; wait-end reuses preload CAS and is mutually exclusive with AB",
         "sleep timer normal/compact controls, public one-minute pause, hidden-to-tray expiry/restore, pending-end manual Next and real second-track EOF, draft/update/cancel verified in two normally exited frozen runs; 76 responses and 97 PNGs (including stage PNGs), hashes checked; p4-validation-20261117.md",
         "paired installed 1.2.0/native static visuals accepted only at 1280x800, 96 DPI, light: the two implemented toolbox rows and enabled flat EQ; native's extra 46px IIR/FIR row is intentional; p2-reference-assisted-20261116/report.md and 11 verified raw captures remain local ignored evidence",
-        "reference onboarding completed by user; disabled EQ and preset popup captured as reference only; installed instance quit normally; paired native collector stopped after valid captures on external geometry change and terminated only its owned instance",
+        "historical 2026-11-16 disabled EQ/preset captures were reference-only; their normal light/96DPI paired subset was accepted on 2026-11-21; the original interrupted native run remains retained failure evidence",
+        "2026-11-28 compact 1000x700/96DPI/light static paired subset passed 6/6: menu, timer disabled420x300, AB empty440x370, EQ flat enabled/disabled/preset popup; EQ extra46px mode row remains intentional; exact report and excluded failures: .trellis/research/11-12-playback-toolbox/research/closeout-20261128.md; candidate0ed231d4, reference/native exits0, no orphan processes",
+        "2026-11-28 OS-injected input subset passed4/4: track-preview and demonstrated thumb-drag cancel on genuine foreground transfer before TTL, late move/up never persist and fresh gesture commits once; UIA single Tab enters dialog close button; system Escape closes EQ; native05/06 exits0, stderr0, no orphans; human hardware/full focus/UIA remain open",
         "session-only playback speed: 0.5x-2x, independent +/-12 semitones and tape mode; bounded production worker, source-clock mapping, ordered service and desired/effective/failure readback",
         "440px speed dialog, six presets, release-to-commit sliders, cancel restoration, reset, clickable bar/full labels and output information; pacing-20261127 records 1160 test passes, callback90/90, hardware45/45, qualified device36/36, exclusive controls6/6, shared/exclusive AB/seek/next and scoped UI/clocks/restart reset acceptance"
       ],
       "remaining": [
-        "native input and remaining paired installed-reference states: disabled/preset, compact/full, dark/other DPI and motion; normal light enabled-flat subset is accepted",
+        "native input and remaining paired states: compact output/AB-enabled/timer-enabled and other unlisted states, full-player layout, dark/other DPI and motion; normal light enabled/disabled/preset and the six compact static items explicitly listed above are already accepted and must not be requeued",
         "cover menu backdrop blur and saturation",
-        "EQ physical drag/cancel/late-release and focus acceptance, complete callback performance and audible headroom; existing 12 steady-state samples are descriptive only; nonlinear IIR/FIR preamp placement differs",
+        "EQ human physical input and remaining focus/UIA matrix; OS-injected real-foreground cancellation/late-input and single Tab/Escape subset already passed on2026-11-28; complete callback performance and audible headroom remain open; existing12 steady-state samples are descriptive only; nonlinear IIR/FIR preamp placement differs",
         "directed native gesture follow-up passed: inactive cancels track preview before TTL, demonstrated thumb drag cancels, late hover/up do not persist, fresh edit commits once; p2-gesture-validation.md records 15 chained receipts and 14 PNGs; this is not physical or UIA acceptance",
         "fresh initial EQ-enabled state differs: installed reference false, current native fixture true; no configuration-default or legacy missing-field migration change made by the visual acceptance; prior failed onboarding capture remains in p2-reference-20261116",
         "AB old run04 preview4:12/commit23:33 remains retained failure evidence; corrected shared drag boundary passes new bounded same-location reproduction, without proving the original cause; other paired states, physical/focus/UIA, audible transitions and full performance stay open",
@@ -462,18 +467,26 @@
     {
       "surface": "background",
       "implementation": "partial",
-      "visual": "pending",
+      "visual": "partial",
       "behavior": "partial",
+      "evidence": ".trellis/research/11-12-desktop-system-integration/research/full-player-background-delay-20261128.md",
       "implemented_behaviors": [
         "artwork-derived blur",
-        "bounded off-thread rasterization",
-        "coalesced resize and artwork updates"
+        "Windows bounded D3D11 crop, separable blur, composition and cubic alpha mask on the existing device without CPU readback; non-Windows CPU SVG fallback retained",
+        "ready Windows pixels create scene descriptors synchronously; blur and mask share one source upload, a current kernel and bounded reusable working textures; hiding clears both output and working resources",
+        "coalesced resize and artwork updates",
+        "same-song full-player reopen reuses one current scene; crossfade at most two; hidden song changes and whole-window hide release generated tiles",
+        "four WARP pixel fixtures match legacy or independent centered-crop references with mean RGB error 0.046-0.262/255 and maximum 2/255",
+        "six WARP mask fixtures preserve centered crop, cubic sampling and alpha stops with composite mean error 0.377-0.414/255 and maximum 2.188/255",
+        "2026-11-28 final GPU-mask Release: ordinary lifecycle 18/18, mask reuse/lifecycle 18/18, configurations 2/2; six mask openings already ready in first captures at 26-48 ms with animation disabled for measurement; original 500 ms entrance retained; all six app instances exit normally",
+        "previous GPU-blur Release also passed 9/9 directed transport and geometry checks; retained as previous-candidate evidence"
       ],
       "remaining": [
-        "regional color/blur acceptance",
+        "full paired installed-reference regional color/blur acceptance beyond the directed fixtures",
         "color and animation modes",
-        "artwork transitions",
-        "DPI matrix"
+        "full artwork transition matrix",
+        "DPI matrix, hardware device-loss and non-Windows runtime acceptance",
+        "existing Windows backend clipboard test fails outside the scoped GPU suite"
       ]
     },
     {
@@ -630,7 +643,7 @@
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
-      "evidence": ".trellis/research/11-12-desktop-system-integration/research/p6-validation-20261118.md",
+      "evidence": ".trellis/research/11-12-desktop-system-integration.md",
       "implemented_behaviors": [
         "shared typed dispatcher for all 15 application shortcut actions",
         "player and desktop lyric transport buttons use the same dispatcher",
@@ -650,15 +663,17 @@
         "SMTC code 6ff6d2d: preference generations reject stale callbacks, Drop clears retained thumbnail, absolute transport invalidates pending online starts; final isolated suite 133/133; native-commit 23 assertions/49 snapshots, 22 receipts/21 PNG hashes and normal Quit 0; p3-completion-20261117.md",
         "Taskbar implementation: four thumbnail controls, play/pause/like state projection, progress preference and paused/playing progress; online URL track state covered",
         "Taskbar cover preview: current media-id/revision guarded artwork, off-thread 640px decode, DWM iconic thumbnail/live preview, setting clears iconic mode; desktop release suite 155 passed/3 ignored, strict release Clippy passed",
-        "Hidden owned-HWND DWM probe: both iconic messages submit cached bitmaps; 1/1 test passed with normal exit; this does not establish Explorer hover visuals"
+        "Hidden owned-HWND DWM probe: both iconic messages submit cached bitmaps; 1/1 test passed with normal exit; this does not establish Explorer hover visuals",
+        "2026-11-28 GPUI Windows retirement patch: pending/in-flight callbacks cannot return after window closure, VSync invalidation drains before native teardown; current frozen release P2 8/8 and zero logged lifecycle errors; p2-lifecycle-20261127.md",
+        "2026-11-28 actual Explorer progress: 6/6 checks cover paused/playing appearance, preference off/on, settled 40%/70% values and hide/show restoration; owned process and supervisor exit 0; one audio stall/rebuild warning retained, no audio-health claim; p5-p6-20261128.md",
+        "2026-11-28 manual acceptance fixes: independent joined artwork reads remove lyric head-of-line blocking (four local samples 93-176 ms vs 2128-2223 ms); main-window cover captures 6/6 at 56-98 ms; circular press ripple stays inside its silhouette at center/offset; 262 desktop tests and strict Clippy/release pass; acceptance-fixes-20261128.md",
+        "User observed actual taskbar cover preview; settings UI located and preview off/on persisted false/true. This confirms display availability and the setting, not the complete Explorer interaction matrix",
+        "2026-11-28 closeout reconciles existing frozen-candidate evidence without rerunning passed flows; detailed accepted scopes, historical evidence limits and pending-code ownership are maintained in the system-integration topic",
+        "2026-11-28 user explicitly confirmed shortcut acceptance was already completed; Windows functional acceptance is closed, with no repeat acceptance requested",
+        "User acceptance does not add per-key capture records or expand the historical Explorer, input, DPI, theme, timing and performance evidence; these limits remain documented in the topic without reopening Windows functional acceptance"
       ],
       "remaining": [
-        "physical Ctrl+comma, Ctrl+Escape system interception and focus-loss matrix",
-        "precise hidden input offsets/ranges, early-close boundaries and release hidden CPU budget",
-        "physical close/foreground matrix and real Explorer restart",
-        "physical media keys, OS media flyout visuals and rapid-switch timing matrix",
-        "physical global shortcut acceptance and Explorer taskbar button/progress/cover-preview visuals, including hide/show, pause state and setting-off system-default preview",
-        "non-Windows media control build and hardware validation"
+        "non-Windows media control implementation, build and hardware validation (R9)"
       ]
     },
     {
@@ -666,12 +681,13 @@
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
-      "evidence": ".trellis/research/11-12-desktop-system-integration/research/p2-validation.md",
+      "evidence": ".trellis/research/11-12-desktop-system-integration/research/p2-lifecycle-20261127.md",
       "implemented_behaviors": [
         "installed 1.2.0 menu order and submenu states captured; icons imported with source hashes",
         "HMENU baseline verified overlay toggle, directed icon reconstruction and normal Quit cleanup",
         "new GPUI popup passes nine actual keyboard and lifecycle checks with normal process and icon cleanup",
-        "34 actual 96-DPI light-theme captures independently reviewed and hash-audited after the original review gate timed out; raw run remains failed"
+        "34 actual 96-DPI light-theme captures independently reviewed and hash-audited after the original review gate timed out; raw run remains failed",
+        "2026-11-28 frozen release run-04: 8/8 bounded lifecycle checks and 12/12 reviewed captures; current two-item shuffle, three-item repeat, hidden lyric toggle/reopen and popup Quit; primary plus two secondaries exit 0, no remaining icon/windows/job descendants, empty stderr"
       ],
       "remaining": [
         "actual mouse hover submenus and other DPI, edge placement and dark-theme comparisons",
@@ -696,7 +712,8 @@
         "persisted startup and filesystem watching; root identity remains stable across migration and rescan",
         "WebDAV folder browse and add-to-library uses explicit source identity",
         "480px installed Next modal geometry, 16px folder icon, muted rows, full-width add action; added status/menu/toggles",
-        "removal confirmation names cascades, preserves overlapping ownership and disk bytes"
+        "removal confirmation names cascades, preserves overlapping ownership and disk bytes",
+        "2026-11-28 supplied Next reference: remove duplicate directory toolbar action; More remains usable with zero tracks and opens the same manager; actual populated and empty-profile captures in acceptance-fixes-20261128.md"
       ],
       "remaining": [
         "Complete theme/DPI/accessibility matrix belongs to parent parity closure; current paired evidence is 1200x900/96 DPI light mode"
@@ -1000,7 +1017,6 @@
     },
     "visual_reference": "Installed SPlayer-Next 1.2.0; paired Light/Dark at 1200x1000, 96 DPI, en-US"
   },
-
   "localization": {
     "date": "2026-11-21",
     "implementation": "complete",

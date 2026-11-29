@@ -1,5 +1,5 @@
 //! Short control operations around file I/O; a later user intent always wins.
-use super::{apply_transport, queue_state, Transport};
+use super::{apply_transport, load, source_access, Transport};
 use crate::application::{state::AppState, state_view, AppError};
 use std::{
     sync::{atomic::Ordering, Arc},
@@ -26,7 +26,7 @@ pub(crate) async fn suspend(state: &Arc<AppState>, id: String) -> Result<Option<
             };
             let Some(path) = snapshot
                 .file_path
-                .filter(|p| queue_state::same_media_identity(p, &id))
+                .filter(|p| source_access::same_media_identity(p, &id))
             else {
                 return Ok(None);
             };
@@ -35,9 +35,15 @@ pub(crate) async fn suspend(state: &Arc<AppState>, id: String) -> Result<Option<
                     "Wait for the current track to finish loading".into(),
                 ));
             }
-            let queue_entry = owned.player.lock().shared_state().current_queue_entry_id();
-            let stop_error = apply_transport(&owned, Transport::Stop).err();
-            owned.player.lock().release_stopped_file();
+            let queue_entry = owned.player_shared.current_queue_entry_id();
+            let mut stop_error = apply_transport(&owned, Transport::Stop).err();
+            if let Err(error) = owned.player.lock().release_stopped_file() {
+                if stop_error.is_some() {
+                    log::warn!("Could not retire stopped file after stop failed: {error}");
+                } else {
+                    stop_error = Some(AppError::Failed(error));
+                }
+            }
             Ok(Some((
                 Resume {
                     intent: owned.playback.intent.load(Ordering::Acquire),
@@ -76,7 +82,7 @@ pub(crate) async fn restore(state: &Arc<AppState>, resume: Resume) -> Result<(),
             if owned.playback.intent.load(Ordering::Acquire) != resume.intent {
                 return Ok(None);
             }
-            let (_, shared) = queue_state::load_validated_path_for_playback(
+            let (_, shared) = load::load_validated_path_for_playback(
                 &owned,
                 &resume.path,
                 None,
@@ -95,7 +101,7 @@ pub(crate) async fn restore(state: &Arc<AppState>, resume: Resume) -> Result<(),
         return Ok(());
     };
     let ready = async {
-        while shared.is_loading.load(Ordering::Acquire) {
+        while shared.loading.is_loading.load(Ordering::Acquire) {
             if state.closing.is_cancelled()
                 || state.playback.intent.load(Ordering::Acquire) != intent
             {
@@ -103,7 +109,7 @@ pub(crate) async fn restore(state: &Arc<AppState>, resume: Resume) -> Result<(),
             }
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
-        if let Some(error) = shared.load_error.read().clone() {
+        if let Some(error) = shared.loading.load_error.read().clone() {
             return Err(AppError::Failed(error));
         }
         Ok(true)

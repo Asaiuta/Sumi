@@ -122,9 +122,15 @@ pub(super) fn spectrum_thread_main(
     let mut next_sequence = None;
     let mut sample_rate = 0;
     while let Ok(batch) = rx.recv() {
-        let requested = shared.spectrum_requested_at.load(Ordering::Acquire);
+        let requested = shared
+            .streaming
+            .spectrum_requested_at
+            .load(Ordering::Acquire);
         if super::state::playback_phase_time_ms().saturating_sub(requested) > 1_000 {
-            shared.spectrum_wanted.store(false, Ordering::Release);
+            shared
+                .streaming
+                .spectrum_wanted
+                .store(false, Ordering::Release);
             buffer.clear();
             next_sequence = None;
             continue;
@@ -148,10 +154,13 @@ pub(super) fn spectrum_thread_main(
             let sr = sample_rate.max(1);
             match analyzer.analyze(&buffer, sr) {
                 Ok(Some(spectrum_data)) => {
-                    shared.spectrum_data.store(Arc::new(SpectrumFrame {
-                        sample_rate: sr,
-                        data: spectrum_data.to_vec(),
-                    }));
+                    shared
+                        .streaming
+                        .spectrum_data
+                        .store(Arc::new(SpectrumFrame {
+                            sample_rate: sr,
+                            data: spectrum_data.to_vec(),
+                        }));
                 }
                 Ok(None) => {}
                 Err(error) => {
@@ -184,7 +193,7 @@ mod tests {
     #[test]
     fn spectrum_snapshot_starts_with_256_silent_bins() {
         let shared = SharedState::new();
-        let spectrum = shared.spectrum_data.load_full();
+        let spectrum = shared.streaming.spectrum_data.load_full();
         assert_eq!(spectrum.sample_rate, 0);
         assert_eq!(spectrum.data.as_slice(), &[0.0; 256]);
     }
@@ -194,7 +203,7 @@ mod tests {
         let shared = Arc::new(SharedState::new());
         for sample_rate in [48_000, 96_000] {
             shared.request_spectrum();
-            let previous = shared.spectrum_data.load_full();
+            let previous = shared.streaming.spectrum_data.load_full();
             let (tx, rx) = crossbeam::channel::bounded(16);
             for offset in (0..WINDOW_SIZE).step_by(SPECTRUM_BATCH_CAPACITY) {
                 let mut batch = SpectrumBatch::new();
@@ -209,7 +218,7 @@ mod tests {
             }
             drop(tx);
             spectrum_thread_main(rx, shared.clone(), WindowSpectrum::new(48_000).unwrap());
-            let spectrum = shared.spectrum_data.load_full();
+            let spectrum = shared.streaming.spectrum_data.load_full();
             assert!(!Arc::ptr_eq(&previous, &spectrum));
             assert_eq!(spectrum.sample_rate, sample_rate);
             assert_ne!(

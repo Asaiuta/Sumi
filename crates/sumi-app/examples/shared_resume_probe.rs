@@ -166,11 +166,8 @@ impl Probe {
         let initial = self.until("startup", 0, Duration::from_secs(20), |value| {
             ready(value) && value.position_frames > 0 && value.output_callback_activity_count > 0
         })?;
-        if initial.duration_secs < 600.
-            || initial.legacy_decode_scheme_fallback_count != 0
-            || initial.legacy_decode_disabled_count != 0
-        {
-            return Err("expected a >=600-second V2 local fixture without legacy fallback".into());
+        if initial.duration_secs < 600. {
+            return Err("expected a >=600-second local streaming fixture".into());
         }
         let settings = self.ticket(self.services.settings().snapshot()?)?;
         if settings.desired.streaming_pcm_window_limit_mib != args.window_mib {
@@ -199,9 +196,9 @@ impl Probe {
             if args.seek {
                 let before_seek = self.sample("before_seek", cycle)?;
                 let window = before_seek
-                    .streaming_v2
+                    .windowed_streaming
                     .as_ref()
-                    .ok_or("V2 session disappeared")?;
+                    .ok_or("windowed streaming session disappeared")?;
                 // Alternate widely separated targets; require an actual out-of-window request.
                 let target = if cycle % 2 == 0 { 450. } else { 5. };
                 let frame = (target * before_seek.sample_rate as f64) as u64;
@@ -219,7 +216,7 @@ impl Probe {
                 self.until("paused_seek", cycle, Duration::from_secs(10), |value| {
                     value.is_paused
                         && (value.current_time_secs - target).abs() <= 0.15
-                        && value.streaming_v2.as_ref().is_some_and(|v| {
+                        && value.windowed_streaming.as_ref().is_some_and(|v| {
                             v.source_seek_requests == source_requests + 1
                                 && v.source_seek_applied == source_applied + 1
                                 && v.generation == generation
@@ -274,7 +271,6 @@ impl Probe {
         let deltas = json!({
             "underrun": final_state.underrun_count.saturating_sub(initial.underrun_count),
             "dsp_error": final_state.dsp_stage_error_count.saturating_sub(initial.dsp_stage_error_count),
-            "buffer_shortfall": final_state.audio_buffer_output_shortfall_count.saturating_sub(initial.audio_buffer_output_shortfall_count),
             "streaming_shortfall": final_state.streaming_output_shortfall_count.saturating_sub(initial.streaming_output_shortfall_count)
         });
         write_json(
@@ -301,7 +297,7 @@ fn ready(value: &PlaybackDiagnostics) -> bool {
         && value.active_stream_running
         && value.active_stream_matches_current
         && !value.active_stream_exclusive_mode
-        && value.streaming_v2.as_ref().is_some_and(|v| v.active)
+        && value.windowed_streaming.as_ref().is_some_and(|v| v.active)
 }
 
 fn resumed(before: &PlaybackDiagnostics, after: &PlaybackDiagnostics) -> bool {
@@ -348,7 +344,6 @@ fn main() -> Result<()> {
     )?;
     let mut options = AppOptions::in_directory(args.out.join("profile"));
     options.engine_defaults.exclusive_mode = false;
-    options.engine_defaults.streaming_first_buffer = true;
     options.engine_defaults.streaming_pcm_window_limit_mib = args.window_mib;
     let (runtime, services) = AppRuntime::start(options)?;
     write_json(&args.out.join("started.json"), &json!({"started":true}))?;

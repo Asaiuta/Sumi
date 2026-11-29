@@ -838,6 +838,7 @@ impl Render for SettingsView {
                     .child(nav.when(search_active, |el| el.invisible()))
                     .when(!search_active, |el| {
                         el.child(crate::controls::scrollbar(
+                            "settings-sidebar-scrollbar",
                             &self.sidebar_scroll,
                             crate::theme::colors(cx).ink,
                         ))
@@ -908,6 +909,7 @@ impl Render for SettingsView {
                             .children(content),
                     )
                     .child(crate::controls::scrollbar(
+                        "settings-content-scrollbar",
                         &self.content_scroll,
                         crate::theme::colors(cx).ink,
                     )),

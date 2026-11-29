@@ -201,6 +201,12 @@ fn canonical_paths_work_but_revoked_and_outside_roots_never_write() {
     let fixture = Fixture::new();
     let state = fixture.app.state().unwrap();
     let connection = rusqlite::Connection::open(&state.runtime_paths.app_db_path).unwrap();
+    connection
+        .create_collation("MEDIA_PATH", |left, right| {
+            crate::app_database::media_id_for_path(left)
+                .cmp(&crate::app_database::media_id_for_path(right))
+        })
+        .unwrap();
     let canonical = fixture.files[0].canonicalize().unwrap();
     connection
         .execute(
@@ -412,7 +418,7 @@ fn playing_and_paused_tracks_resume_position_after_file_replacement() {
         .unwrap();
     let after = playback.snapshot().unwrap().blocking_result().unwrap();
     assert!(
-        crate::application::playback::queue_state::same_media_identity(
+        crate::application::playback::source_access::same_media_identity(
             after.file_path.as_deref().unwrap(),
             &fixture.ids[1]
         )

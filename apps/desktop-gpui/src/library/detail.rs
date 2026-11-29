@@ -3,7 +3,7 @@ use super::*;
 impl LibraryView {
     pub(super) fn detail_heading(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let artist = matches!(self.route, Route::Artist(_) | Route::ArtistAlbums(_));
-        let collection = self.catalog.collections.detail(&self.route);
+        let collection = self.snapshot.catalog.collections.detail(&self.route);
         let title = match &self.route {
             Route::Artist(name) | Route::ArtistAlbums(name) | Route::Album(name) => name.clone(),
             _ => String::new(),

@@ -45,6 +45,7 @@ fn queue_entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueEntryR
     Ok(QueueEntryRecord {
         track_id: row.get(17)?,
         online_user_id: row.get(18)?,
+        provider_metadata_json: row.get(19)?,
         queue_id: row.get(0)?,
         entry_id: row.get(1)?,
         position_index: row.get(2)?,
@@ -76,7 +77,8 @@ const QUEUE_ENTRY_SELECT_WITH_METADATA: &str = r#"
                WHERE cover_art_cache.media_id = q.media_id
                LIMIT 1
            ) AS has_cover_art,
-           COALESCE(m.external_artwork_url, q.online_artwork), q.track_id, q.online_user_id
+           COALESCE(m.external_artwork_url, q.online_artwork), q.track_id, q.online_user_id,
+           q.online_provider_metadata
     FROM playback_queue_entries q
     LEFT JOIN media_items m ON m.media_id = q.media_id
 "#;
@@ -315,9 +317,9 @@ fn allocate_queue_keys_tx(
     Err("Queue order-key gap is still exhausted after rebalance".to_string())
 }
 
-enum QueueNextAction {
+enum QueueNextAction<'entries> {
     Move(i64),
-    Insert(QueueEntryInput),
+    Insert(&'entries QueueEntryInput),
 }
 
 fn queue_track_id_for_media_tx(
@@ -526,13 +528,14 @@ fn insert_queue_entries_tx(
             INSERT INTO playback_queue_entries
                 (queue_id, position_index, shuffle_index, source_path, source_key,
                  source_identity, media_id, track_id, status, added_at, updated_at,
-                 online_user_id, online_title, online_artist, online_album, online_duration, online_artwork)
+                 online_user_id, online_title, online_artist, online_album, online_duration, online_artwork,
+                 online_provider_metadata)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
                     COALESCE(?9, (SELECT provider || ':' || track_id
                      FROM online_track_sources WHERE media_id = ?7)),
                     'queued', ?8, ?8, COALESCE(?10, (SELECT active_user_id FROM ncm_account_state
                         WHERE state_key = 'active' AND EXISTS (SELECT 1 FROM online_track_sources WHERE media_id = ?7))),
-                    ?11, ?12, ?13, ?14, ?15)
+                    ?11, ?12, ?13, ?14, ?15, ?16)
             "#,
             params![
                 queue_id,
@@ -550,6 +553,7 @@ fn insert_queue_entries_tx(
                 online.map(|track| &track.album),
                 online.map(|track| track.duration_secs),
                 online.and_then(|track| track.artwork_url.as_deref()),
+                online.and_then(|track| track.provider_metadata_json.as_deref()),
             ],
         )
         .map_err(|error| format!("Failed to insert queue entry: {error}"))?;
@@ -566,13 +570,19 @@ impl AppDatabase {
         &self,
         queue_id: &str,
         entry_id: i64,
-    ) -> Result<Option<QueueEntryRecord>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> Result<Option<QueueEntryRecord>, super::QueueEntryReadError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| super::QueueEntryReadError::LockPoisoned { entry_id })?;
         let sql =
             format!("{QUEUE_ENTRY_SELECT_WITH_METADATA} WHERE q.queue_id = ?1 AND q.entry_id = ?2");
         conn.query_row(&sql, params![queue_id, entry_id], queue_entry_from_row)
             .optional()
-            .map_err(|e| format!("Failed to read queue entry {entry_id}: {e}"))
+            .map_err(|source| super::QueueEntryReadError::Sqlite {
+                entry_id,
+                source: std::sync::Arc::new(source),
+            })
     }
 
     pub fn queue_entry_exists(&self, queue_id: &str, entry_id: i64) -> Result<bool, String> {
@@ -823,7 +833,7 @@ impl AppDatabase {
                     }
                 }
             } else {
-                actions.push(QueueNextAction::Insert(entry.clone()));
+                actions.push(QueueNextAction::Insert(entry));
             }
         }
         let mut result = QueueMutationResult {
@@ -841,7 +851,7 @@ impl AppDatabase {
                     let inserted = insert_queue_entries_tx(
                         &tx,
                         queue_id,
-                        std::slice::from_ref(&entry),
+                        std::slice::from_ref(entry),
                         QueuePlacement::Next,
                     )?;
                     result.projection_requires_reload |= inserted.projection_requires_reload;
@@ -937,6 +947,34 @@ impl AppDatabase {
 
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("Failed to decode queue entries: {}", e))
+    }
+
+    pub(crate) fn first_queue_entry_for_path(
+        &self,
+        queue_id: &str,
+        source_path: &str,
+    ) -> Result<Option<QueueEntryRecord>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let order_column = if queue_is_shuffled_tx(&conn, queue_id)? {
+            "shuffle_index"
+        } else {
+            "position_index"
+        };
+        let sql = format!(
+            "{QUEUE_ENTRY_SELECT_WITH_METADATA}
+             WHERE q.entry_id = (
+                 SELECT candidate.entry_id
+                 FROM playback_queue_entries candidate
+                 INDEXED BY idx_cleanup_playback_queue_entries_source_path
+                 WHERE candidate.queue_id = ?1
+                   AND candidate.source_path COLLATE MEDIA_PATH = ?2
+                 ORDER BY candidate.{order_column}, candidate.entry_id
+                 LIMIT 1
+             )"
+        );
+        conn.query_row(&sql, params![queue_id, source_path], queue_entry_from_row)
+            .optional()
+            .map_err(|error| format!("Failed to find queue entry for path in {queue_id}: {error}"))
     }
 
     pub fn peek_next_queue_entry(

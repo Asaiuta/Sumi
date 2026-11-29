@@ -7,15 +7,10 @@ rust-version = "1.99"
 
 [dependencies]
 sumi-app = { path = "../../crates/sumi-app" }
+sumi-mcp = { path = "../../crates/sumi-mcp" }
 futures-lite = "2"
 futures-util = "0.3"
 tokio = { version = "1", features = ["sync", "macros", "rt", "net", "time"] }
-rmcp = { version = "=3.11.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
-hyper = { version = "1", features = ["server", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-http-body-util = "0.1"
-bytes = "1"
-subtle = "2"
 tokio-util = "0.7"
 toml_edit = "0.22"
 gpui-kit = { version = "=0.9.1", default-features = false, features = ["component"] }

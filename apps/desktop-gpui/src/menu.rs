@@ -13,6 +13,7 @@ pub(crate) mod probe;
 
 type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type Builder = Rc<dyn Fn(Menu, &mut Window, &mut App) -> Menu>;
+type HeaderArtwork = Rc<dyn Fn(&Window) -> Option<std::sync::Arc<RenderImage>>>;
 #[derive(Clone)]
 pub struct MenuItem {
     label: SharedString,
@@ -55,6 +56,11 @@ impl MenuItem {
 enum Entry {
     Item(MenuItem),
     Label(SharedString),
+    Header {
+        title: SharedString,
+        subtitle: SharedString,
+        artwork: HeaderArtwork,
+    },
     Separator,
 }
 #[derive(Clone)]
@@ -80,6 +86,32 @@ impl Menu {
     }
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.entries.push(Entry::Label(label.into()));
+        self
+    }
+    pub fn header(
+        mut self,
+        title: impl Into<SharedString>,
+        subtitle: impl Into<SharedString>,
+        artwork: impl Fn(&Window) -> Option<std::sync::Arc<RenderImage>> + 'static,
+    ) -> Self {
+        self.entries.insert(
+            0,
+            Entry::Header {
+                title: title.into(),
+                subtitle: subtitle.into(),
+                artwork: Rc::new(artwork),
+            },
+        );
+        self
+    }
+    /// Append a nonempty action group without leading or duplicate dividers.
+    pub fn group(mut self, group: Menu) -> Self {
+        if !group.entries.is_empty() {
+            if !self.entries.is_empty() && !matches!(self.entries.last(), Some(Entry::Separator)) {
+                self.entries.push(Entry::Separator);
+            }
+            self.entries.extend(group.entries);
+        }
         self
     }
     pub fn separator(mut self) -> Self {
@@ -477,6 +509,48 @@ impl MenuSurface<'_> {
             .occlude();
         for (index, entry) in menu.entries.iter().enumerate() {
             surface = surface.child(match entry {
+                Entry::Header {
+                    title,
+                    subtitle,
+                    artwork,
+                } => div()
+                    .max_w(px(200.))
+                    .px(px(4.))
+                    .py(px(4.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(crate::cover_image::zoomed(
+                        artwork(window),
+                        false,
+                        36.,
+                        6.,
+                        1.,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .line_height(px(16.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(crate::typography::label(title.clone())),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .line_height(px(16.))
+                                    .text_color(tint(colors.muted, 0.6))
+                                    .child(crate::typography::label(subtitle.clone())),
+                            ),
+                    )
+                    .into_any_element(),
                 Entry::Separator => div()
                     .h(px(1.))
                     .my(px(2.))
@@ -500,6 +574,7 @@ impl MenuSurface<'_> {
                     let disabled = item.disabled;
                     Button::new(("menu-item", index))
                         .role(Role::MenuItem)
+                        .aria_label(item.label.clone())
                         .focusable(false)
                         .disabled(disabled || !open)
                         .h(px(32.))
@@ -550,8 +625,9 @@ impl MenuSurface<'_> {
                             e.child(div().flex_1()).child(
                                 svg()
                                     .path(crate::assets::Icon::ChevronRight.path())
-                                    .size(px(14.))
-                                    .text_color(rgb(ink)),
+                                    .size(px(12.))
+                                    .text_color(rgb(ink))
+                                    .opacity(0.4),
                             )
                         })
                         .when(active == Some(index), |e| e.child(selected_row.measure()))
@@ -680,6 +756,32 @@ impl<T: StatefulInteractiveElement + ParentElement + Styled + IntoElement + 'sta
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn song_header_and_empty_groups_do_not_capture_keyboard_selection() {
+        let menu = super::Menu::default()
+            .header("Song", "Artist", |_| None)
+            .group(super::Menu::default())
+            .group(super::Menu::default().item(super::MenuItem::new("Play")))
+            .group(super::Menu::default())
+            .group(
+                super::Menu::default().item(
+                    super::MenuItem::new("More")
+                        .submenu(super::Menu::default().item(super::MenuItem::new("Copy"))),
+                ),
+            );
+        assert_eq!(menu.entries.len(), 5);
+        let mut navigation = super::Navigation::default();
+        navigation.reset();
+        navigation.step(&menu, true);
+        assert_eq!(navigation.selected, vec![Some(2)]);
+        navigation.step(&menu, true);
+        assert_eq!(navigation.selected, vec![Some(4), None]);
+        navigation.enter(&menu);
+        assert_eq!(navigation.selected, vec![Some(4), Some(0)]);
+        assert!(navigation.back());
+        navigation.step(&menu, true);
+        assert_eq!(navigation.selected, vec![Some(2)]);
+    }
     use super::{Menu, MenuItem, Navigation, next_enabled};
 
     #[test]

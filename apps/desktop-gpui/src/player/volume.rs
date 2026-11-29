@@ -26,35 +26,48 @@ pub struct VolumeControl {
     open: bool,
     hovered: [bool; 2],
     close: Option<Task<()>>,
+    _updates: Task<()>,
 }
 
 impl VolumeControl {
     pub fn new(client: Arc<Client>, cx: &mut Context<Self>) -> Self {
+        let updates = client.updates.subscribe(crate::updates::PLAYBACK);
+        let source = client.clone();
+        let task = cx.spawn(async move |this, cx| {
+            while updates.recv().await.is_ok() {
+                let gain = source.state.snapshot().playback.volume;
+                if this
+                    .update(cx, |this, cx| {
+                        if this.gain != gain {
+                            this.gain = gain;
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let gain = client.state.snapshot().playback.volume;
         let slider = cx.new(|cx| ValueSlider::new(client.clone(), SliderKind::Volume, cx));
         Self {
             client,
             slider,
-            gain: 0.,
+            gain,
             last_volume: 0.7,
             ink: crate::theme::colors(cx).accent,
             full: false,
             open: false,
             hovered: [false; 2],
             close: None,
+            _updates: task,
         }
     }
 
-    pub fn configure(
-        &mut self,
-        gain: f64,
-        ink: u32,
-        full: bool,
-        active: bool,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn configure(&mut self, ink: u32, full: bool, active: bool, cx: &mut Context<Self>) {
         let layout_changed = self.full != full;
-        let changed = self.gain != gain || self.ink != ink || layout_changed;
-        self.gain = gain;
+        let changed = self.ink != ink || layout_changed;
         self.ink = ink;
         self.full = full;
         if !active || layout_changed {

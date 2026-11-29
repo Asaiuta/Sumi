@@ -1,7 +1,7 @@
 //! Application-owned AB supervision. Audio seeks still have one command-thread
 //! admission path; a lap never becomes a user transport intent or a history row.
 
-use super::{queue_state, PlaybackService, PlaybackSnapshot};
+use super::{queue_preload, PlaybackService, PlaybackSnapshot};
 use crate::application::{changes::Domain, state::AppState, state_view, AppError, AppServices};
 use crate::player::{AbLoopError, AudioPlayer, PlayerState};
 use parking_lot::Mutex;
@@ -84,7 +84,7 @@ fn apply_update(
         }
         publish_state(state, &after);
         let cancelled = staged
-            .filter(|entry| after.enabled && queue_state::preload_was_cancelled(&shared, *entry));
+            .filter(|entry| after.enabled && queue_preload::preload_was_cancelled(&shared, *entry));
         (
             state_view::get_player_state(&player),
             before.enabled && !after.enabled,
@@ -92,10 +92,10 @@ fn apply_update(
         )
     };
     if let Some(entry) = cancelled_preload {
-        queue_state::requeue_cancelled_preload(state, entry)?;
+        queue_preload::requeue_cancelled_preload(state, entry)?;
     }
     if resume_preload {
-        queue_state::resume_preload(state);
+        queue_preload::resume_preload(state);
     }
     Ok(state_view::enrich_player_state(state, snapshot))
 }
@@ -190,7 +190,7 @@ fn supervise_tick(state: &Arc<AppState>, now: Instant, natural_end: bool) -> boo
             fail_loop(state, &mut player, error);
             publish_state(state, &player.ab_loop_snapshot());
             drop(player);
-            queue_state::resume_preload(state);
+            queue_preload::resume_preload(state);
             return true;
         }
         let shared = player.shared_state();
@@ -204,10 +204,10 @@ fn supervise_tick(state: &Arc<AppState>, now: Instant, natural_end: bool) -> boo
             }
             return true;
         }
-        if shared.is_loading.load(Ordering::Acquire) {
+        if shared.loading.is_loading.load(Ordering::Acquire) {
             return true;
         }
-        let revision = shared.seek_revision.load(Ordering::Acquire);
+        let revision = shared.diagnostics.seek_revision.load(Ordering::Acquire);
         let mut pending = state.playback.ab_loop.pending.lock();
         if let Some(request) = pending.as_ref() {
             if request.generation != snapshot.generation
@@ -220,7 +220,7 @@ fn supervise_tick(state: &Arc<AppState>, now: Instant, natural_end: bool) -> boo
                 fail_loop(state, &mut player, "AB return seek timed out".into());
                 publish_state(state, &player.ab_loop_snapshot());
                 drop(player);
-                queue_state::resume_preload(state);
+                queue_preload::resume_preload(state);
                 return true;
             } else {
                 drop(pending);
@@ -234,7 +234,7 @@ fn supervise_tick(state: &Arc<AppState>, now: Instant, natural_end: bool) -> boo
                 let disabled = !after.enabled;
                 drop(player);
                 if disabled {
-                    queue_state::resume_preload(state);
+                    queue_preload::resume_preload(state);
                 }
                 return true;
             }
@@ -270,7 +270,7 @@ fn supervise_tick(state: &Arc<AppState>, now: Instant, natural_end: bool) -> boo
         (true, !after.enabled)
     };
     if resume_preload {
-        queue_state::resume_preload(state);
+        queue_preload::resume_preload(state);
     }
     handled
 }

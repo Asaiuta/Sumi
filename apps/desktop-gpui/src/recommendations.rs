@@ -32,7 +32,7 @@ pub fn init(client: Arc<Client>, account: Entity<AccountView>, cx: &mut App) {
             while updates.recv().await.is_ok() {
                 if this
                     .update(cx, |this, cx| {
-                        let active = this.client.playback.lock().is_ok_and(|p| p.heartbeat);
+                        let active = this.client.state.snapshot().playback.heartbeat;
                         if previous != Some(active) {
                             previous = Some(active);
                             cx.notify();
@@ -58,15 +58,8 @@ pub fn owner(cx: &App) -> Entity<Actions> {
     cx.global::<Owner>().0.clone()
 }
 pub fn heartbeat_active(cx: &App) -> bool {
-    cx.try_global::<Owner>().is_some_and(|owner| {
-        owner
-            .0
-            .read(cx)
-            .client
-            .playback
-            .lock()
-            .is_ok_and(|p| p.heartbeat)
-    })
+    cx.try_global::<Owner>()
+        .is_some_and(|owner| owner.0.read(cx).client.state.snapshot().playback.heartbeat)
 }
 pub fn run(action: Action, cx: &mut App) -> Option<u64> {
     let owner = owner(cx);
@@ -93,10 +86,9 @@ impl Actions {
             );
             return None;
         };
-        let heartbeat = self.client.playback.lock().is_ok_and(|p| p.heartbeat);
-        if matches!(action, Action::Fm(None))
-            && self.client.playback.lock().is_ok_and(|p| p.fm.is_some())
-        {
+        let snapshot = self.client.state.snapshot();
+        let heartbeat = snapshot.playback.heartbeat;
+        if matches!(action, Action::Fm(None)) && snapshot.playback.fm.is_some() {
             crate::feedback::show(
                 crate::tm!("recommendations.already_in_personal_fm"),
                 false,

@@ -22,12 +22,8 @@ pub(super) fn https(url: &Url) -> bool {
         && url.port_or_known_default() == Some(443)
 }
 
-pub(super) fn validate_ncm_cdn_url(url: &Url) -> Result<(), String> {
-    let host = host(url);
-    if !https(url) || !host.ends_with(".music.126.net") {
-        return Err(format!("NCM CDN destination is not supported: {host}"));
-    }
-    Ok(())
+pub(super) fn validate_stream_cdn_url(url: &Url) -> Result<(), String> {
+    super::catalog::stream::url_policy::validate_stream_cdn_url(url)
 }
 
 pub(super) fn validate_remote_artwork(url: &Url) -> Result<(), String> {

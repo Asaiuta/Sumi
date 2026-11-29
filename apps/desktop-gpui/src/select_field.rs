@@ -149,7 +149,7 @@ impl RenderOnce for SelectField {
             .rounded(unit(8.))
             .border_1()
             .border_color(border)
-            .bg(tint(colors.bright, 0.4))
+            .bg(rgb(colors.bright))
             .cursor_pointer()
             .text_size(unit(14.))
             .line_height(unit(20.))

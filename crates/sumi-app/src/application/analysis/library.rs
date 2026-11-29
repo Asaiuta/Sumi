@@ -342,7 +342,7 @@ pub(super) fn finalize_scan(
             let finalize = if partial_reason.is_some() {
                 owned.app_db.finalize_partial_library_root_scan(root_id, id, now_epoch_secs())
             } else { owned.app_db.finalize_library_root_scan(root_id, id, now_epoch_secs()) }.map_err(AppError::Failed)?;
-            crate::application::playback::queue_state::reconcile_runtime_after_library_cleanup(&owned, &finalize.cleanup);
+            crate::application::playback::queue_order::reconcile_runtime_after_library_cleanup(&owned, &finalize.cleanup);
             if let Some(TaskResult::Library(progress)) = &mut task.result {
                 progress.scanned_files = scanned_files;
                 progress.indexed_files = finalize.track_count;

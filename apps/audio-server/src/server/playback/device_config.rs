@@ -104,7 +104,6 @@ pub(super) async fn configure_resampling(
 ) -> HttpResponse {
     let update = sumi_app::config::EngineSettingsUpdate {
         resample_quality: body.quality.clone(),
-        use_cache: body.use_cache,
         preemptive_resample: body.preemptive_resample,
         ..sumi_app::config::EngineSettingsUpdate::default()
     };

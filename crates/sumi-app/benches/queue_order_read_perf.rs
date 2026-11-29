@@ -128,7 +128,7 @@ fn main() {
         profile: Some("bench"),
         attribution: vec![
             "synthetic-offline-p0-fixtures",
-            "app-database-migrations-run-on-private-copies",
+            "app-database-current-schema-on-private-copies",
             "rust-list-queue-entries-and-record-allocation",
             "warm-sqlite-connection-and-retained-os-cache",
             "does-not-measure-queue-mutations-or-desktop-projection",

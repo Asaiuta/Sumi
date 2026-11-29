@@ -127,7 +127,7 @@ impl TryFrom<StoredAnalysisTask> for TaskRecord {
             other => {
                 return Err(AppError::Failed(format!(
                     "Unknown analysis task kind: {other}"
-                )))
+                )));
             }
         };
         let status = serde_json::from_value(serde_json::Value::String(task.status))
@@ -211,7 +211,7 @@ impl AnalysisService {
                         Ok(task) if task.status.is_terminal() => Ok(CancelResult::AlreadyFinished),
                         Ok(_) => Err(AppError::Conflict("Task has no running owner".into())),
                         Err(error) => Err(error),
-                    }
+                    };
                 }
             };
             if task.status.is_terminal() {

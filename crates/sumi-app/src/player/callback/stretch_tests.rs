@@ -1,5 +1,9 @@
 use super::*;
 use crate::player::PlaybackSpeed;
+use crate::player::{
+    resample_stream,
+    streaming::{memory::DecodedMemoryOwner, rt_view::StreamingRtView},
+};
 use std::time::{Duration, Instant};
 
 struct Fixture {
@@ -16,14 +20,13 @@ impl Fixture {
         shared.sample_rate.store(48_000, Ordering::Release);
         shared.channels.store(2, Ordering::Release);
         shared.total_frames.store(480_017, Ordering::Release);
-        shared.load_generation.store(1, Ordering::Release);
-        shared.audio_buffer.store(Arc::new(
-            (0..480_017 * 2)
-                .map(|sample| {
-                    ((sample / 2) as f64 * std::f64::consts::TAU * 440.0 / 48_000.0).sin() * 0.25
-                })
-                .collect(),
-        ));
+        shared.loading.load_generation.store(1, Ordering::Release);
+        let samples = (0..480_017 * 2)
+            .map(|sample| {
+                ((sample / 2) as f64 * std::f64::consts::TAU * 440.0 / 48_000.0).sin() * 0.25
+            })
+            .collect::<Vec<_>>();
+        crate::player::bench_support::install_pcm_window_for_bench(&shared, &samples, 2, 48_000);
         shared.stretch.set(controls).unwrap();
         let loudness = Arc::new(AtomicLoudnessState::default());
         loudness.set_enabled(false);
@@ -43,14 +46,16 @@ impl Fixture {
         assert_no_alloc::assert_no_alloc(|| {
             audio_callback_lockfree(
                 output,
-                &self.shared,
-                &mut self.chain,
-                None,
-                &self.loudness,
-                &self.spectrum,
-                2,
-                &mut self.resampler,
-                &mut self.scratch,
+                crate::player::CallbackContext {
+                    shared: &self.shared,
+                    dsp_chain: &mut self.chain,
+                    final_noise_shaper: None,
+                    loudness_state: &self.loudness,
+                    spectrum_tx: &self.spectrum,
+                    channels: 2,
+                    resampler: &mut self.resampler,
+                    scratch: &mut self.scratch,
+                },
             )
         });
     }
@@ -87,14 +92,18 @@ fn playing_source_seek_keeps_new_pcm_audible_while_stretch_prepares() {
     fixture.render(&mut output);
     assert_eq!(fixture.shared.position_frames(), 144_256);
     assert_eq!(fixture.shared.stretch.effective(), PlaybackSpeed::default());
-    let source = fixture.shared.audio_buffer.load();
     for (index, sample) in output.iter().enumerate() {
-        assert!((*sample - source[144_000 * 2 + index] as f32).abs() < 1e-6);
+        let source_sample =
+            ((144_000 + index / 2) as f64 * std::f64::consts::TAU * 440.0 / 48_000.0).sin() * 0.25;
+        assert!((*sample - source_sample as f32).abs() < 1e-6);
     }
-    drop(source);
     fixture.reach(controls);
     assert_eq!(
-        fixture.shared.audio_underrun_count.load(Ordering::Acquire),
+        fixture
+            .shared
+            .realtime_metrics
+            .audio_underrun_count
+            .load(Ordering::Acquire),
         0
     );
     assert!(fixture.shared.position_frames() > 148_800);
@@ -109,10 +118,15 @@ fn retained_ab_returns_use_prepared_audio_without_callback_underruns() {
     });
     let rt = window(480_000, 0.25);
     rt.set_retention_floor(Some(4800));
-    fixture.shared.streaming_v2_rt.store(Some(Arc::clone(&rt)));
     fixture
         .shared
-        .streaming_v2_enabled
+        .streaming
+        .windowed_session_rt
+        .store(Some(Arc::clone(&rt)));
+    fixture
+        .shared
+        .streaming
+        .windowed_streaming_enabled
         .store(true, Ordering::Release);
     fixture
         .shared
@@ -132,7 +146,11 @@ fn retained_ab_returns_use_prepared_audio_without_callback_underruns() {
         fixture.render(&mut output);
         assert_eq!(rt.applied_seek().unwrap().serial, serial);
         assert_eq!(
-            fixture.shared.audio_underrun_count.load(Ordering::Acquire),
+            fixture
+                .shared
+                .realtime_metrics
+                .audio_underrun_count
+                .load(Ordering::Acquire),
             0,
             "lap {lap}"
         );
@@ -168,7 +186,12 @@ fn resampled_stretch_matches_finite_reference_including_the_tail_and_seek_reset(
             .map(|i| ((i / 2) as f64 * 0.07).sin() * 0.3)
             .collect(),
     ));
-    fixture.shared.audio_buffer.store(Arc::clone(&source.0));
+    crate::player::bench_support::install_pcm_window_for_bench(
+        &fixture.shared,
+        &source.0,
+        2,
+        48_000,
+    );
     fixture.shared.total_frames.store(16_017, Ordering::Release);
     fixture.shared.state.store(PlayerState::Paused);
     fixture.shared.request_seek_to_frame(1017);
@@ -231,7 +254,11 @@ fn resampled_stretch_matches_finite_reference_including_the_tail_and_seek_reset(
     assert!(actual[expected.len()..].iter().all(|v| *v == 0.));
     assert_eq!(fixture.shared.position_frames(), 16_017);
     assert_eq!(
-        fixture.shared.audio_underrun_count.load(Ordering::Acquire),
+        fixture
+            .shared
+            .realtime_metrics
+            .audio_underrun_count
+            .load(Ordering::Acquire),
         0
     );
 }
@@ -263,18 +290,20 @@ fn production_callback_enters_changes_and_leaves_stretch_without_rt_allocation()
         .unwrap();
     fixture.reach(PlaybackSpeed::default());
     let deadline = Instant::now() + Duration::from_secs(5);
-    while fixture.scratch.stretch.as_ref().unwrap().active() {
+    while fixture.scratch.source.stretch_active() {
         assert!(Instant::now() < deadline);
         fixture.render(&mut output);
         std::thread::sleep(Duration::from_millis(6));
     }
     let position = fixture.shared.position_frames() as usize;
     fixture.render(&mut output);
-    let buffer = fixture.shared.audio_buffer.load();
-    for (index, (actual, expected)) in output.iter().zip(&buffer[position * 2..]).enumerate() {
+    for (index, actual) in output.iter().enumerate() {
+        let expected =
+            (((position * 2 + index) / 2) as f64 * std::f64::consts::TAU * 440.0 / 48_000.0).sin()
+                * 0.25;
         assert_eq!(
             actual.to_bits(),
-            (*expected as f32).to_bits(),
+            (expected as f32).to_bits(),
             "position={position}, index={index}, actual={actual}, expected={expected}, gain={}",
             fixture.loudness.current_gain_db()
         );
@@ -310,7 +339,7 @@ fn paused_seek_discards_stale_transformed_output_and_resumes_at_source_target() 
 
 fn window(frames: usize, value: f64) -> Arc<StreamingRtView> {
     use crate::player::streaming::{
-        pcm_window::{PcmWindow, PcmWindowGeometry},
+        pcm_window::{geometry::PcmWindowGeometry, PcmWindow},
         rt_view::{ProducerSnapshot, StreamingDecodeState, WindowIdentitySnapshot},
     };
     let geometry = PcmWindowGeometry::for_slot_count(2, frames.div_ceil(4096)).unwrap();
@@ -358,29 +387,40 @@ fn gapless(edit: Option<PlaybackSpeed>) {
     let current = window(32_000, 0.1);
     let pending = window(96_000, 0.25);
     let shared = &fixture.shared;
-    shared.streaming_active.store(true, Ordering::Release);
-    shared.streaming_v2_enabled.store(true, Ordering::Release);
+    shared
+        .streaming
+        .streaming_active
+        .store(true, Ordering::Release);
+    shared
+        .streaming
+        .windowed_streaming_enabled
+        .store(true, Ordering::Release);
     shared.total_frames.store(32_000, Ordering::Release);
-    shared.publish_streaming_v2_rt(Some(current));
+    shared.publish_windowed_session_rt(Some(current));
     shared.begin_preload("next.wav".into(), Some(9)).unwrap();
     pending.publish_pending_preload_identity(PendingPreloadIdentity {
         load_generation: 1,
-        preload_generation: shared.preload_generation.load(Ordering::Acquire),
+        preload_generation: shared.preload.preload_generation.load(Ordering::Acquire),
         queue_entry_id: Some(9),
     });
     shared
-        .streaming_pending_v2_rt
+        .preload
+        .windowed_pending_rt
         .store(Some(Arc::clone(&pending)));
     shared
+        .preload
         .streaming_pending_ready
         .store(true, Ordering::Release);
     shared
+        .preload
         .streaming_pending_generation
         .store(1, Ordering::Release);
     shared
+        .preload
         .streaming_pending_total_frames
         .store(96_000, Ordering::Release);
     shared
+        .preload
         .streaming_pending_channels
         .store(2, Ordering::Release);
     shared
@@ -395,7 +435,12 @@ fn gapless(edit: Option<PlaybackSpeed>) {
     let mut output = [0.0; 512];
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut edited = false;
-    while !fixture.shared.gapless_swap_pending.load(Ordering::Acquire) {
+    while !fixture
+        .shared
+        .preload
+        .gapless_swap_pending
+        .load(Ordering::Acquire)
+    {
         assert!(Instant::now() < deadline);
         if !edited && fixture.shared.position_frames() >= 30_000 {
             if let Some(controls) = edit {
@@ -405,17 +450,28 @@ fn gapless(edit: Option<PlaybackSpeed>) {
         }
         fixture.render(&mut output);
         assert_eq!(
-            fixture.shared.audio_underrun_count.load(Ordering::Acquire),
+            fixture
+                .shared
+                .realtime_metrics
+                .audio_underrun_count
+                .load(Ordering::Acquire),
             0
         );
         std::thread::sleep(Duration::from_millis(6));
     }
     assert!(Arc::ptr_eq(
-        fixture.shared.streaming_v2_rt.load().as_ref().unwrap(),
+        fixture
+            .shared
+            .streaming
+            .windowed_session_rt
+            .load()
+            .as_ref()
+            .unwrap(),
         &pending
     ));
     assert!(!fixture
         .shared
+        .preload
         .streaming_pending_ready
         .load(Ordering::Acquire));
     assert!(fixture.shared.position_frames() > 0);
@@ -427,7 +483,11 @@ fn gapless(edit: Option<PlaybackSpeed>) {
         fixture.reach(controls);
     }
     assert_eq!(
-        fixture.shared.audio_underrun_count.load(Ordering::Acquire),
+        fixture
+            .shared
+            .realtime_metrics
+            .audio_underrun_count
+            .load(Ordering::Acquire),
         0
     );
 }
@@ -478,13 +538,15 @@ fn undersized_new_stream_reports_failure_and_can_return_to_direct_playback() {
     });
     fixture
         .shared
+        .streaming
         .streaming_active
         .store(true, Ordering::Release);
     fixture
         .shared
-        .streaming_v2_enabled
+        .streaming
+        .windowed_streaming_enabled
         .store(true, Ordering::Release);
-    fixture.shared.publish_streaming_v2_rt(Some(rt));
+    fixture.shared.publish_windowed_session_rt(Some(rt));
     fixture
         .shared
         .stretch
@@ -505,7 +567,7 @@ fn undersized_new_stream_reports_failure_and_can_return_to_direct_playback() {
         .unwrap();
     fixture.render(&mut output);
     assert!(!fixture.shared.stretch.failed());
-    assert!(!fixture.scratch.stretch.as_ref().unwrap().active());
+    assert!(!fixture.scratch.source.stretch_active());
     assert_eq!(fixture.shared.stretch.rate(), 1.);
     assert!(output.iter().all(|sample| (*sample - 0.25).abs() < 1e-6));
 }

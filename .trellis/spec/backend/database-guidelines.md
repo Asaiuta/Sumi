@@ -7,22 +7,20 @@
 within the sheet. Moving a track number to a different `FILE` changes its media
 ID. Clean up the old media and its references before upserting the replacement,
 inside the same transaction, so `(cue_id, track_number)` stays unique. Resolve
-cleanup targets by stored media ID. Migration 023 gives `source_path` a unique
-index.
+cleanup targets by stored media ID. The canonical schema gives `source_path` a
+unique index.
 
 Keep regressions for metadata-only edits, deleted tracks and tracks moved to a
 different `FILE`. Assert that unchanged tracks retain identity, removed tracks
 leave no playlist reference, and a moved track resolves to the new physical file.
 
-## Scan root identity migration (019)
+## Scan root identity
 
 Library roots use the unique expression index
 `(source_kind, COALESCE(source_key, ''), source_path)`; path alone is not identity.
-Lookup and upsert must use the same index. Migration 019 rebuilds roots and
-memberships in one transaction, retaining IDs, sqlite_sequence high-water mark,
-status, counts, timestamps, foreign keys and catalog revision triggers.
-Explicit column lists support older databases where source_key was appended.
-Test rollback/retry as well as successful reopen, membership and trigger parity.
+Lookup and upsert must use the same index. The canonical schema creates roots
+and memberships with the final identity and catalog revision triggers. Test
+root lookup, membership and trigger behavior through current database operations.
 
 `record_local_scan_metadata_batch_checked` validates parsed file versions inside
 the writer lock before any batch changes. Failed validation rolls back the
@@ -30,7 +28,7 @@ whole batch; never follow an incomplete traversal with destructive finalization.
 
 Scan admission owns at most 32 pending intents and one coalesced rerun per root;
 Full promotes Incremental. Automatic rescans resolve the existing root ID on the
-same control lane as removal, preserving legacy stored WebDAV path spellings.
+same control lane as removal, preserving the persisted WebDAV source path.
 Late watcher events must never recreate a deleted root by path. Cancellation
 sets the flag before draining guarded writes; shutdown releases token-registry
 locks before waiting for the commit gate. Windows notify reports removed entry
@@ -47,8 +45,8 @@ This project uses **SQLite** via the `rusqlite` crate (with `bundled` feature). 
 
 | Database | Path | Purpose |
 |----------|------|---------|
-| `app_state.db` | `AUDIO_APP_DB_PATH` | Domain state: playback sessions, history, media items, queue, library roots, WebDAV sources |
-| `loudness_cache.db` | `LOUDNESS_DB_PATH` | Pre-computed loudness metadata cache |
+| `app.db` | `AUDIO_APP_DB_PATH` | Domain state: playback sessions, history, media items, queue, library roots, WebDAV sources |
+| `loudness.db` | `LOUDNESS_DB_PATH` | Pre-computed loudness metadata cache |
 
 Both use `Mutex<Connection>` for thread safety. There is no ORM — all queries are raw SQL.
 
@@ -126,6 +124,8 @@ conn.execute(
 ### Local library lightweight index contract
 
 The backend is canonical for local media paths, cover art, and queue expansion. The frontend may hold a full lightweight index, but `source_path` must stay out of the all-track summary payload.
+
+Catalog summary counts visible media entries, including visible CUE tracks. A physical entry is hidden for a root that also contains its CUE tracks, but may remain visible through another root. `total_size_bytes` counts each physical asset once; CUE entries use their physical file size. A bundled SQLite query-plan regression test keeps the summary query to one `media_items` scan.
 
 #### Signatures
 
@@ -252,6 +252,7 @@ Contracts:
 |------|-------------------|
 | Track summaries are requested | Return all lightweight track summaries and de-duplicated folder descriptors; do not serialize `source_path` in each track summary |
 | Track view is requested | Filter by all normalized query tokens, then compute folder counts from the query-filtered set, then apply `folder_path`, sort, and slice `range` for visible rows |
+| Track view has no effective filters, no-op sort, a `range`, and no full IDs | The default-order fast path may aggregate full count/size/folders and fetch only the page within one read transaction; all other requests use the general filter path |
 | Track view includes `folder_path` | Match the folder itself and descendants by normalized path, not by the hashed `folder_key`; folder tree nodes use paths as selectable keys |
 | Track view includes `include_media_ids=true` | Return ordered `media_ids` for the full filtered/sorted view, not only the visible page, so playback can preserve displayed order without loading full rows |
 | Track view omits `range` | Return all rows for the filtered/sorted view; use this only for grouped legacy surfaces until those groups get dedicated endpoints |
@@ -350,7 +351,7 @@ DELETE /domain/ncm/accounts/{user_id}
 
 #### Tests Required
 
-- Migration test for `ncm_accounts` and `ncm_account_state`.
+- Fresh-schema test verifies `ncm_accounts` and `ncm_account_state` exist.
 - Database test that serialized `NcmAccountRecord` does not contain `cookie`.
 - Database test that deleting the active account clears active state and `active_ncm_cookie()`.
 - Frontend typecheck after changing the sanitized account DTO.
@@ -768,8 +769,8 @@ in SQL. Do not pass a bare `i64`/`u64` song id across a function boundary outsid
 calls themselves (`ncm_id(TrackId)` is the single narrowing point). Provider ids never enter
 `source_path`/`media_id` (media ids are lower-cased; QQ mids are case-sensitive). Audio cache files live in
 `cache_dir/{provider}-audio/{id}_{level}.{ext}`; lyric cache files are `{provider}-{id}.json`.
-Migration 12 still runs against `ncm_track_sources`; only code that runs after migration 18 may name
-`online_track_sources`.
+Online track identity is stored in `online_track_sources`, keyed by provider and
+provider track id.
 
 #### Signatures
 
@@ -807,7 +808,9 @@ finish_ncm_scrobble_session(data, session_id, reason)
 
 #### Tests Required
 
-- Migration 18 test: a schema-17 database with queue, history, listening and `ncm_track_sources` rows upgrades to `online_track_sources(provider, track_id)` with recent tracks, top tracks and history identity unchanged.
+- Fresh-schema test verifies the provider-qualified `online_track_sources`
+  table and its index. Database behavior tests cover source lookup, scrobble
+  updates, recent tracks, top tracks and history identity.
 - Database test that resolving a stream can be read back by path and marked scrobbled.
 - `cargo test --lib` after changing playback session finish semantics.
 - Frontend typecheck after removing or changing any scrobble UI bridge.
@@ -919,7 +922,8 @@ Content-Type: application/json
 | Library queue `start_media_id` lookup | Compare the requested id to resolved queue rows through `media_id_for_path()`; never use raw string equality for path-derived ids |
 | Queue play with `entry_id` and `source_path` | Require one entry where both match; a stale id must not fall back to another row with the same normalized path |
 | Queue play with only `entry_id` | Match the entry id exactly |
-| Queue play with only `source_path` | Match by normalized media identity |
+| Queue play with only `source_path` | Use the `MEDIA_PATH` source-path index to find candidates, select the first in effective queue order regardless of status, then project metadata only for the winner |
+| Queue play without either selector | Select the first queued or preloading entry in effective queue order |
 | No queue entry matches | Return 404 with `Queue entry not found` |
 
 #### Wrong
@@ -1062,8 +1066,7 @@ carry `entry_id`. They never carry a username or password.
 |----------|----------|
 | `QueueEntryInput::public(path)` | Persist `source_identity = 'public'`, `source_key = NULL`; later membership changes cannot grant credentials |
 | `QueueEntryInput::with_source_key(path, key)` | Require an existing WebDAV source and persist `source_identity = 'webdav'` with that exact key |
-| `QueueEntryInput::new(path)` | Resolve an unambiguous membership at write time when possible; otherwise persist `source_identity = 'infer'` for legacy-compatible playback resolution |
-| Migration 13 legacy row | Keep `source_key = NULL` and `source_identity = 'infer'`; do not rewrite historical URLs to the current default source |
+| `QueueEntryInput::new(path)` | Resolve an unambiguous membership at write time when possible; otherwise persist `source_identity = 'infer'` and resolve authority on playback |
 | Source deletion | `ON DELETE SET NULL` clears the key; the remaining `webdav` identity fails closed instead of changing authority |
 | Queue cursor/navigation/status | Use `entry_id`, not path; duplicate URLs and normalized path aliases remain distinct ordered entries |
 | Preload publication/cleanup | Carry `entry_id` with path and generation so an old failure cannot clear or promote a newer row sharing the same URL |
@@ -1090,13 +1093,13 @@ carry `entry_id`. They never carry a username or password.
 
 #### 6. Tests Required
 
-- Migration 13 fresh/idempotent/legacy tests assert both columns, index,
-  nullable rows, foreign-key behavior, and schema version 13.
+- Fresh-schema tests assert both source identity columns, their index and
+  foreign-key behavior.
 - Queue persistence tests restart the database with multiple WebDAV sources and
   assert `source_key` plus `source_identity` round-trip.
 - Duplicate-URL tests assert exact next/previous cursor movement, one-row status
   updates, strict queue-play entry-id matching, and preload generation ownership.
-- Run focused migration/source/queue tests and `cargo test --locked`.
+- Run focused source/queue tests and `cargo test --locked`.
 
 #### 7. Wrong vs Correct
 
@@ -1224,7 +1227,7 @@ case "playback_history_updated":
 
 ### Local playlist persistence contract
 
-Local playlists for the Library page belong in `app_state.db`, not browser storage. The frontend may render SPlayer-like playlist controls, but playlist membership, ordering, and media deletion cascade must be owned by Rust/SQLite so rescans and app restarts preserve state.
+Local playlists for the Library page belong in `app.db`, not browser storage. The frontend may render SPlayer-like playlist controls, but playlist membership, ordering, and media deletion cascade must be owned by Rust/SQLite so rescans and app restarts preserve state.
 
 #### 1. Scope / Trigger
 
@@ -1261,6 +1264,7 @@ local_playlist_items(playlist_id TEXT NOT NULL, media_id TEXT NOT NULL, position
 | Delete media items | Delete from `media_items`; playlist membership must cascade through FK |
 | Fetch detail | Return playlist summary plus `MediaItemRecord[]` ordered by playlist `position_index` |
 | Play playlist | Expand queue on the backend from `local_playlist_items`, ordered by `position_index`; request body carries only optional `start_media_id` |
+| Reorder playlist item | Compare the submitted expected media-id order before changing positions; stale snapshots return `Conflict`, and missing playlist/item/target identities return `NotFound` |
 
 #### 4. Validation & Error Matrix
 
@@ -1273,6 +1277,9 @@ local_playlist_items(playlist_id TEXT NOT NULL, media_id TEXT NOT NULL, position
 | Duplicate media id in add/remove request | Count it once |
 | Deleting media that belongs to playlists | Membership disappears by `ON DELETE CASCADE` |
 | `start_media_id` absent from playlist queue source | HTTP 404 with `Start track is not in the local playlist` |
+| Reorder against stale expected order | Return `Conflict` and leave playlist order unchanged |
+| Missing playlist/item/target during reorder | Return `NotFound` |
+| SQLite failure during playlist mutation | Retain the original `rusqlite::Error` as the source of `LocalPlaylistMutationError`; the application returns `Failed` with its context and cause text |
 
 #### 5. Good/Base/Bad Cases
 
@@ -1284,7 +1291,8 @@ local_playlist_items(playlist_id TEXT NOT NULL, media_id TEXT NOT NULL, position
 
 #### 6. Tests Required
 
-- Migration test creates `local_playlists`, `local_playlist_items`, and indexes.
+- Fresh-schema test verifies `local_playlists`, `local_playlist_items`, and
+  their indexes.
 - Database test covers create, prepend add, remove/reindex, and cascade after `delete_media_items()`.
 - Database test covers local playlist queue source order and missing playlist behavior.
 - Frontend API test covers `replaceQueueFromLocalPlaylist()` path/body.
@@ -1307,252 +1315,92 @@ await api.getLocalPlaylist(playlistId);
 
 ---
 
-## Migrations
+## Local library root membership and cleanup contract
 
-### Local library root membership and cleanup contract
+### Scope
 
-#### 1. Scope / Trigger
+Apply this contract to local-library scans, library-root deletion, and media
+cleanup. A row in media_items is global metadata. It is a local-library member
+only while library_root_memberships contains an owning root row.
 
-Use this contract for local-library scans, library-root deletion, media deletion, and any
-`app_state.db` migration that changes which media belongs to the offline library. A row in
-`media_items` is global metadata; it is not a local-library member unless it has a row in
-`library_root_memberships`.
+### Public operations
 
-#### 2. Signatures
+- AppDatabase::begin_library_scan_seen_set(scan_task_id)
+- AppDatabase::mark_library_scan_seen_media_ids(scan_task_id, media_ids)
+- AppDatabase::finalize_library_root_scan(root_id, scan_task_id, finished_at)
+- AppDatabase::finalize_partial_library_root_scan(root_id, scan_task_id, finished_at)
+- AppDatabase::delete_library_root(root_id)
+- cleanup_media_targets_tx(connection, targets)
 
-```rust
-pub(crate) fn open_with_webdav_fallback<P: AsRef<Path>>(
-    path: P,
-    webdav_fallback_base_url: Option<&str>,
-) -> Result<AppDatabase, String>;
-pub fn begin_library_scan_seen_set(&self, scan_task_id: u64) -> Result<(), String>;
-pub fn mark_library_scan_seen_media_ids(
-    &self,
-    scan_task_id: u64,
-    media_ids: &[String],
-) -> Result<(), String>;
-pub fn finalize_library_root_scan(
-    &self,
-    root_id: i64,
-    scan_task_id: u64,
-    finished_at: u64,
-) -> Result<LibraryScanFinalizeRecord, String>;
-pub fn finalize_partial_library_root_scan(
-    &self,
-    root_id: i64,
-    scan_task_id: u64,
-    finished_at: u64,
-) -> Result<LibraryScanFinalizeRecord, String>;
-pub fn delete_library_root(
-    &self,
-    root_id: i64,
-) -> Result<Option<LibraryRootDeleteRecord>, String>;
-pub(super) fn reconcile_runtime_after_library_cleanup(
-    data: &web::Data<Arc<AppState>>,
-    cleanup: &LibraryCleanupReport,
-);
-```
-
-```sql
-CREATE TABLE library_root_memberships (
-    root_id    INTEGER NOT NULL,
-    media_id   TEXT NOT NULL,
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL,
-    PRIMARY KEY (root_id, media_id),
-    FOREIGN KEY(root_id) REFERENCES library_roots(root_id) ON DELETE CASCADE,
-    FOREIGN KEY(media_id) REFERENCES media_items(media_id) ON DELETE CASCADE
-);
-```
-
-#### 3. Contracts
+### Contracts
 
 | Boundary | Contract |
 |----------|----------|
-| Library reads | `library_summary_stats`, summaries, groups, folders, detail, cover-art track lookup, and queue expansion require `EXISTS` membership; global media/history APIs remain unfiltered. |
-| Local root | Match `source_kind = 'local'` with normalized Windows path identities and a segment boundary. `D:/Music2` is not under `D:/Music`; ordinary, `\\?\`, `//?/`, and UNC variants share one identity. |
-| WebDAV root | Match `source_kind = 'remote'` by URL scheme/host/port and path-segment boundary; exclude rows with an `ncm_track_sources` mapping. A legacy root with `source_key IS NULL` uses the persisted default WebDAV source, then the runtime fallback base URL supplied to database open; an explicit missing key must not silently fall back to another source. |
-| Complete scan commit | The temporary seen set stores the database's final `media_id`, not an ID recomputed from a path. A fully successful scan atomically inserts seen memberships, removes unseen memberships, cleans media that lost its last membership, updates root status/count, and clears the temporary set. |
-| Partial scan commit | A traversal bound or conservative path collision inserts/refreshes seen memberships, retains every unseen committed membership, performs zero media cleanup, sets the root status to `partial`, counts all retained members, and clears the temporary set in the same transaction. |
-| Scan failure | Browse, cancellation, write, or metadata-refresh failures must not replace committed memberships. When a previously committed file cannot be decoded during a refresh, retain its stored `media_id` in the seen set for that scan. |
-| Complete cleanup | Delete analysis tasks, history, sessions, queue entries/state, playlist items/covers, NCM mappings, cover cache, memberships, and finally the actual `media_items.media_id` in one SQLite transaction. Reindex affected queues/playlists. |
-| Runtime invalidation | A successful runtime cleanup returns the removed source paths and session IDs as non-serialized process-local invalidation data. Cancel a matching pending preload, detach a matching current queue cursor, discard removed active/scrobble session IDs, persist the reconciled shared queue snapshot, then emit queue/history events. A loaded track may keep playing from its existing buffer; a matching in-flight load must be stopped so it cannot republish the deleted identity. |
-| Disk safety | Migration, root deletion, scan finalization, and database media deletion never call an audio-file delete API. File deletion is a separate, explicit, validated endpoint. |
-| HTTP result | Root/media deletion responses preserve the existing media count and may expose `removed_analysis_task_count`, `removed_history_count`, `removed_session_count`, `removed_queue_entry_count`, `cleared_queue_state_count`, playlist, cover, and NCM cleanup counts. |
+| Library reads | Summaries, groups, folders, details, cover lookup, and queue expansion require a root membership. Global media and history APIs remain unfiltered. |
+| Local root identity | Use the unique source-kind, source-key, and source-path identity. Path containment uses normalized Windows identities and a segment boundary. |
+| Complete scan | Store final media IDs in the temporary seen set. Commit memberships, remove unseen memberships, clean media that lost its last membership, update root status/count, and clear the seen set in one transaction. |
+| Partial scan | Upsert seen memberships, retain unseen committed memberships, perform no media cleanup, mark the root partial, update its count, and clear the seen set in one transaction. |
+| Scan failure | Browse, cancellation, write, or metadata-refresh failures do not replace committed memberships. Retain an existing media ID when a refresh cannot decode its file. |
+| Cleanup | Delete associated analysis tasks, history, sessions, queue rows/state, playlist items/covers, online-source mappings, cover cache, memberships, and media rows in one transaction. Reindex affected queues and playlists. |
+| Runtime invalidation | Return removed paths and session IDs to the owner. Cancel matching preloads, detach matching queue cursors, remove active/scrobble state, persist the reconciled queue snapshot, then notify subscribers. A loaded track may continue from its existing buffer. |
+| Disk safety | Scan completion, root removal, and database cleanup never delete audio files. File deletion uses its separate validated operation. |
+| HTTP result | Root/media cleanup reports removed media and related database cleanup counts. |
 
-#### 4. Validation & Error Matrix
+### Validation
 
-| Case | Expected behavior |
-|------|-------------------|
-| `library_roots` is empty | Local summary, groups, folders, details, and library queue expansion return empty/not-found results even when global media rows remain. |
-| Root path shares only a string prefix | Reject membership unless the next character is `/` (or the paths are equal). |
-| Legacy and canonical IDs differ | Resolve references using actual ID, normalized ID, and normalized source path, then delete the actual stored primary key. |
-| Overlapping roots | Remove media only after its last membership row disappears. |
-| Scan is canceled or fails | Clear only the temporary seen rows; retain the previously committed membership set. |
-| Scan reaches a traversal bound or case collision | Call `finalize_partial_library_root_scan`; preserve unseen memberships and return an empty cleanup report. |
-| Root deletion while scan is active | Return HTTP 409 / `LIBRARY_ROOT_SCAN_IN_PROGRESS_ERROR` and make no database mutation. |
-| Removed path is the pending preload | Invalidate the preload generation and clear all pending path/buffer/readiness state before persisting the queue snapshot. |
-| Removed session is still active in memory | Clear `active_session_id` and its NCM scrobble accumulator; later transport calls must not update or append history against the deleted session. |
-| Removed path is already loaded and playing | Clear its queue cursor and persist `current_track_path = NULL`, but do not delete the disk file or interrupt buffered playback solely because library membership was removed. |
-| Migration 12 fails | Roll back table creation/backfill/cleanup and do not record schema version 12. |
-| Foreign-key check after cleanup | Return no rows from `PRAGMA foreign_key_check`; audio files remain present. |
+- With no roots, local summaries, groups, folders, details, and queue expansion
+  return empty or not-found results even if global media rows exist.
+- A path sharing only a string prefix does not belong to the root.
+- Remove media only after its final membership disappears.
+- Canceled or failed scans retain committed memberships.
+- Partial scans preserve unseen memberships and return no cleanup result.
+- Deleting a root during an active scan returns conflict without mutation.
+- Cleanup leaves no foreign-key violations and does not remove source files.
+- If a removed path is loaded and playing, clear its queue cursor but allow the
+  buffered source to finish.
 
-#### 5. Good/Base/Bad Cases
+### Tests
 
-- Good: `finalize_library_root_scan()` receives IDs returned by the metadata write and performs the membership swap plus complete cleanup in one transaction.
-- Good: `finalize_partial_library_root_scan()` receives the same final IDs but only upserts them, retains unseen members, and marks the root partial.
-- Good: migration 12 uses the persisted default or runtime WebDAV fallback base only for a legacy null `source_key`, while preserving explicit source-key isolation.
-- Good: root/media deletion and successful scan cleanup pass their exact cleanup result to `reconcile_runtime_after_library_cleanup()` before notifying consumers.
-- Base: global remote/NCM metadata may remain without a membership row, but it is never included in the local-library view.
-- Bad: setting only `EVENT_QUEUE_UPDATED` after database cleanup leaves `SharedState.current_track_path`, `pending_file_path`, or `active_session_id` able to resurrect deleted references on the next snapshot sync.
-- Bad: selecting all `media_items` for the Library page or deleting `media_id_for_path(source_path)` instead of the row's actual primary key recreates orphan and extended-path bugs.
-- Bad: calling `VACUUM`, `remove_file`, or a front-end cache reset as part of the migration hides the data-contract failure and can damage user data.
+Cover fresh schema membership queries, overlapping roots, complete and partial
+scan finalization, cancellation, failed metadata refresh, root deletion during a
+scan, media cleanup, runtime invalidation, and foreign-key integrity. Run the
+focused database tests and the app-server contract tests after changing these
+operations.
 
-#### 6. Tests Required
+## AppDatabase current schema
 
-- In-memory database test with local and remote rows but no roots: assert zero library stats, summaries, groups, folders, detail, and queue expansion.
-- Migration 12 tests: fresh/v11 upgrade, overlapping local roots, explicit/default/runtime-fallback WebDAV roots, NCM exclusion, legacy `//?/` identity, rollback on trigger failure, and zero foreign-key errors.
-- Cleanup test: assert history, sessions, queue entries/state, playlists, covers, NCM mappings, and actual media rows are removed while the source file is untouched.
-- Runtime cleanup test: use legacy/ordinary path variants and assert the current queue cursor, pending preload, deleted active session, scrobble state, and persisted queue snapshot are reconciled while an already loaded `file_path` remains playable.
-- Scan tests: assert stored IDs are marked seen, failed/canceled scans preserve committed memberships, metadata-refresh failures preserve old members, partial finalize preserves unseen members with zero cleanup, and successful complete finalize removes only last-owner stale media.
-- Run `cargo fmt --check`, `cargo test --lib`, `cargo check -p sumi-audio-server --bin audio_server`, and a read-only backup verification with `PRAGMA foreign_key_check`.
+AppDatabase initializes app.db from
+crates/sumi-app/src/app_database/schema.sql. That file is the canonical current
+schema, including the indexes required by set-based media cleanup. PRAGMA
+user_version identifies the layout. The current value is 2.
 
-#### 7. Wrong vs Correct
+A fresh database with user_version 0 and no application tables is initialized in
+one transaction. A database at the current version opens as-is. A different
+version, or an unversioned database containing application tables, fails startup
+with an explicit schema error. Schema edits update the canonical SQL, active
+queries, and tests together. Do not retain a database migration chain or old
+column aliases. LoudnessDatabase owns its independent init_schema path.
 
-#### Wrong
+`app_database::schema::tests` owns current table/column/index checks, foreign-key
+integrity, repeat initialization, and rejection of unsupported layouts.
+`app_database::tests` verifies constructor wiring and foreign-key enforcement
+through database operations, without repeating the schema inventory. File-backed connections
+enable foreign keys and WAL before schema initialization. In-memory connections
+use the same schema without WAL.
 
-```rust
-// Recomputing an ID can miss a legacy `//?/` primary key.
-conn.execute(
-    "DELETE FROM media_items WHERE media_id = ?1",
-    params![media_id_for_path(source_path)],
-)?;
-```
+Media cleanup stages requested identities in temporary tables and applies
+set-based deletes and updates. Keep its `INDEXED BY` lookups paired with the
+path-collated indexes in the canonical schema. Register the `MEDIA_PATH`
+collation before initializing that schema.
 
-#### Correct
+## Local favorite timestamps
 
-```rust
-// Carry the row's actual primary key through the transaction.
-let cleanup = cleanup_media_targets_tx(
-    &tx,
-    &[LibraryCleanupTarget {
-        media_id: stored_media_id,
-        source_path: stored_source_path,
-    }],
-)?;
-tx.commit()?;
-reconcile_runtime_after_library_cleanup(data, &cleanup);
-```
-
-For a bounded traversal, selecting the complete finalizer is also wrong:
-
-```rust
-// Wrong: deletes memberships that were never visited.
-let finalized = db.finalize_library_root_scan(root_id, task_id, finished_at)?;
-
-// Correct: the traversal result selects persistence mode explicitly.
-let finalized = if partial_reason.is_some() {
-    db.finalize_partial_library_root_scan(root_id, task_id, finished_at)?
-} else {
-    db.finalize_library_root_scan(root_id, task_id, finished_at)?
-};
-```
-
-`AppDatabase` uses a versioned migration system. `LoudnessDatabase` still owns its local schema with `init_schema()` and is separate unless a task explicitly targets it.
-
-### AppDatabase migration contract
-
-**Scope / Trigger**
-
-Use this contract for any schema or index change in `app_state.db`.
-
-**Signatures**
-
-```rust
-// src/migration.rs
-pub fn run_migrations(conn: &mut rusqlite::Connection) -> Result<(), String>
-```
-
-```rust
-// src/app_database.rs
-let mut conn = prepare_connection(conn, enable_wal)?;
-migration::run_migrations(&mut conn)?;
-```
-
-**Schema version table**
-
-```sql
-CREATE TABLE IF NOT EXISTS schema_version (
-    version INTEGER PRIMARY KEY,
-    applied_at INTEGER NOT NULL
-);
-```
-
-**Migration files**
-
-- SQL migrations live in repository-root `migrations/`.
-- SQL migrations are embedded with `include_str!()` from `src/migration.rs`; do not read them from the runtime working directory.
-- Keep file names numbered and stable, for example `001_baseline.sql` and `003_indexes.sql`.
-- Rust-only migrations are allowed when the migration must inspect existing schema first.
-
-### Adding AppDatabase schema changes
-
-1. Add a numbered migration after the current latest version.
-2. Add it to `run_migrations()` in order.
-3. Run each migration in a transaction.
-4. Record the version only after the migration succeeds.
-5. Include the migration version in all error messages.
-6. Add tests for fresh databases, already-upgraded databases, and partial/old database upgrade paths.
-
-### Local favorite timestamps (migration 24)
-
-`local_track_likes.added_at_epoch_secs` records when a local track first enters
-the favorites collection. Repeating `liked = true` preserves the timestamp. If
-media identity reconciliation merges duplicate favorite rows, retain the
-earliest known timestamp. Migration 24 leaves existing rows `NULL` because
-their original favorite dates cannot be recovered. Weekly homepage counts
-include only timestamped local favorites within the current local-calendar
-week, so legacy rows with unknown dates are excluded.
-
-### Column backfills
-
-Do not rely on `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`. Existing user databases may have columns created by old ad-hoc code but no `schema_version` row. Inspect `PRAGMA table_info(table_name)` first, then run plain `ALTER TABLE ... ADD COLUMN` only when the column is missing.
-
-#### Wrong
-
-```rust
-tx.execute_batch("ALTER TABLE library_roots ADD COLUMN IF NOT EXISTS source_key TEXT")?;
-```
-
-#### Correct
-
-```rust
-if !column_exists(&tx, "library_roots", "source_key")? {
-    tx.execute("ALTER TABLE library_roots ADD COLUMN source_key TEXT", [])?;
-}
-```
-
-### Validation & error matrix
-
-| Case | Expected behavior |
-|------|-------------------|
-| Fresh database | Applies baseline and all later migrations; records every version |
-| Existing DB with no `schema_version` | Baseline uses `IF NOT EXISTS`; backfills inspect columns before altering |
-| Existing DB already partially upgraded | Applies only versions greater than current max version |
-| Migration SQL fails | Returns `Err(String)` with migration version and does not record that version |
-| In-memory test DB | Runs migrations but skips/tolerates WAL |
-| File-backed DB | Enables `PRAGMA foreign_keys = ON` and `PRAGMA journal_mode=WAL` before migrations |
-
-### Required tests
-
-- `schema_version` contains all applied versions for fresh databases.
-- Old databases missing a backfilled column upgrade successfully.
-- Old databases that already contain the backfilled column upgrade successfully.
-- New indexes exist after migration.
-- File-backed `AppDatabase::open()` reports WAL mode.
-
----
-
+local_track_likes.added_at_epoch_secs records when a local track enters the
+favorites collection. Repeating liked=true preserves the timestamp. If media
+identity reconciliation merges duplicate favorite rows, retain the earliest
+known timestamp. A NULL timestamp means the original time is unknown. Weekly
+homepage counts include only timestamped local favorites within the current
+local-calendar week.
 ## Naming Conventions
 
 | Element | Convention | Example |
@@ -1619,9 +1467,9 @@ fn test_something() {
 
 ### Scanned audio encoding
 
-Migration 15 stores `media_items.codec`, probed from the container audio track
-on scan workers. Library summaries expose the optional codec without opening
-files on page entry. `MediaCodecUpdate::Unchanged` preserves metadata when
-ordinary playback did not probe; `Probed(None)` clears an obsolete encoding.
-The one-time migration invalidates local unknown-codec scan stamps, while later
-unsupported headers remain valid scan results. Never infer codec from extension.
+The current schema stores `media_items.codec`, probed from the container audio
+track on scan workers. Library summaries expose the optional codec without
+opening files on page entry. `MediaCodecUpdate::Unchanged` preserves metadata
+when ordinary playback did not probe; `Probed(None)` clears an obsolete
+encoding. Unsupported headers remain valid scan results. Never infer codec
+from the file extension.

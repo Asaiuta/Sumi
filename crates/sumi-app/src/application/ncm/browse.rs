@@ -1,6 +1,7 @@
 //! Normalize provider payloads once, before they reach native view code.
 use crate::application::AppError;
 type Result<T> = std::result::Result<T, AppError>;
+use crate::application::catalog::ProviderTrackMetadata;
 use crate::TrackId;
 use serde_json::Value;
 
@@ -71,6 +72,9 @@ pub struct Entry {
     pub cover: Option<String>,
     pub duration: f64,
     pub quality: Option<String>,
+    /// Provider identifiers needed to resolve an anonymous source.
+    #[serde(default)]
+    pub provider_metadata: ProviderTrackMetadata,
     /// Explicit provider download ceiling; display-quality badges are not rights.
     #[serde(default)]
     pub download_max_level: Option<String>,
@@ -94,6 +98,7 @@ impl Entry {
             cover: None,
             duration: 0.0,
             quality: None,
+            provider_metadata: ProviderTrackMetadata::default(),
             download_max_level: None,
             vip: false,
             cloud: false,
@@ -190,6 +195,7 @@ pub(crate) fn entry(value: &Value, kind: Kind) -> Option<Entry> {
         } else {
             None
         },
+        provider_metadata: ProviderTrackMetadata::Ncm,
         vip: value["fee"] == 1,
         alias: value
             .get("alia")

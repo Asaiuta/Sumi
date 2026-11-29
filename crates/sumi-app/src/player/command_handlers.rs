@@ -10,14 +10,14 @@ use std::sync::Arc;
 
 use cpal::traits::StreamTrait;
 
-use super::callback::LockfreeDspContext;
-use super::output_stream::{BuiltOutputStream, DspParamRefs};
+use super::dsp::LockfreeDspContext;
+use super::output_stream::BuiltOutputStream;
 use super::state::{
-    playback_phase_time_ms, AudioCommand, LoadResult, PlayerState, SharedState,
-    EVENT_LOAD_COMPLETE, EVENT_LOAD_ERROR, EVENT_PLAYBACK_STARTED, EVENT_TRACK_CHANGED,
-    PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS, PLAYBACK_PROGRESS_REPLAY_GRACE_MS,
+    playback_phase_time_ms, AudioCommand, PlayerState, SharedState, EVENT_LOAD_ERROR,
+    EVENT_PLAYBACK_STARTED, PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS,
+    PLAYBACK_PROGRESS_REPLAY_GRACE_MS,
 };
-use super::track_loudness::{apply_loaded_track_loudness, refresh_loaded_loudness};
+use super::track_loudness::refresh_loaded_loudness;
 use crate::processor::AtomicLoudnessState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +52,6 @@ pub(super) struct SharedAudioCommandContext<'a> {
     pub shared_state: &'a Arc<SharedState>,
     pub dsp_ctx: &'a Arc<LockfreeDspContext>,
     pub loudness_state: &'a Arc<AtomicLoudnessState>,
-    pub dsp_params: DspParamRefs<'a>,
     pub target_lufs: &'a Cell<f64>,
     pub replaygain_reference_lufs: f64,
 }
@@ -80,7 +79,11 @@ impl AudioCommandBackend for CpalCommandBackend<'_> {
             if shared_state.active_output_stream_matches_current()
                 && !shared_state.settings_runtime.requires_output_rebuild()
             {
-                if !shared_state.active_stream_running.load(Ordering::Acquire) {
+                if !shared_state
+                    .output_runtime
+                    .active_stream_running
+                    .load(Ordering::Acquire)
+                {
                     let play_result = self.stream.as_ref().map(StreamTrait::play);
                     if let Some(Err(e)) = play_result {
                         log::warn!("Warm output stream play failed, rebuilding stream: {}", e);
@@ -173,7 +176,11 @@ fn keep_output_stream_running(
     shared_state: &SharedState,
     operation: &str,
 ) {
-    if shared_state.active_stream_running.load(Ordering::Acquire) {
+    if shared_state
+        .output_runtime
+        .active_stream_running
+        .load(Ordering::Acquire)
+    {
         return;
     }
     let play_result = stream_slot.as_ref().map(StreamTrait::play);
@@ -217,16 +224,19 @@ fn playback_progress_watchdog_decision(
     generation: u64,
     replay_attempted: bool,
 ) -> PlaybackProgressWatchdogDecision {
-    let current_generation = shared_state.load_generation.load(Ordering::Acquire);
+    let current_generation = shared_state.loading.load_generation.load(Ordering::Acquire);
     let has_progress = shared_state
+        .realtime_metrics
         .playback_progress_generation
         .load(Ordering::Acquire)
         == generation
         || shared_state
+            .realtime_metrics
             .first_callback_after_play_ms
             .load(Ordering::Acquire)
             != 0
         || shared_state
+            .realtime_metrics
             .first_position_advanced_ms
             .load(Ordering::Acquire)
             != 0;
@@ -243,8 +253,14 @@ fn playback_progress_watchdog_decision(
         return PlaybackProgressWatchdogDecision::Ignore;
     }
 
-    let stream_play_generation = shared_state.stream_play_generation.load(Ordering::Acquire);
-    let stream_play_returned_ms = shared_state.stream_play_returned_ms.load(Ordering::Acquire);
+    let stream_play_generation = shared_state
+        .diagnostics
+        .stream_play_generation
+        .load(Ordering::Acquire);
+    let stream_play_returned_ms = shared_state
+        .diagnostics
+        .stream_play_returned_ms
+        .load(Ordering::Acquire);
     if stream_play_returned_ms == 0 || stream_play_generation != generation {
         return PlaybackProgressWatchdogDecision::WaitingForStreamPlay;
     }
@@ -268,11 +284,11 @@ pub(super) fn handle_audio_command<B: AudioCommandBackend>(
     context: &SharedAudioCommandContext<'_>,
 ) -> AudioCommandFlow {
     match command {
-        AudioCommand::InstallStreamingV2Session { .. }
-        | AudioCommand::InstallPendingStreamingV2Session { .. }
-        | AudioCommand::CancelPendingStreamingV2Session
+        AudioCommand::InstallWindowedSession { .. }
+        | AudioCommand::InstallPendingWindowedSession { .. }
+        | AudioCommand::CancelPendingWindowedSession
         | AudioCommand::SetAbLoopRegion(_) => {
-            log::error!("streaming v2 session install bypassed the audio runtime owner");
+            log::error!("streaming windowed session install bypassed the audio runtime owner");
             AudioCommandFlow::Continue
         }
         AudioCommand::Play => backend.play(context.shared_state),
@@ -334,6 +350,7 @@ pub(super) fn handle_audio_command<B: AudioCommandBackend>(
             if !replay_attempted {
                 if context
                     .shared_state
+                    .output_runtime
                     .active_stream_running
                     .load(Ordering::Acquire)
                 {
@@ -418,12 +435,14 @@ pub(super) fn handle_audio_command<B: AudioCommandBackend>(
             let runtime = &context.shared_state.settings_runtime;
             if runtime.eq_requested.load(Ordering::Acquire) == request_id {
                 context.dsp_ctx.begin_eq_transition(
-                    request_id,
-                    ir_data,
-                    channels,
-                    gains,
-                    iir_enabled,
-                    preamp_gain,
+                    super::dsp::EqTransitionRequest {
+                        request_id,
+                        ir_data,
+                        channels,
+                        gains,
+                        iir_enabled,
+                        preamp_gain,
+                    },
                     runtime,
                 );
             }
@@ -434,7 +453,7 @@ pub(super) fn handle_audio_command<B: AudioCommandBackend>(
             AudioCommandFlow::Continue
         }
         AudioCommand::SetNoiseShaperCurve { curve } => {
-            *context.shared_state.noise_shaper_curve.write() = curve;
+            *context.shared_state.dsp.noise_shaper_curve.write() = curve;
             log::info!(
                 "Noise shaper curve set to {:?} ({})",
                 curve,
@@ -461,14 +480,6 @@ pub(super) fn handle_audio_command<B: AudioCommandBackend>(
             );
             AudioCommandFlow::Continue
         }
-        AudioCommand::LoadComplete {
-            generation,
-            settings_revision,
-            result,
-        } => {
-            handle_load_complete_command(context, generation, settings_revision, result);
-            AudioCommandFlow::Continue
-        }
         AudioCommand::LoadError {
             generation,
             message,
@@ -486,6 +497,7 @@ pub(super) fn handle_audio_command<B: AudioCommandBackend>(
 pub(super) fn mark_playback_started(shared_state: &SharedState) {
     shared_state.state.store(PlayerState::Playing);
     shared_state
+        .events
         .event_flags
         .fetch_or(EVENT_PLAYBACK_STARTED, Ordering::Release);
 }
@@ -516,33 +528,6 @@ fn handle_set_fir_convolver_command(
     }
 }
 
-fn handle_load_complete_command(
-    context: &SharedAudioCommandContext<'_>,
-    generation: u64,
-    settings_revision: u64,
-    result: LoadResult,
-) {
-    let shared_state = context.shared_state;
-    let Some(_commit) = shared_state.lock_load_publication(generation) else {
-        log::info!(
-            "Ignoring stale async load complete for '{}' (generation {})",
-            result.file_path,
-            generation
-        );
-        return;
-    };
-    log::info!(
-        "Async load complete: {} frames @ {} Hz",
-        result.total_frames,
-        result.sample_rate
-    );
-    apply_loaded_track_result(context, result);
-    shared_state
-        .settings_runtime
-        .next_track_applied
-        .fetch_max(settings_revision, Ordering::AcqRel);
-}
-
 /// The only place a failed load is recorded and counted.
 fn handle_load_error_command(shared_state: &Arc<SharedState>, generation: u64, message: String) {
     let Some(_commit) = shared_state.lock_load_publication(generation) else {
@@ -554,127 +539,29 @@ fn handle_load_error_command(shared_state: &Arc<SharedState>, generation: u64, m
         return;
     };
     log::error!("Async load failed: {}", message);
-    shared_state.is_loading.store(false, Ordering::Release);
-    shared_state.load_progress.store(0, Ordering::Relaxed);
     shared_state
+        .loading
+        .is_loading
+        .store(false, Ordering::Release);
+    shared_state
+        .loading
+        .load_progress
+        .store(0, Ordering::Relaxed);
+    shared_state
+        .diagnostics
         .load_error_count
         .fetch_add(1, Ordering::Relaxed);
-    *shared_state.load_error.write() = Some(message);
+    *shared_state.loading.load_error.write() = Some(message);
     shared_state.state.store(PlayerState::Stopped);
     shared_state
+        .events
         .event_flags
         .fetch_or(EVENT_LOAD_ERROR, Ordering::Release);
-}
-
-fn rebuild_pending_dsp_chain(
-    shared_state: &SharedState,
-    dsp_ctx: &Arc<LockfreeDspContext>,
-    dsp_params: DspParamRefs<'_>,
-    channels: usize,
-    sample_rate: u32,
-) {
-    while shared_state.pending_dsp_chain.pop().is_some() {}
-    let (rebuilt_chain, convolver_control) =
-        match LockfreeDspContext::build_dsp_chain_with_eq_preamp(
-            channels,
-            sample_rate,
-            Arc::clone(dsp_params.eq_params),
-            Arc::clone(dsp_params.saturation_params),
-            Arc::clone(dsp_params.crossfeed_params),
-            Arc::clone(dsp_params.limiter_params),
-            Arc::clone(dsp_params.volume_params),
-            Arc::clone(dsp_params.noise_shaper_params),
-            Arc::clone(dsp_params.dynamic_loudness_params),
-            Arc::clone(dsp_params.dynamic_loudness_telemetry),
-            dsp_ctx.convolver_is_enabled(),
-            Arc::clone(&dsp_ctx.eq_preamp_params),
-        ) {
-            Ok(built) => built,
-            Err(error) => {
-                // Keep the audio thread on its current chain rather than stalling the
-                // rebuild request with a half-built one.
-                log::error!("Failed to rebuild DSP chain: {error}");
-                return;
-            }
-        };
-    dsp_ctx.register_convolver_control(convolver_control, sample_rate);
-    let _ = shared_state.pending_dsp_chain.push(rebuilt_chain);
-}
-
-fn apply_loaded_track_result(context: &SharedAudioCommandContext<'_>, result: LoadResult) {
-    let shared_state = context.shared_state;
-    let workers = context.workers;
-    let dsp_ctx = context.dsp_ctx;
-    let loudness_state = context.loudness_state;
-    let dsp_params = context.dsp_params;
-    let target_lufs = context.target_lufs.get();
-    let replaygain_reference_lufs = context.replaygain_reference_lufs;
-    let LoadResult {
-        samples,
-        sample_rate,
-        channels,
-        total_frames,
-        file_path,
-        cached_loudness,
-        metadata,
-        reservation,
-    } = result;
-    let samples_arc = Arc::new(samples);
-    rebuild_pending_dsp_chain(shared_state, dsp_ctx, dsp_params, channels, sample_rate);
-    shared_state
-        .sample_rate
-        .store(sample_rate as u64, Ordering::Relaxed);
-    shared_state
-        .channels
-        .store(channels as u64, Ordering::Relaxed);
-    shared_state
-        .total_frames
-        .store(total_frames, Ordering::Relaxed);
-    // Slot-published reset: supersedes any unconsumed seek request from the
-    // previous track (M1 protocol; see `SharedState::request_seek_to_frame`).
-    shared_state.request_seek_to_frame(0);
-
-    match shared_state.state.load() {
-        PlayerState::Playing | PlayerState::Paused => {}
-        _ => shared_state.state.store(PlayerState::Stopped),
-    }
-
-    shared_state.publish_audio_buffer_with_reservation(Arc::clone(&samples_arc), reservation);
-    *shared_state.file_path.write() = Some(file_path.to_string());
-    *shared_state.track_metadata.write() = metadata.clone();
-    *shared_state.current_track_path.write() = Some(file_path.to_string());
-    shared_state
-        .dsp_needs_rebuild
-        .store(true, Ordering::Release);
-    *shared_state.current_cached_loudness.write() = cached_loudness.clone();
-    apply_loaded_track_loudness(
-        workers,
-        shared_state,
-        loudness_state,
-        crate::player::track_loudness::LoadedTrackLoudness {
-            metadata: &metadata,
-            cached_loudness: cached_loudness.as_ref(),
-            samples: &samples_arc,
-            channels,
-            sample_rate,
-            target_lufs,
-            replaygain_reference_lufs,
-        },
-    );
-    shared_state.mark_load_complete_applied();
-    shared_state.is_loading.store(false, Ordering::Release);
-    shared_state.load_progress.store(100, Ordering::Relaxed);
-
-    shared_state
-        .event_flags
-        .fetch_or(EVENT_LOAD_COMPLETE | EVENT_TRACK_CHANGED, Ordering::Release);
-    log::debug!("DSP context updated for {} Hz sample rate", sample_rate);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::decoder::TrackMetadata;
     use crate::processor::{
         AtomicCrossfeedParams, AtomicDynamicLoudnessParams, AtomicDynamicLoudnessTelemetry,
         AtomicIirEqParams, AtomicNoiseShaperParams, AtomicPeakLimiterParams,
@@ -695,14 +582,6 @@ mod tests {
         shared_state: Arc<SharedState>,
         dsp_ctx: Arc<LockfreeDspContext>,
         loudness_state: Arc<AtomicLoudnessState>,
-        eq_params: Arc<AtomicIirEqParams>,
-        saturation_params: Arc<AtomicSaturationParams>,
-        crossfeed_params: Arc<AtomicCrossfeedParams>,
-        limiter_params: Arc<AtomicPeakLimiterParams>,
-        volume_params: Arc<AtomicVolumeParams>,
-        noise_shaper_params: Arc<AtomicNoiseShaperParams>,
-        dynamic_loudness_params: Arc<AtomicDynamicLoudnessParams>,
-        dynamic_loudness_telemetry: Arc<AtomicDynamicLoudnessTelemetry>,
         target_lufs: Cell<f64>,
     }
 
@@ -724,16 +603,18 @@ mod tests {
             let dynamic_loudness_params = Arc::new(AtomicDynamicLoudnessParams::new());
             let dynamic_loudness_telemetry = Arc::new(AtomicDynamicLoudnessTelemetry::new());
             let (dsp_ctx, _chain) = LockfreeDspContext::new(
+                crate::player::DspContextParameters {
+                    eq_params,
+                    saturation_params,
+                    crossfeed_params,
+                    limiter_params,
+                    volume_params,
+                    noise_shaper_params,
+                    dynamic_loudness_params,
+                    dynamic_loudness_telemetry,
+                },
                 2,
                 44_100,
-                Arc::clone(&eq_params),
-                Arc::clone(&saturation_params),
-                Arc::clone(&crossfeed_params),
-                Arc::clone(&limiter_params),
-                Arc::clone(&volume_params),
-                Arc::clone(&noise_shaper_params),
-                Arc::clone(&dynamic_loudness_params),
-                Arc::clone(&dynamic_loudness_telemetry),
             )
             .expect("dsp context");
 
@@ -742,14 +623,6 @@ mod tests {
                 shared_state: Arc::new(SharedState::new()),
                 dsp_ctx: Arc::new(dsp_ctx),
                 loudness_state: Arc::new(AtomicLoudnessState::default()),
-                eq_params,
-                saturation_params,
-                crossfeed_params,
-                limiter_params,
-                volume_params,
-                noise_shaper_params,
-                dynamic_loudness_params,
-                dynamic_loudness_telemetry,
                 target_lufs: Cell::new(-14.0),
             }
         }
@@ -760,16 +633,6 @@ mod tests {
                 shared_state: &self.shared_state,
                 dsp_ctx: &self.dsp_ctx,
                 loudness_state: &self.loudness_state,
-                dsp_params: DspParamRefs {
-                    eq_params: &self.eq_params,
-                    saturation_params: &self.saturation_params,
-                    crossfeed_params: &self.crossfeed_params,
-                    limiter_params: &self.limiter_params,
-                    volume_params: &self.volume_params,
-                    noise_shaper_params: &self.noise_shaper_params,
-                    dynamic_loudness_params: &self.dynamic_loudness_params,
-                    dynamic_loudness_telemetry: &self.dynamic_loudness_telemetry,
-                },
                 target_lufs: &self.target_lufs,
                 replaygain_reference_lufs: -18.0,
             }
@@ -857,19 +720,6 @@ mod tests {
         }
     }
 
-    fn test_load_result(file_path: &str) -> LoadResult {
-        LoadResult {
-            samples: vec![0.1, -0.1, 0.2, -0.2],
-            reservation: None,
-            sample_rate: 44_100,
-            channels: 2,
-            total_frames: 2,
-            file_path: file_path.to_string(),
-            cached_loudness: None,
-            metadata: TrackMetadata::default(),
-        }
-    }
-
     #[test]
     fn shared_mode_matching_stream_can_stay_warm_across_stop() {
         let shared = SharedState::new();
@@ -900,7 +750,7 @@ mod tests {
             exclusive_mode: false,
         };
         shared.publish_output(Some(output.clone()));
-        shared.event_flags.swap(0, Ordering::AcqRel);
+        shared.events.event_flags.swap(0, Ordering::AcqRel);
         // Exercise the production lifecycle decisions without opening hardware.
         let mut stream = None;
         let mut parked = Vec::new();
@@ -909,12 +759,12 @@ mod tests {
         backend.stop_for_load(&shared);
         backend.stop(&shared);
         assert_eq!(*shared.output.read(), Some(output.clone()));
-        assert_eq!(shared.event_flags.swap(0, Ordering::AcqRel), 0);
+        assert_eq!(shared.events.event_flags.swap(0, Ordering::AcqRel), 0);
 
         backend.recover_playback(&shared);
         assert!(shared.output.read().is_none());
         assert_eq!(
-            shared.event_flags.swap(0, Ordering::AcqRel),
+            shared.events.event_flags.swap(0, Ordering::AcqRel),
             super::super::state::EVENT_OUTPUT_CHANGED
         );
         shared.publish_output(Some(output.clone()));
@@ -947,7 +797,11 @@ mod tests {
             let fixture = CommandFixture::new();
             fixture.shared_state.state.store(intent);
             fixture.shared_state.request_seek_to_frame(42);
-            let revision = fixture.shared_state.seek_revision.load(Ordering::Acquire);
+            let revision = fixture
+                .shared_state
+                .diagnostics
+                .seek_revision
+                .load(Ordering::Acquire);
             handle_audio_command(
                 AudioCommand::StopForLoad,
                 &mut TestBackend,
@@ -955,94 +809,14 @@ mod tests {
             );
             assert_eq!(fixture.shared_state.state.load(), intent);
             assert_eq!(
-                fixture.shared_state.seek_revision.load(Ordering::Acquire),
+                fixture
+                    .shared_state
+                    .diagnostics
+                    .seek_revision
+                    .load(Ordering::Acquire),
                 revision
             );
         }
-    }
-
-    #[test]
-    fn load_complete_clears_loading_after_apply() {
-        let fixture = CommandFixture::new();
-        fixture
-            .shared_state
-            .load_generation
-            .store(6, Ordering::Release);
-        fixture
-            .shared_state
-            .is_loading
-            .store(true, Ordering::Release);
-        fixture
-            .shared_state
-            .load_progress
-            .store(37, Ordering::Relaxed);
-
-        let mut backend = TestBackend;
-        handle_audio_command(
-            AudioCommand::LoadComplete {
-                generation: 6,
-                settings_revision: 3,
-                result: test_load_result("loaded.flac"),
-            },
-            &mut backend,
-            &fixture.context(),
-        );
-
-        assert!(!fixture.shared_state.is_loading.load(Ordering::Acquire));
-        assert_eq!(
-            fixture
-                .shared_state
-                .settings_runtime
-                .next_track_applied
-                .load(Ordering::Acquire),
-            3
-        );
-        assert_eq!(
-            fixture.shared_state.load_progress.load(Ordering::Relaxed),
-            100
-        );
-        assert_eq!(
-            fixture.shared_state.audio_buffer.load().as_slice(),
-            &[0.1, -0.1, 0.2, -0.2]
-        );
-        assert_eq!(
-            fixture.shared_state.file_path.read().as_deref(),
-            Some("loaded.flac")
-        );
-        assert!(
-            fixture
-                .shared_state
-                .load_complete_applied_ms
-                .load(Ordering::Relaxed)
-                > 0
-        );
-    }
-
-    #[test]
-    fn stale_load_completion_cannot_acknowledge_settings() {
-        let fixture = CommandFixture::new();
-        fixture
-            .shared_state
-            .load_generation
-            .store(7, Ordering::Release);
-        let mut backend = TestBackend;
-        handle_audio_command(
-            AudioCommand::LoadComplete {
-                generation: 6,
-                settings_revision: 3,
-                result: test_load_result("stale.flac"),
-            },
-            &mut backend,
-            &fixture.context(),
-        );
-        assert_eq!(
-            fixture
-                .shared_state
-                .settings_runtime
-                .next_track_applied
-                .load(Ordering::Acquire),
-            0
-        );
     }
 
     #[test]
@@ -1050,14 +824,17 @@ mod tests {
         let fixture = CommandFixture::new();
         fixture
             .shared_state
+            .loading
             .load_generation
             .store(8, Ordering::Release);
         fixture
             .shared_state
+            .loading
             .is_loading
             .store(true, Ordering::Release);
         fixture
             .shared_state
+            .loading
             .load_progress
             .store(61, Ordering::Relaxed);
         fixture.shared_state.state.store(PlayerState::Playing);
@@ -1072,25 +849,39 @@ mod tests {
             &fixture.context(),
         );
 
-        assert!(!fixture.shared_state.is_loading.load(Ordering::Acquire));
+        assert!(!fixture
+            .shared_state
+            .loading
+            .is_loading
+            .load(Ordering::Acquire));
         assert_eq!(
-            fixture.shared_state.load_progress.load(Ordering::Relaxed),
+            fixture
+                .shared_state
+                .loading
+                .load_progress
+                .load(Ordering::Relaxed),
             0
         );
         assert_eq!(
-            fixture.shared_state.load_error.read().as_deref(),
+            fixture.shared_state.loading.load_error.read().as_deref(),
             Some("decode failed")
         );
         assert_eq!(
             fixture
                 .shared_state
+                .diagnostics
                 .load_error_count
                 .load(Ordering::Relaxed),
             1
         );
         assert_eq!(fixture.shared_state.state.load(), PlayerState::Stopped);
         assert_ne!(
-            fixture.shared_state.event_flags.load(Ordering::Relaxed) & EVENT_LOAD_ERROR,
+            fixture
+                .shared_state
+                .events
+                .event_flags
+                .load(Ordering::Relaxed)
+                & EVENT_LOAD_ERROR,
             0
         );
     }
@@ -1098,7 +889,7 @@ mod tests {
     #[test]
     fn playback_progress_watchdog_waits_until_stream_play_returns() {
         let shared = SharedState::new();
-        shared.load_generation.store(12, Ordering::Release);
+        shared.loading.load_generation.store(12, Ordering::Release);
         shared.state.store(PlayerState::Playing);
 
         assert_eq!(
@@ -1110,25 +901,34 @@ mod tests {
     #[test]
     fn playback_progress_watchdog_waits_for_current_generation_play_marker() {
         let shared = SharedState::new();
-        shared.load_generation.store(12, Ordering::Release);
+        shared.loading.load_generation.store(12, Ordering::Release);
         shared.state.store(PlayerState::Playing);
-        shared.stream_play_returned_ms.store(
+        shared.diagnostics.stream_play_returned_ms.store(
             playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1),
             Ordering::Release,
         );
-        shared.stream_play_generation.store(11, Ordering::Release);
+        shared
+            .diagnostics
+            .stream_play_generation
+            .store(11, Ordering::Release);
 
         assert_eq!(
             playback_progress_watchdog_decision(&shared, 12, false),
             PlaybackProgressWatchdogDecision::WaitingForStreamPlay
         );
-        assert_eq!(shared.playback_recovery_count.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            shared
+                .diagnostics
+                .playback_recovery_count
+                .load(Ordering::Relaxed),
+            0
+        );
     }
 
     #[test]
     fn playback_progress_watchdog_waits_during_callback_grace_after_play() {
         let shared = SharedState::new();
-        shared.load_generation.store(12, Ordering::Release);
+        shared.loading.load_generation.store(12, Ordering::Release);
         shared.state.store(PlayerState::Playing);
         shared.mark_stream_play_returned();
 
@@ -1142,13 +942,16 @@ mod tests {
     fn playback_progress_watchdog_recovers_after_play_grace_without_progress() {
         let shared = SharedState::new();
         advance_playback_clock_past(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1);
-        shared.load_generation.store(12, Ordering::Release);
+        shared.loading.load_generation.store(12, Ordering::Release);
         shared.state.store(PlayerState::Playing);
-        shared.stream_play_returned_ms.store(
+        shared.diagnostics.stream_play_returned_ms.store(
             playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1),
             Ordering::Release,
         );
-        shared.stream_play_generation.store(12, Ordering::Release);
+        shared
+            .diagnostics
+            .stream_play_generation
+            .store(12, Ordering::Release);
 
         assert_eq!(
             playback_progress_watchdog_decision(&shared, 12, false),
@@ -1160,20 +963,23 @@ mod tests {
     fn playback_progress_watchdog_uses_short_grace_after_replay() {
         let shared = SharedState::new();
         advance_playback_clock_past(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1);
-        shared.load_generation.store(12, Ordering::Release);
+        shared.loading.load_generation.store(12, Ordering::Release);
         shared.state.store(PlayerState::Playing);
-        shared.stream_play_returned_ms.store(
+        shared.diagnostics.stream_play_returned_ms.store(
             playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_REPLAY_GRACE_MS - 1),
             Ordering::Release,
         );
-        shared.stream_play_generation.store(12, Ordering::Release);
+        shared
+            .diagnostics
+            .stream_play_generation
+            .store(12, Ordering::Release);
 
         assert_eq!(
             playback_progress_watchdog_decision(&shared, 12, true),
             PlaybackProgressWatchdogDecision::WaitingForCallbackAfterPlay
         );
 
-        shared.stream_play_returned_ms.store(
+        shared.diagnostics.stream_play_returned_ms.store(
             playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_REPLAY_GRACE_MS + 1),
             Ordering::Release,
         );
@@ -1186,7 +992,7 @@ mod tests {
     #[test]
     fn playback_progress_watchdog_ignores_completed_or_stale_playback() {
         let shared = SharedState::new();
-        shared.load_generation.store(12, Ordering::Release);
+        shared.loading.load_generation.store(12, Ordering::Release);
         shared.state.store(PlayerState::Playing);
         shared.mark_stream_play_returned();
         shared.mark_first_callback_after_play();
@@ -1210,7 +1016,7 @@ mod tests {
     #[test]
     fn playback_progress_watchdog_ignores_position_progress_after_play() {
         let shared = SharedState::new();
-        shared.load_generation.store(12, Ordering::Release);
+        shared.loading.load_generation.store(12, Ordering::Release);
         shared.state.store(PlayerState::Playing);
         shared.mark_stream_play_returned();
         shared.mark_first_position_advanced_after_play();
@@ -1224,19 +1030,28 @@ mod tests {
     #[test]
     fn playback_progress_watchdog_ignores_generation_progress_after_later_play_reset() {
         let shared = SharedState::new();
-        shared.load_generation.store(12, Ordering::Release);
+        shared.loading.load_generation.store(12, Ordering::Release);
         shared.state.store(PlayerState::Playing);
         shared.mark_stream_play_returned();
         shared.mark_first_position_advanced_after_play();
         shared.mark_stream_play_returned();
-        shared.stream_play_returned_ms.store(
+        shared.diagnostics.stream_play_returned_ms.store(
             playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1),
             Ordering::Release,
         );
 
-        assert_eq!(shared.first_position_advanced_ms.load(Ordering::Relaxed), 0);
         assert_eq!(
-            shared.playback_progress_generation.load(Ordering::Acquire),
+            shared
+                .realtime_metrics
+                .first_position_advanced_ms
+                .load(Ordering::Relaxed),
+            0
+        );
+        assert_eq!(
+            shared
+                .realtime_metrics
+                .playback_progress_generation
+                .load(Ordering::Acquire),
             12
         );
         assert_eq!(
@@ -1249,22 +1064,34 @@ mod tests {
     fn playback_progress_watchdog_ignores_live_callback_without_position_progress() {
         let shared = SharedState::new();
         advance_playback_clock_past(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1);
-        shared.load_generation.store(12, Ordering::Release);
+        shared.loading.load_generation.store(12, Ordering::Release);
         shared.state.store(PlayerState::Playing);
         shared.mark_stream_play_returned();
         shared.mark_output_callback_activity();
-        shared.stream_play_returned_ms.store(
+        shared.diagnostics.stream_play_returned_ms.store(
             playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1),
             Ordering::Release,
         );
 
         assert_eq!(
-            shared.first_callback_after_play_ms.load(Ordering::Relaxed),
+            shared
+                .realtime_metrics
+                .first_callback_after_play_ms
+                .load(Ordering::Relaxed),
             0
         );
-        assert_eq!(shared.first_position_advanced_ms.load(Ordering::Relaxed), 0);
         assert_eq!(
-            shared.playback_progress_generation.load(Ordering::Acquire),
+            shared
+                .realtime_metrics
+                .first_position_advanced_ms
+                .load(Ordering::Relaxed),
+            0
+        );
+        assert_eq!(
+            shared
+                .realtime_metrics
+                .playback_progress_generation
+                .load(Ordering::Acquire),
             0
         );
         assert_eq!(
@@ -1278,6 +1105,7 @@ mod tests {
         let fixture = CommandFixture::new();
         fixture
             .shared_state
+            .loading
             .load_generation
             .store(12, Ordering::Release);
         fixture.shared_state.state.store(PlayerState::Playing);
@@ -1296,6 +1124,7 @@ mod tests {
         assert_eq!(
             fixture
                 .shared_state
+                .diagnostics
                 .playback_recovery_count
                 .load(Ordering::Relaxed),
             0
@@ -1303,6 +1132,7 @@ mod tests {
         assert!(
             fixture
                 .shared_state
+                .diagnostics
                 .audio_command_ensure_progress_received_ms
                 .load(Ordering::Relaxed)
                 > 0
@@ -1310,6 +1140,7 @@ mod tests {
         assert!(
             fixture
                 .shared_state
+                .diagnostics
                 .audio_command_ensure_progress_completed_ms
                 .load(Ordering::Relaxed)
                 > 0
@@ -1321,15 +1152,21 @@ mod tests {
         let fixture = CommandFixture::new();
         fixture
             .shared_state
+            .loading
             .load_generation
             .store(12, Ordering::Release);
         fixture.shared_state.state.store(PlayerState::Playing);
-        fixture.shared_state.stream_play_returned_ms.store(
-            playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1),
-            Ordering::Release,
-        );
         fixture
             .shared_state
+            .diagnostics
+            .stream_play_returned_ms
+            .store(
+                playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1),
+                Ordering::Release,
+            );
+        fixture
+            .shared_state
+            .diagnostics
             .stream_play_generation
             .store(11, Ordering::Release);
 
@@ -1347,6 +1184,7 @@ mod tests {
         assert_eq!(
             fixture
                 .shared_state
+                .diagnostics
                 .playback_recovery_count
                 .load(Ordering::Relaxed),
             0
@@ -1358,15 +1196,20 @@ mod tests {
         let fixture = CommandFixture::new();
         fixture
             .shared_state
+            .loading
             .load_generation
             .store(12, Ordering::Release);
         fixture.shared_state.state.store(PlayerState::Playing);
         fixture.shared_state.mark_stream_play_returned();
         fixture.shared_state.mark_output_callback_activity();
-        fixture.shared_state.stream_play_returned_ms.store(
-            playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_REPLAY_GRACE_MS + 1),
-            Ordering::Release,
-        );
+        fixture
+            .shared_state
+            .diagnostics
+            .stream_play_returned_ms
+            .store(
+                playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_REPLAY_GRACE_MS + 1),
+                Ordering::Release,
+            );
 
         let mut backend = TestBackend;
         let flow = handle_audio_command(
@@ -1382,6 +1225,7 @@ mod tests {
         assert_eq!(
             fixture
                 .shared_state
+                .diagnostics
                 .playback_recovery_count
                 .load(Ordering::Relaxed),
             0
@@ -1393,15 +1237,21 @@ mod tests {
         let fixture = CommandFixture::new();
         fixture
             .shared_state
+            .loading
             .load_generation
             .store(12, Ordering::Release);
         fixture.shared_state.state.store(PlayerState::Playing);
-        fixture.shared_state.stream_play_returned_ms.store(
-            playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1),
-            Ordering::Release,
-        );
         fixture
             .shared_state
+            .diagnostics
+            .stream_play_returned_ms
+            .store(
+                playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1),
+                Ordering::Release,
+            );
+        fixture
+            .shared_state
+            .diagnostics
             .stream_play_generation
             .store(12, Ordering::Release);
 
@@ -1419,6 +1269,7 @@ mod tests {
         assert_eq!(
             fixture
                 .shared_state
+                .diagnostics
                 .playback_recovery_count
                 .load(Ordering::Relaxed),
             0
@@ -1426,6 +1277,7 @@ mod tests {
         assert!(
             fixture
                 .shared_state
+                .diagnostics
                 .audio_command_ensure_progress_received_ms
                 .load(Ordering::Relaxed)
                 > 0
@@ -1433,6 +1285,7 @@ mod tests {
         assert!(
             fixture
                 .shared_state
+                .diagnostics
                 .audio_command_ensure_progress_completed_ms
                 .load(Ordering::Relaxed)
                 > 0
@@ -1444,19 +1297,26 @@ mod tests {
         let fixture = CommandFixture::new();
         fixture
             .shared_state
+            .loading
             .load_generation
             .store(12, Ordering::Release);
         fixture.shared_state.state.store(PlayerState::Playing);
-        fixture.shared_state.stream_play_returned_ms.store(
-            playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1),
-            Ordering::Release,
-        );
         fixture
             .shared_state
+            .diagnostics
+            .stream_play_returned_ms
+            .store(
+                playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1),
+                Ordering::Release,
+            );
+        fixture
+            .shared_state
+            .diagnostics
             .stream_play_generation
             .store(12, Ordering::Release);
         fixture
             .shared_state
+            .output_runtime
             .active_stream_running
             .store(true, Ordering::Release);
 
@@ -1476,6 +1336,7 @@ mod tests {
         assert_eq!(
             fixture
                 .shared_state
+                .diagnostics
                 .playback_recovery_count
                 .load(Ordering::Relaxed),
             1
@@ -1487,19 +1348,26 @@ mod tests {
         let fixture = CommandFixture::new();
         fixture
             .shared_state
+            .loading
             .load_generation
             .store(12, Ordering::Release);
         fixture.shared_state.state.store(PlayerState::Playing);
-        fixture.shared_state.stream_play_returned_ms.store(
-            playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1),
-            Ordering::Release,
-        );
         fixture
             .shared_state
+            .diagnostics
+            .stream_play_returned_ms
+            .store(
+                playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1),
+                Ordering::Release,
+            );
+        fixture
+            .shared_state
+            .diagnostics
             .stream_play_generation
             .store(12, Ordering::Release);
         fixture
             .shared_state
+            .output_runtime
             .active_stream_running
             .store(false, Ordering::Release);
 
@@ -1519,6 +1387,7 @@ mod tests {
         assert_eq!(
             fixture
                 .shared_state
+                .diagnostics
                 .playback_recovery_count
                 .load(Ordering::Relaxed),
             0
@@ -1530,15 +1399,21 @@ mod tests {
         let fixture = CommandFixture::new();
         fixture
             .shared_state
+            .loading
             .load_generation
             .store(12, Ordering::Release);
         fixture.shared_state.state.store(PlayerState::Playing);
-        fixture.shared_state.stream_play_returned_ms.store(
-            playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_REPLAY_GRACE_MS + 1),
-            Ordering::Release,
-        );
         fixture
             .shared_state
+            .diagnostics
+            .stream_play_returned_ms
+            .store(
+                playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_REPLAY_GRACE_MS + 1),
+                Ordering::Release,
+            );
+        fixture
+            .shared_state
+            .diagnostics
             .stream_play_generation
             .store(12, Ordering::Release);
 
@@ -1556,6 +1431,7 @@ mod tests {
         assert_eq!(
             fixture
                 .shared_state
+                .diagnostics
                 .playback_recovery_count
                 .load(Ordering::Relaxed),
             1

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 #[cfg(test)]
 use super::memory::DecodedMemoryOwner;
-use super::pcm_window::{PcmWindow, PcmWindowReader};
+use super::pcm_window::{reader::PcmWindowReader, PcmWindow};
 use super::rt_view::{StreamingRtView, WindowIdentitySnapshot};
 
 #[derive(Default)]
@@ -18,8 +18,9 @@ impl CallbackWindowCache {
     pub(crate) fn refresh(
         &mut self,
         rt: &StreamingRtView,
-        mut retire: impl FnMut(Arc<PcmWindow>),
-    ) -> WindowIdentitySnapshot {
+        mut reserve: impl FnMut() -> Option<crate::player::state::RetirementCredit>,
+        mut retire: impl FnMut(crate::player::state::RetirementCredit, Arc<PcmWindow>),
+    ) -> Option<WindowIdentitySnapshot> {
         let identity = rt.identity();
         // Rebind the reader on generation change OR when a swap reset it
         // (gapless promotes a preload session with the same generation; the
@@ -28,8 +29,18 @@ impl CallbackWindowCache {
             || identity.epoch != self.epoch
             || (identity.active && self.reader.is_none())
         {
+            let credit = if self.reader.is_some() {
+                Some(reserve()?)
+            } else {
+                None
+            };
             if let Some(reader) = self.reader.take() {
-                retire(reader.into_window());
+                if let Some(credit) = credit {
+                    retire(credit, reader.into_window());
+                } else {
+                    self.reader = Some(reader);
+                    return None;
+                }
             }
             self.reader = if identity.active {
                 rt.load_window_after_generation_change()
@@ -40,13 +51,28 @@ impl CallbackWindowCache {
             self.generation = identity.generation;
         }
         self.epoch = identity.epoch;
-        identity
+        Some(identity)
     }
 
-    pub(crate) fn retire_reader(&mut self, mut retire: impl FnMut(Arc<PcmWindow>)) {
-        if let Some(reader) = self.reader.take() {
-            retire(reader.into_window());
+    pub(crate) fn retire_reader(
+        &mut self,
+        mut reserve: impl FnMut() -> Option<crate::player::state::RetirementCredit>,
+        mut retire: impl FnMut(crate::player::state::RetirementCredit, Arc<PcmWindow>),
+    ) -> bool {
+        if self.reader.is_none() {
+            return true;
         }
+        let Some(credit) = reserve() else {
+            return false;
+        };
+        if let Some(reader) = self.reader.take() {
+            retire(credit, reader.into_window());
+        }
+        true
+    }
+
+    pub(crate) fn has_reader(&self) -> bool {
+        self.reader.is_some()
     }
 
     pub(crate) fn reader_mut(&mut self) -> Option<&mut PcmWindowReader> {
@@ -101,8 +127,27 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::player::streaming::pcm_window::{PcmWindow, PcmWindowGeometry};
+    use crate::player::state::{RetiredAudioResource, SharedState};
+    use crate::player::streaming::pcm_window::{geometry::PcmWindowGeometry, PcmWindow};
     use crate::player::streaming::rt_view::WindowIdentitySnapshot;
+
+    fn refresh_cache(
+        cache: &mut CallbackWindowCache,
+        rt: &StreamingRtView,
+        shared: &SharedState,
+        mut on_retire: impl FnMut(Arc<PcmWindow>),
+    ) {
+        cache
+            .refresh(
+                rt,
+                || shared.try_reserve_audio_resource(),
+                |credit, window| {
+                    on_retire(Arc::clone(&window));
+                    shared.retire_audio_resource(credit, RetiredAudioResource::Window(window));
+                },
+            )
+            .expect("retirement reservation available");
+    }
 
     fn published_window(slot_count: usize) -> (PcmWindowReader, usize) {
         let geometry = PcmWindowGeometry::for_slot_count(2, slot_count).expect("geometry");
@@ -268,7 +313,8 @@ mod tests {
             active: true,
         });
         let mut cache = CallbackWindowCache::default();
-        cache.refresh(&rt, |_| unreachable!());
+        let shared = SharedState::new();
+        refresh_cache(&mut cache, &rt, &shared, |_| unreachable!());
         rt.install_window(Some(Arc::clone(&second.window)));
         rt.publish_identity(WindowIdentitySnapshot {
             generation: 7,
@@ -276,7 +322,9 @@ mod tests {
             active: true,
         });
         let mut retired = None;
-        assert_no_alloc::assert_no_alloc(|| cache.refresh(&rt, |window| retired = Some(window)));
+        assert_no_alloc::assert_no_alloc(|| {
+            refresh_cache(&mut cache, &rt, &shared, |window| retired = Some(window))
+        });
         assert!(Arc::ptr_eq(retired.as_ref().unwrap(), &first.window));
         assert_eq!(cache.generation(), 7);
         assert_eq!(
@@ -301,13 +349,14 @@ mod tests {
         });
         let retired = AtomicUsize::new(0);
         let mut cache = CallbackWindowCache::default();
+        let shared = SharedState::new();
 
-        cache.refresh(&rt, |_| {
+        refresh_cache(&mut cache, &rt, &shared, |_| {
             retired.fetch_add(1, Ordering::Relaxed);
         });
         let after_install = Arc::strong_count(&first.window);
         for _ in 0..32 {
-            cache.refresh(&rt, |_| {
+            refresh_cache(&mut cache, &rt, &shared, |_| {
                 retired.fetch_add(1, Ordering::Relaxed);
             });
         }
@@ -320,7 +369,7 @@ mod tests {
             epoch: 2,
             active: true,
         });
-        cache.refresh(&rt, |_| {
+        refresh_cache(&mut cache, &rt, &shared, |_| {
             retired.fetch_add(1, Ordering::Relaxed);
         });
 

@@ -85,10 +85,10 @@ impl Sections {
 
     pub(crate) fn append_primary(&self, mut menu: Menu) -> Menu {
         for (action, item) in &self.primary {
-            menu = menu.item(item.clone());
-            if *action == Action::SearchSame {
+            if *action == Action::SearchSame && context_has_files(&self.primary) {
                 menu = menu.separator();
             }
+            menu = menu.item(item.clone());
         }
         menu
     }
@@ -99,6 +99,12 @@ impl Sections {
             None => menu,
         }
     }
+}
+
+fn context_has_files(items: &[(Action, MenuItem)]) -> bool {
+    items
+        .iter()
+        .any(|(action, _)| matches!(action, Action::OpenLocation | Action::DeleteFile))
 }
 
 fn action_label(action: Action, context: &Context) -> (&'static str, Icon) {

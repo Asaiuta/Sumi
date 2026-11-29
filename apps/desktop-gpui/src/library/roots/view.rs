@@ -411,13 +411,9 @@ impl Render for RootManager {
             )
             .track_scroll(&self.scroll)
             .h(p.unit((count as f32 * ROW_HEIGHT).min(MAX_LIST_HEIGHT)));
-            body = body.child(
-                div()
-                    .relative()
-                    .min_h_0()
-                    .child(list)
-                    .child(crate::controls::scrollbar(&self.scroll, colors.ink)),
-            );
+            body = body.child(div().relative().min_h_0().child(list).child(
+                crate::controls::scrollbar("library-roots-scrollbar", &self.scroll, colors.ink),
+            ));
         }
         body = body.child(
             ActionButton::labeled("root-add", crate::tr!("library.add_folder"), 36.)

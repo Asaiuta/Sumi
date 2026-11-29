@@ -1,6 +1,7 @@
 //! Explicit measurement build only. Named kernel events wake an owned worker;
 //! there is no socket, polling timer, fake player, or production transport path.
 mod arguments;
+mod commands;
 pub use arguments::{arguments, no_activate_requested};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -135,6 +136,10 @@ struct Request {
 enum Command {
     State,
     Settings,
+    DpiEvent {
+        hwnd: usize,
+        scale: f32,
+    },
     AudioSettings {
         settings: Box<sumi_app::settings::PersistentSettingsUpdate>,
     },
@@ -158,6 +163,11 @@ enum Command {
     DownloadProgress,
     Diagnostics,
     Catalog,
+    CatalogResolveStream {
+        track_id: sumi_app::TrackId,
+        provider_metadata: sumi_app::application::catalog::ProviderTrackMetadata,
+        requested_level: Option<String>,
+    },
     CatalogLyrics {
         track_id: sumi_app::TrackId,
         provider_metadata: sumi_app::application::catalog::ProviderTrackMetadata,
@@ -294,6 +304,12 @@ enum VisualAction {
     PlaybackSpeed {
         open: bool,
     },
+    RowMenuFixture {
+        route: String,
+        artwork_key: String,
+        #[serde(default)]
+        owned: bool,
+    },
     SearchResultsFixture {
         artwork_cache_keys: std::collections::HashMap<String, String>,
     },
@@ -375,6 +391,24 @@ fn visual(
         VisualAction::PlaybackSpeed { open } => {
             player.update(cx, |view, cx| view.probe_speed(open, window, cx))
         }
+        VisualAction::RowMenuFixture {
+            route,
+            artwork_key,
+            owned,
+        } => {
+            ensure!(
+                std::env::var("HTTPS_PROXY").is_ok_and(|value| value == "http://127.0.0.1:9"),
+                "row fixtures require offline proxy"
+            );
+            match route.as_str() {
+                "cloud" => cloud.update(cx, |view, cx| view.probe_row_menu(artwork_key, cx)),
+                "liked" => liked.update(cx, |view, cx| view.probe_row_menu(artwork_key, cx)),
+                "online" => {
+                    online.update(cx, |view, cx| view.probe_row_menu(artwork_key, owned, cx))
+                }
+                _ => bail!("Unsupported row fixture route"),
+            }
+        }
         VisualAction::SearchResultsFixture { artwork_cache_keys } => search
             .update(cx, |view, cx| {
                 view.probe_results_fixture(artwork_cache_keys, cx)
@@ -397,6 +431,15 @@ fn visual(
             state["settings_category"] = settings.read(cx).probe_category().into();
             state["settings_cache"] = settings.read(cx).probe_cache(cx);
             state["menu"] = crate::menu::probe::snapshot(window, cx);
+            state["scale_factor"] = window.scale_factor().into();
+            state["image_effects"] = window.image_effect_stats().map(|s| json!({
+                "generated": s.generated, "live_images": s.live_images,
+                "live_output_bytes": s.live_output_bytes, "last_submission_us": s.last_submission_us,
+                "source_uploads": s.source_uploads,
+                "working_allocations": s.working_allocations,
+                "kernel_builds": s.kernel_builds,
+                "live_working_bytes": s.live_working_bytes,
+            })).unwrap_or(Value::Null);
             state["feedback"] = crate::feedback::probe_snapshot(cx);
             state["full_player"] = full.into();
             state["queue"] = queue.into();
@@ -537,333 +580,7 @@ fn visual(
 }
 
 pub struct Metadata {
-    pub lyrics: Arc<std::sync::Mutex<crate::client::Lyrics>>,
-    pub artwork: Arc<std::sync::Mutex<crate::client::Artwork>>,
-}
-
-fn execute(
-    app: &AppServices,
-    metadata: &Metadata,
-    actions: &async_channel::Sender<crate::actions::Action>,
-    id: u64,
-    command: Command,
-) -> Result<Value> {
-    Ok(match command {
-        Command::State => json!({"state": app.playback().snapshot()?.blocking_result()?}),
-        Command::Settings => json!({"settings": app.settings().snapshot()?.blocking_result()?}),
-        Command::VisualDownloadSettings => {
-            json!({"settings": app.downloads().settings()?.blocking_result()?})
-        }
-        Command::VisualPlaylist => {
-            let library = app.library();
-            let existing = library
-                .playlists()?
-                .blocking_result()?
-                .into_iter()
-                .find(|playlist| playlist.name == PLAYLIST_NAME);
-            let playlist_id = match existing {
-                Some(playlist) => playlist.playlist_id,
-                None => {
-                    let playlist_id = library
-                        .create_playlist(PLAYLIST_NAME.into(), Some("GPUI visual fixture".into()))?
-                        .blocking_result()?
-                        .playlist_id;
-                    let catalog = library.catalog()?.blocking_result()?;
-                    let media_ids = catalog
-                        .tracks
-                        .iter()
-                        .take(6)
-                        .map(|track| track.media_id.clone())
-                        .collect::<Vec<_>>();
-                    if !media_ids.is_empty() {
-                        library
-                            .add_playlist_items(playlist_id.clone(), media_ids)?
-                            .blocking_result()?;
-                    }
-                    playlist_id
-                }
-            };
-            *PLAYLIST.lock().expect("probe playlist poisoned") = Some(playlist_id.clone());
-            json!({"playlist_id": playlist_id})
-        }
-        Command::DownloadSettings { change } => {
-            json!({"settings": app.downloads().change_settings(change)?.blocking_result()?})
-        }
-        Command::DownloadEnqueue { tracks, quality } => {
-            json!({"enqueued": app.downloads().enqueue(tracks, quality)?.blocking_result()?})
-        }
-        Command::DownloadPage {
-            filter,
-            offset,
-            limit,
-        } => json!({"page": app.downloads().page(filter, offset, limit)?.blocking_result()?}),
-        Command::DownloadAction { id, action } => {
-            app.downloads().action(id, action)?.blocking_result()?;
-            json!({"ok":true})
-        }
-        Command::DownloadClear => {
-            app.downloads().clear_completed()?.blocking_result()?;
-            json!({"ok":true})
-        }
-        Command::DownloadProgress => json!({"progress":app.downloads().progress()?}),
-        Command::RenderCounts => json!({"render_counts": crate::render_probe::snapshot()}),
-        Command::ResetRenderCounts => {
-            crate::render_probe::reset();
-            json!({"reset": true})
-        }
-        Command::OpenPlayer | Command::ClosePlayer | Command::Hide | Command::Quit => {
-            json!({"accepted": true})
-        }
-        Command::Diagnostics => {
-            json!({"diagnostics": app.diagnostics().snapshot()?.blocking_result()?})
-        }
-        Command::Catalog => json!({"tracks": app.library().catalog()?.blocking_result()?.tracks}),
-        Command::CatalogLyrics {
-            track_id,
-            provider_metadata,
-            title,
-            artist,
-            duration_secs,
-        } => {
-            let lyrics = app
-                .catalog()
-                .lyrics(
-                    track_id,
-                    Some(provider_metadata),
-                    title,
-                    artist,
-                    duration_secs,
-                    sumi_app::application::jobs::Cancellation::default(),
-                )?
-                .blocking_result()?;
-            json!({
-                "track_id": track_id,
-                "line_count": lyrics.len(),
-                "first_line": lyrics.first().map(|line| &line.text),
-                "timed_lines": lyrics.iter().filter(|line| line.time.is_finite()).count(),
-            })
-        }
-        Command::LibraryRoots => json!({
-            "roots": app.library().roots()?.blocking_result()?,
-            "tasks": app.analysis().tasks(Some(sumi_app::application::analysis::tasks::TaskKind::LibraryScan), 500)?.blocking_result()?,
-            "settings": app.library().scan_settings()?.blocking_result()?,
-        }),
-        Command::WebdavSource { base_url } => {
-            let source = app
-                .webdav()
-                .save(sumi_app::application::webdav::SaveSource {
-                    source_key: "fixture".into(),
-                    display_name: Some("WebDAV fixture".into()),
-                    base_url,
-                    username: None,
-                    password: None,
-                    make_default: true,
-                })?
-                .blocking_result()?;
-            json!({"source": source})
-        }
-        Command::ScanSettings {
-            scan_on_startup,
-            watch_folders,
-        } => json!({
-            "settings": app.library().save_scan_settings(sumi_app::application::library::LibraryScanSettings { scan_on_startup, watch_folders })?.blocking_result()?,
-        }),
-        Command::Rescan { root_id, mode } => {
-            json!({"task": app.analysis().rescan_library(root_id, mode)?.blocking_result()?})
-        }
-        Command::CancelScan { task_id } => {
-            let canceled = app
-                .analysis()
-                .cancel(
-                    task_id,
-                    sumi_app::application::analysis::tasks::TaskKind::LibraryScan,
-                )?
-                .blocking_result()?;
-            json!({"canceled": canceled == sumi_app::application::analysis::tasks::CancelResult::Canceled})
-        }
-        Command::RemoveRoot { root_id } => {
-            app.library().delete_root(root_id)?.blocking_result()?;
-            json!({"removed": root_id})
-        }
-        Command::Lyrics => {
-            let lyrics = metadata
-                .lyrics
-                .lock()
-                .expect("lyric snapshot poisoned")
-                .clone();
-            let artwork = metadata.artwork.lock().expect("artwork snapshot poisoned");
-            json!({"lyrics": lyrics.lines, "source": lyrics.source, "format": lyrics.format,
-                "track": lyrics.track, "revision": lyrics.revision, "error": lyrics.error.is_some(),
-                "artwork_revision": artwork.revision, "artwork_bytes": artwork.bytes.len()})
-        }
-        Command::Scan { path } => {
-            json!({"task": app.analysis().scan_library(LibraryScanRequest { path, display_name: None, source_key: None, mode: Default::default() })?.blocking_result()?})
-        }
-        Command::Queue {
-            media_ids,
-            start_media_id,
-        } => {
-            json!({"state": app.queue().replace_from_media(media_ids, Some(start_media_id))?.blocking_result()?.state})
-        }
-        Command::Visual { action } => {
-            let (reply, receiver) = std::sync::mpsc::channel();
-            *UI_REPLY.lock().expect("probe reply poisoned") = Some((id, reply));
-            let result = actions
-                .try_send(crate::actions::Action::Probe(UiRequest { id, action }))
-                .context("Enqueue UI probe action")
-                .and_then(|()| {
-                    receiver
-                        .recv_timeout(Duration::from_secs(3))
-                        .context("Wait for the UI probe action")
-                });
-            UI_REPLY.lock().expect("probe reply poisoned").take();
-            result?.map_err(anyhow::Error::msg)?
-        }
-        Command::VisualAccount { signed_in } => {
-            let proxy = "http://127.0.0.1:9";
-            ensure!(
-                [
-                    "HTTP_PROXY",
-                    "http_proxy",
-                    "HTTPS_PROXY",
-                    "https_proxy",
-                    "ALL_PROXY",
-                    "all_proxy"
-                ]
-                .iter()
-                .all(|name| std::env::var(name).as_deref() == Ok(proxy)),
-                "Visual accounts require the offline probe proxy"
-            );
-            ensure!(
-                ["NO_PROXY", "no_proxy"]
-                    .iter()
-                    .all(|name| std::env::var(name).as_deref() == Ok("")),
-                "Visual accounts require an empty proxy bypass list"
-            );
-            let accounts = app.accounts();
-            let account = if signed_in {
-                let snapshot = accounts.snapshot()?.blocking_result()?;
-                if snapshot.active_user_id.is_none() {
-                    accounts
-                        .save(sumi_app::app_database::NcmAccountUpsert {
-                            user_id: 7,
-                            nickname: Some("Local fixture".into()),
-                            avatar_url: None,
-                            cookie: "MUSIC_U=visual-fixture".into(),
-                            vip_type: None,
-                            level: None,
-                            signin_at_ms: None,
-                        })?
-                        .blocking_result()?
-                } else {
-                    snapshot
-                }
-            } else {
-                accounts.clear()?.blocking_result()?
-            };
-            json!({"active_user_id": account.active_user_id})
-        }
-        Command::QueueFixture {
-            count,
-            current_path,
-        } => {
-            ensure!(
-                (2..=10_000).contains(&count),
-                "Queue fixture count must be between 2 and 10,000"
-            );
-            let sources = (0..count)
-                .map(|index| sumi_app::application::queue::QueueSource {
-                    path: if index == 0 {
-                        current_path.clone()
-                    } else {
-                        format!("https://queue-fixture.invalid/track-{index:05}.mp3")
-                    },
-                    source_key: None,
-                })
-                .collect();
-            app.queue().replace(sources)?.blocking_result()?;
-            let entries = app.queue().entries()?.blocking_result()?;
-            let first = entries.first().context("Queue fixture is empty")?;
-            let current_entry_id = first.entry_id;
-            let state = app
-                .queue()
-                .play(Some(current_entry_id), None)?
-                .blocking_result()?;
-            app.playback().pause()?.blocking_result()?;
-            json!({"count": entries.len(), "current_entry_id": current_entry_id, "state": state})
-        }
-        Command::QueueSnapshot => {
-            let entries = app.queue().entries()?.blocking_result()?;
-            let head = entries
-                .iter()
-                .take(8)
-                .map(|entry| {
-                    json!({
-                        "entry_id": entry.entry_id,
-                        "source_path": entry.source_path,
-                        "status": entry.status,
-                    })
-                })
-                .collect::<Vec<_>>();
-            json!({"count": entries.len(), "head": head})
-        }
-        Command::StartQueueFrameMeasure => {
-            crate::render_probe::start_queue_frame_measure();
-            json!({"started": true})
-        }
-        Command::StopQueueFrameMeasure => {
-            let samples = crate::render_probe::stop_queue_frame_measure();
-            let mut ordered = samples.clone();
-            ordered.sort_unstable();
-            let percentile = |percent| {
-                ordered
-                    .get((ordered.len().saturating_sub(1) * percent) / 100)
-                    .copied()
-            };
-            json!({
-                "sample_count": ordered.len(),
-                "p50_us": percentile(50),
-                "p95_us": percentile(95),
-                "max_us": ordered.last().copied(),
-                "frame_intervals_us": samples,
-            })
-        }
-        Command::Play => json!({"state": app.playback().play()?.blocking_result()?}),
-        Command::Pause => json!({"state": app.playback().pause()?.blocking_result()?}),
-        Command::Seek { position } => {
-            json!({"state": app.playback().seek(position)?.blocking_result()?})
-        }
-        Command::Speed { controls } => {
-            json!({"state": app.playback().speed(controls)?.blocking_result()?})
-        }
-        Command::AbLoop { a, b, enabled } => {
-            use sumi_app::application::playback::AbLoopAction;
-            let generation = app
-                .playback()
-                .snapshot()?
-                .blocking_result()?
-                .ab_loop
-                .generation;
-            app.playback()
-                .update_ab_loop(generation, AbLoopAction::SetA(a))?
-                .blocking_result()?;
-            app.playback()
-                .update_ab_loop(generation, AbLoopAction::SetB(b))?
-                .blocking_result()?;
-            json!({"state": app.playback().update_ab_loop(generation, AbLoopAction::SetEnabled(enabled))?.blocking_result()?})
-        }
-        Command::AudioSettings { settings } => {
-            let result = app
-                .settings()
-                .commit(*settings, None, None)?
-                .blocking_result()?;
-            json!({"settings": result.map_err(|error| anyhow::anyhow!("{error:?}"))?})
-        }
-        Command::Next => {
-            let result = app.queue().next()?.blocking_result()?;
-            json!({"state": result.snapshot, "from_preload": result.from_preload})
-        }
-    })
+    pub state: crate::client::state::State,
 }
 
 pub fn directory_argument() -> Result<Option<PathBuf>> {
@@ -919,7 +636,8 @@ pub fn start(
                     Command::Quit => Some(crate::actions::Action::Quit),
                     _ => None,
                 };
-                let result = execute(&app, &metadata, &actions, request.id, request.command);
+                let result =
+                    commands::execute(&app, &metadata, &actions, request.id, request.command);
                 let response_value = match result {
                     Ok(value) => json!({"id": request.id, "result": value}),
                     Err(error) => json!({"id": request.id, "error": error.to_string()}),

@@ -117,6 +117,7 @@ impl AccountService {
                         LoginUpdate::Expired => Ok(LoginResult::Expired),
                         LoginUpdate::Verified { cookie, profile } => {
                             let user_id = profile.user_id;
+                            super::guard_pending_foreign_online_entry(&commit, Some(user_id))?;
                             commit.app_db.upsert_ncm_account(&NcmAccountUpsert {
                                 user_id, cookie, nickname: profile.nickname, avatar_url: profile.avatar_url,
                                 vip_type: profile.vip_type, level: profile.level, signin_at_ms: None,

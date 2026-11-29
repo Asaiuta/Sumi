@@ -190,7 +190,13 @@ fn large_library_reuses_bounded_index() {
     let index = index.as_ref().unwrap();
     assert_eq!(index.entries.len(), 3000);
     assert!(index.retained_bytes < MAX_INDEX_BYTES);
-    println!("local_lyric_library files=3000 lookups=100 cold_ms={} warm_total_ms={} index_budget_bytes={} directories={}", cold.as_millis(), warm.as_millis(), index.retained_bytes, index.directories.len());
+    println!(
+        "local_lyric_library files=3000 lookups=100 cold_ms={} warm_total_ms={} index_budget_bytes={} directories={}",
+        cold.as_millis(),
+        warm.as_millis(),
+        index.retained_bytes,
+        index.directories.len()
+    );
 }
 
 #[test]

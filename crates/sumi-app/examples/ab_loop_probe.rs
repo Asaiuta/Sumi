@@ -172,9 +172,9 @@ impl Probe {
         let baseline_reserved = initial.active_window_bytes();
         let baseline_bytes = initial
             .diagnostics
-            .streaming_v2
+            .windowed_streaming
             .as_ref()
-            .ok_or("expected V2")?
+            .ok_or("expected windowed streaming")?
             .payload_bytes;
         self.ticket(self.services.playback().pause()?)?;
         self.update(generation, AbLoopAction::SetA(a))?;
@@ -191,15 +191,15 @@ impl Probe {
                 && s.state.current_time >= a
                 && s.state.current_time < b
                 && s.diagnostics
-                    .streaming_v2
+                    .windowed_streaming
                     .as_ref()
                     .is_some_and(|v| v.active && v.source_seek_applied >= 1)
         })?;
         let source_seeks = prepared
             .diagnostics
-            .streaming_v2
+            .windowed_streaming
             .as_ref()
-            .ok_or("expected V2")?
+            .ok_or("expected windowed streaming")?
             .source_seek_applied;
         let initial_health = health(&prepared.diagnostics);
         let initial_callback = prepared.diagnostics.output_callback_activity_count;
@@ -217,9 +217,9 @@ impl Probe {
             }
             let v2 = current
                 .diagnostics
-                .streaming_v2
+                .windowed_streaming
                 .as_ref()
-                .ok_or("V2 session disappeared")?;
+                .ok_or("windowed streaming session disappeared")?;
             max_window_bytes = max_window_bytes.max(v2.payload_bytes);
             if current.state.current_time + (b - a) / 2.0 < previous.state.current_time
                 && previous.state.current_time >= b - 0.5
@@ -242,9 +242,9 @@ impl Probe {
         }
         let final_source_seeks = previous
             .diagnostics
-            .streaming_v2
+            .windowed_streaming
             .as_ref()
-            .ok_or("expected V2")?
+            .ok_or("expected windowed streaming")?
             .source_seek_applied;
         let final_health = health(&previous.diagnostics);
         let deltas: Vec<_> = initial_health
@@ -283,7 +283,7 @@ impl Probe {
                 && !s.state.ab_loop.enabled
                 && s.active_window_bytes() <= baseline_reserved
                 && s.diagnostics
-                    .streaming_v2
+                    .windowed_streaming
                     .as_ref()
                     .is_some_and(|v| v.payload_bytes <= baseline_bytes)
         })?;
@@ -296,11 +296,10 @@ impl Probe {
     }
 }
 
-fn health(value: &PlaybackDiagnostics) -> [u64; 4] {
+fn health(value: &PlaybackDiagnostics) -> [u64; 3] {
     [
         value.underrun_count,
         value.dsp_stage_error_count,
-        value.audio_buffer_output_shortfall_count,
         value.streaming_output_shortfall_count,
     ]
 }
@@ -312,7 +311,7 @@ fn ready(value: &PlaybackDiagnostics) -> bool {
         && value.active_stream_running
         && value.active_stream_matches_current
         && !value.active_stream_exclusive_mode
-        && value.streaming_v2.as_ref().is_some_and(|v| v.active)
+        && value.windowed_streaming.as_ref().is_some_and(|v| v.active)
 }
 
 fn main() -> Result<()> {
@@ -354,7 +353,6 @@ fn main() -> Result<()> {
     )?;
     let mut options = AppOptions::in_directory(out.join("profile"));
     options.engine_defaults.exclusive_mode = false;
-    options.engine_defaults.streaming_first_buffer = true;
     options.engine_defaults.streaming_pcm_window_limit_mib = window;
     let (runtime, services) = AppRuntime::start(options)?;
     write_json(&out.join("started.json"), &json!({"started":true}))?;

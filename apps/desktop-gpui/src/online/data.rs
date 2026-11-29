@@ -458,6 +458,7 @@ pub fn catalog_track_entry(track: &sumi_app::application::catalog::CatalogTrack)
     entry.cover.clone_from(&track.artwork_url);
     entry.duration = track.duration_secs.unwrap_or_default();
     entry.quality.clone_from(&track.quality_label);
+    entry.provider_metadata.clone_from(&track.provider_metadata);
     entry
 }
 

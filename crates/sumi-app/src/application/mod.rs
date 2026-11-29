@@ -30,7 +30,7 @@ pub mod webdav;
 
 pub use runtime::{AppOptions, AppRuntime, AppServices, RuntimePhase};
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum AppError {
     #[error("Application is closing")]
     Closing,
@@ -52,6 +52,8 @@ pub enum AppError {
     RateLimited(String),
     #[error("Provider failed: {0}")]
     Upstream(String),
+    #[error(transparent)]
+    QueueEntryRead(#[from] crate::app_database::QueueEntryReadError),
     #[error("{0}")]
     Failed(String),
 }

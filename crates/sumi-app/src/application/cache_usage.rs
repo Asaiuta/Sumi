@@ -15,7 +15,6 @@ pub(crate) fn song_directory(root: &Path, provider: &str) -> PathBuf {
 pub enum ClearCache {
     Songs,
     Lyrics,
-    Resamples,
     All,
 }
 
@@ -23,10 +22,9 @@ pub enum ClearCache {
 pub struct CacheUsage {
     pub song_directories: [PathBuf; TrackId::PROVIDERS.len()],
     pub lyric_directory: PathBuf,
-    pub resample_directory: PathBuf,
+    pub cache_directory: PathBuf,
     pub song_bytes: u64,
     pub lyric_bytes: u64,
-    pub resample_bytes: u64,
 }
 
 impl CacheUsage {
@@ -55,9 +53,7 @@ impl CacheUsage {
     }
 
     pub fn total_bytes(&self) -> u64 {
-        self.song_bytes
-            .saturating_add(self.lyric_bytes)
-            .saturating_add(self.resample_bytes)
+        self.song_bytes.saturating_add(self.lyric_bytes)
     }
 
     pub(crate) fn read(root: PathBuf, cancel: &Cancellation) -> Result<Self, AppError> {
@@ -75,13 +71,11 @@ impl CacheUsage {
         let scan = |dir: &Path, category| {
             file_bytes(
                 dir,
-                category,
                 clear == Some(category) || clear == Some(ClearCache::All),
                 player,
                 cancel,
             )
         };
-        let resample_bytes = scan(&root, ClearCache::Resamples)?;
         let mut song_bytes = 0u64;
         for directory in &song_directories {
             song_bytes = song_bytes.saturating_add(scan(directory, ClearCache::Songs)?);
@@ -90,10 +84,9 @@ impl CacheUsage {
         Ok(Self {
             song_directories,
             lyric_directory,
-            resample_directory: root,
+            cache_directory: root,
             song_bytes,
             lyric_bytes,
-            resample_bytes,
         })
     }
 }
@@ -112,7 +105,6 @@ fn is_link(metadata: &fs::Metadata) -> bool {
 
 fn file_bytes(
     directory: &Path,
-    category: ClearCache,
     clear: bool,
     player: Option<&crate::player::SharedState>,
     cancel: &Cancellation,
@@ -124,7 +116,7 @@ fn file_bytes(
             return Err(AppError::Failed(format!(
                 "Cache directory is a link: {}",
                 directory.display()
-            )))
+            )));
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
         Err(error) => return Err(failed(error)),
@@ -139,11 +131,6 @@ fn file_bytes(
     for entry in fs::read_dir(&directory).map_err(failed)? {
         cancel.check()?;
         let entry = entry.map_err(failed)?;
-        if category == ClearCache::Resamples
-            && !crate::player::is_resample_cache_file(&entry.path())
-        {
-            continue;
-        }
         match entry.metadata() {
             Ok(metadata) if metadata.is_file() && !is_link(&metadata) => {
                 if !clear || !remove_unused(&entry.path(), player).map_err(failed)? {
@@ -158,10 +145,10 @@ fn file_bytes(
 }
 
 fn remove_unused(path: &Path, player: Option<&crate::player::SharedState>) -> io::Result<bool> {
-    let _load = player.map(|state| state.load_publication.lock());
-    let _preload = player.map(|state| state.preload_publication.lock());
+    let _load = player.map(|state| state.loading.load_publication.lock());
+    let _preload = player.map(|state| state.preload.preload_publication.lock());
     if let Some(state) = player {
-        if [&state.file_path, &state.pending_file_path]
+        if [&state.file_path, &state.preload.pending_file_path]
             .into_iter()
             .any(|slot| {
                 slot.read()
@@ -193,7 +180,6 @@ mod tests {
             ("qq-audio/song.part", 5),
             ("kugou-audio/song.mp3", 7),
             ("online-lyrics/1.json", 11),
-            ("frame.bin", 13),
             ("local-cover-art/cover.bin", 17),
             ("other.bin/nested.bin", 19),
             ("scratch.tmp", 23),
@@ -204,16 +190,11 @@ mod tests {
         }
         let usage = read().unwrap();
         assert_eq!(
-            (
-                usage.song_bytes,
-                usage.lyric_bytes,
-                usage.resample_bytes,
-                usage.total_bytes()
-            ),
-            (15, 11, 13, 39)
+            (usage.song_bytes, usage.lyric_bytes, usage.total_bytes()),
+            (15, 11, 26)
         );
         fs::remove_file(root.join("qq-audio/song.part")).unwrap();
-        assert_eq!(read().unwrap().total_bytes(), 34);
+        assert_eq!(read().unwrap().total_bytes(), 21);
         fs::rename(root.join("online-lyrics"), root.join("saved")).unwrap();
         fs::write(root.join("online-lyrics"), []).unwrap();
         assert!(matches!(read(), Err(AppError::Failed(_))));
@@ -238,7 +219,6 @@ mod tests {
             "qq-audio/next.flac",
             "qq-audio/stale.part",
             "online-lyrics/song.json",
-            "pcm.bin",
             "local-cover-art/art.bin",
             "unowned.txt",
         ];
@@ -250,7 +230,7 @@ mod tests {
         let shared = crate::player::SharedState::new();
         for (slot, name) in [
             (&shared.file_path, fixtures[0]),
-            (&shared.pending_file_path, fixtures[1]),
+            (&shared.preload.pending_file_path, fixtures[1]),
         ] {
             *slot.write() = Some(
                 root.join(name)
@@ -261,8 +241,8 @@ mod tests {
             );
         }
         for (category, remaining) in [
-            (ClearCache::Lyrics, 4),
-            (ClearCache::Songs, 3),
+            (ClearCache::Lyrics, 3),
+            (ClearCache::Songs, 2),
             (ClearCache::All, 2),
             (ClearCache::All, 2),
         ] {
@@ -281,7 +261,7 @@ mod tests {
                 remaining
             );
         }
-        for index in [0, 1, 5, 6] {
+        for index in [0, 1, 4, 5] {
             assert!(root.join(fixtures[index]).is_file());
         }
         fs::remove_dir_all(root).unwrap();

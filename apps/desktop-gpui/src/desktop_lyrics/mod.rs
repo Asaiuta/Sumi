@@ -145,8 +145,8 @@ pub fn toggle(cx: &mut App) {
 
 pub struct DesktopLyric {
     client: Arc<Client>,
-    playback: Playback,
-    lyrics: Lyrics,
+    playback: Arc<Playback>,
+    lyrics: Arc<Lyrics>,
     content: content::Projection,
     stage: stage::Stage,
     hovered: bool,
@@ -186,18 +186,9 @@ impl DesktopLyric {
             .updates
             .subscribe(crate::updates::PLAYBACK | crate::updates::LYRICS);
         let task = crate::updates::observe(updates, cx, |this, cx| {
-            let playback = this
-                .client
-                .playback
-                .lock()
-                .expect("playback state poisoned")
-                .clone();
-            let lyrics = this
-                .client
-                .lyrics
-                .lock()
-                .expect("lyrics state poisoned")
-                .clone();
+            let snapshot = this.client.state.snapshot();
+            let playback = snapshot.playback.clone();
+            let lyrics = snapshot.lyrics.clone();
             let now = Instant::now();
             let source_changed = this.playback.file_path != playback.file_path;
             let seek = playback.seek_revision != this.playback.seek_revision
@@ -219,8 +210,9 @@ impl DesktopLyric {
                 cx.notify();
             }
         });
-        let playback = client.playback.lock().unwrap().clone();
-        let lyrics = client.lyrics.lock().unwrap().clone();
+        let snapshot = client.state.snapshot();
+        let playback = snapshot.playback.clone();
+        let lyrics = snapshot.lyrics.clone();
         cx.on_release(|this, cx| this.release(cx)).detach();
         let mut result = Self {
             client,

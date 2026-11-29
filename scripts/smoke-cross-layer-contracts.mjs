@@ -97,9 +97,9 @@ try {
   const committed = await request("/audio_settings/commit", {
     base_revision: expired.revision,
     settings: { volume: 0, device_id: null, exclusive_mode: false, target_samplerate: null,
-      use_cache: true, preemptive_resample: false, streaming_first_buffer: false }
+      use_next_prefetch: false }
   });
-  assert.equal(committed.snapshot.apply_status.use_cache.state, "next_track");
+  assert.equal(committed.snapshot.apply_status.use_next_prefetch.state, "next_track");
   assert.equal(committed.snapshot.apply_status.device_id.state, "restart_output");
   await snapshotEvent((snapshot) => snapshot.revision === committed.snapshot.revision, "commit event");
 
@@ -114,24 +114,15 @@ try {
   await writeFile(track, wave);
   await request("/domain/playback/load", { path: track, autoplay: false });
   await snapshotEvent((snapshot) => snapshot.revision === committed.snapshot.revision &&
-    snapshot.apply_status.use_cache.state === "applied", "decoder receipt");
+    snapshot.apply_status.use_next_prefetch.state === "applied", "decoder receipt");
   await request("/domain/playback/play", {});
   const output = await snapshotEvent((snapshot) => snapshot.revision === committed.snapshot.revision &&
     snapshot.apply_status.device_id.state !== "restart_output", "output receipt");
   assert.equal(output.apply_status.device_id.state, "applied", output.apply_status.device_id.message);
   assert.equal(output.apply_status.exclusive_mode.state, "applied");
-  assert.equal((await request("/diagnostics/runtime")).snapshot.playback.streaming_v2, null);
+  assert.ok((await request("/diagnostics/runtime")).snapshot.playback.windowed_streaming);
   await request("/domain/playback/stop", {});
-  report.checks.push("full-buffer load and real shared-output acknowledgements via WS");
-
-  const streaming = await request("/audio_settings/commit", {
-    base_revision: output.revision, settings: { streaming_first_buffer: true, use_cache: false }
-  });
-  await request("/domain/playback/load", { path: track, autoplay: true });
-  await snapshotEvent((snapshot) => snapshot.revision === streaming.snapshot.revision &&
-    snapshot.apply_status.streaming_first_buffer.state === "applied", "streaming decoder receipt");
-  assert.ok((await request("/diagnostics/runtime")).snapshot.playback.streaming_v2);
-  report.checks.push("streaming-v2 load acknowledgement via WS");
+  report.checks.push("streaming load and real shared-output acknowledgements via WS");
 } catch (error) {
   report.error = error.message;
   throw error;

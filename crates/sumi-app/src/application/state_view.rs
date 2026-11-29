@@ -31,6 +31,7 @@ pub struct PlaybackSnapshot {
     pub file_path: Option<String>,
     pub media_id: Option<String>,
     pub track_id: Option<crate::TrackId>,
+    pub provider_metadata: Option<super::catalog::ProviderTrackMetadata>,
     pub current_queue_entry_id: Option<i64>,
     pub ncm_source_page_url: Option<String>,
     pub volume: f32,
@@ -70,7 +71,6 @@ pub struct PlaybackSnapshot {
     // Resampling fields
     pub target_samplerate: Option<u32>,
     pub resample_quality: String,
-    pub use_cache: bool,
     pub preemptive_resample: bool,
     // Track metadata
     pub title: Option<String>,
@@ -101,7 +101,7 @@ pub(crate) fn get_player_state(player: &AudioPlayer) -> PlaybackSnapshot {
     let media_id = file_path
         .as_deref()
         .map(crate::app_database::media_id_for_path);
-    let eq_type = shared.eq_type.read().clone();
+    let eq_type = shared.dsp.eq_type.read().clone();
     let output = shared.output.read().clone();
 
     // Get track metadata
@@ -130,7 +130,10 @@ pub(crate) fn get_player_state(player: &AudioPlayer) -> PlaybackSnapshot {
         fm: None,
         is_playing: state == PlayerState::Playing,
         is_paused: state == PlayerState::Paused,
-        is_loading: shared.is_loading.load(std::sync::atomic::Ordering::Relaxed),
+        is_loading: shared
+            .loading
+            .is_loading
+            .load(std::sync::atomic::Ordering::Relaxed),
         duration: shared.duration_secs(),
         current_time: shared.current_time_secs(),
         speed: super::playback::SpeedSnapshot {
@@ -139,12 +142,13 @@ pub(crate) fn get_player_state(player: &AudioPlayer) -> PlaybackSnapshot {
             effective_rate: shared.stretch.rate(),
             failed: shared.stretch.failed(),
         },
-        seek_revision: shared.seek_revision.load(Ordering::Acquire),
+        seek_revision: shared.diagnostics.seek_revision.load(Ordering::Acquire),
         ab_loop: player.ab_loop_snapshot(),
         sleep_timer: Default::default(),
         file_path,
         media_id,
         track_id: None,
+        provider_metadata: None,
         current_queue_entry_id: shared.current_queue_entry_id(),
         ncm_source_page_url: None,
         volume,
@@ -185,7 +189,6 @@ pub(crate) fn get_player_state(player: &AudioPlayer) -> PlaybackSnapshot {
         // Resampling fields
         target_samplerate: player.get_target_sample_rate(),
         resample_quality: player.get_resample_quality(),
-        use_cache: player.get_use_cache(),
         preemptive_resample: player.get_preemptive_resample(),
         // Track metadata
         title: metadata.title.clone(),
@@ -207,7 +210,30 @@ pub(crate) fn enrich_player_state(app: &AppState, mut state: PlaybackSnapshot) -
     state.heartbeat = app.playback.heartbeat_user.load(Ordering::Acquire) != 0;
     state.sleep_timer = app.playback.sleep_timer.snapshot();
     enrich_state_from_media_database(&app.app_db, &mut state);
+    enrich_state_from_queue_entry(&app.app_db, &mut state);
     state
+}
+
+fn enrich_state_from_queue_entry(app_db: &AppDatabase, state: &mut PlaybackSnapshot) {
+    let Some(entry_id) = state.current_queue_entry_id else {
+        return;
+    };
+    let Ok(Some(entry)) = app_db.queue_entry_by_id("active", entry_id) else {
+        return;
+    };
+    let Some(track_id) = entry.track_id.or(state.track_id) else {
+        return;
+    };
+
+    state.track_id = Some(track_id);
+    state.provider_metadata = entry
+        .provider_metadata_json
+        .as_deref()
+        .and_then(|metadata| {
+            serde_json::from_str::<super::catalog::ProviderTrackMetadata>(metadata).ok()
+        })
+        .filter(|metadata| metadata.matches_track(track_id))
+        .or_else(|| Some(super::catalog::ProviderTrackMetadata::for_track(track_id)));
 }
 
 fn enrich_state_from_media_database(app_db: &AppDatabase, state: &mut PlaybackSnapshot) {
@@ -380,6 +406,7 @@ mod tests {
             file_path: Some(path.to_string()),
             media_id: None,
             track_id: None,
+            provider_metadata: None,
             current_queue_entry_id: None,
             ncm_source_page_url: None,
             volume: 1.0,
@@ -409,7 +436,6 @@ mod tests {
             noise_shaper_curve: "Lipshitz5".to_string(),
             target_samplerate: None,
             resample_quality: "standard".to_string(),
-            use_cache: false,
             preemptive_resample: false,
             title: None,
             artist: None,
@@ -458,6 +484,47 @@ mod tests {
             state.ncm_source_page_url.as_deref(),
             Some("https://music.163.com/#/song?id=12345")
         );
+    }
+
+    #[test]
+    fn playback_state_restores_provider_metadata_from_its_queue_entry() {
+        let db = AppDatabase::in_memory().unwrap();
+        let track_id = crate::TrackId::Kugou([1; 16]);
+        let metadata = super::super::catalog::ProviderTrackMetadata::Kugou {
+            album_audio_id: Some("audio-1".into()),
+            album_id: Some("album-1".into()),
+            quality_hashes: vec![super::super::catalog::KugouQualityHash {
+                quality: super::super::catalog::KugouQuality::Flac,
+                hash: [7; 16],
+            }],
+        };
+        db.append_queue_entry_with_source(
+            "active",
+            &crate::app_database::QueueEntryInput {
+                online: Some(crate::app_database::OnlineQueueTrack {
+                    track_id,
+                    user_id: None,
+                    provider_metadata_json: Some(serde_json::to_string(&metadata).unwrap()),
+                    title: "Fixture Song".into(),
+                    artist: "Fixture Artist".into(),
+                    album: "Fixture Album".into(),
+                    duration_secs: 1.0,
+                    artwork_url: None,
+                }),
+                source_path: "https://provider.example.test/song".into(),
+                source_key: None,
+                infer_source_key: false,
+            },
+        )
+        .unwrap();
+        let entry_id = db.list_queue_entries("active").unwrap()[0].entry_id;
+        let mut state = raw_state_for_path("https://provider.example.test/song");
+        state.current_queue_entry_id = Some(entry_id);
+
+        enrich_state_from_queue_entry(&db, &mut state);
+
+        assert_eq!(state.track_id, Some(track_id));
+        assert_eq!(state.provider_metadata, Some(metadata));
     }
 
     #[test]

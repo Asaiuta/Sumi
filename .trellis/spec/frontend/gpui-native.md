@@ -27,8 +27,8 @@ is not a verified source match. See the active task's PRD and coverage matrix.
   admits bounded raster sources before allocating their full pixel buffer.
 - `CoverCache::get(id: &str, logical_edge: f32, window: &Window)` returns the
   current shared pixels and admits a bounded asynchronous size upgrade if needed.
-- `render_background(source: Option<Arc<Image>>, width: u32, height: u32,
-  renderer: SvgRenderer) -> Result<Arc<RenderImage>>`
+- `background::prepare_scene(source: Option<Arc<Image>>, pixels: Option<Arc<RenderImage>>,
+  key: SceneKey, renderer: SvgRenderer) -> Result<ArtworkScene>`
 - `platform::request(Request::{Show(Option<Action>), Hide, Quit}, &mut App)`
   admits lifecycle work to one bounded owner. Native callbacks enqueue events only;
   coalesced presentation refreshes use a separate capacity-one wake channel so a
@@ -57,14 +57,12 @@ is not a verified source match. See the active task's PRD and coverage matrix.
   `completed` status is a different contract.
 - Playback, virtual library and virtual queue have separate invalidation.
   Share large snapshots with `Arc`; avoid rendering whole lists on playback ticks.
-- `client::Artwork` is a shared revisioned snapshot, not a single-consumer queue.
-  Player and native system integration clone its `Arc<[u8]>`; neither may
-  `mem::take` or clear the bytes. Only the guarded metadata producer replaces or
-  clears the snapshot. A destructive player read can render correctly while
-  leaving SMTC permanently empty at the same revision. The Arc clone shares the
-  encoded buffer without copying it. Native regressions must render the actual
-  player and independently read system thumbnails after switching tracks and
-  re-enabling controls; stream-only/unit tests cannot detect this ownership bug.
+- `client::state::State` owns the immutable root projection for playback, catalog,
+  lyrics and artwork. Producers publish a new root through one lock; views retain
+  that root instead of keeping separate playback/catalog/lyrics/artwork handles.
+  Artwork bytes remain shared as `Arc<[u8]>` and only the guarded metadata
+  producer replaces or clears them. Native regressions render the player and
+  independently read system thumbnails after track changes.
 - Apply cover radius on `Img`, not only on its parent. Background artwork
   rasterization runs off-thread, has a maximum 640-pixel edge and at most one
   in-flight job per player. Completion re-evaluates the latest size/artwork.
@@ -73,6 +71,22 @@ is not a verified source match. See the active task's PRD and coverage matrix.
   an independent GPUI entity. PlayerView supplies artwork/viewport intent and reads
   a presentation frame; it cannot mutate pipeline state. Hidden/background-disabled
   transitions clear scene intent without abandoning a running synchronous job.
+- `player::immersive::Mode` owns the idle deadline and its single coalesced timer.
+  PlayerView supplies visibility/preference/hover eligibility and observes mode
+  changes to update controls and spectrum. Disabling eligibility cancels the timer.
+- `favorites::FavoritesView` owns category selection, identity deduplication and
+  the latest-page request lane. It calls `AppServices::ncm().favorites_page`
+  directly; provider-owned `favorites_page::KINDS` also defines tab order, so no
+  desktop paging shim or mirrored category list is needed.
+- `library::playlist::source::Source` owns playlist reads and immutable detail,
+  loading and error snapshots. Route reset invalidates publication but retains
+  the running waiter. LibraryView accepts only the source's current snapshot on
+  an active playlist route, then reconciles selection and the track projection.
+- `online::editor::Editor` owns playlist edit intent, input, focus and the accepted
+  mutation waiter. Route/account invalidation hides the editor without abandoning
+  that waiter. Completion is bound to collection generation and selection epoch;
+  an inactive page cannot navigate away from another page. Account notifications
+  invalidate the generation independently of provider notifications from an edit.
 - The player toolbox owns six mutually exclusive tools, including playback speed.
   Opening one dismisses
   the previous tool synchronously before capturing destination focus, preserving
@@ -332,8 +346,9 @@ terminal event and persisted service state, then prove a new gesture works.
 Wrong: render a screenshot as native UI, or decode a large blurred SVG through
 the icon supersampling path every frame.
 
-Correct: build native elements using original assets; rasterize artwork-only
-backgrounds off-thread at bounded resolution and cache by dimensions/revision.
+Correct: build native elements using original assets; prepare artwork-only
+backgrounds at bounded resolution and cache by dimensions/revision. Windows blur
+and mask stay on the existing D3D11 device; CPU fallback rasterization stays off-thread.
 
 Wrong: treat SPlayer-Next package version 1.2.1 in a local checkout as evidence about
 the user's installed 1.2.0 interface.
@@ -453,6 +468,9 @@ crate::surface::state(
   provider/artwork requests retain bounded timeouts.
 - Clear lyrics/artwork immediately on identity change. Validate both identity
   and generation while holding the playback/track guards through publication.
+  Lyrics and current artwork use separate bounded, coalescing read workers, both
+  joined during shutdown. Slow lyric lookup or cancellation must not delay cover
+  publication; lyric-only refresh must not restart the artwork read.
   Library/filter publication holds the pending-intent guard through commit and
   recomputes against a newer filter before publishing; never hold these locks
   across HTTP or decoding.
@@ -461,19 +479,46 @@ crate::surface::state(
   coalesce replacements until that decoder returns. Call `App::drop_image` when
   pixels are replaced or their owner is released. Background scenes allow
   current+previous during a fade; retire superseded and expired scenes explicitly.
-  Encode normalized background PNG only when needed by the visible full player.
-  Release background scenes and PNG after Presence finishes its exit, or when
-  the selected background no longer uses them. One in-flight scene job remains
-  coalesced; revision/key/visibility checks reject obsolete completion.
+  On Windows, ordinary blur uses decoded pixels directly and the existing D3D11
+  device: centered crop, two separable blur passes, opaque composition, then GPU
+  copy into the normal image atlas. Output edge is at most 640; no GPU readback
+  or second device. Preserve actual legacy sRGB saturation 1.0 (usvg clamps the
+  declared SVG value 1.2). The optional fullscreen mask also stays on this device:
+  centered crop, the legacy cubic sampling kernel in premultiplied space, and
+  horizontal alpha stops produce a straight-alpha atlas image (edge <=2048).
+  Windows scenes share decoded pixels and never encode PNG for these effects;
+  non-Windows still uses the CPU SVG path on demand.
+  Build descriptors synchronously when Windows decoded pixels are already ready;
+  they contain no pixel processing and need no worker/UI round trip. Missing-art
+  decoding and non-Windows SVG work stay off-thread. Start a fade-retirement timer
+  only when there is a previous scene to retire.
+  One source upload is shared by blur/mask for the same image ID. Keep one current
+  blur kernel and one bounded working texture set per atlas; reuse matching sizes,
+  replace changed sizes, and clear the working set when the last effect is removed
+  or the device resets. No per-song working-texture map or unbounded pool.
+  After full-player Presence exits, keep only the current song's completed scene
+  for reopening; discard the previous fade scene. Changing artwork while closed,
+  hiding the whole window, disabling the background, or releasing the owner clears
+  the scenes and PNG. Dimensions/revision/layout changes invalidate reuse. One
+  in-flight scene job remains coalesced; revision/key/visibility checks reject
+  obsolete completion, and no new jobs start while the page is closed.
+  Device reset clears generated atlas entries and rebuilds from retained source
+  pixels. Probe statistics report output tile bytes and working texture bytes
+  separately (excluding atlas padding/driver allocations); submission duration is
+  CPU preparation/submission time, not GPU completion latency. Count uploads,
+  working allocations and kernel builds to verify reuse independently of timings.
   A dropped `Arc<RenderImage>` alone does not release atlas allocations.
+  When release can run during a window update/render, defer `App::drop_image`
+  until that update finishes (or supply the current window explicitly); the
+  active window is temporarily absent from `App.windows` during the update.
 - Transfer incoming encoded bytes from the client into the player via `Arc<Vec<u8>>`; do not clone/hash the full
   input on the UI thread. The common raster decoder enforces source edge <=8192,
   pixels <=16*1024*1024 and decoder.total_bytes() <=64 MiB before DynamicImage
   allocation. Image Limits additionally constrain dimensions and best-effort
   decoder allocation (not total process/temporary memory). Normalize oriented
   foreground pixels to edge 2048 (<=16 MiB BGRA) and thumbnail pixels to edge 320.
-  Background receives a PNG of the normalized foreground, never original
-  untrusted bytes. Palette extraction borrows normalized RGBA before the same
+  Background receives normalized foreground pixels (or their PNG for SVG), never
+  original untrusted bytes. Palette extraction borrows normalized RGBA before the same
   buffer converts to BGRA; do not re-decode that PNG for palette sampling.
   Covers are static raster posters; unsupported/invalid sources
   use fallback art. Coalesce pending revisions behind the single decoder.
@@ -611,6 +656,8 @@ crate::surface::state(
 - `ActionButton` owns pointer state for circular and labeled actions, including
   stable hit boxes, 200ms standard hover/press and ripple origin. Use the shared
   component for primary/tonal/text actions; do not nest another hover listener.
+  GPUI overflow masks are rectangular: circular ripple paint must intersect the
+  scaled button circle explicitly, including clicks away from the center.
 - `JsonStore<T>` owns bounded startup reads and one coalescing writer. Normal
   close drains the latest snapshot; writes replace atomically, errors surface
   to the UI, and serialization is bounded at 64 KiB. Search history normalizes
@@ -679,6 +726,10 @@ crate::surface::state(
   target gap from fixed row height, scroll offset, and the full-player leading
   spacer; emit `Before(anchor)` or `End`, and treat either adjacent source gap as
   a no-op. Compact and full panels share the same drop surface and `AutoScroll`.
+  `queue::drag::State` owns the session's identity, gap, bounds and AutoScroll.
+  Finishing, closing or changing panel mode clears the session and drag position;
+  a drop must match the recorded entry. `queue::view` and `queue::row` construct
+  the panel and rows while QueueView coordinates committed state and commands.
 - Playback ticks must not clone or scan all queue rows. Queue row identity/status
   changes use the queue projection; a single-row committed mutation may use a
   revision-checked sparse delta, with a full read as the stale-revision fallback.
@@ -713,7 +764,7 @@ crate::surface::state(
   color and opacity are sampled paint inputs. Index glyph associations by byte
   range; preserve visual-order lookup semantics for RTL and ligatures. The
   underlying GPUI shaping cache already exists; this is not per-frame rasterization.
-- Lyric display normalization consumes the fetched vector on the metadata worker
+- Lyric display normalization consumes the fetched vector on the lyric read worker
   before publication. Player and sliders share that Arc. Do not retain a second
   raw lyric tree or normalize while holding the UI's lyrics mutex.
 - Quantize only the sampled lyric paint scale to 1/2048, preserving exact settled
@@ -837,23 +888,41 @@ Wrong: `all = visible_ids().iter().all(...)` in every render, plus per-query
 count, borrowed selected-ID membership checks on source change, and shared
 background projections on query change.
 
-## Playback replies, cancellation and modes (2026-11-10 review)
+## Playback snapshot ownership and cancellation
 
-Applies to `actions.rs`, `client.rs`, `model`, player transport and recent rows.
-`Playback::apply_snapshot_reply(snapshot, stamp, ReplyScope, now)` merges typed
-state under the playback owner. Client cancellation wakes the event subscription
-before joining its worker. `RepeatMode` and `ShuffleMode` own presentation;
-relative mode transitions are evaluated on the application control lane.
+Applies to `actions.rs`, `client::state`, `client::reads`, `model` and playback
+views. `Client::state` is the one owner of the published playback, catalog, lyric
+and artwork projections. The read service is the only playback snapshot writer.
+Playback events and successful command completions invalidate its read, and
+`Playback::apply_snapshot` accepts the resulting service snapshot as a whole.
 
-- Keep transport, clock and ancillary revisions distinct. A newer position may
-  coexist with a volume acknowledgement: merge that owned field while retaining
-  both position and its anchor. Reject replies after a newer track/transport or
-  ancillary change. Unchanged recovery snapshots do not publish. Domain revision
-  subscriptions deliver external changes; there is no periodic recovery poll.
+- Do not maintain client-side per-domain mutex mirrors, per-field playback reply
+  merges, event-applied playback mutations, or a local seek target. Command tickets
+  report failures; successful results request a fresh service snapshot. The
+  service `seek_revision` remains the identity of an accepted seek for timed UI.
+- Publish a new immutable root snapshot and retain large payloads through `Arc`.
+  UI entities keep shared projections and subscribe to the relevant update masks.
+  An unchanged service snapshot does not publish a playback update. Typed domain
+  revisions invalidate reads; playback has no periodic recovery poll.
+- `PlayerView` owns the root needed for shell, artwork and quality presentation.
+  Transport, heading, volume and timed leaves observe their own state. Playback
+  invalidation does not fan out through `sync_controls`; the parent configures
+  child presentation only when layout, theme or artwork palette changes. Lyrics
+  updates belong to the lyric entity and do not redraw the player shell.
 - Subscribe before initial reads. Select cancellation alongside domain changes
   and playback events; shutdown must wake and join an idle subscriber. Broadcast
-  lag refreshes typed playback/queue snapshots. Durable seek revisions recover
-  seeks that a lagged event stream could miss.
+  lag refreshes typed playback and queue snapshots.
+- Download and cloud-upload progress use service change subscriptions while their
+  progress surfaces are active. Service progress notifications are throttled to
+  200 ms and publish the final byte count immediately. QR login status keeps its
+  one-second provider poll. The locked Windows lyric overlay keeps its 150 ms
+  cursor sampling until window release.
+- Download settings and job changes invalidate independent reads. A settings
+  owner primes both projections once; thereafter a settings revision reads only
+  settings and a downloads revision reads only active/completed jobs. Pending
+  domain bits coalesce invalidations during a read. The active page refreshes its
+  paged result on activation or a downloads revision, and visible progress cells
+  subscribe to one job's service progress directly.
 - Subscriber registry poison is visible; recovery is limited to its independent
   sender/mask entries. Do not extend this policy to partially mutated playback
   or runtime ownership state.
@@ -870,7 +939,7 @@ relative mode transitions are evaluated on the application control lane.
 
 | Boundary | Required assertion |
 | --- | --- |
-| Held volume reply, then newer position | Volume acknowledged; exact newer anchor and position retained |
+| Reordered command completion and playback event | Latest service snapshot remains authoritative |
 | Idle subscription during close | Cancellation wakes event thread; join and normal process exit |
 | Shutdown during runtime startup | Readiness/owner joined; acquired resources released |
 | Repeat off → all → one → off | Correct label, active state, one marker and request mode |
@@ -893,8 +962,8 @@ Applies to `desktop_lyrics`, `SearchView` and `OnlineView`.
 `Projection::sync(&Playback, &Lyrics, f64, &DesktopLyric) -> &[Item]` retains the
 current/next normalized lines. `Stage::render` returns `(Div, Wake)`;
 `Wake::{Idle, At(f64), Frame}` expresses playback-time deadlines or wall-time
-animation. `Playback::seek_revision` identifies accepted explicit seek events,
-independently of `clock_revision` (which advances on ordinary positions).
+animation. The service `Playback::seek_revision` identifies accepted explicit
+seek events. Position snapshots update the shared playback clock projection.
 
 ### Ownership and scheduling contracts
 
@@ -997,6 +1066,10 @@ Verify toggle and flip with real-window input where a scenario covers them.
   indices; query changes run off-thread and retain playlist order. Replacement
   source/query results must never index an obsolete catalog. Inactive local
   routes release their filter source; Recent stores at most the API's 1000 rows.
+- Online visible indices retain the TrackFilter Arc directly. Liked online rows
+  use an immutable shared vector of shared entries: ID deltas fetch only missing
+  metadata and reuse existing entries when reordered. Clone owned entries only
+  at command boundaries that require them, not when scheduling a refresh.
 - Recent quality lookup uses the existing `media_indices`, and current-row
   lookup runs on accepted visible/playback changes rather than in render.
 - Full-player spectrum reads the shared `PlaybackMonitor` directly, not playback
@@ -1052,6 +1125,13 @@ Settings search indexes the same row definitions used by the content pane.
 Build category controls, custom row content and UI synchronization only for the
 selected page; project other categories through row metadata during index
 refreshes.
+
+Appearance and download pages compose private section builders. DownloadPage is
+an ephemeral build context, not another retained settings owner. Lyrics similarly
+sample one ephemeral Frame, prepare the retained layout, and build visible lines;
+this split must preserve layout caches, reusable sample storage and wake merging.
+Native probe commands use an exhaustive typed dispatcher with named handlers for
+multi-step operations; they retain the existing probe protocol.
 
 Settings cache inspection and file clearing belong to `cache::Usage`, including
 the operation receipt, raw service snapshot and confirmation. While a clear

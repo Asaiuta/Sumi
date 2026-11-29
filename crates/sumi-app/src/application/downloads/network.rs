@@ -2,7 +2,7 @@
 use reqwest::Url;
 
 pub(crate) fn validate_url(url: &Url) -> Result<(), String> {
-    super::super::transfer_client::validate_ncm_cdn_url(url)
+    super::super::transfer_client::validate_stream_cdn_url(url)
 }
 
 pub(crate) fn client() -> Result<reqwest::Client, String> {
@@ -29,6 +29,9 @@ mod tests {
         for url in [
             "https://m701.music.126.net/a",
             "https://P1.MUSIC.126.NET./cover",
+            "https://isure.stream.qqmusic.qq.com/a.mp3",
+            "https://webfs.kugou.com/a.mp3",
+            "https://fs-qn.kuwo.cn/a.mp3",
         ] {
             assert!(validate_url(&url.parse().unwrap()).is_ok());
         }
@@ -39,6 +42,9 @@ mod tests {
             "https://u:p@m701.music.126.net/a",
             "https://m701.music.126.net:444/a",
             "https://127.0.0.1/a",
+            "https://qqmusic.qq.com.evil.test/a.mp3",
+            "https://a.qq.com/a.mp3",
+            "https://webfs.kugou.com.evil.test/a.mp3",
         ] {
             assert!(validate_url(&url.parse().unwrap()).is_err(), "{url}");
         }

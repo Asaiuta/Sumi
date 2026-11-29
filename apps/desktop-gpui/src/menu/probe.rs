@@ -12,9 +12,20 @@ pub(crate) fn snapshot(window: &Window, cx: &App) -> Value {
         "depth": host.navigation.depth,
         "selected": host.navigation.selected,
         "focused": host.focus.contains_focused(window, cx),
+        "header": host.menu.entries.iter().find_map(|entry| match entry {
+            Entry::Header { title, subtitle, artwork } => Some(json!({"title":title.as_ref(), "artist":subtitle.as_ref(), "artwork_ready":artwork(window).is_some()})),
+            _ => None,
+        }),
+        "entries": host.menu.entries.iter().map(|entry| match entry {
+            Entry::Item(item) => json!({"label":item.label.as_ref(), "icon":item.icon.map(|icon|icon.path()), "disabled":item.disabled, "submenu":item.submenu.is_some()}),
+            Entry::Header { .. } => json!({"kind":"header"}),
+            Entry::Separator => json!({"kind":"separator"}),
+            Entry::Label(text) => json!({"kind":"label", "text":text.as_ref()}),
+        }).collect::<Vec<_>>(),
         "labels": host.menu.entries.iter().filter_map(|entry| match entry {
             Entry::Item(item) => Some(item.label.as_ref()),
             Entry::Label(label) => Some(label.as_ref()),
+            Entry::Header { title, .. } => Some(title.as_ref()),
             Entry::Separator => None,
         }).collect::<Vec<_>>(),
     })

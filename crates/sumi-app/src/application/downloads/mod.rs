@@ -145,6 +145,19 @@ impl DownloadService {
         }))
     }
 
+    pub fn subscribe_progress(
+        &self,
+        id: i64,
+    ) -> Result<tokio::sync::watch::Receiver<Progress>, AppError> {
+        let state = self.0.state()?;
+        let active = state.downloads.active.lock();
+        active
+            .as_ref()
+            .filter(|active| active.id == id)
+            .map(|active| active.meter.subscribe())
+            .ok_or_else(|| AppError::NotFound("Download progress is no longer available".into()))
+    }
+
     pub fn action(&self, id: i64, action: Action) -> Result<Ticket<()>, AppError> {
         let state = self.0.state()?;
         let owned = state.clone();

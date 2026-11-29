@@ -749,7 +749,6 @@
   "settings.cache_operation_failed": "缓存操作失败：%{error}",
   "settings.song_files": "歌曲文件",
   "settings.lyric_cache": "歌词缓存",
-  "settings.resampling_cache": "重采样缓存",
   "settings.clear_all_file_caches": "清空全部文件缓存？",
   "settings.clear": "清除「%{name}」？",
   "settings.delete_all_file_caches_listed_above_they_will_be_recreated_whe": "将删除上方全部文件类缓存，下次使用时会重新生成，不可撤销。正在播放和已预载的文件会保留。",

@@ -57,20 +57,17 @@ impl CollectionsView {
             .updates
             .subscribe(crate::updates::CATALOG | crate::updates::COVERS);
         let (collections, status) = {
-            let catalog = client.catalog.lock().expect("catalog state poisoned");
+            let catalog = client.state.snapshot().catalog.clone();
             (catalog.collections.clone(), catalog.status.clone())
         };
         let updates_task = crate::updates::observe(updates, cx, |this, cx| {
-            let next = this
-                .client
-                .catalog
-                .lock()
-                .ok()
-                .map(|catalog| (catalog.collections.clone(), catalog.status.clone()));
+            let catalog = this.client.state.snapshot().catalog.clone();
+            let next = (catalog.collections.clone(), catalog.status.clone());
             let revision = this.client.covers.revision();
             let mut changed = revision != this.cover_revision;
             this.cover_revision = revision;
-            if let Some((collections, status)) = next {
+            {
+                let (collections, status) = next;
                 if !Arc::ptr_eq(&collections, &this.collections) {
                     this.collections = collections;
                     this.reindex(cx);
@@ -393,6 +390,7 @@ impl Render for CollectionsView {
                                 .h_full(),
                         )
                         .child(crate::controls::scrollbar(
+                            "collections-scrollbar",
                             &self.scroll.handle,
                             crate::theme::colors(cx).ink,
                         )),

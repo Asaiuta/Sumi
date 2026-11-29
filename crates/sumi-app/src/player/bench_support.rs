@@ -3,9 +3,6 @@
 //! This module intentionally exposes a small stable surface to external
 //! `benches/` targets without making the full playback internals public.
 
-use super::buffer_budget::{
-    decoded_buffer_estimate, ensure_decoded_samples_fit_budget, DecodedBufferKind,
-};
 #[doc(hidden)]
 pub use super::callback::AUDIO_PROCESS_BUFFER_FRAMES;
 
@@ -67,7 +64,7 @@ pub mod stretch {
 pub fn benchmark_resident_window_seeks_for_bench(
     iterations: usize,
 ) -> Vec<(&'static str, Vec<u64>)> {
-    super::callback::benchmark_resident_window_seeks(iterations)
+    resident_window_seeks(iterations)
 }
 use super::spectrum::SpectrumBatch;
 use super::streaming::memory::DecodedMemoryOwner;
@@ -190,44 +187,6 @@ pub fn relative_guard_violated(
     i128::from(persistent_p50_ns) > i128::from(reopen_p50_ns) + i128::from(tolerance_ns)
 }
 
-#[cfg(test)]
-mod source_seek_bench_tests {
-    use super::{pct_rank, relative_guard_violated};
-
-    #[test]
-    fn pct_rank_returns_ranked_values() {
-        let values = vec![100, 200, 300, 400, 500];
-        assert_eq!(pct_rank(&values, 0.50), 300);
-        assert_eq!(pct_rank(&values, 0.95), 500);
-        assert_eq!(pct_rank(&values, 1.00), 500);
-    }
-
-    #[test]
-    fn pct_rank_tiny_sample_is_stable() {
-        let values = vec![42];
-        assert_eq!(pct_rank(&values, 0.50), 42);
-        assert_eq!(pct_rank(&values, 0.99), 42);
-    }
-
-    #[test]
-    fn relative_guard_boundary_is_inclusive() {
-        // Exactly at tolerance -> not violated.
-        assert!(!relative_guard_violated(
-            150_000 + 2_000_000,
-            150_000,
-            2_000_000
-        ));
-        // One ns over -> violated.
-        assert!(relative_guard_violated(
-            150_000 + 2_000_000 + 1,
-            150_000,
-            2_000_000
-        ));
-        // Normal healthy state (persistent much faster) -> not violated.
-        assert!(!relative_guard_violated(8_000, 150_000, 2_000_000));
-    }
-}
-
 fn write_seek_bench_wav(path: &std::path::Path) {
     const FRAMES: usize = 132_300;
     let data_bytes = FRAMES * std::mem::size_of::<i16>();
@@ -255,8 +214,9 @@ fn write_seek_bench_wav(path: &std::path::Path) {
 
 #[doc(hidden)]
 pub use super::streaming::pcm_window::{
-    PcmWindow, PcmWindowAccessError, PcmWindowError, PcmWindowGeometry, PcmWindowParts,
-    PcmWindowReader, PcmWindowWriter, PublishedSlot, ReadSlot, SlotState, WriteSlot,
+    geometry::PcmWindowGeometry, reader::PcmWindowReader, reader::ReadSlot,
+    writer::PcmWindowWriter, writer::WriteSlot, PcmWindow, PcmWindowAccessError, PcmWindowError,
+    PcmWindowParts, PublishedSlot, SlotState,
 };
 
 /// Construct an active playback window without exposing memory-ledger
@@ -292,53 +252,90 @@ pub fn spectrum_channel_for_bench(capacity: usize) -> (SpectrumBenchSender, Spec
     crossbeam::channel::bounded(capacity)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DecodedBudgetBenchEstimate {
-    pub samples: usize,
-    pub bytes: usize,
+/// Publish through the production spectrum-frame store from an external benchmark.
+pub fn publish_spectrum_frame_for_bench(shared: &super::SharedState, frame: super::SpectrumFrame) {
+    shared
+        .streaming
+        .spectrum_data
+        .store(std::sync::Arc::new(frame));
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DecodedBudgetBenchKind {
-    CurrentTrack,
-    GaplessPreload,
-}
-
-pub fn estimate_decoded_buffer_for_bench(
-    input_frames: u64,
-    input_sample_rate: u32,
-    output_sample_rate: u32,
+/// Install bounded benchmark PCM through the production windowed playback path.
+pub fn install_pcm_window_for_bench(
+    shared: &super::SharedState,
+    samples: &[f64],
     channels: usize,
-    needs_resample: bool,
-) -> Result<DecodedBudgetBenchEstimate, String> {
-    decoded_buffer_estimate(
-        input_frames,
-        input_sample_rate,
-        output_sample_rate,
-        channels,
-        needs_resample,
-    )
-    .map(|estimate| DecodedBudgetBenchEstimate {
-        samples: estimate.samples,
-        bytes: estimate.bytes,
-    })
-}
-
-pub fn ensure_decoded_samples_fit_budget_for_bench(
-    kind: DecodedBudgetBenchKind,
-    path: &str,
-    samples: usize,
-    existing_samples: usize,
-) -> Result<(), String> {
-    ensure_decoded_samples_fit_budget(
-        match kind {
-            DecodedBudgetBenchKind::CurrentTrack => DecodedBufferKind::CurrentTrack,
-            DecodedBudgetBenchKind::GaplessPreload => DecodedBufferKind::GaplessPreload,
+    sample_rate: u32,
+) {
+    use super::streaming::{
+        memory::DecodedMemoryOwner,
+        pcm_window::{geometry::PcmWindowGeometry, PcmWindow},
+        rt_view::{
+            ProducerSnapshot, StreamingDecodeState, StreamingRtView, WindowIdentitySnapshot,
         },
-        path,
-        samples,
-        existing_samples,
-    )
+    };
+
+    assert!(channels > 0 && samples.len().is_multiple_of(channels));
+    let frames = samples.len() / channels;
+    let smallest = PcmWindowGeometry::for_slot_count(channels, 1).expect("window geometry");
+    let slot_count = frames.div_ceil(smallest.slot_frames()).max(1);
+    let geometry = PcmWindowGeometry::for_slot_count(channels, slot_count).expect("window shape");
+    if shared
+        .loading
+        .load_generation
+        .load(std::sync::atomic::Ordering::Acquire)
+        == 0
+    {
+        shared
+            .loading
+            .load_generation
+            .store(1, std::sync::atomic::Ordering::Release);
+    }
+    let generation = shared
+        .loading
+        .load_generation
+        .load(std::sync::atomic::Ordering::Acquire);
+    let parts = PcmWindow::create(geometry, 1, 0, DecodedMemoryOwner::ActiveWindow)
+        .expect("benchmark PCM window");
+    let mut writer = parts.writer;
+    for (sequence, chunk) in samples.chunks(geometry.slot_samples()).enumerate() {
+        let mut slot = writer
+            .try_claim_owned(1, sequence as u64, 0)
+            .expect("claim benchmark slot");
+        slot.append_interleaved(chunk).expect("fill benchmark slot");
+        slot.publish().expect("publish benchmark slot");
+    }
+
+    let rt = std::sync::Arc::new(StreamingRtView::new());
+    rt.install_window(Some(parts.window));
+    rt.publish_identity(WindowIdentitySnapshot {
+        generation,
+        epoch: 1,
+        active: true,
+    });
+    rt.publish_producer(ProducerSnapshot {
+        retained_start_frame: 0,
+        produced_end_frame: frames as u64,
+        decode_state: StreamingDecodeState::EndOfStream,
+    });
+    shared.publish_windowed_session_rt(Some(rt));
+    shared
+        .streaming
+        .windowed_streaming_enabled
+        .store(true, std::sync::atomic::Ordering::Release);
+    shared
+        .streaming
+        .streaming_active
+        .store(true, std::sync::atomic::Ordering::Release);
+    shared
+        .total_frames
+        .store(frames as u64, std::sync::atomic::Ordering::Release);
+    shared
+        .sample_rate
+        .store(u64::from(sample_rate), std::sync::atomic::Ordering::Release);
+    shared
+        .channels
+        .store(channels as u64, std::sync::atomic::Ordering::Release);
 }
 
 /// Per-call output sample capacity for one input block, as production sizes it.
@@ -410,4 +407,124 @@ pub fn resample_flush_for_bench(
         scratch,
         channels,
     )
+}
+
+fn resident_window_seeks(iterations: usize) -> Vec<(&'static str, Vec<u64>)> {
+    use crate::player::streaming::memory::DecodedMemoryOwner;
+    use crate::player::streaming::pcm_window::{geometry::PcmWindowGeometry, PcmWindow};
+    use crate::player::streaming::rt_view::{
+        ProducerSnapshot, StreamingDecodeState, WindowIdentitySnapshot,
+    };
+    use crate::player::streaming::rt_view::{StreamingRtView, WindowSeekKind, WindowSeekResult};
+    use crate::player::SharedState;
+    use std::time::Instant;
+
+    const SAMPLE_RATE: u64 = 48_000;
+    const GENERATION: u64 = 1;
+    const EPOCH: u64 = 1;
+
+    let geometry = PcmWindowGeometry::for_slot_count(2, 2_048).expect("seek bench geometry");
+    let parts = PcmWindow::create(geometry, EPOCH, 0, DecodedMemoryOwner::ActiveWindow)
+        .expect("seek bench window");
+    let mut writer = parts.writer;
+    let base = SAMPLE_RATE * 60;
+    let scenarios = [
+        ("forward_100ms", base + SAMPLE_RATE / 10),
+        ("forward_5s", base + SAMPLE_RATE * 5),
+        ("forward_60s", base + SAMPLE_RATE * 60),
+        ("backward_100ms", base - SAMPLE_RATE / 10),
+        ("backward_5s", base - SAMPLE_RATE * 5),
+        ("backward_60s", 0),
+    ];
+    let mut published_sequences = Vec::with_capacity(scenarios.len());
+    for (_, target) in scenarios {
+        let sequence = target / geometry.slot_frames() as u64;
+        if published_sequences.contains(&sequence) {
+            continue;
+        }
+        let mut slot = writer
+            .try_claim_owned(EPOCH, sequence, 0)
+            .expect("claim seek bench slot");
+        slot.append_interleaved(&vec![0.0; geometry.slot_samples()])
+            .expect("fill seek bench slot");
+        slot.publish().expect("publish seek bench slot");
+        published_sequences.push(sequence);
+    }
+
+    let rt = StreamingRtView::new();
+    rt.install_window(Some(parts.window));
+    rt.publish_identity(WindowIdentitySnapshot {
+        generation: GENERATION,
+        epoch: EPOCH,
+        active: true,
+    });
+    rt.publish_producer(ProducerSnapshot {
+        retained_start_frame: 0,
+        produced_end_frame: base + SAMPLE_RATE * 60 + geometry.slot_frames() as u64,
+        decode_state: StreamingDecodeState::Ready,
+    });
+    let shared = SharedState::new();
+    let mut source = super::callback::source::SourceState::new(2);
+    let mut current_pos = base as usize;
+    let mut rows = Vec::with_capacity(scenarios.len());
+
+    for (name, target) in scenarios {
+        let mut samples = Vec::with_capacity(iterations);
+        for _ in 0..iterations {
+            let kind = if target >= current_pos as u64 {
+                WindowSeekKind::Forward
+            } else {
+                WindowSeekKind::Backward
+            };
+            let started = Instant::now();
+            let serial = rt.request_seek(target, GENERATION, EPOCH, kind);
+            assert!(source.consume_window_seek(&shared, &rt, &mut current_pos));
+            samples.push(started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+            let applied = rt.applied_seek().expect("applied resident seek");
+            assert_eq!(applied.serial, serial);
+            assert_eq!(applied.result, WindowSeekResult::Applied);
+            assert_eq!(applied.audible_frame, target);
+            assert_eq!(current_pos as u64, target);
+        }
+        rows.push((name, samples));
+    }
+    rows
+}
+
+#[cfg(test)]
+mod source_seek_bench_tests {
+    use super::{pct_rank, relative_guard_violated};
+
+    #[test]
+    fn pct_rank_returns_ranked_values() {
+        let values = vec![100, 200, 300, 400, 500];
+        assert_eq!(pct_rank(&values, 0.50), 300);
+        assert_eq!(pct_rank(&values, 0.95), 500);
+        assert_eq!(pct_rank(&values, 1.00), 500);
+    }
+
+    #[test]
+    fn pct_rank_tiny_sample_is_stable() {
+        let values = vec![42];
+        assert_eq!(pct_rank(&values, 0.50), 42);
+        assert_eq!(pct_rank(&values, 0.99), 42);
+    }
+
+    #[test]
+    fn relative_guard_boundary_is_inclusive() {
+        // Exactly at tolerance -> not violated.
+        assert!(!relative_guard_violated(
+            150_000 + 2_000_000,
+            150_000,
+            2_000_000
+        ));
+        // One ns over -> violated.
+        assert!(relative_guard_violated(
+            150_000 + 2_000_000 + 1,
+            150_000,
+            2_000_000
+        ));
+        // Normal healthy state (persistent much faster) -> not violated.
+        assert!(!relative_guard_violated(8_000, 150_000, 2_000_000));
+    }
 }

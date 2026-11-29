@@ -1,7 +1,7 @@
 //! Queue provider identities first; resolve only the entry about to be consumed.
 use super::{browse::Entry, native_operations::require_user, *};
 use crate::app_database::{OnlineQueueTrack, QueueEntryInput, QueueEntryRecord, QueuePlacement};
-use crate::application::playback::queue_state;
+use crate::application::playback::{load, queue_order};
 
 #[derive(Clone, Copy, Debug)]
 pub enum QueueAction {
@@ -23,13 +23,15 @@ impl NcmService {
             false,
             matches!(action, QueueAction::Play(_)),
             move |context| async move {
-                if let Some(user) = user_id {
-                    require_user(&context, user)?;
-                } else if context.user_id.is_some() {
-                    return Err(AppError::Conflict("播放账号已变更".into()));
-                }
-                if context.revision != account_revision {
-                    return Err(AppError::Conflict("播放账号已变更".into()));
+                if queue_requires_account(&tracks) {
+                    if let Some(user) = user_id {
+                        require_user(&context, user)?;
+                    } else if context.user_id.is_some() {
+                        return Err(AppError::Conflict("播放账号已变更".into()));
+                    }
+                    if context.revision != account_revision {
+                        return Err(AppError::Conflict("播放账号已变更".into()));
+                    }
                 }
                 let mut entries = inputs(user_id, tracks)?;
                 if let QueueAction::Play(index) = action {
@@ -40,25 +42,25 @@ impl NcmService {
                         .online
                         .as_ref()
                         .ok_or_else(|| AppError::InvalidInput("缺少在线曲目标识".into()))?;
-                    entry.source_path = resolution::resolve(&context, request(online), false)
-                        .await?
-                        .stream_url;
+                    entry.source_path = resolve_queue_track(&context, online).await?;
                 }
                 context
                     .commit(move |state| {
                         match action {
                             QueueAction::Play(index) => {
+                                crate::application::queue::cancel_pending_entry_before_queue_mutation(
+                                    state, None,
+                                )?;
                                 let inserted = state
                                     .app_db
                                     .replace_online_queue("active", &entries, None)
                                     .map_err(AppError::Failed)?;
-                                queue_state::queue_order_changed(state);
+                                queue_order::queue_order_changed(state);
                                 let entry = state
                                     .app_db
-                                    .queue_entry_by_id("active", inserted[index])
-                                    .map_err(AppError::Failed)?
+                                    .queue_entry_by_id("active", inserted[index])?
                                     .ok_or_else(|| AppError::NotFound("播放列表为空".into()))?;
-                                queue_state::load_queue_entry_for_playback(state, entry, true)
+                                load::load_queue_entry_for_playback(state, entry, true)
                                     .map_err(AppError::Failed)?;
                             }
                             QueueAction::Append | QueueAction::Next | QueueAction::BatchNext => {
@@ -108,22 +110,17 @@ impl NcmService {
             let song_id = entry
                 .track_id
                 .ok_or_else(|| AppError::InvalidInput("未解析的队列行缺少曲目标识".into()))?;
-            let track = resolution::resolve(
-                &context,
-                ResolveNcmTrackRequest {
-                    song_id,
-                    failed_source: None,
-                    level: None,
-                    source_page_url: format!("https://music.163.com/song?id={}", song_id.local()),
-                    title: entry.title.clone(),
-                    artist: entry.artist.clone(),
-                    album: entry.album.clone(),
-                    duration_secs: entry.duration_secs,
-                    artwork_url: entry.external_artwork_url.clone(),
-                },
-                false,
-            )
-            .await?;
+            let online = crate::app_database::OnlineQueueTrack {
+                track_id: song_id,
+                user_id: entry.online_user_id,
+                provider_metadata_json: entry.provider_metadata_json.clone(),
+                title: entry.title.clone().unwrap_or_default(),
+                artist: entry.artist.clone().unwrap_or_default(),
+                album: entry.album.clone().unwrap_or_default(),
+                duration_secs: entry.duration_secs.unwrap_or_default(),
+                artwork_url: entry.external_artwork_url.clone(),
+            };
+            let stream_url = resolve_queue_track(&context, &online).await?;
             context
                 .commit(move |state| {
                     if !state
@@ -132,7 +129,7 @@ impl NcmService {
                             "active",
                             entry.entry_id,
                             &entry.source_path,
-                            &track.stream_url,
+                            &stream_url,
                         )
                         .map_err(AppError::Failed)?
                     {
@@ -141,13 +138,21 @@ impl NcmService {
                     state.changes.publish(&[Domain::Queue]);
                     state
                         .app_db
-                        .queue_entry_by_id("active", entry.entry_id)
-                        .map_err(AppError::Failed)?
+                        .queue_entry_by_id("active", entry.entry_id)?
                         .ok_or_else(|| AppError::NotFound("队列项已移除".into()))
                 })
                 .await
         })
     }
+}
+
+fn queue_requires_account(tracks: &[Entry]) -> bool {
+    tracks.iter().any(|track| {
+        track
+            .id
+            .track()
+            .is_none_or(|track_id| track_id.ncm().is_some())
+    })
 }
 
 pub(super) fn inputs(
@@ -163,15 +168,21 @@ pub(super) fn inputs(
             let track_id = track
                 .id
                 .track()
-                .filter(|id| id.ncm().is_some())
-                .ok_or_else(|| AppError::InvalidInput("列表包含非网易云曲目".into()))?;
+                .ok_or_else(|| AppError::InvalidInput("列表包含合集，而非曲目".into()))?;
+            let provider_metadata_json =
+                serde_json::to_string(&track.provider_metadata).map_err(|error| {
+                    AppError::Failed(format!(
+                        "Could not serialize provider track metadata: {error}"
+                    ))
+                })?;
             Ok(QueueEntryInput {
                 source_path: String::new(),
                 source_key: None,
                 infer_source_key: false,
                 online: Some(OnlineQueueTrack {
                     track_id,
-                    user_id,
+                    user_id: track_id.ncm().and(user_id),
+                    provider_metadata_json: Some(provider_metadata_json),
                     title: track.name,
                     artist: track.artist,
                     album: track.album,
@@ -194,5 +205,56 @@ pub(super) fn request(track: &OnlineQueueTrack) -> ResolveNcmTrackRequest {
         album: Some(track.album.clone()),
         duration_secs: Some(track.duration_secs),
         artwork_url: track.artwork_url.clone(),
+    }
+}
+
+async fn resolve_queue_track(
+    context: &RequestContext,
+    track: &OnlineQueueTrack,
+) -> Result<String, AppError> {
+    if track.track_id.ncm().is_some() {
+        return Ok(resolution::resolve(context, request(track), false)
+            .await?
+            .stream_url);
+    }
+    let metadata = track
+        .provider_metadata_json
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|error| {
+            AppError::InvalidInput(format!("Invalid provider track metadata: {error}"))
+        })?;
+    let services = AppServices::from_state(&context.state);
+    services
+        .catalog()
+        .resolve_stream(
+            track.track_id,
+            metadata,
+            None,
+            crate::application::jobs::Cancellation::default(),
+        )?
+        .result()
+        .await
+        .map(|stream| stream.url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::queue_requires_account;
+    use crate::{application::ncm::browse::Entry, TrackId};
+
+    #[test]
+    fn anonymous_provider_queue_does_not_bind_to_the_ncm_account() {
+        let qq =
+            Entry::unresolved(TrackId::from_parts("qq", "003ABCD1234567").expect("valid QQ id"));
+        let kugou = Entry::unresolved(
+            TrackId::from_parts("kugou", "0123456789abcdef0123456789abcdef")
+                .expect("valid Kugou id"),
+        );
+        let ncm = Entry::unresolved(TrackId::Ncm(42));
+
+        assert!(!queue_requires_account(&[qq, kugou]));
+        assert!(queue_requires_account(&[ncm]));
     }
 }

@@ -38,7 +38,9 @@ fn escape(text: &str) -> String {
         .replace('\'', "&apos;")
 }
 pub(super) fn ttml(lines: &[LyricLine]) -> String {
-    let mut text = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\"><body><div>\n");
+    let mut text = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\"><body><div>\n",
+    );
     for (i, line) in lines.iter().enumerate() {
         let end = line
             .end_time

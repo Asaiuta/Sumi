@@ -8,6 +8,26 @@ use super::{
     LocalPlaylistRecord,
 };
 
+#[derive(Debug, thiserror::Error)]
+pub enum LocalPlaylistMutationError {
+    #[error("Local playlist '{playlist_id}' not found")]
+    PlaylistNotFound { playlist_id: String },
+    #[error("Playlist changed; reload before reordering")]
+    StalePlaylist,
+    #[error("Playlist item '{media_id}' not found")]
+    ItemNotFound { media_id: String },
+    #[error("Playlist target '{media_id}' not found")]
+    TargetNotFound { media_id: String },
+    #[error("App database lock poisoned while {context}")]
+    LockPoisoned { context: &'static str },
+    #[error("{context}: {source}")]
+    Sqlite {
+        context: &'static str,
+        #[source]
+        source: rusqlite::Error,
+    },
+}
+
 const MEDIA_ID_LOOKUP_CHUNK_SIZE: usize = 500;
 
 fn local_playlist_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LocalPlaylistRecord> {
@@ -27,7 +47,7 @@ fn local_playlist_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LocalPla
 fn existing_media_ids_tx(
     tx: &rusqlite::Transaction<'_>,
     media_ids: &[String],
-) -> Result<HashSet<String>, String> {
+) -> Result<HashSet<String>, LocalPlaylistMutationError> {
     let mut existing = HashSet::with_capacity(media_ids.len());
     for chunk in media_ids.chunks(MEDIA_ID_LOOKUP_CHUNK_SIZE) {
         if chunk.is_empty() {
@@ -42,16 +62,23 @@ fn existing_media_ids_tx(
         );
         let mut stmt = tx
             .prepare(&sql)
-            .map_err(|e| format!("Failed to prepare media item existence lookup: {}", e))?;
+            .map_err(|source| LocalPlaylistMutationError::Sqlite {
+                context: "Failed to prepare media item existence lookup",
+                source,
+            })?;
         let rows = stmt
             .query_map(params_from_iter(chunk.iter()), |row| {
                 row.get::<_, String>(0)
             })
-            .map_err(|e| format!("Failed to query media item existence lookup: {}", e))?;
+            .map_err(|source| LocalPlaylistMutationError::Sqlite {
+                context: "Failed to query media item existence lookup",
+                source,
+            })?;
         for row in rows {
-            existing.insert(
-                row.map_err(|e| format!("Failed to decode media item existence lookup: {}", e))?,
-            );
+            existing.insert(row.map_err(|source| LocalPlaylistMutationError::Sqlite {
+                context: "Failed to decode media item existence lookup",
+                source,
+            })?);
         }
     }
     Ok(existing)
@@ -61,7 +88,7 @@ fn existing_local_playlist_media_ids_tx(
     tx: &rusqlite::Transaction<'_>,
     playlist_id: &str,
     media_ids: &[String],
-) -> Result<HashSet<String>, String> {
+) -> Result<HashSet<String>, LocalPlaylistMutationError> {
     let mut existing = HashSet::with_capacity(media_ids.len());
     for chunk in media_ids.chunks(MEDIA_ID_LOOKUP_CHUNK_SIZE) {
         if chunk.is_empty() {
@@ -76,7 +103,10 @@ fn existing_local_playlist_media_ids_tx(
         );
         let mut stmt = tx
             .prepare(&sql)
-            .map_err(|e| format!("Failed to prepare local playlist membership query: {}", e))?;
+            .map_err(|source| LocalPlaylistMutationError::Sqlite {
+                context: "Failed to prepare local playlist membership query",
+                source,
+            })?;
         let rows = stmt
             .query_map(
                 params_from_iter(
@@ -84,11 +114,15 @@ fn existing_local_playlist_media_ids_tx(
                 ),
                 |row| row.get::<_, String>(0),
             )
-            .map_err(|e| format!("Failed to query local playlist membership: {}", e))?;
+            .map_err(|source| LocalPlaylistMutationError::Sqlite {
+                context: "Failed to query local playlist membership",
+                source,
+            })?;
         for row in rows {
-            existing.insert(
-                row.map_err(|e| format!("Failed to decode local playlist membership: {}", e))?,
-            );
+            existing.insert(row.map_err(|source| LocalPlaylistMutationError::Sqlite {
+                context: "Failed to decode local playlist membership",
+                source,
+            })?);
         }
     }
     Ok(existing)
@@ -97,7 +131,7 @@ fn existing_local_playlist_media_ids_tx(
 fn read_local_playlist_by_id(
     conn: &Connection,
     playlist_id: &str,
-) -> Result<Option<LocalPlaylistRecord>, String> {
+) -> rusqlite::Result<Option<LocalPlaylistRecord>> {
     conn.query_row(
         r#"
         SELECT p.playlist_id,
@@ -138,7 +172,6 @@ fn read_local_playlist_by_id(
         local_playlist_from_row,
     )
     .optional()
-    .map_err(|e| format!("Failed to read local playlist '{}': {}", playlist_id, e))
 }
 
 impl AppDatabase {
@@ -217,7 +250,8 @@ impl AppDatabase {
         )
         .map_err(|e| format!("Failed to create local playlist '{}': {}", trimmed_name, e))?;
 
-        read_local_playlist_by_id(&conn, &playlist_id)?
+        read_local_playlist_by_id(&conn, &playlist_id)
+            .map_err(|error| format!("Failed to read local playlist '{}': {}", playlist_id, error))?
             .ok_or_else(|| format!("Failed to read created local playlist '{}'", playlist_id))
     }
 
@@ -228,7 +262,10 @@ impl AppDatabase {
         description: Option<&str>,
     ) -> Result<Option<LocalPlaylistRecord>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let Some(current) = read_local_playlist_by_id(&conn, playlist_id)? else {
+        let Some(current) = read_local_playlist_by_id(&conn, playlist_id).map_err(|error| {
+            format!("Failed to read local playlist '{}': {}", playlist_id, error)
+        })?
+        else {
             return Ok(None);
         };
         let next_name = name
@@ -255,6 +292,7 @@ impl AppDatabase {
         .map_err(|e| format!("Failed to update local playlist '{}': {}", playlist_id, e))?;
 
         read_local_playlist_by_id(&conn, playlist_id)
+            .map_err(|error| format!("Failed to read local playlist '{}': {}", playlist_id, error))
     }
 
     pub fn delete_local_playlist(&self, playlist_id: &str) -> Result<bool, String> {
@@ -273,7 +311,10 @@ impl AppDatabase {
         playlist_id: &str,
     ) -> Result<Option<LocalPlaylistDetailRecord>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let Some(playlist) = read_local_playlist_by_id(&conn, playlist_id)? else {
+        let Some(playlist) = read_local_playlist_by_id(&conn, playlist_id).map_err(|error| {
+            format!("Failed to read local playlist '{}': {}", playlist_id, error)
+        })?
+        else {
             return Ok(None);
         };
 
@@ -318,11 +359,19 @@ impl AppDatabase {
         &self,
         playlist_id: &str,
         media_ids: &[String],
-    ) -> Result<u64, String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> Result<u64, LocalPlaylistMutationError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| LocalPlaylistMutationError::LockPoisoned {
+                context: "adding to a local playlist",
+            })?;
         let tx = conn
             .transaction()
-            .map_err(|e| format!("Failed to start local playlist append transaction: {}", e))?;
+            .map_err(|source| LocalPlaylistMutationError::Sqlite {
+                context: "Failed to start local playlist append transaction",
+                source,
+            })?;
         let exists = tx
             .query_row(
                 "SELECT 1 FROM local_playlists WHERE playlist_id = ?1",
@@ -330,9 +379,14 @@ impl AppDatabase {
                 |row| row.get::<_, i64>(0),
             )
             .optional()
-            .map_err(|e| format!("Failed to inspect local playlist '{}': {}", playlist_id, e))?;
+            .map_err(|source| LocalPlaylistMutationError::Sqlite {
+                context: "Failed to inspect local playlist",
+                source,
+            })?;
         if exists.is_none() {
-            return Err(format!("Local playlist '{}' not found", playlist_id));
+            return Err(LocalPlaylistMutationError::PlaylistNotFound {
+                playlist_id: playlist_id.to_string(),
+            });
         }
 
         let mut seen = HashSet::new();
@@ -358,12 +412,11 @@ impl AppDatabase {
             .collect::<Vec<_>>();
 
         if additions.is_empty() {
-            tx.commit().map_err(|e| {
-                format!(
-                    "Failed to commit empty local playlist append transaction: {}",
-                    e
-                )
-            })?;
+            tx.commit()
+                .map_err(|source| LocalPlaylistMutationError::Sqlite {
+                    context: "Failed to commit empty local playlist append transaction",
+                    source,
+                })?;
             return Ok(0);
         }
 
@@ -375,7 +428,10 @@ impl AppDatabase {
             "#,
             params![playlist_id, additions.len() as i64],
         )
-        .map_err(|e| format!("Failed to shift local playlist positions: {}", e))?;
+        .map_err(|source| LocalPlaylistMutationError::Sqlite {
+            context: "Failed to shift local playlist positions",
+            source,
+        })?;
 
         let now = now_epoch_secs_i64();
         for (index, media_id) in additions.iter().enumerate() {
@@ -386,11 +442,9 @@ impl AppDatabase {
                 "#,
                 params![playlist_id, media_id, index as i64, now],
             )
-            .map_err(|e| {
-                format!(
-                    "Failed to add media item '{}' to local playlist '{}': {}",
-                    media_id, playlist_id, e
-                )
+            .map_err(|source| LocalPlaylistMutationError::Sqlite {
+                context: "Failed to add media item to local playlist",
+                source,
             })?;
         }
 
@@ -398,9 +452,15 @@ impl AppDatabase {
             "UPDATE local_playlists SET updated_at = ?2 WHERE playlist_id = ?1",
             params![playlist_id, now],
         )
-        .map_err(|e| format!("Failed to update local playlist timestamp: {}", e))?;
+        .map_err(|source| LocalPlaylistMutationError::Sqlite {
+            context: "Failed to update local playlist timestamp",
+            source,
+        })?;
         tx.commit()
-            .map_err(|e| format!("Failed to commit local playlist append transaction: {}", e))?;
+            .map_err(|source| LocalPlaylistMutationError::Sqlite {
+                context: "Failed to commit local playlist append transaction",
+                source,
+            })?;
         Ok(additions.len() as u64)
     }
 
@@ -408,11 +468,19 @@ impl AppDatabase {
         &self,
         playlist_id: &str,
         media_ids: &[String],
-    ) -> Result<u64, String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> Result<u64, LocalPlaylistMutationError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| LocalPlaylistMutationError::LockPoisoned {
+                context: "removing from a local playlist",
+            })?;
         let tx = conn
             .transaction()
-            .map_err(|e| format!("Failed to start local playlist removal transaction: {}", e))?;
+            .map_err(|source| LocalPlaylistMutationError::Sqlite {
+                context: "Failed to start local playlist removal transaction",
+                source,
+            })?;
         let exists = tx
             .query_row(
                 "SELECT 1 FROM local_playlists WHERE playlist_id = ?1",
@@ -420,9 +488,14 @@ impl AppDatabase {
                 |row| row.get::<_, i64>(0),
             )
             .optional()
-            .map_err(|e| format!("Failed to inspect local playlist '{}': {}", playlist_id, e))?;
+            .map_err(|source| LocalPlaylistMutationError::Sqlite {
+                context: "Failed to inspect local playlist",
+                source,
+            })?;
         if exists.is_none() {
-            return Err(format!("Local playlist '{}' not found", playlist_id));
+            return Err(LocalPlaylistMutationError::PlaylistNotFound {
+                playlist_id: playlist_id.to_string(),
+            });
         }
 
         let mut removed = 0_u64;
@@ -441,26 +514,35 @@ impl AppDatabase {
                     "#,
                     params![playlist_id, trimmed],
                 )
-                .map_err(|e| {
-                    format!(
-                        "Failed to remove media item '{}' from local playlist '{}': {}",
-                        trimmed, playlist_id, e
-                    )
+                .map_err(|source| LocalPlaylistMutationError::Sqlite {
+                    context: "Failed to remove media item from local playlist",
+                    source,
                 })?;
             removed += changed as u64;
         }
 
         if removed > 0 {
-            reindex_local_playlist_items_in_conn(&tx, playlist_id)?;
+            reindex_local_playlist_items_in_conn(&tx, playlist_id).map_err(|source| {
+                LocalPlaylistMutationError::Sqlite {
+                    context: "Failed to reindex local playlist items",
+                    source,
+                }
+            })?;
             tx.execute(
                 "UPDATE local_playlists SET updated_at = ?2 WHERE playlist_id = ?1",
                 params![playlist_id, now_epoch_secs_i64()],
             )
-            .map_err(|e| format!("Failed to update local playlist timestamp: {}", e))?;
+            .map_err(|source| LocalPlaylistMutationError::Sqlite {
+                context: "Failed to update local playlist timestamp",
+                source,
+            })?;
         }
 
         tx.commit()
-            .map_err(|e| format!("Failed to commit local playlist removal transaction: {}", e))?;
+            .map_err(|source| LocalPlaylistMutationError::Sqlite {
+                context: "Failed to commit local playlist removal transaction",
+                source,
+            })?;
         Ok(removed)
     }
 
@@ -472,39 +554,75 @@ impl AppDatabase {
         media_id: &str,
         before: Option<&str>,
         expected: &[String],
-    ) -> Result<bool, String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
-        if read_local_playlist_by_id(&tx, playlist_id)?.is_none() {
-            return Err("Local playlist not found".into());
+    ) -> Result<bool, LocalPlaylistMutationError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| LocalPlaylistMutationError::LockPoisoned {
+                context: "moving a local playlist item",
+            })?;
+        let tx = conn
+            .transaction()
+            .map_err(|source| LocalPlaylistMutationError::Sqlite {
+                context: "Failed to start local playlist reorder transaction",
+                source,
+            })?;
+        if read_local_playlist_by_id(&tx, playlist_id)
+            .map_err(|source| LocalPlaylistMutationError::Sqlite {
+                context: "Failed to read local playlist before reordering",
+                source,
+            })?
+            .is_none()
+        {
+            return Err(LocalPlaylistMutationError::PlaylistNotFound {
+                playlist_id: playlist_id.to_string(),
+            });
         }
         let mut ids = {
-            let mut stmt = tx.prepare(
-                "SELECT media_id FROM local_playlist_items WHERE playlist_id = ?1 ORDER BY position_index, added_at, media_id",
-            ).map_err(|e| e.to_string())?;
-            let ids = stmt
+            let mut stmt = tx
+                .prepare(
+                    r#"
+                    SELECT media_id
+                    FROM local_playlist_items
+                    WHERE playlist_id = ?1
+                    ORDER BY position_index, added_at, media_id
+                    "#,
+                )
+                .map_err(|source| LocalPlaylistMutationError::Sqlite {
+                    context: "Failed to prepare local playlist reorder query",
+                    source,
+                })?;
+            let rows = stmt
                 .query_map([playlist_id], |row| row.get::<_, String>(0))
-                .map_err(|e| e.to_string())?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?;
-            ids
+                .map_err(|source| LocalPlaylistMutationError::Sqlite {
+                    context: "Failed to query local playlist reorder order",
+                    source,
+                })?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|source| {
+                LocalPlaylistMutationError::Sqlite {
+                    context: "Failed to decode local playlist reorder order",
+                    source,
+                }
+            })?
         };
         if ids != expected {
-            return Err("Playlist changed; reload before reordering".into());
+            return Err(LocalPlaylistMutationError::StalePlaylist);
         }
-        let from = ids
-            .iter()
-            .position(|id| id == media_id)
-            .ok_or("Playlist item not found")?;
+        let from = ids.iter().position(|id| id == media_id).ok_or_else(|| {
+            LocalPlaylistMutationError::ItemNotFound {
+                media_id: media_id.to_string(),
+            }
+        })?;
         if before == Some(media_id) {
             return Ok(false);
         }
         let item = ids.remove(from);
         let to = match before {
-            Some(id) => ids
-                .iter()
-                .position(|item| item == id)
-                .ok_or("Playlist target not found")?,
+            Some(id) => ids.iter().position(|item| item == id).ok_or_else(|| {
+                LocalPlaylistMutationError::TargetNotFound {
+                    media_id: id.to_string(),
+                }
+            })?,
             None => ids.len(),
         };
         ids.insert(to, item);
@@ -513,25 +631,48 @@ impl AppDatabase {
         }
         // Use a disjoint temporary range before assigning contiguous final positions.
         tx.execute(
-            "UPDATE local_playlist_items SET position_index = -position_index - 1 WHERE playlist_id = ?1",
+            "UPDATE local_playlist_items
+             SET position_index = -position_index - 1
+             WHERE playlist_id = ?1",
             [playlist_id],
-        ).map_err(|e| e.to_string())?;
+        )
+        .map_err(|source| LocalPlaylistMutationError::Sqlite {
+            context: "Failed to stage local playlist positions",
+            source,
+        })?;
         {
-            let mut update = tx.prepare(
-                "UPDATE local_playlist_items SET position_index = ?3 WHERE playlist_id = ?1 AND media_id = ?2",
-            ).map_err(|e| e.to_string())?;
+            let mut update = tx
+                .prepare(
+                    "UPDATE local_playlist_items
+                     SET position_index = ?3
+                     WHERE playlist_id = ?1 AND media_id = ?2",
+                )
+                .map_err(|source| LocalPlaylistMutationError::Sqlite {
+                    context: "Failed to prepare local playlist position update",
+                    source,
+                })?;
             for (position, id) in ids.iter().enumerate() {
                 update
                     .execute(params![playlist_id, id, position as i64])
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|source| LocalPlaylistMutationError::Sqlite {
+                        context: "Failed to update local playlist item position",
+                        source,
+                    })?;
             }
         }
         tx.execute(
             "UPDATE local_playlists SET updated_at = ?2 WHERE playlist_id = ?1",
             params![playlist_id, now_epoch_secs_i64()],
         )
-        .map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())?;
+        .map_err(|source| LocalPlaylistMutationError::Sqlite {
+            context: "Failed to update local playlist timestamp",
+            source,
+        })?;
+        tx.commit()
+            .map_err(|source| LocalPlaylistMutationError::Sqlite {
+                context: "Failed to commit local playlist reorder transaction",
+                source,
+            })?;
         Ok(true)
     }
 }

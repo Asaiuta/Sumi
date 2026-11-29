@@ -97,12 +97,25 @@ async fn resumes_only_matching_identity_and_range() {
 }
 #[tokio::test]
 async fn changed_validator_and_ignored_range_replace_old_partial() {
-    for first in ["HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 3-5/6\r\nETag: \"two\"\r\nConnection: close\r\n\r\n", "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"] {
-        let dir=Scratch::new(); std::fs::write(dir.file(),b"old").unwrap();
+    for first in [
+        "HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 3-5/6\r\nETag: \"two\"\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    ] {
+        let dir = Scratch::new();
+        std::fs::write(dir.file(), b"old").unwrap();
         let (url,server)=fixture(vec![(first,b""),("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nETag: \"two\"\r\nConnection: close\r\n\r\n",b"ID3new")]).await;
-        fetch(&url,&dir.file(),Some("\"one\""),Duration::from_secs(1),100).await.unwrap();
-        assert_eq!(std::fs::read(dir.file()).unwrap(),b"ID3new");
-        let requests=server.await.unwrap(); assert!(!requests[1].contains("range:"));
+        fetch(
+            &url,
+            &dir.file(),
+            Some("\"one\""),
+            Duration::from_secs(1),
+            100,
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(dir.file()).unwrap(), b"ID3new");
+        let requests = server.await.unwrap();
+        assert!(!requests[1].contains("range:"));
     }
     let dir = Scratch::new();
     std::fs::write(dir.file(), b"stale").unwrap();
@@ -125,15 +138,41 @@ async fn changed_validator_and_ignored_range_replace_old_partial() {
 }
 #[tokio::test]
 async fn rejects_error_documents_empty_truncated_and_oversized_bodies() {
-    for (headers,body,maximum) in [
-        ("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n",b"bad".as_slice(),100),
-        ("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n",b"<x>".as_slice(),100),
-        ("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",b"".as_slice(),100),
-        ("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n",b"ID3".as_slice(),100),
-        ("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n",b"ID3".as_slice(),2),
+    for (headers, body, maximum) in [
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n",
+            b"bad".as_slice(),
+            100,
+        ),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n",
+            b"<x>".as_slice(),
+            100,
+        ),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            b"".as_slice(),
+            100,
+        ),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n",
+            b"ID3".as_slice(),
+            100,
+        ),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n",
+            b"ID3".as_slice(),
+            2,
+        ),
     ] {
-        let dir=Scratch::new(); let (url,server)=fixture(vec![(headers,body)]).await;
-        assert!(fetch(&url,&dir.file(),None,Duration::from_secs(1),maximum).await.is_err()); server.await.unwrap();
+        let dir = Scratch::new();
+        let (url, server) = fixture(vec![(headers, body)]).await;
+        assert!(
+            fetch(&url, &dir.file(), None, Duration::from_secs(1), maximum)
+                .await
+                .is_err()
+        );
+        server.await.unwrap();
     }
 }
 #[tokio::test]

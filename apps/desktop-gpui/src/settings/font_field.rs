@@ -477,7 +477,11 @@ impl Render for FontField {
                                     .h(u((count as f32 * 34.).min(232.)))
                                     .track_scroll(&self.scroll),
                             )
-                            .child(crate::controls::scrollbar(&self.scroll, colors.ink)),
+                            .child(crate::controls::scrollbar(
+                                "settings-font-options-scrollbar",
+                                &self.scroll,
+                                colors.ink,
+                            )),
                     )
                 })
                 .when(count == 0, |el| {

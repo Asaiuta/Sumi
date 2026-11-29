@@ -102,7 +102,7 @@ pub(crate) fn sync_from_shared(
     use std::sync::atomic::Ordering;
     let active = data.playback.active_session_id.lock();
     let playing = shared.state.load() == crate::player::PlayerState::Playing
-        && !shared.is_loading.load(Ordering::Acquire);
+        && !shared.loading.is_loading.load(Ordering::Acquire);
     let result = data.playback.listening.lock().sync(
         &data.app_db,
         *active,
@@ -207,7 +207,7 @@ mod publication_tests {
             rand::random::<u64>()
         ));
         let state = test_app_state_for_analysis(&dir, 30, 1);
-        let shared = state.player.lock().shared_state();
+        let shared = std::sync::Arc::clone(&state.player_shared);
         let id = state
             .app_db
             .start_playback_session(
@@ -243,7 +243,6 @@ mod publication_tests {
         assert!(finished > paused);
         finish(&state).unwrap();
         assert_eq!(revision(), finished);
-        drop(shared);
         drop(state);
         std::fs::remove_dir_all(dir).unwrap();
     }

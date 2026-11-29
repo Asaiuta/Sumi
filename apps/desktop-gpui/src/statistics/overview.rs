@@ -8,12 +8,7 @@ use gpui_kit::{prelude::FluentBuilder, *};
 
 impl StatisticsView {
     pub(super) fn overview(&self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let collections = self
-            .client
-            .catalog
-            .lock()
-            .ok()
-            .map(|c| c.collections.clone());
+        let collections = self.client.state.snapshot().catalog.collections.clone();
         let duration = self.summary.duration_minutes;
         let values = [
             (
@@ -25,10 +20,7 @@ impl StatisticsView {
                 Some(Route::Library),
             ),
             (
-                collections
-                    .as_ref()
-                    .map_or(0, |c| c.albums.len())
-                    .to_string(),
+                collections.albums.len().to_string(),
                 "",
                 None,
                 crate::tr!("account.albums"),
@@ -36,10 +28,7 @@ impl StatisticsView {
                 Some(Route::Albums),
             ),
             (
-                collections
-                    .as_ref()
-                    .map_or(0, |c| c.artists.len())
-                    .to_string(),
+                collections.artists.len().to_string(),
                 "",
                 None,
                 crate::tr!("assets.artists"),

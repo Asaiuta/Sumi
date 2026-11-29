@@ -59,6 +59,7 @@ mod tests {
             online: Some(OnlineQueueTrack {
                 track_id: crate::TrackId::Ncm(id),
                 user_id: Some(user),
+                provider_metadata_json: None,
                 title: format!("Song {id}"),
                 artist: "Artist".into(),
                 album: "Album".into(),

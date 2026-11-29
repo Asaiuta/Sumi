@@ -13,7 +13,6 @@ pub mod cue_sheet;
 pub mod diagnostics;
 pub mod eq_preamp;
 pub mod metadata;
-pub mod migration;
 pub mod player;
 pub mod playlist;
 pub mod runtime;

@@ -232,7 +232,6 @@ pub(super) struct PlaybackModeRequest {
 #[derive(Deserialize)]
 pub(super) struct ConfigureResamplingRequest {
     pub(super) quality: Option<String>,
-    pub(super) use_cache: Option<bool>,
     pub(super) preemptive_resample: Option<bool>,
 }
 

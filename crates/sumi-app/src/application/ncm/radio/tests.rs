@@ -1,7 +1,10 @@
 use super::*;
 use crate::{
     app_database::NcmAccountUpsert,
-    application::{AppOptions, AppRuntime},
+    application::{
+        playback::{queue_order, queue_preload},
+        AppOptions, AppRuntime,
+    },
 };
 use std::time::Duration;
 
@@ -198,9 +201,9 @@ fn fm_does_not_mutate_queue_snapshot_and_locks_shuffle_repeat_and_previous() {
             false,
         )
         .unwrap();
-    let shared = state.player.lock().shared_state();
+    let shared = std::sync::Arc::clone(&state.player_shared);
     *shared.current_track_path.write() = Some("fm-track.wav".into());
-    queue_state::sync_queue_snapshot_from_shared(&state, &shared);
+    queue_order::sync_queue_snapshot_from_shared(&state, &shared);
     assert_eq!(
         state
             .app_db
@@ -233,7 +236,7 @@ fn fm_does_not_mutate_queue_snapshot_and_locks_shuffle_repeat_and_previous() {
         app.queue().previous().unwrap().blocking_result(),
         Err(AppError::Conflict(_))
     ));
-    assert!(queue_state::queue_next_from_persistent_queue(&state)
+    assert!(queue_preload::queue_next_from_persistent_queue(&state)
         .unwrap()
         .is_none());
     let replacement = directory.join("local-new.wav");

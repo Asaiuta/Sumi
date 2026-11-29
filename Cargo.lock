@@ -2871,8 +2871,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre"
 version = "0.3.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29db89613527079737f53752eab27fb65c9a7dd94979256c65a0e590c9fd34d8"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -3321,8 +3319,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre-windows"
 version = "0.3.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7201762420222d5b5ce5bdf0056996199212a3349bfb2457a3a0238c688681f3"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -7580,15 +7576,11 @@ dependencies = [
  "async-channel",
  "audio-runtime-paths",
  "base64 0.22.1",
- "bytes",
  "chrono",
  "futures-lite",
  "futures-util",
  "gpui-component",
  "gpui-kit",
- "http-body-util",
- "hyper",
- "hyper-util",
  "icu_collator",
  "icu_locale",
  "image",
@@ -7598,17 +7590,37 @@ dependencies = [
  "rand 0.8.8",
  "raw-window-handle",
  "reqwest",
- "rmcp",
  "rust-i18n",
+ "serde",
+ "serde_json",
+ "sumi-app",
+ "sumi-mcp",
+ "tokio",
+ "tokio-util",
+ "toml_edit 0.22.27",
+ "windows 0.62.2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sumi-mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "log",
+ "rand 0.8.8",
+ "reqwest",
+ "rmcp",
  "serde",
  "serde_json",
  "subtle",
  "sumi-app",
  "tokio",
  "tokio-util",
- "toml_edit 0.22.27",
- "windows 0.62.2",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

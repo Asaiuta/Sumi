@@ -11,6 +11,8 @@ use gpui_kit::{
 };
 use std::time::{Duration, Instant};
 
+mod ripple;
+
 pub fn ease(milliseconds: u64) -> Transition {
     Transition::new(Duration::from_millis(milliseconds)).easing(Easing::CubicBezier {
         x1: 0.25,
@@ -599,6 +601,7 @@ impl RenderOnce for ActionButton {
         let visible = content(scale);
         let reserved = self.label.as_ref().map(|_| content(1.).invisible());
         let ripple_edge = f32::from(state.read(cx).bounds.size.width).max(self.edge);
+        let circular = self.label.is_none();
         self.base
             .overflow_hidden()
             .rounded(px(self.radius))
@@ -657,6 +660,25 @@ impl RenderOnce for ActionButton {
             )
             .when_some(ripple, |el, (progress, origin)| {
                 let radius = ripple_edge * (1. - (1. - progress).powi(3));
+                if circular {
+                    return el.child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, _, window, _| {
+                                ripple::paint(
+                                    bounds,
+                                    origin,
+                                    radius,
+                                    scale,
+                                    tint(self.ink, 0.12 * (1. - progress)),
+                                    window,
+                                );
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
+                    );
+                }
                 el.child(
                     div()
                         .absolute()
@@ -672,10 +694,12 @@ impl RenderOnce for ActionButton {
 
 /// Reference scrollbars occupy six logical pixels, with a rounded thumb.
 pub fn scrollbar(
+    id: impl Into<ElementId>,
     handle: &(impl gpui_kit::base::ScrollbarHandle + Clone),
     ink: u32,
 ) -> gpui_kit::base::Scrollbar {
     gpui_kit::base::Scrollbar::vertical(handle)
+        .id(id)
         .mode(gpui_kit::base::ScrollbarMode::Always)
         .styles(|style| {
             style

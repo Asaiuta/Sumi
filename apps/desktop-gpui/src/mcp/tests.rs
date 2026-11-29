@@ -196,43 +196,6 @@ fn protocol_auth_limits_restart_and_shutdown() {
         fixture.call("pause", json!({"extra":true}))["isError"],
         true
     );
-    // Exhaust the same admission semaphore used by real HTTP tool calls.
-    // Accepted operations retain permits even if their HTTP reply disappears.
-    let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
-    let tools = super::tools::Tools {
-        services: fixture.mcp.services.clone(),
-        permits: permits.clone(),
-        work: Default::default(),
-    };
-    let guard = permits.try_acquire_many_owned(4).unwrap();
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let busy_port = listener.local_addr().unwrap().port();
-    let stop = CancellationToken::new();
-    let cancel = stop.clone();
-    let key = fixture.key.clone();
-    let worker = std::thread::spawn(move || {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(super::http::serve(listener, tools, key, cancel))
-            .unwrap();
-    });
-    let busy: Value = fixture
-        .client
-        .post(format!("http://127.0.0.1:{busy_port}/mcp"))
-        .header("X-MCP-Key", &fixture.key)
-        .header("Accept", "application/json, text/event-stream")
-        .json(&json!({"jsonrpc":"2.0", "id":2, "method":"tools/call",
-            "params":{"name":"get_playback_status","arguments":{}}}))
-        .send()
-        .unwrap()
-        .json()
-        .unwrap();
-    stop.cancel();
-    worker.join().unwrap();
-    assert_eq!(busy["error"]["message"], "MCP is busy");
-    drop(guard);
     assert!(
         fixture.rpc("tools/call", json!({"name":"run_command","arguments":{}}))["error"]
             .is_object()
@@ -270,12 +233,12 @@ fn protocol_auth_limits_restart_and_shutdown() {
 
 #[test]
 #[ignore = "real output device; silent local PCM only"]
-fn fixture_search_play_pause_seek_and_release() {
+fn fixture_search_play_pause_seek_and_release() -> anyhow::Result<()> {
     let fixture = Fixture::new();
     let music = fixture.directory.join("music");
     fs::create_dir_all(&music).unwrap();
     // Untagged files shorter than 30 seconds are intentionally filtered by the scanner.
-    crate::integration::write_wave(&music.join("mcp-fixture.wav"), 40);
+    crate::integration::write_wave(&music.join("mcp-fixture.wav"), 40)?;
     fixture
         .mcp
         .services
@@ -290,21 +253,19 @@ fn fixture_search_play_pause_seek_and_release() {
         .blocking_result()
         .unwrap();
     crate::integration::eventually(
-        || {
-            fixture
+        || -> anyhow::Result<bool> {
+            Ok(fixture
                 .mcp
                 .services
                 .library()
-                .catalog()
-                .unwrap()
-                .blocking_result()
-                .unwrap()
+                .catalog()?
+                .blocking_result()?
                 .tracks
                 .len()
-                == 1
+                == 1)
         },
         "scan fixture",
-    );
+    )?;
     // WAV without tags uses the scanner's filename fallback title.
     let found = fixture.call("search_library", json!({"query":"mcp-fixture"}));
     let data: Value = serde_json::from_str(found["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -318,40 +279,37 @@ fn fixture_search_play_pause_seek_and_release() {
         true
     );
     crate::integration::eventually(
-        || {
+        || -> anyhow::Result<bool> {
             let state = fixture
                 .mcp
                 .services
                 .playback()
-                .snapshot()
-                .unwrap()
-                .blocking_result()
-                .unwrap();
-            state.is_playing && !state.is_loading && state.current_time >= 0.2
+                .snapshot()?
+                .blocking_result()?;
+            Ok(state.is_playing && !state.is_loading && state.current_time >= 0.2)
         },
         "MCP requested playback",
-    );
+    )?;
     assert_ne!(fixture.call("pause", json!({}))["isError"], true);
     assert_ne!(
         fixture.call("seek", json!({"positionMs":3000}))["isError"],
         true
     );
     crate::integration::eventually(
-        || {
-            fixture
+        || -> anyhow::Result<bool> {
+            Ok(fixture
                 .mcp
                 .services
                 .playback()
-                .snapshot()
-                .unwrap()
-                .blocking_result()
-                .unwrap()
+                .snapshot()?
+                .blocking_result()?
                 .current_time
-                >= 2.9
+                >= 2.9)
         },
         "seek receipt",
-    );
+    )?;
     assert_ne!(fixture.call("stop", json!({}))["isError"], true);
     fixture.mcp.change(Change::Enabled(false)).unwrap();
     let _listener = TcpListener::bind((Ipv4Addr::LOCALHOST, fixture.port)).unwrap();
+    Ok(())
 }

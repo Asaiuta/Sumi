@@ -1,5 +1,8 @@
+#[cfg(any(not(windows), test))]
 use base64::{Engine, engine::general_purpose::STANDARD};
-use gpui_kit::{App, DevicePixels, Image, RenderImage, SvgRenderer, SvgSize, size};
+#[cfg(any(not(windows), test))]
+use gpui_kit::SvgSize;
+use gpui_kit::{App, DevicePixels, Image, RenderImage, SvgRenderer, size};
 use std::sync::Arc;
 
 pub struct ArtworkScene {
@@ -8,10 +11,14 @@ pub struct ArtworkScene {
 }
 impl ArtworkScene {
     pub fn release(self, cx: &mut App) {
-        cx.drop_image(self.background, None);
-        if let Some(image) = self.fullscreen_cover {
-            cx.drop_image(image, None);
-        }
+        // A rendering window is temporarily absent from App.windows. Release
+        // after the update so drop_image reaches that window's atlas as well.
+        cx.defer(move |cx| {
+            cx.drop_image(self.background, None);
+            if let Some(image) = self.fullscreen_cover {
+                cx.drop_image(image, None);
+            }
+        });
     }
 }
 
@@ -25,24 +32,95 @@ pub struct SceneKey {
 
 pub fn prepare_scene(
     source: Option<Arc<Image>>,
+    pixels: Option<Arc<RenderImage>>,
     key: SceneKey,
     renderer: SvgRenderer,
 ) -> anyhow::Result<ArtworkScene> {
-    let uri = image_uri(source.as_deref());
-    let fullscreen_cover = if key.fullscreen_cover {
-        Some(render_fullscreen_cover(
-            &uri, key.width, key.height, &renderer,
-        )?)
-    } else {
-        None
-    };
-    let background = render_background_uri(&uri, key.width, key.height, renderer)?;
-    Ok(ArtworkScene {
-        background,
-        fullscreen_cover,
-    })
+    #[cfg(windows)]
+    {
+        let _ = (source, renderer);
+        let pixels = match pixels {
+            Some(pixels) => pixels,
+            None => crate::image_decode::render_image(crate::image_decode::decode(
+                include_bytes!("../assets/song.jpg"),
+                2048,
+            )?),
+        };
+        let width = key.width.max(1);
+        let height = key.height.max(1);
+        let scale = (640. / width.max(height) as f32).min(1.);
+        let rgb = crate::theme::tokens::player::FALLBACK_BACKGROUND;
+        let background = Arc::new(RenderImage::with_effect(gpui_kit::ImageEffect::Blur(
+            gpui_kit::BlurredImage {
+                source: pixels.clone(),
+                size: output_size(width, height, 640.),
+                sigma: 67.5 * scale,
+                source_scale: 1.5,
+                // usvg clamps the legacy declared saturation 1.2 to 1.0.
+                saturation: 1.,
+                background: [
+                    ((rgb >> 16) & 255) as f32 / 255.,
+                    ((rgb >> 8) & 255) as f32 / 255.,
+                    (rgb & 255) as f32 / 255.,
+                ],
+            },
+        ))?);
+        let fullscreen_cover = if key.fullscreen_cover {
+            Some(Arc::new(RenderImage::with_effect(
+                gpui_kit::ImageEffect::Mask(gpui_kit::MaskedImage {
+                    source: pixels,
+                    size: output_size((width as f32 * 0.6).round().max(1.) as u32, height, 2048.),
+                    stops: vec![
+                        [0., 1.],
+                        [0.1, 0.98],
+                        [0.22, 0.92],
+                        [0.32, 0.82],
+                        [0.42, 0.68],
+                        [0.52, 0.52],
+                        [0.62, 0.36],
+                        [0.72, 0.22],
+                        [0.82, 0.1],
+                        [0.92, 0.03],
+                        [1., 0.],
+                    ],
+                }),
+            )?))
+        } else {
+            None
+        };
+        Ok(ArtworkScene {
+            background,
+            fullscreen_cover,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pixels;
+        let uri = image_uri(source.as_deref());
+        let fullscreen_cover = if key.fullscreen_cover {
+            Some(render_fullscreen_cover(
+                &uri, key.width, key.height, &renderer,
+            )?)
+        } else {
+            None
+        };
+        let background = render_background_uri(&uri, key.width, key.height, renderer)?;
+        Ok(ArtworkScene {
+            background,
+            fullscreen_cover,
+        })
+    }
 }
 
+fn output_size(width: u32, height: u32, max_edge: f32) -> gpui_kit::Size<DevicePixels> {
+    let scale = (max_edge / width.max(height).max(1) as f32).min(1.);
+    size(
+        DevicePixels((width as f32 * scale).round().max(1.) as i32),
+        DevicePixels((height as f32 * scale).round().max(1.) as i32),
+    )
+}
+
+#[cfg(any(not(windows), test))]
 fn image_uri(source: Option<&Image>) -> String {
     let (bytes, mime) = source
         .map(|image| (image.bytes.as_slice(), image.format.mime_type()))
@@ -52,6 +130,7 @@ fn image_uri(source: Option<&Image>) -> String {
 
 /// Apply the reference's alpha mask after object-fit cropping. This texture is
 /// produced once per artwork/viewport, never by repainting interface captures.
+#[cfg(any(not(windows), test))]
 fn render_fullscreen_cover(
     uri: &str,
     width: u32,
@@ -70,6 +149,7 @@ fn render_fullscreen_cover(
 
 /// Reproduce FullPlayerBackground's blur treatment from the original artwork.
 /// The SVG renderer applies the reference blur and saturation in sRGB.
+#[cfg(any(not(windows), test))]
 fn blurred_artwork(uri: &str, width: u32, height: u32) -> String {
     let image_width = width as f32 * 1.5;
     let image_height = height as f32 * 1.5;
@@ -94,6 +174,7 @@ fn render_background(
 ) -> anyhow::Result<Arc<RenderImage>> {
     render_background_uri(&image_uri(source.as_deref()), width, height, renderer)
 }
+#[cfg(any(not(windows), test))]
 fn render_background_uri(
     uri: &str,
     width: u32,
@@ -109,6 +190,7 @@ fn render_background_uri(
     rasterize(&svg, width, height, 640., &renderer)
 }
 
+#[cfg(any(not(windows), test))]
 fn rasterize(
     svg: &str,
     width: u32,
@@ -117,13 +199,9 @@ fn rasterize(
     renderer: &SvgRenderer,
 ) -> anyhow::Result<Arc<RenderImage>> {
     let parsed = renderer.parse_svg(svg.as_bytes())?;
-    let scale = (max_edge / width.max(height) as f32).min(1.);
     Ok(renderer.render_parsed(
         &parsed,
-        SvgSize::ExactSize(size(
-            DevicePixels((width as f32 * scale).round().max(1.) as i32),
-            DevicePixels((height as f32 * scale).round().max(1.) as i32),
-        )),
+        SvgSize::ExactSize(output_size(width, height, max_edge)),
     )?)
 }
 

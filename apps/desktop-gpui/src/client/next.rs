@@ -3,7 +3,6 @@ use super::*;
 use sumi_app::application::{jobs::Ticket, queue::QueueStart};
 struct Pending {
     ticket: Ticket<QueueStart>,
-    stamp: crate::model::StateStamp,
     generation: u64,
 }
 #[derive(Clone)]
@@ -14,7 +13,6 @@ pub(super) struct Next {
 impl Next {
     pub fn start(
         workers: &crate::workers::Workers,
-        state: Arc<Mutex<Playback>>,
         reads: reads::ReadService,
         online_generation: Arc<AtomicU64>,
         stop: Arc<AtomicBool>,
@@ -37,39 +35,21 @@ impl Next {
                     break;
                 }
                 if online_generation.load(Ordering::Acquire) == pending.generation {
-                    if let Ok(mut p) = state.lock() {
-                        match result {
-                            Ok(value) => {
-                                p.apply_snapshot_reply(
-                                    &value.snapshot,
-                                    &pending.stamp,
-                                    crate::model::ReplyScope::Snapshot,
-                                    Instant::now(),
-                                );
-                            }
-                            Err(error) => {
-                                feedback.report(crate::i18n::error(&error));
-                            }
-                        }
+                    if let Err(error) = result {
+                        feedback.report(crate::i18n::error(&error));
                     }
-                    reads.playback_changed();
+                    reads.refresh();
                 }
             }
         })?;
         Ok(Self { sender, busy })
     }
-    pub fn submit(
-        &self,
-        app: &AppServices,
-        stamp: crate::model::StateStamp,
-        generation: u64,
-    ) -> Result<()> {
-        self.submit_with(|| app.queue().next(), stamp, generation)
+    pub fn submit(&self, app: &AppServices, generation: u64) -> Result<()> {
+        self.submit_with(|| app.queue().next(), generation)
     }
     fn submit_with(
         &self,
         prepare: impl FnOnce() -> std::result::Result<Ticket<QueueStart>, AppError>,
-        stamp: crate::model::StateStamp,
         generation: u64,
     ) -> Result<()> {
         ensure!(
@@ -85,11 +65,7 @@ impl Next {
         };
         if self
             .sender
-            .try_send(Some(Pending {
-                ticket,
-                stamp,
-                generation,
-            }))
+            .try_send(Some(Pending { ticket, generation }))
             .is_err()
         {
             self.busy.store(false, Ordering::Release);
@@ -116,7 +92,6 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let next = Next::start(
             &workers,
-            client.playback.clone(),
             client.reads.clone(),
             Arc::new(AtomicU64::new(0)),
             stop,
@@ -134,16 +109,11 @@ mod tests {
                 Err(AppError::Cancelled)
             })
             .unwrap();
-        next.submit_with(|| Ok(held), client.playback.lock().unwrap().stamp(), 0)
-            .unwrap();
+        next.submit_with(|| Ok(held), 0).unwrap();
         observed.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(
-            next.submit_with(
-                || panic!("busy next must reject before admission"),
-                client.playback.lock().unwrap().stamp(),
-                0
-            )
-            .is_err()
+            next.submit_with(|| panic!("busy next must reject before admission"), 0)
+                .is_err()
         );
 
         // Exercise the actual client transport lane without requiring output

@@ -93,8 +93,8 @@ impl StatisticsView {
         }
     }
     fn sync_library(&mut self, cx: &mut Context<Self>) {
-        let library = self.client.catalog.lock().ok().map(|c| c.library.clone());
-        if let Some(library) = library.filter(|v| !Arc::ptr_eq(v, &self.library)) {
+        let library = self.client.state.snapshot().catalog.clone().library.clone();
+        if !Arc::ptr_eq(&library, &self.library) {
             self.library = library.clone();
             self.summary = Default::default();
             self.derivations.replace(library);

@@ -19,11 +19,11 @@ pub(super) struct State {
 impl LibraryView {
     pub(super) fn draggable(&self, cx: &App) -> bool {
         matches!(self.route, Route::Playlist(_))
-            && self.playlist.is_some()
+            && self.playlist.detail.is_some()
             && self.search.read(cx).value().trim().is_empty()
             && !self.selection.active
             && self.mutation.is_none()
-            && self.playlist_task.is_none()
+            && !self.playlist.loading
             && crate::track_sort::preference("playlist", false, cx)
                 == crate::track_sort::Sort::default()
     }
@@ -36,13 +36,13 @@ impl LibraryView {
         if !self.draggable(cx) {
             return row;
         }
-        let Some(detail) = &self.playlist else {
+        let Some(detail) = &self.playlist.detail else {
             return row;
         };
         let Route::Playlist(playlist) = &self.route else {
             return row;
         };
-        let track = &self.catalog.library.tracks[index];
+        let track = &self.snapshot.catalog.library.tracks[index];
         let drag = Drag {
             source: cx.entity_id(),
             playlist: playlist.clone(),
@@ -122,7 +122,7 @@ impl LibraryView {
         let before = self
             .visible
             .get(gap)
-            .map(|&i| self.catalog.library.tracks[i].media_id.clone());
+            .map(|&i| self.snapshot.catalog.library.tracks[i].media_id.clone());
         let app = self.client.services.clone();
         let drag = drag.clone();
         let work = cx.background_executor().spawn(async move {

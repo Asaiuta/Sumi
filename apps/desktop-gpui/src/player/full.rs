@@ -36,7 +36,7 @@ impl PlayerView {
         let fullscreen_cover = preferences.fullscreen_cover;
         let blur = preferences.player_background == crate::preferences::PlayerBackground::Blur;
         let centered = (self.pure
-            || (self.lyrics.lines.is_empty() && preferences.auto_center_cover))
+            || (self.snapshot.lyrics.lines.is_empty() && preferences.auto_center_cover))
             && !self.queue
             && !fullscreen_cover;
         let layout = FullLayout::new(
@@ -61,7 +61,11 @@ impl PlayerView {
 
         let controls_alpha = motion::transition(
             "immersive-controls",
-            if self.immersive { 0. } else { 1. },
+            if self.immersive.read(cx).active() {
+                0.
+            } else {
+                1.
+            },
             crate::controls::standard(400),
             window,
             cx,
@@ -80,7 +84,11 @@ impl PlayerView {
         );
         let scale = motion::transition(
             "cover-play-scale",
-            if self.playback.playing { 1. } else { 0.9 },
+            if self.snapshot.playback.playing {
+                1.
+            } else {
+                0.9
+            },
             spring_cover(),
             window,
             cx,
@@ -137,16 +145,16 @@ impl PlayerView {
                         blur,
                         fullscreen_cover,
                         ink,
-                        source: if self.playback.track_id.is_some() {
+                        source: if self.snapshot.playback.track_id.is_some() {
                             "ONLINE"
                         } else {
                             "LOCAL"
                         },
-                        title: self.playback.title.clone(),
-                        artist: self.playback.artist.clone(),
-                        album: self.playback.album.clone(),
+                        title: self.snapshot.playback.title.clone(),
+                        artist: self.snapshot.playback.artist.clone(),
+                        album: self.snapshot.playback.album.clone(),
                         quality: self.quality(),
-                        lyric_format: self.lyrics.format,
+                        lyric_format: self.snapshot.lyrics.format,
                     },
                     images: images.images,
                     info_height: info_height.clone(),
@@ -177,8 +185,9 @@ impl PlayerView {
                     cx.notify();
                 }
                 this.reset_immersive(cx);
-                if this.immersive {
-                    this.immersive = false;
+                if this.immersive.read(cx).active() {
+                    this.immersive.update(cx, |mode, cx| mode.reveal(cx));
+                    this.sync_spectrum(cx);
                     cx.notify();
                 }
             }))
@@ -225,7 +234,7 @@ impl PlayerView {
                         )
                         .glyph(20.)
                         .hover_fill(0.1)
-                        .disabled(fullscreen_cover || self.lyrics.lines.is_empty())
+                        .disabled(fullscreen_cover || self.snapshot.lyrics.lines.is_empty())
                         .opacity(if self.pure { 0.4 } else { 1. })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.pure = !this.pure;
@@ -297,30 +306,27 @@ impl PlayerView {
                 .on_hover(cx.listener(|this, hovered, _, cx| {
                     this.bar_hovered = *hovered;
                     this.reset_immersive(cx);
-                    this.immersive = false;
+                    this.immersive.update(cx, |mode, cx| mode.reveal(cx));
+                    this.sync_spectrum(cx);
                     cx.notify();
                 })),
         )
     }
 
     fn quality(&self) -> &'static str {
-        if self.playback.track_id.is_some() {
-            "—"
-        } else {
-            self.quality
-        }
+        super::current_quality(&self.snapshot)
     }
 
     fn bottom_bar(&self, layout: &FullLayout, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let ink = self.ink;
         let progress_width = ((layout.width - 32.) * 0.35).clamp(360., 480.) - 88.;
         let left = (layout.width - progress_width) / 2.;
-        let tag_height = if self.playback.ab_loop.enabled {
+        let tag_height = if self.snapshot.playback.ab_loop.enabled {
             20.
         } else {
             0.
         };
-        let add_target = playlist_target(&self.playback);
+        let add_target = playlist_target(&self.snapshot.playback);
         div()
             .absolute()
             .left_0()
@@ -342,12 +348,12 @@ impl PlayerView {
                             40.,
                             ink,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.mode(false, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.mode(false, window, cx))),
                     )
                     .child(crate::likes::for_track(
                         "full-like",
                         &self.client,
-                        crate::likes::playback_id(&self.playback),
+                        crate::likes::playback_id(&self.snapshot.playback),
                         40.,
                         20.,
                         ink,
@@ -366,7 +372,7 @@ impl PlayerView {
                     )
                     .when(crate::downloads::enabled(cx), |el| {
                         el.when_some(
-                            crate::downloads::playback_track(&self.playback),
+                            crate::downloads::playback_track(&self.snapshot.playback),
                             |el, track| {
                                 el.child(
                                     circle(
@@ -461,12 +467,12 @@ impl PlayerView {
         let offset = cx
             .global::<crate::preferences::Preferences>()
             .lyric_offsets
-            .get(&self.playback);
+            .get(&self.snapshot.playback);
         slider.update(cx, |slider, cx| {
-            slider.set_lyrics(self.lyrics.lines.clone(), offset);
+            slider.set_lyrics(self.snapshot.lyrics.lines.clone(), offset);
             slider.configure(
                 None,
-                self.playback.duration,
+                self.snapshot.playback.duration,
                 crate::value_slider::SliderStyle {
                     ink: rail.ink,
                     track: tint(

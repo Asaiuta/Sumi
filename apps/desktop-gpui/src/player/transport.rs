@@ -18,28 +18,32 @@ pub(super) struct Transport {
     layout: TransportLayout,
     state: State,
     color: u32,
+    _updates: Task<()>,
 }
 impl Transport {
-    pub fn new(layout: TransportLayout) -> Self {
+    pub fn new(client: Arc<Client>, layout: TransportLayout, cx: &mut Context<Self>) -> Self {
+        let updates = client.updates.subscribe(crate::updates::PLAYBACK);
+        let playback = client.state.snapshot().playback.clone();
+        let source = client.clone();
+        let task = cx.spawn(async move |this, cx| {
+            while updates.recv().await.is_ok() {
+                let playback = source.state.snapshot().playback.clone();
+                if this
+                    .update(cx, |this, cx| this.update_playback(&playback, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         Self {
             layout,
-            state: State {
-                playing: false,
-                heartbeat: false,
-                fm: false,
-                shuffle: ShuffleMode::Off,
-                repeat: RepeatMode::Off,
-            },
+            state: State::from_playback(&playback),
             color: 0,
+            _updates: task,
         }
     }
-    pub fn configure(
-        &mut self,
-        playback: &Playback,
-        layout: TransportLayout,
-        color: u32,
-        cx: &mut Context<Self>,
-    ) {
+    fn update_playback(&mut self, playback: &Playback, cx: &mut Context<Self>) {
         let next = State {
             playing: playback.playing,
             heartbeat: playback.heartbeat,
@@ -47,8 +51,13 @@ impl Transport {
             shuffle: playback.shuffle,
             repeat: playback.repeat,
         };
-        if self.state != next || self.layout != layout || self.color != color {
+        if self.state != next {
             self.state = next;
+            cx.notify();
+        }
+    }
+    pub fn configure(&mut self, layout: TransportLayout, color: u32, cx: &mut Context<Self>) {
+        if self.layout != layout || self.color != color {
             self.layout = layout;
             self.color = color;
             cx.notify();
@@ -189,6 +198,18 @@ impl Transport {
                 )
                 .disabled(self.state.fm),
             )
+    }
+}
+
+impl State {
+    fn from_playback(playback: &Playback) -> Self {
+        Self {
+            playing: playback.playing,
+            heartbeat: playback.heartbeat,
+            fm: playback.fm.is_some(),
+            shuffle: playback.shuffle,
+            repeat: playback.repeat,
+        }
     }
 }
 impl Render for Transport {

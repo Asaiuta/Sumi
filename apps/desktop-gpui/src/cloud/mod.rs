@@ -51,6 +51,14 @@ impl MatchExit {
     }
 }
 
+#[derive(Default)]
+struct MatchState {
+    dialog: Option<matching::MatchDialog>,
+    lane: LatestRequest<String>,
+    task: Option<Task<()>>,
+    exit: MatchExit,
+}
+
 struct DeleteConfirmation {
     targets: Vec<(sumi_app::TrackId, String)>,
     focus: FocusHandle,
@@ -143,10 +151,7 @@ pub struct CloudView {
     picker: Entity<crate::playlist_picker::PlaylistPicker>,
     deletion: DeleteConfirmation,
     mutation: Option<Task<()>>,
-    matching: Option<matching::MatchDialog>,
-    match_lane: LatestRequest<String>,
-    match_task: Option<Task<()>>,
-    match_exit: MatchExit,
+    matching: MatchState,
     upload: Entity<upload::UploadDialog>,
     provider_dirty: bool,
     _account: Subscription,
@@ -239,10 +244,7 @@ impl CloudView {
             picker,
             deletion: DeleteConfirmation::new(cx),
             mutation: None,
-            matching: None,
-            match_lane: LatestRequest::default(),
-            match_task: None,
-            match_exit: MatchExit::default(),
+            matching: MatchState::default(),
             provider_dirty: false,
             _account: account_sub,
             _providers: providers_task,
@@ -323,7 +325,7 @@ impl CloudView {
         self.scroll.reset();
     }
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.mutation.is_some() || self.matching.is_some() {
+        if self.mutation.is_some() || self.matching.dialog.is_some() {
             return;
         }
         self.reset(cx);
@@ -331,7 +333,7 @@ impl CloudView {
         cx.notify();
     }
     fn refresh_providers(&mut self, cx: &mut Context<Self>) {
-        if !self.provider_dirty || self.mutation.is_some() || self.matching.is_some() {
+        if !self.provider_dirty || self.mutation.is_some() || self.matching.dialog.is_some() {
             return;
         }
         self.provider_dirty = false;
@@ -459,6 +461,26 @@ impl CloudView {
                 cx.notify();
             },
         );
+        cx.notify();
+    }
+}
+
+#[cfg(all(windows, feature = "native-probe"))]
+impl CloudView {
+    pub(crate) fn probe_row_menu(&mut self, artwork_key: String, cx: &mut Context<Self>) {
+        self.lane.invalidate();
+        self.loading = false;
+        self.error = None;
+        self.more = false;
+        self.user = Some(7);
+        self.account_revision = self.account.read(cx).revision();
+        self.tracks = vec![crate::list_actions::probe::track(artwork_key)];
+        self.identities = self.tracks.iter().map(|t| t.id).collect();
+        self.count = self.tracks.len();
+        self.index = crate::list_actions::probe::index(&self.tracks);
+        self.query.clear();
+        self.scroll.reset();
+        self.filter(cx);
         cx.notify();
     }
 }

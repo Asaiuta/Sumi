@@ -176,13 +176,13 @@ impl AudioPlayer {
 
     /// Get noise shaper curve name.
     pub fn get_noise_shaper_curve(&self) -> String {
-        format!("{:?}", *self.shared_state.noise_shaper_curve.read())
+        format!("{:?}", *self.shared_state.dsp.noise_shaper_curve.read())
     }
 
     /// Set noise shaper curve.
     pub fn set_noise_shaper_curve(&self, curve: NoiseShaperCurve) -> Result<(), String> {
         self.lockfree_noise_shaper_params.set_curve(curve);
-        *self.shared_state.noise_shaper_curve.write() = curve;
+        *self.shared_state.dsp.noise_shaper_curve.write() = curve;
         self.cmd_tx
             .send(super::AudioCommand::SetNoiseShaperCurve { curve })
             .map_err(|e| format!("Failed to send SetNoiseShaperCurve command: {}", e))

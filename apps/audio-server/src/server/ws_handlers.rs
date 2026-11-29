@@ -150,7 +150,10 @@ async fn websocket(
                     match event {
                         Ok(payload) => {
                             let position = matches!(payload, Event::Position { .. });
-                            if handle_broadcast_ws_event(&mut session, payload, &mut last_preload_sent).await.is_err() {
+                            if handle_broadcast_ws_event(data.as_ref(), &mut session, payload, &mut last_preload_sent)
+                                .await
+                                .is_err()
+                            {
                                 break;
                             }
                             if position {
@@ -159,8 +162,72 @@ async fn websocket(
                         }
                         Err(broadcast::error::RecvError::Lagged(skipped)) => {
                             log::warn!("WebSocket client skipped {} backend event(s)", skipped);
-                            let snapshot = settings.borrow().clone();
-                            if session.text(ws_events::audio_settings_changed(&snapshot).to_string()).await.is_err() {
+                            last_preload_sent = false;
+
+                            // Drop only the backlog present at recovery start; a fixed
+                            // iteration count avoids waiting on a busy publisher.
+                            const MAX_LAGGED_DRAIN: usize = 256;
+                            let queued = event_rx.len().min(MAX_LAGGED_DRAIN);
+                            let mut channel_closed = false;
+                            for _ in 0..queued {
+                                match event_rx.try_recv() {
+                                    Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+                                    Err(broadcast::error::TryRecvError::Empty) => break,
+                                    Err(broadcast::error::TryRecvError::Closed) => {
+                                        channel_closed = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if channel_closed {
+                                break;
+                            }
+
+                            let playback_snapshot = match data.playback().snapshot() {
+                                Ok(ticket) => match ticket.result().await {
+                                    Ok(snapshot) => snapshot,
+                                    Err(error) => {
+                                        log::warn!(
+                                            "Failed to recover playback state after WebSocket lag: {error}"
+                                        );
+                                        break;
+                                    }
+                                },
+                                Err(error) => {
+                                    log::warn!(
+                                        "Failed to request playback state after WebSocket lag: {error}"
+                                    );
+                                    break;
+                                }
+                            };
+                            let track_changed = ws_events::track_changed(
+                                &playback_snapshot,
+                                playback_snapshot.file_path.clone(),
+                                playback_snapshot.duration,
+                            );
+                            if session.text(track_changed.to_string()).await.is_err() {
+                                break;
+                            }
+                            let queue_updated = ws_events::queue_updated();
+                            if session.text(queue_updated.to_string()).await.is_err() {
+                                break;
+                            }
+                            let timestamp = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|duration| duration.as_millis() as u64)
+                                .unwrap_or(0);
+                            let history_updated = ws_events::playback_history_updated(timestamp);
+                            if session.text(history_updated.to_string()).await.is_err() {
+                                break;
+                            }
+                            let likes_updated = ws_events::local_likes_updated();
+                            if session.text(likes_updated.to_string()).await.is_err() {
+                                break;
+                            }
+                            let settings_snapshot = settings.borrow().clone();
+                            let settings_changed =
+                                ws_events::audio_settings_changed(&settings_snapshot);
+                            if session.text(settings_changed.to_string()).await.is_err() {
                                 break;
                             }
                         }
@@ -230,6 +297,7 @@ async fn websocket(
 }
 
 async fn handle_broadcast_ws_event(
+    services: &AppServices,
     session: &mut actix_ws::Session,
     payload: Event,
     last_preload_sent: &mut bool,
@@ -238,8 +306,29 @@ async fn handle_broadcast_ws_event(
         *last_preload_sent = false;
         return Ok(());
     }
-    let Some(payload) = ws_events::from_application(&payload) else {
-        return Ok(());
+    let payload = match payload {
+        Event::TrackChanged(_) => {
+            let snapshot = match services.playback().snapshot() {
+                Ok(ticket) => match ticket.result().await {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => {
+                        log::warn!("Failed to read playback state for WebSocket event: {error}");
+                        return Err(());
+                    }
+                },
+                Err(error) => {
+                    log::warn!("Failed to request playback state for WebSocket event: {error}");
+                    return Err(());
+                }
+            };
+            ws_events::track_changed(&snapshot, snapshot.file_path.clone(), snapshot.duration)
+        }
+        event => {
+            let Some(payload) = ws_events::from_application(&event) else {
+                return Ok(());
+            };
+            payload
+        }
     };
     session.text(payload.to_string()).await.map_err(|_| ())
 }

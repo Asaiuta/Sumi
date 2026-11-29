@@ -497,6 +497,8 @@ async fn send_file(
         prepared.md5.clone(),
         active.cancel.clone(),
         active.sent.clone(),
+        active.changed.clone(),
+        active.last_progress.clone(),
     ));
     let request = client
         .post(url.clone())
@@ -539,6 +541,8 @@ fn file_stream(
     expected_md5: String,
     cancel: Cancellation,
     sent: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    changed: tokio::sync::watch::Sender<u64>,
+    last_progress: std::sync::Arc<parking_lot::Mutex<Option<std::time::Instant>>>,
 ) -> impl futures_util::Stream<Item = Result<Vec<u8>, std::io::Error>> + Send + 'static {
     struct State {
         file: tokio::fs::File,
@@ -548,6 +552,8 @@ fn file_stream(
         hash: Md5,
         cancel: Cancellation,
         sent: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        changed: tokio::sync::watch::Sender<u64>,
+        last_progress: std::sync::Arc<parking_lot::Mutex<Option<std::time::Instant>>>,
     }
     let state = State {
         file,
@@ -557,6 +563,8 @@ fn file_stream(
         hash: Md5::new(),
         cancel,
         sent,
+        changed,
+        last_progress,
     };
     futures_util::stream::try_unfold(state, |mut state| async move {
         state
@@ -584,7 +592,18 @@ fn file_stream(
         bytes.truncate(count);
         state.remaining -= count as u64;
         state.hash.update(&bytes);
-        state.sent.fetch_add(count as u64, Ordering::Relaxed);
+        let sent = state.sent.fetch_add(count as u64, Ordering::Relaxed) + count as u64;
+        let now = std::time::Instant::now();
+        let mut last_progress = state.last_progress.lock();
+        if last_progress.is_none_or(|last| now.duration_since(last) >= Duration::from_millis(200))
+            || sent >= state.expected_size
+        {
+            state
+                .changed
+                .send_modify(|revision| *revision = revision.wrapping_add(1));
+            *last_progress = Some(now);
+        }
+        drop(last_progress);
         Ok(Some((bytes, state)))
     })
 }
@@ -664,6 +683,8 @@ mod tests {
             id,
             cancel: Cancellation::default(),
             sent: std::sync::Arc::new(AtomicU64::new(0)),
+            changed: tokio::sync::watch::channel(0).0,
+            last_progress: std::sync::Arc::new(parking_lot::Mutex::new(None)),
         }
     }
 

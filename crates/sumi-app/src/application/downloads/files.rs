@@ -413,6 +413,7 @@ mod tests {
                 cover_url: None,
                 duration_secs: None,
                 download_max_level: None,
+                provider_metadata: crate::application::catalog::ProviderTrackMetadata::Ncm,
             }],
             settings,
             None,
@@ -561,11 +562,12 @@ mod tests {
         fs::remove_file(renamed.path.with_extension("lrc")).unwrap();
         remove_owned(&renamed.owned).unwrap();
         assert!(!dir.join("Song (1).lrc").exists());
-        assert!(fs::read_dir(&dir).unwrap().all(|e| !e
-            .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .starts_with(".sumi")));
+        assert!(fs::read_dir(&dir).unwrap().all(|e| {
+            !e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".sumi")
+        }));
         fs::remove_dir_all(dir).unwrap();
     }
 

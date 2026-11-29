@@ -1,5 +1,6 @@
 use super::MAX_FILE_BYTES;
 use crate::application::{jobs::Cancellation, AppError};
+use parking_lot::Mutex;
 use reqwest::{header, Client, StatusCode};
 use std::{
     path::Path,
@@ -7,11 +8,55 @@ use std::{
     time::Duration,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::watch;
 
-#[derive(Default)]
 pub(crate) struct Meter {
     pub received: AtomicU64,
     pub total: AtomicU64,
+    job_id: i64,
+    updates: watch::Sender<super::Progress>,
+    last_update: Mutex<Option<std::time::Instant>>,
+}
+impl Default for Meter {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+impl Meter {
+    pub(crate) fn new(job_id: i64) -> Self {
+        let (updates, _) = watch::channel(super::Progress {
+            job_id,
+            ..Default::default()
+        });
+        Self {
+            received: AtomicU64::new(0),
+            total: AtomicU64::new(0),
+            job_id,
+            updates,
+            last_update: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn subscribe(&self) -> watch::Receiver<super::Progress> {
+        self.updates.subscribe()
+    }
+
+    pub(crate) fn update(&self, received: u64, total: u64) {
+        self.received.store(received, Ordering::Relaxed);
+        self.total.store(total, Ordering::Relaxed);
+        let now = std::time::Instant::now();
+        let mut last_update = self.last_update.lock();
+        if last_update.is_none_or(|last| now.duration_since(last) >= Duration::from_millis(200))
+            || (total > 0 && received >= total)
+        {
+            self.updates.send_replace(super::Progress {
+                job_id: self.job_id,
+                received,
+                total,
+            });
+            *last_update = Some(now);
+        }
+    }
 }
 pub(crate) struct Resume {
     pub validator: Option<String>,
@@ -56,7 +101,7 @@ pub(crate) async fn download(
         Ok(_) => {
             return Err(AppError::Failed(
                 "Download temporary is not a regular file".into(),
-            ))
+            ));
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
         Err(error) => return Err(io(error)),
@@ -165,8 +210,7 @@ pub(crate) async fn download(
             .map_err(io)?;
         resume.validator = validator;
         checkpoint(resume.validator.clone()).await?;
-        meter.received.store(start, Ordering::Relaxed);
-        meter.total.store(total.unwrap_or(0), Ordering::Relaxed);
+        meter.update(start, total.unwrap_or(0));
         let mut extension = extension(&content, url);
         let mut received = start;
         let mut first = start == 0;
@@ -189,7 +233,7 @@ pub(crate) async fn download(
                 ));
             }
             file.write_all(&chunk).await.map_err(io)?;
-            meter.received.store(received, Ordering::Relaxed);
+            meter.update(received, total.unwrap_or(0));
         }
         if received == 0 || total.is_some_and(|v| v != received) {
             return Err(AppError::Upstream("下载文件为空或不完整".into()));

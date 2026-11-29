@@ -200,6 +200,7 @@ mod tests {
         crate::app_database::QueueEntryRecord {
             track_id: None,
             online_user_id: None,
+            provider_metadata_json: None,
             queue_id: "active".to_string(),
             entry_id,
             position_index: entry_id,
@@ -288,9 +289,9 @@ mod tests {
         let mut subscription = changes.subscribe();
         assert_eq!(subscription.initial.accounts, 1);
         drop(changes);
-        assert_eq!(
+        assert!(matches!(
             subscription.changed().await,
             Err(super::super::AppError::Closing)
-        );
+        ));
     }
 }

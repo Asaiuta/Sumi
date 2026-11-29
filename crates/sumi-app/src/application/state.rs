@@ -4,8 +4,11 @@
 use super::analysis::{AnalysisCancelToken, AnalysisRuntime};
 use super::playback;
 use crate::{
-    app_database::AppDatabase, audio_settings::AudioSettingsCoordinator,
-    loudness_db::LoudnessDatabase, player::AudioPlayer, runtime::RuntimePaths,
+    app_database::AppDatabase,
+    audio_settings::AudioSettingsCoordinator,
+    loudness_db::LoudnessDatabase,
+    player::{AudioPlayer, SharedState},
+    runtime::RuntimePaths,
     webdav::WebDavConfig,
 };
 use parking_lot::Mutex;
@@ -43,7 +46,10 @@ pub struct AppState {
     pub(crate) db_jobs: Arc<crate::application::jobs::Jobs>,
     pub(crate) lyric_library: super::assets::library::LocalLyricLibrary,
     pub(crate) tag_jobs: crate::application::jobs::Jobs,
-    pub player: Mutex<AudioPlayer>,
+    /// Serializes commands and access to control-owned settings.
+    pub(crate) player: Mutex<AudioPlayer>,
+    /// Same runtime as `player`; telemetry and atomic controls do not take its mutex.
+    pub(crate) player_shared: Arc<SharedState>,
     pub webdav_config: Mutex<WebDavConfig>,
     pub app_db: Arc<AppDatabase>,
     /// Single writer for persistent and runtime audio settings.

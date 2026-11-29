@@ -177,16 +177,12 @@ impl LikedView {
             )
     }
     fn local_row(&self, row: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let t = &self.catalog.library.tracks[self.visible[row]];
-        let menu_catalog = self.catalog.library.clone();
+        let t = &self.snapshot.catalog.library.tracks[self.visible[row]];
+        let menu_catalog = self.snapshot.catalog.library.clone();
         let index = self.visible[row];
         let actions = self.row_actions.downgrade();
         let client = self.client.clone();
-        let current = self
-            .client
-            .playback
-            .lock()
-            .is_ok_and(|p| p.media_id.as_deref() == Some(t.media_id.as_str()));
+        let current = self.snapshot.playback.media_id.as_deref() == Some(t.media_id.as_str());
         let link = |id: ElementId, text: String, route: Route, cx: &mut Context<Self>| {
             div()
                 .id(id)
@@ -292,18 +288,86 @@ impl LikedView {
         let content = div().child(label(message.to_owned()));
         crate::surface::state(Some(Icon::Heart), content, failed, cx)
     }
+
+    fn list_row(
+        &self,
+        row: usize,
+        count: usize,
+        current_song: Option<sumi_app::TrackId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if row == count {
+            return crate::paged_list::footer(crate::tr!("cloud.no_more"), cx).into_any_element();
+        }
+        if !self.online {
+            return self.local_row(row, window, cx);
+        }
+
+        let id = self.remote[self.visible[row]].id.track();
+        let view = cx.entity().downgrade();
+        let actions = self.row_actions.downgrade();
+        let client = self.client.clone();
+        let activate = cx.listener(move |this, _, _, cx| {
+            if this.selection.active {
+                this.toggle_row(row, cx);
+            } else if let Some(id) = this.remote[this.visible[row]].id.track() {
+                this.client.play_online(id);
+            }
+        });
+        let row_element = crate::online_track::presentation(
+            &self.remote[self.visible[row]],
+            row,
+            current_song,
+            &self.client,
+            crate::online_track::PresentationOptions {
+                show_album: true,
+                metadata_links: !self.selection.active,
+            },
+            window,
+            cx,
+        )
+        .render_selection(
+            self.selection.active.then(|| self.row_selected(row)),
+            window,
+            cx,
+            activate,
+        );
+        crate::online_track::selection_or_double_click(
+            row_element,
+            cx,
+            |this| this.selection.active,
+            move |this, cx| this.toggle_row(row, cx),
+            move |this, _| {
+                if let Some(id) = this.remote[this.visible[row]].id.track() {
+                    this.client.play_online(id);
+                }
+            },
+        )
+        .context_menu(move |menu, _, cx| {
+            let target = view
+                .read_with(cx, |this, _| {
+                    this.visible
+                        .get(row)
+                        .and_then(|&index| this.remote.get(index))
+                        .filter(|entry| entry.id.track() == id)
+                        .map(|entry| crate::list_actions::Target::online(entry))
+                })
+                .ok()
+                .flatten();
+            let Some(target) = target else {
+                return menu;
+            };
+            crate::list_actions::menu(menu, target, client.clone(), actions.clone(), cx)
+        })
+        .into_any_element()
+    }
 }
 impl Render for LikedView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.visible.len();
         let current_song = (self.online && count > 0)
-            .then(|| {
-                self.client
-                    .playback
-                    .lock()
-                    .ok()
-                    .and_then(|playback| playback.track_id)
-            })
+            .then_some(self.snapshot.playback.track_id)
             .flatten();
         self.scroll
             .sync(count, 1, px(crate::track_row::row_height(cx)));
@@ -333,77 +397,7 @@ impl Render for LikedView {
             div().flex_1().min_h_0().pr(px(6.)).child(
                 self.scroll
                     .render("liked-list", cx, move |this, row, window, cx| {
-                        if row == count {
-                            return crate::paged_list::footer(crate::tr!("cloud.no_more"), cx)
-                                .into_any_element();
-                        }
-                        if this.online {
-                            let id = this.remote[this.visible[row]].id.track();
-                            let view = cx.entity().downgrade();
-                            let actions = this.row_actions.downgrade();
-                            let client = this.client.clone();
-                            let activate = cx.listener(move |this, _, _, cx| {
-                                if this.selection.active {
-                                    this.toggle_row(row, cx);
-                                } else if let Some(id) = this.remote[this.visible[row]].id.track() {
-                                    this.client.play_online(id);
-                                }
-                            });
-                            let row_element = crate::online_track::presentation(
-                                &this.remote[this.visible[row]],
-                                row,
-                                current_song,
-                                &this.client,
-                                crate::online_track::PresentationOptions {
-                                    show_album: true,
-                                    metadata_links: !this.selection.active,
-                                },
-                                window,
-                                cx,
-                            )
-                            .render_selection(
-                                this.selection.active.then(|| this.row_selected(row)),
-                                window,
-                                cx,
-                                activate,
-                            );
-                            crate::online_track::selection_or_double_click(
-                                row_element,
-                                cx,
-                                |this| this.selection.active,
-                                move |this, cx| this.toggle_row(row, cx),
-                                move |this, _| {
-                                    if let Some(id) = this.remote[this.visible[row]].id.track() {
-                                        this.client.play_online(id);
-                                    }
-                                },
-                            )
-                            .context_menu(move |menu, _, cx| {
-                                let target = view
-                                    .read_with(cx, |this, _| {
-                                        this.visible
-                                            .get(row)
-                                            .and_then(|&index| this.remote.get(index))
-                                            .filter(|entry| entry.id.track() == id)
-                                            .map(crate::list_actions::Target::online)
-                                    })
-                                    .ok()
-                                    .flatten();
-                                let Some(target) = target else {
-                                    return menu;
-                                };
-                                crate::list_actions::menu(
-                                    menu,
-                                    target,
-                                    client.clone(),
-                                    actions.clone(),
-                                    cx,
-                                )
-                            })
-                            .into_any_element()
-                        } else {
-                            this.local_row(row, window, cx)
-                        }
+                        this.list_row(row, count, current_song, window, cx)
                     })
                     .h_full(),
             ),

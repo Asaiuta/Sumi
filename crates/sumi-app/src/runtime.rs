@@ -5,12 +5,19 @@ use std::path::{Path, PathBuf};
 
 pub use audio_engine_core::runtime::flush_subnormal_sample;
 pub use audio_runtime_paths::{
-    ENV_APP_DATA_LEGACY, ENV_AUDIO_APP_DATA_DIR, ENV_AUDIO_APP_DB_PATH, ENV_AUDIO_CACHE_DIR,
-    ENV_AUDIO_LOG_DIR, ENV_AUDIO_LOUDNESS_DB_PATH, ENV_AUDIO_SETTINGS_PATH, FILE_AUDIO_SETTINGS,
-    FILE_ONLINE_SETTINGS,
+    ENV_AUDIO_APP_DATA_DIR, ENV_AUDIO_APP_DB_PATH, ENV_AUDIO_CACHE_DIR, ENV_AUDIO_LOG_DIR,
+    ENV_AUDIO_LOUDNESS_DB_PATH, ENV_AUDIO_SETTINGS_PATH, FILE_AUDIO_SETTINGS, FILE_ONLINE_SETTINGS,
 };
 
 const DEFAULT_APP_DIR_NAME: &str = "AudioPlayer";
+
+static PANIC_HOOK: std::sync::Once = std::sync::Once::new();
+// The callback hook cannot format or log; a later non-real-time panic log reports this count.
+static DEFERRED_AUDIO_PANICS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+thread_local! {
+    static REALTIME_AUDIO_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// Initialize both float mode and the operating system's audio scheduling
 /// class once on the actual output thread, before entering the callback guard.
@@ -18,6 +25,7 @@ pub fn audio_thread_init() {
     audio_engine_core::runtime::audio_thread_init();
     #[cfg(windows)]
     realtime::initialize();
+    REALTIME_AUDIO_THREAD.with(|is_audio_thread| is_audio_thread.set(true));
 }
 
 #[cfg(windows)]
@@ -103,28 +111,21 @@ impl RuntimePaths {
     }
 
     pub fn resolve() -> Self {
-        let app_data_dir = read_path_env(ENV_AUDIO_APP_DATA_DIR)
-            .or_else(|| read_path_env(ENV_APP_DATA_LEGACY))
-            .unwrap_or_else(default_app_data_dir);
-        let cache_dir =
-            read_path_env(ENV_AUDIO_CACHE_DIR).unwrap_or_else(|| app_data_dir.join("cache"));
-        let log_dir = read_path_env(ENV_AUDIO_LOG_DIR).unwrap_or_else(|| app_data_dir.join("logs"));
-        let settings_path = read_path_env(ENV_AUDIO_SETTINGS_PATH)
-            .unwrap_or_else(|| app_data_dir.join(FILE_AUDIO_SETTINGS));
-        let loudness_db_path = read_path_env(ENV_AUDIO_LOUDNESS_DB_PATH)
-            .unwrap_or_else(|| app_data_dir.join("loudness_cache.db"));
-        let app_db_path = read_path_env(ENV_AUDIO_APP_DB_PATH)
-            .unwrap_or_else(|| app_data_dir.join("app_state.db"));
-
-        Self {
-            app_data_dir,
-            cover_cache_dir: cache_dir.join("local-cover-art"),
-            cache_dir,
-            log_dir,
-            settings_path,
-            loudness_db_path,
-            app_db_path,
-        }
+        let app_data_dir =
+            read_path_env(ENV_AUDIO_APP_DATA_DIR).unwrap_or_else(default_app_data_dir);
+        let mut paths = Self::in_directory(app_data_dir);
+        let default_cache_dir = paths.app_data_dir.join("cache");
+        paths.cache_dir = read_path_env(ENV_AUDIO_CACHE_DIR).unwrap_or(default_cache_dir);
+        paths.cover_cache_dir = paths.cache_dir.join("local-cover-art");
+        paths.log_dir =
+            read_path_env(ENV_AUDIO_LOG_DIR).unwrap_or_else(|| paths.app_data_dir.join("logs"));
+        paths.settings_path = read_path_env(ENV_AUDIO_SETTINGS_PATH)
+            .unwrap_or_else(|| paths.app_data_dir.join(FILE_AUDIO_SETTINGS));
+        paths.loudness_db_path = read_path_env(ENV_AUDIO_LOUDNESS_DB_PATH)
+            .unwrap_or_else(|| paths.app_data_dir.join("loudness.db"));
+        paths.app_db_path = read_path_env(ENV_AUDIO_APP_DB_PATH)
+            .unwrap_or_else(|| paths.app_data_dir.join("app.db"));
+        paths
     }
 
     pub fn ensure(&self) -> Result<(), String> {
@@ -179,15 +180,41 @@ pub fn init_file_logger(paths: &RuntimePaths) -> Result<(), String> {
     builder.target(env_logger::Target::Pipe(Box::new(TeeWriter::new(log_file))));
     builder
         .try_init()
-        .map_err(|e| format!("Failed to initialize logger: {}", e))
+        .map_err(|e| format!("Failed to initialize logger: {}", e))?;
+    install_panic_hook();
+    Ok(())
+}
+
+fn install_panic_hook() {
+    PANIC_HOOK.call_once(|| {
+        std::panic::set_hook(Box::new(|panic| {
+            if REALTIME_AUDIO_THREAD
+                .try_with(|is_audio_thread| is_audio_thread.get())
+                .unwrap_or(false)
+            {
+                DEFERRED_AUDIO_PANICS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return;
+            }
+
+            let current = std::thread::current();
+            let thread_name = current.name().unwrap_or("unnamed");
+            let deferred_audio_panics =
+                DEFERRED_AUDIO_PANICS.swap(0, std::sync::atomic::Ordering::Relaxed);
+            log::error!(
+                "Panic on thread '{}' ({:?}); deferred audio-thread panics={}: {}",
+                thread_name,
+                current.id(),
+                deferred_audio_panics,
+                panic
+            );
+        }));
+    });
 }
 
 fn read_path_env(key: &str) -> Option<PathBuf> {
-    env::var(key)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    env::var_os(key)
         .map(PathBuf::from)
+        .filter(|value| !value.as_os_str().is_empty())
 }
 
 fn default_app_data_dir() -> PathBuf {

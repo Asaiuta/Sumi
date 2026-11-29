@@ -2,8 +2,10 @@ use super::*;
 use crate::decoder::TrackMetadata;
 use crate::webdav::WebDavConfig;
 use crate::TrackId;
+use rusqlite::params;
 use std::collections::HashSet;
 use std::fs;
+use std::sync::Arc;
 
 fn add_library_membership(db: &AppDatabase, root_id: i64, media_id: &str) {
     let conn = db.conn.lock().unwrap();
@@ -23,6 +25,45 @@ fn table_row_count(db: &AppDatabase, table: &str) -> i64 {
         row.get(0)
     })
     .unwrap()
+}
+
+#[test]
+fn queue_entry_read_preserves_absence_and_sqlite_cause() {
+    let db = AppDatabase::in_memory().unwrap();
+    assert!(matches!(db.queue_entry_by_id("active", 999), Ok(None)));
+
+    db.conn
+        .lock()
+        .unwrap()
+        .execute_batch("ALTER TABLE playback_queue_entries RENAME TO broken_queue_entries")
+        .unwrap();
+    let error = db.queue_entry_by_id("active", 999).unwrap_err();
+    match error {
+        QueueEntryReadError::Sqlite { entry_id, source } => {
+            assert_eq!(entry_id, 999);
+            assert!(matches!(
+                source.as_ref(),
+                rusqlite::Error::SqliteFailure(_, _)
+            ));
+        }
+        other => panic!("expected source-bearing SQLite error, got {other:?}"),
+    }
+}
+
+#[test]
+fn queue_entry_read_reports_poisoned_database_lock() {
+    let db = Arc::new(AppDatabase::in_memory().unwrap());
+    let worker_db = Arc::clone(&db);
+    let _ = std::thread::spawn(move || {
+        let _connection = worker_db.conn.lock().unwrap();
+        panic!("poison the database mutex for this isolated test");
+    })
+    .join();
+
+    assert!(matches!(
+        db.queue_entry_by_id("active", 7),
+        Err(QueueEntryReadError::LockPoisoned { entry_id: 7 })
+    ));
 }
 
 #[test]
@@ -1895,92 +1936,26 @@ fn duplicate_url_queue_entries_keep_source_identity_across_restart_navigation_an
 }
 
 #[test]
-fn migrations_create_schema_version_and_expected_columns() {
+fn in_memory_database_initializes_schema_and_enforces_foreign_keys() {
     let db = AppDatabase::in_memory().unwrap();
-
-    assert!(db.has_column("library_roots", "source_key").unwrap());
-    assert!(db
-        .has_column("playback_queue_entries", "source_identity")
-        .unwrap());
-    assert!(db
-        .has_column("playback_queue_entries", "shuffle_index")
-        .unwrap());
-    assert!(db.has_column("playback_queue_entries", "track_id").unwrap());
-    assert!(db
-        .has_column("playback_queue_state", "current_entry_id")
-        .unwrap());
-    assert!(db
-        .has_column("playback_queue_state", "shuffle_enabled")
-        .unwrap());
-    assert!(db.has_column("online_track_sources", "track_id").unwrap());
-    assert!(db
-        .has_column("online_track_sources", "scrobble_secs")
-        .unwrap());
-    assert!(db.has_column("local_playlists", "playlist_id").unwrap());
-    assert!(db
-        .has_column("local_playlist_items", "position_index")
-        .unwrap());
-    assert!(db.has_column("media_items", "bitrate_bps").unwrap());
-    assert!(db.has_column("media_items", "bits_per_sample").unwrap());
-    assert!(db.has_column("media_items", "codec").unwrap());
-    assert!(db.has_column("cover_art_cache", "file_path").unwrap());
-    assert!(db
-        .has_column("library_root_memberships", "media_id")
-        .unwrap());
-    assert!(db.has_column("library_roots", "cue_encoding").unwrap());
-
     let conn = db.conn.lock().unwrap();
-    let versions = conn
-        .prepare("SELECT version FROM schema_version ORDER BY version ASC")
-        .unwrap()
-        .query_map([], |row| row.get::<_, i64>(0))
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    assert_eq!(versions, (1..=24).collect::<Vec<_>>());
-
-    for table in ["cue_sheets", "cue_sheet_memberships", "cue_tracks"] {
-        let count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                params![table],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(count, 1, "missing CUE table {table}");
-    }
-
-    let shuffle_index_count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_playback_queue_entries_queue_shuffle'",
+    // Exercise the public database constructor, including its connection settings.
+    // Schema layout assertions belong to schema::tests.
+    let error = conn
+        .execute(
+            "INSERT INTO local_playlist_items (playlist_id, media_id, position_index, added_at)
+             VALUES ('missing-playlist', 'missing-media', 0, 0)",
             [],
-            |row| row.get(0),
         )
-        .unwrap();
-    assert_eq!(shuffle_index_count, 1);
-
-    for index in [
-        "idx_playback_queue_entries_queue_media",
-        "idx_playback_queue_entries_queue_track",
-    ] {
-        let count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
-                params![index],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(count, 1, "missing queue identity index {index}");
-    }
-
-    let index_count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_playback_queue_entries_status_position'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-    assert_eq!(index_count, 0);
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            rusqlite::Error::SqliteFailure(code, _)
+                if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY
+        ),
+        "expected foreign-key rejection, got {error}"
+    );
 }
 
 #[test]
@@ -2312,6 +2287,43 @@ fn peek_next_queue_entry_uses_effective_shuffle_order() {
         .unwrap()
         .unwrap();
     assert_eq!(previous.source_path, "D:/music/b.flac");
+}
+
+#[test]
+fn queue_path_lookup_respects_identity_and_effective_order_regardless_of_status() {
+    let db = AppDatabase::in_memory().unwrap();
+    let path = "D:/Music/Song.flac";
+    db.append_queue_entries("active", &[path.into(), path.into()])
+        .unwrap();
+    let rows = db.list_queue_entries("active").unwrap();
+    let lookup = || {
+        db.first_queue_entry_for_path("active", r"D:\music\SONG.FLAC")
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(lookup().entry_id, rows[0].entry_id);
+
+    db.shuffle_entries("active").unwrap();
+    let mut conn = db.conn.lock().unwrap();
+    let tx = conn.transaction().unwrap();
+    tx.execute(
+        "UPDATE playback_queue_entries SET shuffle_index = NULL WHERE queue_id = 'active'",
+        [],
+    )
+    .unwrap();
+    tx.execute(
+        "UPDATE playback_queue_entries
+         SET shuffle_index = CASE WHEN entry_id = ?1 THEN 0 ELSE 1 END,
+             status = CASE WHEN entry_id = ?1 THEN 'played' ELSE 'queued' END
+         WHERE queue_id = 'active'",
+        params![rows[1].entry_id],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    drop(conn);
+    let first_shuffled = lookup();
+    assert_eq!(first_shuffled.entry_id, rows[1].entry_id);
+    assert_eq!(first_shuffled.status, "played");
 }
 
 #[test]
@@ -2787,6 +2799,30 @@ fn library_track_view_filters_sorts_paginates_and_returns_media_ids() {
     assert_eq!(view.folders.len(), 1);
     assert_eq!(view.folders[0].path, "D:/music/root");
     assert_eq!(view.folders[0].count, 2);
+
+    let plain_page = db
+        .library_track_view(LibraryTrackViewQuery {
+            queries: vec!["  ".to_string()],
+            folder_path: Some("  ".to_string()),
+            sort: LibraryTrackViewSort {
+                field: LibraryTrackViewSortField::Title,
+                order: LibraryTrackViewSortOrder::Default,
+            },
+            range: Some(LibraryTrackViewRange { start: 0, end: 2 }),
+            include_media_ids: false,
+        })
+        .unwrap();
+    assert_eq!(plain_page.library_total_count, 3);
+    assert_eq!(plain_page.library_total_size_bytes, 0);
+    assert_eq!(plain_page.total_count, 3);
+    assert_eq!(plain_page.total_size_bytes, 0);
+    assert_eq!(plain_page.rows.len(), 2);
+    assert_eq!(plain_page.rows[0].media_id, media_b);
+    assert_eq!(plain_page.rows[1].media_id, media_c);
+    assert_eq!(plain_page.folders.len(), 2);
+    assert_eq!(plain_page.folders[0].count, 1);
+    assert_eq!(plain_page.folders[1].count, 2);
+    assert!(plain_page.media_ids.is_none());
 }
 
 #[test]
@@ -2916,6 +2952,100 @@ fn library_queries_are_empty_without_root_memberships() {
         .source_paths_for_media_ids(&[local_media, remote_media])
         .unwrap()
         .is_empty());
+}
+#[test]
+fn library_summary_stats_counts_visible_cue_tracks_once_per_physical_asset() {
+    let db = AppDatabase::in_memory().unwrap();
+    let root_with_cue = db
+        .upsert_library_root(None, "D:/music", "local", "Music", "completed")
+        .unwrap();
+    let root_cue_only = db
+        .upsert_library_root(None, "D:/archive", "local", "Archive", "completed")
+        .unwrap();
+    let root_physical_only = db
+        .upsert_library_root(None, "D:/backup", "local", "Backup", "completed")
+        .unwrap();
+    let physical = db.record_media_stub("D:/music/album.flac").unwrap();
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE media_items SET size_bytes = 1000, duration_secs = 120, sample_rate = 44100 WHERE media_id = ?1",
+            params![physical],
+        )
+        .unwrap();
+    }
+    let cue_id = "cue-summary";
+    let cue_track_1 = format!("D:/music/album.flac#cue={cue_id}&track=1");
+    let cue_track_2 = format!("D:/music/album.flac#cue={cue_id}&track=2");
+    let media_1 = crate::app_database::media_id_for_path(&cue_track_1);
+    let media_2 = crate::app_database::media_id_for_path(&cue_track_2);
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO cue_sheets (cue_id, source_path, encoding, created_at, updated_at) VALUES (?1, ?2, 'utf-8', 1, 1)",
+            params![cue_id, "D:/music/album.cue"],
+        )
+        .unwrap();
+        for (media_id, source_path, number) in [
+            (&media_1, &cue_track_1, 1_i64),
+            (&media_2, &cue_track_2, 2_i64),
+        ] {
+            conn.execute(
+                "INSERT INTO media_items (media_id, source_path, source_kind, added_at, updated_at, size_bytes) VALUES (?1, ?2, 'local', 1, 1, NULL)",
+                params![media_id, source_path],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO cue_tracks (media_id, cue_id, track_number, source_path, physical_media_id, start_tick, file_index, title) VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, ?6)",
+                params![media_id, cue_id, number, source_path, physical, format!("Track {number}")],
+            )
+            .unwrap();
+        }
+    }
+    let regular = db.record_media_stub("D:/music/bonus.wav").unwrap();
+    db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE media_items SET size_bytes = 500 WHERE media_id = ?1",
+            params![regular],
+        )
+        .unwrap();
+
+    add_library_membership(&db, root_with_cue, &physical);
+    add_library_membership(&db, root_with_cue, &media_1);
+    add_library_membership(&db, root_cue_only, &media_2);
+    add_library_membership(&db, root_with_cue, &regular);
+    let same_root_stats = db.library_summary_stats().unwrap();
+    assert_eq!(same_root_stats.total_count, 3);
+    assert_eq!(same_root_stats.total_size_bytes, 1500);
+
+    add_library_membership(&db, root_physical_only, &physical);
+    let cross_root_stats = db.library_summary_stats().unwrap();
+    assert_eq!(cross_root_stats.total_count, 4);
+    assert_eq!(cross_root_stats.total_size_bytes, 1500);
+
+    let view = db
+        .library_track_view(LibraryTrackViewQuery {
+            queries: Vec::new(),
+            folder_path: None,
+            sort: LibraryTrackViewSort {
+                field: LibraryTrackViewSortField::Default,
+                order: LibraryTrackViewSortOrder::Default,
+            },
+            range: Some(LibraryTrackViewRange { start: 0, end: 10 }),
+            include_media_ids: false,
+        })
+        .unwrap();
+    assert_eq!(view.library_total_count, cross_root_stats.total_count);
+    assert_eq!(
+        view.library_total_size_bytes,
+        cross_root_stats.total_size_bytes
+    );
+    assert_eq!(view.total_count, 4);
+    assert_eq!(view.total_size_bytes, 1500);
+    assert_eq!(view.rows.len(), 4);
+    assert_eq!(cross_root_stats.total_size_bytes, 1500);
 }
 
 #[test]
@@ -3138,7 +3268,7 @@ fn deleting_library_root_fully_cleans_legacy_media_references() {
 }
 
 #[test]
-fn deleting_overlapping_root_preserves_media_owned_by_another_root() {
+fn deleting_overlapping_root_preserves_shared_media_and_cleans_orphans() {
     let db = AppDatabase::in_memory().unwrap();
     let parent_root = db
         .upsert_library_root(None, "D:/Music", "local", "Music", "completed")
@@ -3146,21 +3276,44 @@ fn deleting_overlapping_root_preserves_media_owned_by_another_root() {
     let child_root = db
         .upsert_library_root(None, "D:/Music/Album", "local", "Album", "completed")
         .unwrap();
-    let media_id = db.record_media_stub("D:/Music/Album/track.flac").unwrap();
-    add_library_membership(&db, parent_root, &media_id);
-    add_library_membership(&db, child_root, &media_id);
-    assert_eq!(db.list_library_track_summaries().unwrap().len(), 1);
+    let shared_media = db.record_media_stub("D:/Music/Album/shared.flac").unwrap();
+    let orphaned_media = db
+        .record_media_stub("D:/Music/Album/orphaned.flac")
+        .unwrap();
+    add_library_membership(&db, parent_root, &shared_media);
+    add_library_membership(&db, child_root, &shared_media);
+    add_library_membership(&db, child_root, &orphaned_media);
+    assert_eq!(db.list_library_track_summaries().unwrap().len(), 2);
 
     let child_delete = db.delete_library_root(child_root).unwrap().unwrap();
-    assert_eq!(child_delete.cleanup.removed_media_count, 0);
+    assert_eq!(child_delete.cleanup.removed_media_count, 1);
     assert_eq!(
-        db.source_path_for_media_id(&media_id).unwrap().as_deref(),
-        Some("D:/Music/Album/track.flac")
+        db.source_path_for_media_id(&shared_media)
+            .unwrap()
+            .as_deref(),
+        Some("D:/Music/Album/shared.flac")
     );
+    assert!(db
+        .source_path_for_media_id(&orphaned_media)
+        .unwrap()
+        .is_none());
+    let remaining_parent_memberships = {
+        let conn = db.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT COUNT(*) FROM library_root_memberships WHERE root_id = ?1 AND media_id = ?2",
+            params![parent_root, shared_media],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(remaining_parent_memberships, 1);
 
     let parent_delete = db.delete_library_root(parent_root).unwrap().unwrap();
     assert_eq!(parent_delete.cleanup.removed_media_count, 1);
-    assert!(db.source_path_for_media_id(&media_id).unwrap().is_none());
+    assert!(db
+        .source_path_for_media_id(&shared_media)
+        .unwrap()
+        .is_none());
 }
 
 #[test]
@@ -3191,6 +3344,67 @@ fn clearing_failed_scan_seen_set_preserves_committed_memberships() {
     let summaries = db.list_library_track_summaries().unwrap();
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0].media_id, new_media);
+}
+
+#[test]
+fn full_scan_finalize_cleans_large_stale_batch_but_preserves_shared_media() {
+    let db = AppDatabase::in_memory().unwrap();
+    let scanned_root = db
+        .upsert_library_root(None, "D:/Music", "local", "Music", "scanning")
+        .unwrap();
+    let other_root = db
+        .upsert_library_root(None, "D:/Music/Album", "local", "Album", "completed")
+        .unwrap();
+    let shared_path = "D:/Music/Album/shared.flac";
+    let shared_media = db.record_media_stub(shared_path).unwrap();
+    add_library_membership(&db, scanned_root, &shared_media);
+    add_library_membership(&db, other_root, &shared_media);
+
+    // More stale rows than the historical SQLite bind-parameter limit.
+    const ORPHANS: u64 = 1024;
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            WITH RECURSIVE numbers(n) AS (
+                VALUES (1)
+                UNION ALL SELECT n + 1 FROM numbers WHERE n < ?1
+            )
+            INSERT INTO media_items (media_id, source_path, source_kind, added_at, updated_at)
+            SELECT 'stale-' || n, 'D:/Music/stale-' || n || '.flac', 'local', 1, 1
+            FROM numbers
+            "#,
+            [ORPHANS],
+        )
+        .unwrap();
+        conn.execute(
+            r#"
+            INSERT INTO library_root_memberships (root_id, media_id, created_at, updated_at)
+            SELECT ?1, media_id, 1, 1 FROM media_items WHERE media_id LIKE 'stale-%'
+            "#,
+            [scanned_root],
+        )
+        .unwrap();
+    }
+
+    db.begin_library_scan_seen_set(300).unwrap();
+    let finalized = db
+        .finalize_library_root_scan(scanned_root, 300, 10)
+        .unwrap();
+    assert_eq!(finalized.track_count, 0);
+    assert_eq!(finalized.cleanup.removed_media_count, ORPHANS);
+    assert_eq!(
+        finalized.cleanup.removed_runtime_paths.len(),
+        ORPHANS as usize
+    );
+    assert_eq!(table_row_count(&db, "media_items"), 1);
+    assert_eq!(table_row_count(&db, "library_root_memberships"), 1);
+    assert_eq!(
+        db.source_path_for_media_id(&shared_media)
+            .unwrap()
+            .as_deref(),
+        Some(shared_path)
+    );
 }
 
 #[test]
@@ -3302,96 +3516,4 @@ fn deleting_scanning_library_root_is_rejected_without_mutation() {
     assert_eq!(error, LIBRARY_ROOT_SCAN_IN_PROGRESS_ERROR);
     assert_eq!(db.list_library_roots().unwrap().len(), 1);
     assert_eq!(db.list_library_track_summaries().unwrap().len(), 1);
-}
-
-#[test]
-fn online_track_source_migration_preserves_queue_history_and_statistics_identity() {
-    let db = AppDatabase::in_memory().unwrap();
-    let (old, new) = (
-        "https://example.test/old.mp3",
-        "https://example.test/new.mp3",
-    );
-    {
-        let mut conn = db.conn.lock().unwrap();
-        crate::migration::revert_online_track_sources(&conn);
-        // One song behind two signed URLs, as schema 17 stored it.
-        for (index, path) in [old, new].into_iter().enumerate() {
-            let index = index as i64 + 1;
-            conn.execute_batch(&format!(
-                "INSERT INTO media_items (media_id, source_path, source_kind, added_at, updated_at)
-                    VALUES ('{path}', '{path}', 'remote', 1, 1);
-                 INSERT INTO ncm_track_sources
-                    (media_id, source_path, song_id, source_page_url, resolved_at, scrobbled_at, scrobble_secs)
-                    VALUES ('{path}', '{path}', 12345, 'https://music.163.com/song?id=12345', {index}, 9, 37);
-                 INSERT INTO playback_sessions
-                    (session_id, media_id, source_path, status, started_at, updated_at)
-                    VALUES ({index}, '{path}', '{path}', 'ended', {index}, {index});
-                 INSERT INTO listening_sessions
-                    (playback_session_id, media_id, started_at, listened_ms, finalized)
-                    VALUES ({index}, '{path}', {index}, 6000, 1);
-                 INSERT INTO playback_history (session_id, media_id, source_path, event_type, event_at)
-                    VALUES ({index}, '{path}', '{path}', 'play', {index});
-                 INSERT INTO playback_queue_entries
-                    (queue_id, position_index, source_path, media_id, added_at, updated_at)
-                    VALUES ('default', {index}, '{path}', '{path}', 1, 1);"
-            ))
-            .unwrap();
-        }
-        crate::migration::run_migrations(&mut conn).unwrap();
-        let violations: i64 = conn
-            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(violations, 0);
-        let index_columns: String = conn
-            .query_row(
-                "SELECT group_concat(name) FROM pragma_index_info('idx_online_track_sources_track')",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(index_columns, "provider,track_id");
-    }
-    assert!(!db.has_column("ncm_track_sources", "song_id").unwrap());
-    assert_eq!(table_row_count(&db, "online_track_sources"), 2);
-
-    let source = db.online_track_source_for_path(old).unwrap().unwrap();
-    assert_eq!(source.track_id, TrackId::Ncm(12345));
-    assert_eq!(
-        source.source_page_url.as_deref(),
-        Some("https://music.163.com/song?id=12345")
-    );
-    assert_eq!(
-        (
-            source.resolved_at_epoch_secs,
-            source.scrobbled_at_epoch_secs,
-            source.scrobble_secs
-        ),
-        (1, Some(9), Some(37))
-    );
-
-    let recent = db.recent_playback_tracks(10).unwrap();
-    assert_eq!(recent.len(), 1);
-    assert_eq!(recent[0].source_path, new);
-    assert_eq!(recent[0].track_id, Some(TrackId::Ncm(12345)));
-    let history = db.recent_playback_history(10).unwrap();
-    assert_eq!(history.len(), 2);
-    assert!(history
-        .iter()
-        .all(|entry| entry.track_id == Some(TrackId::Ncm(12345))));
-
-    let top = db.top_listened_tracks(10).unwrap();
-    assert_eq!(top.len(), 1);
-    assert_eq!((top[0].play_count, top[0].listened_ms), (2, 12000));
-    assert_eq!(top[0].track_id, Some(TrackId::Ncm(12345)));
-
-    let queue = db.list_queue_entries("default").unwrap();
-    assert_eq!(
-        queue
-            .iter()
-            .map(|entry| entry.source_path.as_str())
-            .collect::<Vec<_>>(),
-        [old, new]
-    );
 }

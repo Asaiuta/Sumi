@@ -22,7 +22,7 @@ impl PlayerView {
                     .child(self.artwork(edge, 8., cx))
                     .hover(|el| el.opacity(0.8))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.mode(true, cx);
+                        this.mode(true, window, cx);
                         window.focus(&this.focus, cx);
                     })),
             )
@@ -47,25 +47,26 @@ impl PlayerView {
             .child({
                 let owner = cx.entity().downgrade();
                 let local_path =
-                    self.playback.file_path.clone().filter(|path| {
+                    self.snapshot.playback.file_path.clone().filter(|path| {
                         !path.starts_with("http://") && !path.starts_with("https://")
                     });
                 let context = super::track_menu::Context {
-                    title: self.playback.title.clone(),
-                    track_id: self.playback.track_id,
-                    can_add: super::full::playlist_target(&self.playback).is_some(),
+                    title: self.snapshot.playback.title.clone(),
+                    track_id: self.snapshot.playback.track_id,
+                    can_add: super::full::playlist_target(&self.snapshot.playback).is_some(),
                     player_actions: true,
                     local_actions: true,
                     local_path,
                     media_id: self
+                        .snapshot
                         .playback
                         .track_id
                         .is_none()
-                        .then(|| self.playback.media_id.clone())
+                        .then(|| self.snapshot.playback.media_id.clone())
                         .flatten(),
                     copy_label: crate::tr!("list_actions.copy_title"),
                 };
-                let download_track = crate::downloads::playback_track(&self.playback);
+                let download_track = crate::downloads::playback_track(&self.snapshot.playback);
                 crate::theme::circle(
                     "bar-more",
                     "assets.more_77",
@@ -96,7 +97,7 @@ impl PlayerView {
                             let _ = owner.update(cx, |this, cx| match action {
                                 super::track_menu::Action::AddToPlaylist => {
                                     if let Some(target) =
-                                        super::full::playlist_target(&this.playback)
+                                        super::full::playlist_target(&this.snapshot.playback)
                                     {
                                         this.dismiss_toolbox(window, cx);
                                         let user = this.client.online_likes.snapshot().user;
@@ -132,7 +133,7 @@ impl PlayerView {
                                 super::track_menu::Action::SearchSame => {
                                     cx.emit(crate::navigation::Navigate(
                                         crate::navigation::Route::Search(
-                                            this.playback.title.clone(),
+                                            this.snapshot.playback.title.clone(),
                                             crate::ncm::Kind::Song,
                                             sumi_app::application::catalog::Provider::Ncm,
                                         ),

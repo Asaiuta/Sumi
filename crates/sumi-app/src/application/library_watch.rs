@@ -379,7 +379,8 @@ pub(crate) fn spawn_supervisor(state: &Arc<AppState>) -> tokio::task::JoinHandle
                 };
                 match result {
                     Err(AppError::Busy) => inbox.lock().mark(root.root_id, mode, Instant::now()),
-                    Err(error) if error != AppError::Closing => {
+                    Ok(_) | Err(AppError::Closing) => {}
+                    Err(error) => {
                         log::warn!("Automatic scan of '{}' failed: {error}", root.source_path);
                         let owned = state.clone();
                         let id = root.root_id;
@@ -394,7 +395,6 @@ pub(crate) fn spawn_supervisor(state: &Arc<AppState>) -> tokio::task::JoinHandle
                             let _ = ticket.result().await;
                         }
                     }
-                    _ => {}
                 }
             }
             let deadline = {

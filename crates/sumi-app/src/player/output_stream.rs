@@ -13,19 +13,22 @@ use crossbeam::channel::Sender;
 #[cfg(debug_assertions)]
 use assert_no_alloc::assert_no_alloc;
 
-use super::callback::{
-    audio_callback_lockfree, CallbackScratch, LockfreeDspContext, AUDIO_PROCESS_BUFFER_FRAMES,
-};
+use super::callback::{audio_callback_lockfree, CallbackScratch, AUDIO_PROCESS_BUFFER_FRAMES};
+#[cfg(test)]
+use super::dsp::DspContextParameters;
+use super::dsp::LockfreeDspContext;
 use super::settings_runtime::OutputSettingsRequest;
 use super::spectrum::SpectrumBatch;
 use super::state::{OutputInfo, PlayerState, SharedState, EVENT_PLAYBACK_STARTED};
 use crate::config::{PhaseResponse, ResampleQuality};
 use crate::player::resample_stream;
+use crate::processor::DspChain;
+#[cfg(test)]
 use crate::processor::{
     AtomicCrossfeedParams, AtomicDynamicLoudnessParams, AtomicDynamicLoudnessTelemetry,
-    AtomicIirEqParams, AtomicLoudnessState, AtomicNoiseShaperParams, AtomicPeakLimiterParams,
-    AtomicSaturationParams, AtomicVolumeParams, StreamingResampler,
+    AtomicIirEqParams, AtomicPeakLimiterParams, AtomicSaturationParams, AtomicVolumeParams,
 };
+use crate::processor::{AtomicLoudnessState, StreamingResampler};
 
 const MAX_DAC_RATE: u32 = 384000;
 pub(super) struct PlaybackOutputPlan {
@@ -113,16 +116,14 @@ pub(super) struct OutputStreamContext<'a> {
     pub spectrum_tx: &'a Sender<SpectrumBatch>,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct DspParamRefs<'a> {
-    pub eq_params: &'a Arc<AtomicIirEqParams>,
-    pub saturation_params: &'a Arc<AtomicSaturationParams>,
-    pub crossfeed_params: &'a Arc<AtomicCrossfeedParams>,
-    pub limiter_params: &'a Arc<AtomicPeakLimiterParams>,
-    pub volume_params: &'a Arc<AtomicVolumeParams>,
-    pub noise_shaper_params: &'a Arc<AtomicNoiseShaperParams>,
-    pub dynamic_loudness_params: &'a Arc<AtomicDynamicLoudnessParams>,
-    pub dynamic_loudness_telemetry: &'a Arc<AtomicDynamicLoudnessTelemetry>,
+struct CallbackStreamPlan<'a> {
+    device: &'a Device,
+    config: &'a StreamConfig,
+    channels: usize,
+    source_sample_rate: u32,
+    output_sample_rate: u32,
+    resampler_config: ResamplerConfig,
+    dsp_chain: DspChain,
 }
 
 #[derive(Clone, Copy)]
@@ -308,7 +309,6 @@ pub(super) fn prepare_playback_output(
 pub(super) fn build_requested_output_stream(
     output_plan: &PlaybackOutputPlan,
     context: &OutputStreamContext<'_>,
-    dsp_params: &DspParamRefs<'_>,
     resampler_config: ResamplerConfig,
 ) -> Result<BuiltOutputStream, String> {
     // The startup defaults are not a playback format. Build every stream's
@@ -317,18 +317,19 @@ pub(super) fn build_requested_output_stream(
         output_plan.channels as usize,
         output_plan.requested_sample_rate,
         context,
-        dsp_params,
     )?;
 
     log::info!("Building output stream...");
     let stream = build_output_stream_with_callback(
-        &output_plan.device,
-        &output_plan.config,
-        output_plan.channels as usize,
-        output_plan.requested_sample_rate,
-        output_plan.actual_sample_rate,
-        resampler_config,
-        dsp_chain,
+        CallbackStreamPlan {
+            device: &output_plan.device,
+            config: &output_plan.config,
+            channels: output_plan.channels as usize,
+            source_sample_rate: output_plan.requested_sample_rate,
+            output_sample_rate: output_plan.actual_sample_rate,
+            resampler_config,
+            dsp_chain,
+        },
         context,
     )?;
 
@@ -347,7 +348,6 @@ pub(super) fn build_requested_output_stream(
 pub(super) fn build_fallback_output_stream(
     output_plan: &PlaybackOutputPlan,
     context: &OutputStreamContext<'_>,
-    dsp_params: &DspParamRefs<'_>,
     resampler_config: ResamplerConfig,
 ) -> Result<BuiltOutputStream, String> {
     let fallback_config: StreamConfig = output_plan
@@ -362,17 +362,18 @@ pub(super) fn build_fallback_output_stream(
         fallback_channels,
         output_plan.requested_sample_rate,
         context,
-        dsp_params,
     )?;
 
     let stream = build_output_stream_with_callback(
-        &output_plan.device,
-        &fallback_config,
-        fallback_channels,
-        output_plan.requested_sample_rate,
-        fallback_sample_rate,
-        resampler_config,
-        fallback_chain,
+        CallbackStreamPlan {
+            device: &output_plan.device,
+            config: &fallback_config,
+            channels: fallback_channels,
+            source_sample_rate: output_plan.requested_sample_rate,
+            output_sample_rate: fallback_sample_rate,
+            resampler_config,
+            dsp_chain: fallback_chain,
+        },
         context,
     )?;
 
@@ -392,39 +393,27 @@ fn build_dsp_chain(
     channels: usize,
     sample_rate: u32,
     context: &OutputStreamContext<'_>,
-    params: &DspParamRefs<'_>,
 ) -> Result<crate::processor::DspChain, String> {
-    let (chain, convolver_control) = LockfreeDspContext::build_dsp_chain_with_eq_preamp(
-        channels,
-        sample_rate,
-        Arc::clone(params.eq_params),
-        Arc::clone(params.saturation_params),
-        Arc::clone(params.crossfeed_params),
-        Arc::clone(params.limiter_params),
-        Arc::clone(params.volume_params),
-        Arc::clone(params.noise_shaper_params),
-        Arc::clone(params.dynamic_loudness_params),
-        Arc::clone(params.dynamic_loudness_telemetry),
-        context.dsp_ctx.convolver_is_enabled(),
-        Arc::clone(&context.dsp_ctx.eq_preamp_params),
-    )?;
+    let (chain, convolver_control) = context.dsp_ctx.build_dsp_chain(channels, sample_rate)?;
     context
         .dsp_ctx
         .register_convolver_control(convolver_control, sample_rate);
     Ok(chain)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_output_stream_with_callback(
-    device: &Device,
-    config: &StreamConfig,
-    channels: usize,
-    source_sample_rate: u32,
-    output_sample_rate: u32,
-    resampler_config: ResamplerConfig,
-    mut dsp_chain: crate::processor::DspChain,
+    plan: CallbackStreamPlan<'_>,
     context: &OutputStreamContext<'_>,
 ) -> Result<(Stream, Arc<OutputStreamHealth>), String> {
+    let CallbackStreamPlan {
+        device,
+        config,
+        channels,
+        source_sample_rate,
+        output_sample_rate,
+        resampler_config,
+        mut dsp_chain,
+    } = plan;
     let mut resampler = if output_sample_rate != source_sample_rate {
         Some(
             StreamingResampler::with_quality(
@@ -447,7 +436,7 @@ fn build_output_stream_with_callback(
     scratch.attach_stretch(context.shared_state, source_sample_rate, channels)?;
     if let Some(resampler) = resampler.as_ref() {
         // The render loop feeds at most AUDIO_PROCESS_BUFFER_FRAMES of input per
-        // call (callback.rs `.min(AUDIO_PROCESS_BUFFER_FRAMES)`). Per-call output
+        // call (callback/render.rs source-frame bound). Per-call output
         // is capped to the core's exact rational bound, so the leftover reserve
         // only needs to cover one such call.
         scratch.reserve_resample_leftover(resample_stream::max_output_samples_for_input(
@@ -482,28 +471,32 @@ fn build_output_stream_with_callback(
                 assert_no_alloc(|| {
                     audio_callback_lockfree(
                         data,
-                        &cb_shared,
-                        &mut dsp_chain,
-                        Some(&mut final_noise_shaper),
-                        &cb_loudness_state,
-                        &cb_spectrum_tx,
-                        channels,
-                        &mut resampler,
-                        &mut scratch,
+                        crate::player::CallbackContext {
+                            shared: &cb_shared,
+                            dsp_chain: &mut dsp_chain,
+                            final_noise_shaper: Some(&mut final_noise_shaper),
+                            loudness_state: &cb_loudness_state,
+                            spectrum_tx: &cb_spectrum_tx,
+                            channels,
+                            resampler: &mut resampler,
+                            scratch: &mut scratch,
+                        },
                     );
                 });
 
                 #[cfg(not(debug_assertions))]
                 audio_callback_lockfree(
                     data,
-                    &cb_shared,
-                    &mut dsp_chain,
-                    Some(&mut final_noise_shaper),
-                    &cb_loudness_state,
-                    &cb_spectrum_tx,
-                    channels,
-                    &mut resampler,
-                    &mut scratch,
+                    crate::player::CallbackContext {
+                        shared: &cb_shared,
+                        dsp_chain: &mut dsp_chain,
+                        final_noise_shaper: Some(&mut final_noise_shaper),
+                        loudness_state: &cb_loudness_state,
+                        spectrum_tx: &cb_spectrum_tx,
+                        channels,
+                        resampler: &mut resampler,
+                        scratch: &mut scratch,
+                    },
                 );
             },
             move |error| {
@@ -778,6 +771,7 @@ pub(super) fn activate_started_stream<S: StreamTrait>(
 
     shared_state.state.store(PlayerState::Playing);
     shared_state
+        .events
         .event_flags
         .fetch_or(EVENT_PLAYBACK_STARTED, Ordering::Release);
     Ok(())
@@ -827,6 +821,7 @@ pub(super) fn detect_output_bits(device: &Device, fallback_bits: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::processor::AtomicNoiseShaperParams;
 
     #[derive(Clone, Copy)]
     enum TestPlay {
@@ -916,7 +911,10 @@ mod tests {
         let shared = SharedState::new();
         shared.sample_rate.store(96_000, Ordering::Relaxed);
         shared.channels.store(6, Ordering::Relaxed);
-        shared.output_bits.store(16, Ordering::Relaxed);
+        shared
+            .output_runtime
+            .output_bits
+            .store(16, Ordering::Relaxed);
         shared.state.store(PlayerState::Paused);
         let built = test_output(TestPlay::Queued);
         let health = Arc::clone(&built.health);
@@ -928,7 +926,7 @@ mod tests {
             shared.output.read().is_none(),
             "play admission does not confirm output"
         );
-        assert_eq!(shared.event_flags.swap(0, Ordering::AcqRel), 0);
+        assert_eq!(shared.events.event_flags.swap(0, Ordering::AcqRel), 0);
 
         health.observe_callback();
         assert!(!refresh_cpal_output(&mut slot, &shared));
@@ -945,11 +943,11 @@ mod tests {
         );
         assert_eq!(shared.state.load(), PlayerState::Paused);
         assert_eq!(
-            shared.event_flags.swap(0, Ordering::AcqRel),
+            shared.events.event_flags.swap(0, Ordering::AcqRel),
             super::super::state::EVENT_OUTPUT_CHANGED
         );
         assert!(!refresh_cpal_output(&mut slot, &shared));
-        assert_eq!(shared.event_flags.swap(0, Ordering::AcqRel), 0);
+        assert_eq!(shared.events.event_flags.swap(0, Ordering::AcqRel), 0);
     }
 
     #[test]
@@ -975,7 +973,7 @@ mod tests {
             );
             assert!(slot.is_none());
             assert!(shared.output.read().is_none());
-            assert_eq!(shared.event_flags.swap(0, Ordering::AcqRel), 0);
+            assert_eq!(shared.events.event_flags.swap(0, Ordering::AcqRel), 0);
             assert_eq!(drops.load(Ordering::Relaxed), 1);
         }
     }
@@ -998,7 +996,7 @@ mod tests {
             assert!(refresh_cpal_output(&mut slot, &shared));
             assert!(slot.is_none());
             assert!(shared.output.read().is_none());
-            assert_eq!(shared.event_flags.swap(0, Ordering::AcqRel), 0);
+            assert_eq!(shared.events.event_flags.swap(0, Ordering::AcqRel), 0);
             assert_eq!(drops.load(Ordering::Relaxed), 1);
         }
     }
@@ -1021,20 +1019,20 @@ mod tests {
                 health.observe_callback();
                 assert!(!refresh_cpal_output(&mut slot, &shared));
                 assert!(shared.output.read().is_some());
-                shared.event_flags.swap(0, Ordering::AcqRel);
+                shared.events.event_flags.swap(0, Ordering::AcqRel);
                 shared.state.store(state);
-                shared.is_loading.store(loading, Ordering::Release);
+                shared.loading.is_loading.store(loading, Ordering::Release);
                 health.fail();
                 assert!(refresh_cpal_output(&mut slot, &shared));
                 assert!(slot.is_none());
                 assert!(shared.output.read().is_none());
                 assert_eq!(drops.load(Ordering::Relaxed), 1);
                 assert_eq!(
-                    shared.event_flags.swap(0, Ordering::AcqRel),
+                    shared.events.event_flags.swap(0, Ordering::AcqRel),
                     super::super::state::EVENT_OUTPUT_CHANGED
                 );
                 assert!(!refresh_cpal_output(&mut slot, &shared));
-                assert_eq!(shared.event_flags.swap(0, Ordering::AcqRel), 0);
+                assert_eq!(shared.events.event_flags.swap(0, Ordering::AcqRel), 0);
             }
         }
     }
@@ -1052,7 +1050,7 @@ mod tests {
         activate_started_stream(&mut slot, replacement, &shared, test_output_request()).unwrap();
         let output = shared.output.read().clone();
         assert!(output.is_some());
-        shared.event_flags.swap(0, Ordering::AcqRel);
+        shared.events.event_flags.swap(0, Ordering::AcqRel);
         old_health.fail();
         old_health.observe_callback();
         assert!(!refresh_cpal_output(&mut slot, &shared));
@@ -1060,25 +1058,26 @@ mod tests {
         assert_eq!(*shared.output.read(), output);
         assert!(slot.is_some());
         assert!(!new_health.failed());
-        assert_eq!(shared.event_flags.swap(0, Ordering::AcqRel), 0);
+        assert_eq!(shared.events.event_flags.swap(0, Ordering::AcqRel), 0);
     }
 
     #[test]
     fn first_stream_chain_applies_parameters_and_kernels_loaded_before_playback() {
         for channels in [1, 2] {
             for source_rate in [44_100, 48_000, 96_000] {
-                let dsp_ctx = Arc::new(LockfreeDspContext::from_params(
-                    Arc::new(AtomicIirEqParams::new()),
-                    Arc::new(AtomicSaturationParams::new()),
-                    Arc::new(AtomicCrossfeedParams::new()),
-                    Arc::new(AtomicPeakLimiterParams::new()),
-                    Arc::new(AtomicVolumeParams::new()),
-                    Arc::new(AtomicNoiseShaperParams::new()),
-                    Arc::new(AtomicDynamicLoudnessParams::new()),
-                ));
+                let telemetry = Arc::new(AtomicDynamicLoudnessTelemetry::new());
+                let dsp_ctx = Arc::new(LockfreeDspContext::from_params(DspContextParameters {
+                    eq_params: Arc::new(AtomicIirEqParams::new()),
+                    saturation_params: Arc::new(AtomicSaturationParams::new()),
+                    crossfeed_params: Arc::new(AtomicCrossfeedParams::new()),
+                    limiter_params: Arc::new(AtomicPeakLimiterParams::new()),
+                    volume_params: Arc::new(AtomicVolumeParams::new()),
+                    noise_shaper_params: Arc::new(AtomicNoiseShaperParams::new()),
+                    dynamic_loudness_params: Arc::new(AtomicDynamicLoudnessParams::new()),
+                    dynamic_loudness_telemetry: Arc::clone(&telemetry),
+                }));
                 let shared = Arc::new(SharedState::new());
                 let loudness = Arc::new(AtomicLoudnessState::default());
-                let telemetry = Arc::new(AtomicDynamicLoudnessTelemetry::new());
                 let (spectrum_tx, _spectrum_rx) = crossbeam::channel::bounded(1);
                 let context = OutputStreamContext {
                     shared_state: &shared,
@@ -1086,17 +1085,6 @@ mod tests {
                     loudness_state: &loudness,
                     spectrum_tx: &spectrum_tx,
                 };
-                let params = DspParamRefs {
-                    eq_params: &dsp_ctx.eq_params,
-                    saturation_params: &dsp_ctx.saturation_params,
-                    crossfeed_params: &dsp_ctx.crossfeed_params,
-                    limiter_params: &dsp_ctx.limiter_params,
-                    volume_params: &dsp_ctx.volume_params,
-                    noise_shaper_params: &dsp_ctx.noise_shaper_params,
-                    dynamic_loudness_params: &dsp_ctx.dynamic_loudness_params,
-                    dynamic_loudness_telemetry: &telemetry,
-                };
-
                 // No chain exists yet, as at runtime startup. The first stream
                 // must adopt both control parameters and the merged IR/FIR.
                 // Isolate the known linear gains from other effects' defaults.
@@ -1111,8 +1099,8 @@ mod tests {
                 dsp_ctx
                     .set_fir_convolver(&vec![0.5; channels], channels)
                     .expect("pre-play FIR");
-                let mut chain = build_dsp_chain(channels, source_rate, &context, &params)
-                    .expect("first stream chain");
+                let mut chain =
+                    build_dsp_chain(channels, source_rate, &context).expect("first stream chain");
                 let mut samples = vec![0.5; 512 * channels];
                 for _ in 0..16 {
                     samples.fill(0.5);

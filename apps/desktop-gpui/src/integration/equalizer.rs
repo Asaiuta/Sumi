@@ -1,4 +1,5 @@
 //! EQ control-plane to live callback coverage using the parent's silent fixture.
+use anyhow::{Result, anyhow};
 use sumi_app::{
     application::{AppServices, settings::PreviewPatch},
     audio_settings::AudioSettingsApplyState,
@@ -6,9 +7,9 @@ use sumi_app::{
     settings::PersistentSettingsUpdate,
 };
 
-pub(super) fn verify_live_equalizer(services: &AppServices) {
+pub(super) fn verify_live_equalizer(services: &AppServices) -> Result<()> {
     let settings = services.settings();
-    let updates = settings.subscribe().unwrap();
+    let updates = settings.subscribe()?;
     let bands = EQ_BAND_KEYS
         .into_iter()
         .map(|key| (key.to_owned(), 0.))
@@ -24,11 +25,8 @@ pub(super) fn verify_live_equalizer(services: &AppServices) {
             },
             None,
             None,
-        )
-        .unwrap()
-        .blocking_result()
-        .unwrap()
-        .unwrap();
+        )?
+        .blocking_result()??;
     let applied = |mode: &str, enabled: bool, preamp: f64| {
         let state = updates.borrow();
         state.effective.eq_type == mode
@@ -41,7 +39,10 @@ pub(super) fn verify_live_equalizer(services: &AppServices) {
     };
     // Observe supervisor publication only. Polling SettingsService::snapshot
     // here would perform reconciliation itself and hide a broken supervisor.
-    super::eventually(|| applied("FIR", true, -6.), "live FIR application receipt");
+    super::eventually(
+        || Ok(applied("FIR", true, -6.)),
+        "live FIR application receipt",
+    )?;
     let revision = updates.borrow().revision;
     let preview = settings
         .preview(
@@ -51,30 +52,36 @@ pub(super) fn verify_live_equalizer(services: &AppServices) {
                 bands: [3.; 10],
                 preamp_db: -3.,
             },
-        )
-        .unwrap()
-        .blocking_result()
-        .unwrap();
+        )?
+        .blocking_result()?;
     assert!(preview.accepted);
     assert_eq!(preview.snapshot.revision, revision);
     assert_eq!(preview.snapshot.desired.eq_preamp_db, -6.);
     super::eventually(
-        || applied("FIR", true, -3.),
+        || Ok(applied("FIR", true, -3.)),
         "coalesced FIR preview receipt",
-    );
+    )?;
     assert_eq!(
-        updates.borrow().effective.eq_bands.as_ref().unwrap()["31"],
+        updates
+            .borrow()
+            .effective
+            .eq_bands
+            .as_ref()
+            .ok_or_else(|| anyhow!("effective EQ bands missing during preview"))?["31"],
         3.
     );
     settings
-        .cancel_preview("native-eq".into())
-        .unwrap()
-        .blocking_result()
-        .unwrap();
-    super::eventually(|| applied("FIR", true, -6.), "FIR cancellation receipt");
+        .cancel_preview("native-eq".into())?
+        .blocking_result()?;
+    super::eventually(|| Ok(applied("FIR", true, -6.)), "FIR cancellation receipt")?;
     assert_eq!(updates.borrow().revision, revision);
     assert_eq!(
-        updates.borrow().effective.eq_bands.as_ref().unwrap()["31"],
+        updates
+            .borrow()
+            .effective
+            .eq_bands
+            .as_ref()
+            .ok_or_else(|| anyhow!("effective EQ bands missing after cancellation"))?["31"],
         0.
     );
 
@@ -87,15 +94,12 @@ pub(super) fn verify_live_equalizer(services: &AppServices) {
             },
             Some(revision),
             None,
-        )
-        .unwrap()
-        .blocking_result()
-        .unwrap()
-        .unwrap();
+        )?
+        .blocking_result()??;
     super::eventually(
-        || applied("IIR", true, -9.),
+        || Ok(applied("IIR", true, -9.)),
         "live FIR drain to IIR receipt",
-    );
+    )?;
     let revision = updates.borrow().revision;
     settings
         .commit(
@@ -107,13 +111,11 @@ pub(super) fn verify_live_equalizer(services: &AppServices) {
             },
             Some(revision),
             None,
-        )
-        .unwrap()
-        .blocking_result()
-        .unwrap()
-        .unwrap();
+        )?
+        .blocking_result()??;
     super::eventually(
-        || applied("FIR", false, -2.),
+        || Ok(applied("FIR", false, -2.)),
         "disabled EQ preserves selection",
-    );
+    )?;
+    Ok(())
 }

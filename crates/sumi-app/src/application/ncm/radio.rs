@@ -4,7 +4,7 @@ use super::{
     native_operations::{checked, require_user},
     *,
 };
-use crate::application::{playback::queue_state, queue::QueueStart, state::AppState};
+use crate::application::{playback::load, queue::QueueStart, state::AppState};
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 
@@ -184,6 +184,7 @@ impl NcmService {
                         player.cancel_preload();
                         player
                             .shared_state()
+                            .preload
                             .queue_preload_disabled
                             .store(true, Ordering::Release);
                     }
@@ -195,7 +196,7 @@ impl NcmService {
                         pool.tracks = tracks;
                     }
                     // FM is active before loading: snapshot persistence must not overwrite the user's queue cursor.
-                    let result = queue_state::load_public_path_for_playback(
+                    let result = load::load_public_path_for_playback(
                         state,
                         &resolved.stream_url,
                         true,
@@ -231,12 +232,7 @@ impl NcmService {
             require_user(&context, user)?;
             if trash {
                 if let Some(song_id) = current {
-                    let seconds = context
-                        .state
-                        .player
-                        .lock()
-                        .shared_state()
-                        .current_time_secs();
+                    let seconds = context.state.player_shared.current_time_secs();
                     let service = NcmService::new(AppServices::from_state(&context.state));
                     let request = PersonalFmTrashRequest {
                         user_id: user,
@@ -284,7 +280,7 @@ impl NcmService {
                             return Err(AppError::Conflict("FM 曲目已切换".into()));
                         }
                     }
-                    let (snapshot, _) = queue_state::load_public_path_for_playback(
+                    let (snapshot, _) = load::load_public_path_for_playback(
                         state,
                         &resolved.stream_url,
                         true,
@@ -305,8 +301,8 @@ impl NcmService {
 
 pub(crate) fn advance_on_end(state: &Arc<AppState>) {
     let generation = state.online.radio.state.lock().generation;
-    let shared = state.player.lock().shared_state();
-    let load = shared.load_generation.load(Ordering::Acquire);
+    let shared = std::sync::Arc::clone(&state.player_shared);
+    let load = shared.loading.load_generation.load(Ordering::Acquire);
     let owned = state.clone();
     let service = NcmService::new(AppServices::from_state(state));
     let ticket = service.next_fm(false);
@@ -330,7 +326,7 @@ pub(crate) fn advance_on_end(state: &Arc<AppState>) {
                 .submit_wait(move || {
                     let pool = commit.online.radio.state.lock();
                     if check_pool(&pool, generation).is_ok()
-                        && shared.load_generation.load(Ordering::Acquire) == load
+                        && shared.loading.load_generation.load(Ordering::Acquire) == load
                     {
                         crate::application::events::publish(
                             &commit,
@@ -498,6 +494,7 @@ pub(crate) fn exit(state: &Arc<AppState>) {
             player.cancel_preload();
             player
                 .shared_state()
+                .preload
                 .queue_preload_disabled
                 .store(false, Ordering::Release);
         }

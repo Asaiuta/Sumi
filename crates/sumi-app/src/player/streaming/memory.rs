@@ -7,7 +7,7 @@ use parking_lot::Mutex;
 
 use crate::diagnostics::decode_memory_budget;
 
-const OWNER_COUNT: usize = 8;
+const OWNER_COUNT: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -16,10 +16,7 @@ pub(crate) enum DecodedMemoryOwner {
     PendingPlayback = 1,
     ProducerScratch = 2,
     ResamplerCarry = 3,
-    LegacyCurrentBuffer = 4,
-    LegacyPendingBuffer = 5,
-    LoadedResampleCache = 6,
-    TimeStretch = 7,
+    TimeStretch = 4,
 }
 
 impl DecodedMemoryOwner {
@@ -28,9 +25,6 @@ impl DecodedMemoryOwner {
         Self::PendingPlayback,
         Self::ProducerScratch,
         Self::ResamplerCarry,
-        Self::LegacyCurrentBuffer,
-        Self::LegacyPendingBuffer,
-        Self::LoadedResampleCache,
         Self::TimeStretch,
     ];
 
@@ -44,16 +38,13 @@ impl DecodedMemoryOwner {
             Self::PendingPlayback => "pending playback",
             Self::ProducerScratch => "producer scratch",
             Self::ResamplerCarry => "resampler carry",
-            Self::LegacyCurrentBuffer => "legacy current buffer",
-            Self::LegacyPendingBuffer => "legacy pending buffer",
-            Self::LoadedResampleCache => "loaded resample cache",
             Self::TimeStretch => "time stretch",
         }
     }
 
     #[cfg(test)]
     pub(crate) const fn is_optional(self) -> bool {
-        matches!(self, Self::PendingPlayback | Self::LegacyPendingBuffer)
+        matches!(self, Self::PendingPlayback)
     }
 }
 
@@ -191,49 +182,7 @@ pub(crate) struct DecodedMemoryReservation {
     bytes: usize,
 }
 
-#[derive(Debug)]
-pub(crate) struct DecodedMemoryLease {
-    _reservation: DecodedMemoryReservation,
-}
-
-pub(crate) fn reserve_decoded_memory(
-    owner: DecodedMemoryOwner,
-    bytes: usize,
-) -> Result<Arc<DecodedMemoryLease>, DecodedMemoryReservationError> {
-    process_decoded_memory_ledger()
-        .try_reserve(owner, bytes)
-        .map(|reservation| {
-            Arc::new(DecodedMemoryLease {
-                _reservation: reservation,
-            })
-        })
-}
-
-impl DecodedMemoryLease {
-    pub(crate) fn try_resize(&mut self, bytes: usize) -> Result<(), DecodedMemoryReservationError> {
-        self._reservation.try_resize(bytes)
-    }
-}
-
 impl DecodedMemoryReservation {
-    fn try_resize(&mut self, bytes: usize) -> Result<(), DecodedMemoryReservationError> {
-        let mut state = self.ledger.state.lock();
-        let without_self = state.reserved_bytes - self.bytes;
-        let total = without_self.checked_add(bytes);
-        if total.is_none_or(|total| total > self.ledger.limit_bytes) {
-            state.rejection_count += 1;
-            return Err(self
-                .ledger
-                .reservation_error(self.owner, bytes, state.reserved_bytes));
-        }
-        state.reserved_bytes = total.unwrap();
-        state.peak_reserved_bytes = state.peak_reserved_bytes.max(state.reserved_bytes);
-        state.reserved_by_owner[self.owner.index()] =
-            state.reserved_by_owner[self.owner.index()] - self.bytes + bytes;
-        self.bytes = bytes;
-        Ok(())
-    }
-
     /// Transfer an existing allocation without reserving its bytes twice.
     pub(crate) fn reown(&mut self, owner: DecodedMemoryOwner) {
         if self.owner == owner {
@@ -309,27 +258,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn failed_growth_preserves_the_old_reservation_and_shrink_releases_bytes() {
-        let ledger = Arc::new(DecodedMemoryLedger::new(100));
-        let mut lease = ledger
-            .try_reserve(DecodedMemoryOwner::LegacyCurrentBuffer, 40)
-            .unwrap();
-        let other = ledger
-            .try_reserve(DecodedMemoryOwner::LegacyPendingBuffer, 30)
-            .unwrap();
-        assert!(lease.try_resize(80).is_err());
-        assert_eq!(lease.bytes(), 40);
-        assert_eq!(ledger.snapshot().reserved_bytes, 70);
-        lease.try_resize(70).unwrap();
-        assert_eq!(ledger.snapshot().peak_reserved_bytes, 100);
-        lease.try_resize(10).unwrap();
-        assert_eq!(ledger.snapshot().reserved_bytes, 40);
-        drop(lease);
-        drop(other);
-        assert_eq!(ledger.snapshot().reserved_bytes, 0);
-    }
-
-    #[test]
     fn reservation_releases_exact_owner_bytes_on_drop() {
         let ledger = Arc::new(DecodedMemoryLedger::new(1_024));
         let reservation = ledger
@@ -394,9 +322,7 @@ mod tests {
             let barrier = Arc::clone(&barrier);
             handles.push(thread::spawn(move || {
                 barrier.wait();
-                ledger
-                    .try_reserve(DecodedMemoryOwner::LegacyCurrentBuffer, 1)
-                    .ok()
+                ledger.try_reserve(DecodedMemoryOwner::ActiveWindow, 1).ok()
             }));
         }
 

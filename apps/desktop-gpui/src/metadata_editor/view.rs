@@ -155,25 +155,15 @@ impl MetadataEditor {
     }
 }
 
-impl Render for MetadataEditor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Presentation::sample("metadata-editor", self.open, window, cx);
-        if !p.visible {
-            self.set_preview(None, window, cx);
-            self.drafts.clear();
-            return div().into_any_element();
-        }
-        let colors = crate::theme::colors(cx);
-        let busy = self.task.is_some();
-        let disabled = busy || self.drafts.get(self.current).is_none_or(|d| d.saved);
-        let mut body = div()
-            .id("tag-editor-body")
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(p.unit(20.))
-            .flex()
-            .flex_col()
-            .gap(p.unit(16.));
+impl MetadataEditor {
+    fn draft_header(
+        &self,
+        mut body: Stateful<Div>,
+        p: &Presentation,
+        disabled: bool,
+        colors: crate::theme::Colors,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         if let Some(draft) = self.drafts.get(self.current) {
             let cover = crate::cover_image::zoomed(
                 self.preview.clone(),
@@ -260,6 +250,16 @@ impl Render for MetadataEditor {
                     ),
             );
         }
+        body
+    }
+
+    fn draft_navigation(
+        &self,
+        mut body: Stateful<Div>,
+        p: &Presentation,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         if self.drafts.len() > 1 {
             let count = self.drafts.len();
             let current = self.current;
@@ -283,14 +283,26 @@ impl Render for MetadataEditor {
                     .child(
                         ActionButton::labeled("tag-next", crate::tr!("assets.next"), 28.)
                             .disabled(busy || current + 1 == count)
-                            .on_click(
-                                cx.listener(move |this, _, w, cx| this.select(current + 1, w, cx)),
-                            ),
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.select(current + 1, w, cx)
+                            })),
                     ),
             );
         }
-        body = body.child(self.match_panel(&p, disabled, window, cx));
-        body = body.child(self.field(Field::Title, &p, disabled, window, cx));
+        body
+    }
+
+    fn editor_fields(
+        &mut self,
+        mut body: Stateful<Div>,
+        p: &Presentation,
+        disabled: bool,
+        colors: crate::theme::Colors,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        body = body.child(self.match_panel(p, disabled, window, cx));
+        body = body.child(self.field(Field::Title, p, disabled, window, cx));
         for (a, b) in [
             (Field::Artist, Field::AlbumArtist),
             (Field::Album, Field::Genre),
@@ -299,23 +311,23 @@ impl Render for MetadataEditor {
                 div()
                     .flex()
                     .gap(p.unit(16.))
-                    .child(self.field(a, &p, disabled, window, cx))
-                    .child(self.field(b, &p, disabled, window, cx)),
+                    .child(self.field(a, p, disabled, window, cx))
+                    .child(self.field(b, p, disabled, window, cx)),
             );
         }
         body = body.child(
             div()
                 .flex()
                 .gap(p.unit(16.))
-                .child(self.field(Field::Year, &p, disabled, window, cx))
+                .child(self.field(Field::Year, p, disabled, window, cx))
                 .child(
                     div()
                         .flex()
                         .flex_1()
                         .min_w_0()
                         .gap(p.unit(8.))
-                        .child(self.field(Field::Track, &p, disabled, window, cx))
-                        .child(self.field(Field::Disc, &p, disabled, window, cx)),
+                        .child(self.field(Field::Track, p, disabled, window, cx))
+                        .child(self.field(Field::Disc, p, disabled, window, cx)),
                 ),
         );
         self.lyrics.update(cx, |state, cx| {
@@ -328,7 +340,7 @@ impl Render for MetadataEditor {
                 ..Default::default()
             });
         });
-        body = body.child(
+        body.child(
             div()
                 .flex()
                 .flex_col()
@@ -366,7 +378,17 @@ impl Render for MetadataEditor {
                         .bg(tint(colors.ink, 0.03))
                         .child(Textarea::new(&self.lyrics)),
                 ),
-        );
+        )
+    }
+
+    fn editor_actions(
+        &self,
+        mut body: Stateful<Div>,
+        busy: bool,
+        disabled: bool,
+        p: &Presentation,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         body = body.child(
             div()
                 .flex()
@@ -392,7 +414,7 @@ impl Render for MetadataEditor {
                     )
                 }),
         );
-        body = body.child(
+        body.child(
             ActionButton::labeled(
                 "tag-differences",
                 if self.diff_open {
@@ -410,7 +432,10 @@ impl Render for MetadataEditor {
                 this.diff_open = !this.diff_open;
                 cx.notify();
             })),
-        );
+        )
+    }
+
+    fn difference_preview(&self, mut body: Stateful<Div>, p: &Presentation) -> Stateful<Div> {
         if self.diff_open {
             let mut diffs = div()
                 .flex()
@@ -453,6 +478,34 @@ impl Render for MetadataEditor {
         if let Some(error) = &self.error {
             body = body.child(div().text_color(rgb(tokens::ERROR)).child(error.clone()));
         }
+        body
+    }
+}
+
+impl Render for MetadataEditor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Presentation::sample("metadata-editor", self.open, window, cx);
+        if !p.visible {
+            self.set_preview(None, window, cx);
+            self.drafts.clear();
+            return div().into_any_element();
+        }
+        let colors = crate::theme::colors(cx);
+        let busy = self.task.is_some();
+        let disabled = busy || self.drafts.get(self.current).is_none_or(|d| d.saved);
+        let body = div()
+            .id("tag-editor-body")
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(p.unit(20.))
+            .flex()
+            .flex_col()
+            .gap(p.unit(16.));
+        let body = self.draft_header(body, &p, disabled, colors, cx);
+        let body = self.draft_navigation(body, &p, busy, cx);
+        let body = self.editor_fields(body, &p, disabled, colors, window, cx);
+        let body = self.editor_actions(body, busy, disabled, &p, cx);
+        let body = self.difference_preview(body, &p);
         let active = self.open;
         let saving = self.saving;
         let view = cx.entity().downgrade();

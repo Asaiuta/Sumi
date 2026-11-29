@@ -676,6 +676,7 @@ impl Render for HomeView {
                     ),
             )
             .child(crate::controls::scrollbar(
+                "home-scrollbar",
                 &self.scroll,
                 crate::theme::colors(cx).ink,
             ))

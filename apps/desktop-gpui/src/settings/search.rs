@@ -232,7 +232,11 @@ impl SettingsView {
                         .flex_col()
                         .children(results),
                 )
-                .child(crate::controls::scrollbar(&self.search_scroll, colors.ink)),
+                .child(crate::controls::scrollbar(
+                    "settings-search-results-scrollbar",
+                    &self.search_scroll,
+                    colors.ink,
+                )),
         )
     }
 

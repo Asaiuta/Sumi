@@ -23,12 +23,6 @@ impl<'a> LyricClock<'a> {
         (lyric_time - self.offset).clamp(0., self.playback.duration.max(0.))
     }
     pub fn deadline(self, lyric_time: f64) -> Option<Instant> {
-        // While a requested seek is unconfirmed the anchor still describes the
-        // old position, so a deadline computed from it fires at the wrong time.
-        // The confirming update reschedules every lyric surface.
-        if self.playback.seek_intent_position(Instant::now()).is_some() {
-            return None;
-        }
         let delay = Duration::try_from_secs_f64(
             (lyric_time - self.offset - self.playback.position)
                 / self.playback.speed.effective_rate,

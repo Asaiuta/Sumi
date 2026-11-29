@@ -4,7 +4,7 @@ use super::{
     native_operations::{checked, require_user},
     *,
 };
-use crate::application::playback::queue_state;
+use crate::application::playback::{load, queue_order};
 
 impl NcmService {
     pub fn start_heartbeat(&self, user: u64, revision: u64) -> Result<Ticket<()>, AppError> {
@@ -110,6 +110,9 @@ impl NcmService {
                 .stream_url;
             context
                 .commit(move |state| {
+                    crate::application::queue::cancel_pending_entry_before_queue_mutation(
+                        state, None,
+                    )?;
                     state
                         .app_db
                         .replace_online_queue("active", &entries, Some(user))
@@ -118,13 +121,13 @@ impl NcmService {
                         .player
                         .lock()
                         .set_shuffle_mode(crate::player::ShuffleMode::Off);
-                    queue_state::queue_order_changed(state);
+                    queue_order::queue_order_changed(state);
                     let first = state
                         .app_db
                         .queue_entry_at_position("active", 0)
                         .map_err(AppError::Failed)?
                         .ok_or_else(|| AppError::NotFound("心动列表为空".into()))?;
-                    queue_state::load_queue_entry_for_playback(state, first, true)
+                    load::load_queue_entry_for_playback(state, first, true)
                         .map_err(AppError::Failed)?;
                     Ok(())
                 })
@@ -188,7 +191,7 @@ mod tests {
             .app_db
             .replace_online_queue("active", &entries, Some(7))
             .unwrap();
-        queue_state::queue_order_changed(&state);
+        queue_order::queue_order_changed(&state);
         assert!(
             app.playback()
                 .snapshot()

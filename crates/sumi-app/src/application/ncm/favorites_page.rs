@@ -5,8 +5,7 @@ use serde_json::json;
 use serde_json::Value;
 type Result<T> = std::result::Result<T, AppError>;
 pub const PAGE_SIZE: usize = 100;
-// Mirrored by `apps/desktop-gpui/src/favorites/data.rs::KINDS`, which must keep
-// this order so its tab strip advances in step with backend paging.
+// The desktop tab strip uses this domain-owned order directly.
 pub const KINDS: [Kind; 3] = [Kind::Playlist, Kind::Album, Kind::Artist];
 #[derive(Clone, Debug)]
 pub struct Page {

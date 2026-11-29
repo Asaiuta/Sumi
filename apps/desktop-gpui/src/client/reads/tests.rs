@@ -5,6 +5,7 @@ fn queue_record(entry_id: i64, order_index: i64) -> sumi_app::app_database::Queu
     sumi_app::app_database::QueueEntryRecord {
         track_id: None,
         online_user_id: None,
+        provider_metadata_json: None,
         queue_id: "active".into(),
         entry_id,
         position_index: order_index,
@@ -34,6 +35,21 @@ fn queue_projection(entries: &[(i64, i64)]) -> Vec<Arc<QueueEntry>> {
             Arc::new(entry)
         })
         .collect()
+}
+
+#[test]
+fn stale_queue_delta_cannot_replace_a_newer_projection() {
+    let state = state::State::default();
+    let base = state.snapshot();
+    let stale_rows = merge_queue_entries(base.catalog.queue.as_slice(), vec![queue_record(2, 5)]);
+    let newer_rows = Arc::new(queue_projection(&[(1, 0), (3, 5)]));
+
+    assert!(state.publish_queue(&base, 8, Some(Arc::clone(&newer_rows))));
+    assert!(!state.publish_queue(&base, 7, Some(stale_rows)));
+
+    let current = state.snapshot();
+    assert_eq!(current.queue_revision, Some(8));
+    assert!(Arc::ptr_eq(&current.catalog.queue, &newer_rows));
 }
 
 #[test]
@@ -141,11 +157,11 @@ fn account_change_invalidates_same_track_and_shutdown_prevents_new_metadata_work
     assert_eq!(replaced.identity, request.identity);
     assert_eq!(replaced.generation, request.generation + 1);
     assert!(
-        !reads.publish_current(&request.identity, request.generation, None, || panic!(
+        !reads.publish_current(&request.identity, request.generation, None, |_| panic!(
             "stale publication"
         ))
     );
-    assert!(reads.publish_current(&replaced.identity, replaced.generation, None, || {}));
+    assert!(reads.publish_current(&replaced.identity, replaced.generation, None, |_| {}));
     // A tag write keeps the same media ID and can keep has_cover_art=true;
     // these edits must still retire the old artwork/lyrics publication token.
     reads.tags_changed();
@@ -154,7 +170,7 @@ fn account_change_invalidates_same_track_and_shutdown_prevents_new_metadata_work
     assert_eq!(edited.identity, replaced.identity);
     assert_eq!(edited.generation, replaced.generation + 1);
     assert!(
-        !reads.publish_current(&replaced.identity, replaced.generation, None, || panic!(
+        !reads.publish_current(&replaced.identity, replaced.generation, None, |_| panic!(
             "old tags"
         ))
     );
@@ -166,7 +182,7 @@ fn account_change_invalidates_same_track_and_shutdown_prevents_new_metadata_work
     assert_eq!(closed.generation, edited.generation);
     assert!(closed.cancel.is_cancelled());
     assert!(
-        !reads.publish_current(&closed.identity, closed.generation, None, || panic!(
+        !reads.publish_current(&closed.identity, closed.generation, None, |_| panic!(
             "publication after shutdown"
         ))
     );
@@ -183,7 +199,7 @@ fn repository_refresh_rejects_stale_lyrics_without_replacing_artwork() {
     let client = Client::new(services).unwrap();
     let reads = &client.reads;
     let original = reads.0.track.lock().unwrap().clone();
-    let artwork = client.artwork.lock().unwrap().clone();
+    let artwork = client.state.snapshot().artwork.clone();
     reads.lyrics_changed(Some(vec!["D:/Lyrics".into()]));
     let next = reads.0.track.lock().unwrap().clone();
     assert!(original.cancel.is_cancelled());
@@ -193,12 +209,15 @@ fn repository_refresh_rejects_stale_lyrics_without_replacing_artwork() {
         &original.identity,
         original.generation,
         Some(original.lyric_revision),
-        || panic!("stale lyrics or error")
+        |_| panic!("stale lyrics or error")
     ));
-    assert!(reads.publish_current(&original.identity, original.generation, None, || {}));
-    assert_eq!(client.artwork.lock().unwrap().revision, artwork.revision);
+    assert!(reads.publish_current(&original.identity, original.generation, None, |_| {}));
+    assert_eq!(
+        client.state.snapshot().artwork.clone().revision,
+        artwork.revision
+    );
     assert!(Arc::ptr_eq(
-        &client.artwork.lock().unwrap().bytes,
+        &client.state.snapshot().artwork.clone().bytes,
         &artwork.bytes
     ));
     // Identical configuration is a no-op; explicit refresh always retires the lyric token.
@@ -206,7 +225,10 @@ fn repository_refresh_rejects_stale_lyrics_without_replacing_artwork() {
     assert!(!next.cancel.is_cancelled());
     client.refresh_lyrics();
     assert!(next.cancel.is_cancelled());
-    assert_eq!(client.artwork.lock().unwrap().revision, artwork.revision);
+    assert_eq!(
+        client.state.snapshot().artwork.clone().revision,
+        artwork.revision
+    );
     client.shutdown().unwrap();
     owner.shutdown().unwrap();
     std::fs::remove_dir_all(directory).unwrap();

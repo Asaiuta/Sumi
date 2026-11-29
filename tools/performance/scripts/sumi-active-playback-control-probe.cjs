@@ -218,10 +218,9 @@ const controlSteps = [
     name: "set_resampling",
     method: "POST",
     route: "/domain/output/resampling",
-    body: { quality: "uhq", use_cache: true, preemptive_resample: true },
+    body: { quality: "uhq", preemptive_resample: true },
     expectState: [
       { field: "resample_quality", value: "uhq" },
-      { field: "use_cache", value: true },
       { field: "preemptive_resample", value: true }
     ]
   },

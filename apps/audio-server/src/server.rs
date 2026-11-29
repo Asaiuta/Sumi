@@ -29,6 +29,7 @@ mod lyrics;
 pub(crate) mod ncm;
 pub(crate) mod online_settings;
 pub(crate) mod playback;
+mod request_trace;
 mod request_types;
 pub(crate) mod settings_handlers;
 mod webdav_handlers;
@@ -118,13 +119,14 @@ async fn serve(
     let server_control_state = Arc::clone(&server_control);
     let cors_allowed_origins = allowed_origins.clone();
     let auth_token = Arc::clone(&api_token);
+    let request_trace = request_trace::RequestTrace::new();
     let server = HttpServer::new(move || {
         let allowed_origins = cors_allowed_origins.clone();
         // Default Logger format, except the raw request line (`%r`) is replaced by a
         // redacted method + path + version: `?token=<secret>` (used by cover-art
         // `<img>` URLs) must never be persisted into log files.
         let access_log = middleware::Logger::new(
-            "%a \"%{request_line}xi\" %s %b \"%{Referer}i\" \"%{User-Agent}i\" %T",
+            "%a \"%{request_line}xi\" %s %b %{request_id}xi \"%{Referer}i\" \"%{User-Agent}i\" %T",
         )
         .custom_request_replace("request_line", |req| {
             format!(
@@ -133,6 +135,9 @@ async fn serve(
                 auth::redacted_path_and_query(req.uri()),
                 req.version()
             )
+        })
+        .custom_request_replace("request_id", |req| {
+            request_trace::request_id(req.request()).unwrap_or_else(|| "-".to_owned())
         });
         let cors = Cors::default()
             .allowed_origin_fn(move |origin, _request_head| {
@@ -151,7 +156,10 @@ async fn serve(
                 header::AUTHORIZATION,
                 header::COOKIE,
             ])
-            .expose_headers(vec![header::SET_COOKIE])
+            .expose_headers(vec![
+                header::SET_COOKIE,
+                header::HeaderName::from_static("x-request-id"),
+            ])
             .max_age(3600);
         // A "*" allowlist entry matches every origin; combining that with
         // credential support would hand credentialed responses to any site.
@@ -163,11 +171,12 @@ async fn serve(
         App::new()
             .app_data(web::Data::new(server_state.clone()))
             .app_data(web::Data::new(Arc::clone(&server_control_state)))
-            // Inner-to-outer wrap order: BearerAuth runs first, then Logger sees the
-            // resulting (possibly 401) response, then Cors handles preflight + headers.
+            // RequestTrace is outermost: access logging sees its request extension,
+            // and auth/CORS short-circuits still receive the response header.
             .wrap(auth::BearerAuth::new(Arc::clone(&auth_token)))
             .wrap(access_log)
             .wrap(cors)
+            .wrap(request_trace.clone())
             .configure(http_contracts::configure_routes)
     })
     .bind(("127.0.0.1", port))?

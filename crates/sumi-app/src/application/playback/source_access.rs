@@ -1,4 +1,4 @@
-use crate::app_database::{AppDatabase, QueueEntryRecord, StoredWebDavSource};
+use crate::app_database::{media_id_for_path, AppDatabase, QueueEntryRecord, StoredWebDavSource};
 use crate::player::MediaSourceAccess;
 use crate::webdav::normalize_source_key;
 
@@ -127,11 +127,7 @@ fn configured_source_access(
         .config
         .normalized_origin()
         .map_err(|error| format!("Invalid WebDAV source '{}': {}", stored.source_key, error))?;
-    let access = MediaSourceAccess::trusted_origin(
-        &origin,
-        stored.config.http_credentials(),
-        &stored.source_key,
-    )?;
+    let access = MediaSourceAccess::trusted_origin(&origin, stored.config.http_credentials())?;
     Ok(ResolvedMediaSource {
         path,
         identity_path: raw_path.to_string(),
@@ -142,11 +138,23 @@ fn configured_source_access(
     })
 }
 
+pub(crate) fn same_media_identity(left: &str, right: &str) -> bool {
+    media_id_for_path(left) == media_id_for_path(right)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app_database::QueueEntryInput;
     use crate::webdav::WebDavConfig;
+
+    #[test]
+    fn same_media_identity_normalizes_windows_paths() {
+        assert!(same_media_identity(
+            r"D:\Music\Artist\Track.FLAC",
+            r"\\?\D:\Music\Artist\Track.flac"
+        ));
+    }
 
     fn add_webdav_membership(
         db: &AppDatabase,

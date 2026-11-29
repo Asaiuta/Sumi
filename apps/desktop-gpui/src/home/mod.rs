@@ -113,10 +113,8 @@ impl HomeView {
         }
     }
     fn sync_library(&mut self) -> bool {
-        let library = self.client.catalog.lock().ok().map(|c| c.library.clone());
-        if let Some(library) = library
-            && !Arc::ptr_eq(&library, &self.library)
-        {
+        let library = self.client.state.snapshot().catalog.clone().library.clone();
+        if !Arc::ptr_eq(&library, &self.library) {
             self.library = library;
             self.shuffle();
             return true;

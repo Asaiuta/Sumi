@@ -50,7 +50,7 @@ Sumi/
 │   ├── src/application/     # 类型化操作、订阅、任务与退出回收
 │   ├── src/player/          # 音频线程、输出和实时回调
 │   ├── src/app_database/    # SQLite 数据访问
-│   ├── migrations/          # 数据库迁移
+│   ├── src/app_database/schema.sql # 当前 SQLite schema
 │   └── benches/             # 音频、扫描和状态分发基准
 ├── crates/audio-runtime-paths/  # 数据目录和运行路径
 ├── crates/windows-runtime-stage/ # PE 依赖检查与运行库分发
@@ -102,6 +102,7 @@ npm --prefix tools/performance test
 ```
 
 性能对照工具的安装与执行见 [性能工具说明](tools/performance/README.md)。Electron 只用于可选对照基准。
+普通测试、Loom、外部夹具、设备与性能验收的分类入口见 [测试运行说明](docs/testing.md)。
 
 ## 架构特点
 

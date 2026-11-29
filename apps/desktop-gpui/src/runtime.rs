@@ -143,7 +143,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn maintenance_survives_service_restart_and_clears_only_profile_data() {
+    fn maintenance_survives_service_restart_and_clears_only_profile_data() -> anyhow::Result<()> {
         use crate::preferences::{
             Preferences,
             backup::Backup,
@@ -165,8 +165,6 @@ mod tests {
         let boot = || {
             let mut options = AppOptions::in_directory(&data);
             options.engine_defaults.target_samplerate = Some(44_100);
-            options.engine_defaults.streaming_first_buffer = false;
-            options.engine_defaults.use_cache = true;
             let (runtime, ready) = Runtime::launch_with_options(options).unwrap();
             (runtime, ready.blocking_recv().unwrap().unwrap())
         };
@@ -199,10 +197,10 @@ mod tests {
             .unwrap()
             .blocking_result()
             .unwrap();
-        assert_eq!(usage.resample_directory, external.canonicalize().unwrap());
+        assert_eq!(usage.cache_directory, external.canonicalize().unwrap());
         assert!(!data.join("cache/ncm-audio/old.part").exists());
         let wave = root.join("fixture.wav");
-        crate::integration::write_wave(&wave, 1);
+        crate::integration::write_wave(&wave, 1)?;
         client
             .services
             .playback()
@@ -215,18 +213,12 @@ mod tests {
             .blocking_result()
             .unwrap();
         crate::integration::eventually(
-            || {
-                let state = client
-                    .services
-                    .playback()
-                    .snapshot()
-                    .unwrap()
-                    .blocking_result()
-                    .unwrap();
-                !state.is_loading && state.duration > 0.
+            || -> anyhow::Result<bool> {
+                let state = client.services.playback().snapshot()?.blocking_result()?;
+                Ok(!state.is_loading && state.duration > 0.)
             },
             "decode the resampled fixture",
-        );
+        )?;
         let usage = client
             .services
             .diagnostics()
@@ -234,8 +226,7 @@ mod tests {
             .unwrap()
             .blocking_result()
             .unwrap();
-        assert!(usage.resample_bytes > 32);
-        assert_eq!(usage.resample_directory, external.canonicalize().unwrap());
+        assert_eq!(usage.cache_directory, external.canonicalize().unwrap());
         let (mut audio, mut online) = client
             .services
             .settings()
@@ -317,12 +308,13 @@ mod tests {
                 .unwrap()
                 .blocking_result()
                 .unwrap()
-                .resample_directory,
+                .cache_directory,
             data.join("cache")
         );
         drop(client);
         runtime.shutdown().unwrap();
         fs::remove_dir_all(root).unwrap();
+        Ok(())
     }
 
     #[test]

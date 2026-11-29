@@ -1,7 +1,7 @@
 //! Production ownership and Copy-only callback requests for stretch delivery.
 use super::{
     delivery::{Consumer, Delivery, DeliveryIdentity, Port, Request, RequestSource, Worker},
-    stream::{Controls, Source, SourceRead},
+    stream::{Controls, Source},
     window_source::WindowSource,
 };
 use crate::player::state::SharedState;
@@ -130,29 +130,25 @@ struct Key {
 }
 impl Key {
     fn capture(shared: &SharedState) -> Self {
-        let generation = shared.load_generation.load(Ordering::Acquire);
+        let generation = shared.loading.load_generation.load(Ordering::Acquire);
         let seek = shared
             .playback_clock
             .requested
             .seek_slot_serial
             .load(Ordering::Acquire);
-        if shared.streaming_v2_enabled.load(Ordering::Acquire) {
-            let rt = shared.streaming_v2_rt.load();
-            if let Some(rt) = rt.as_ref() {
-                return Self {
-                    pointer: Arc::as_ptr(rt) as usize,
-                    generation,
-                    epoch: rt.identity().epoch,
-                    seek,
-                    window_seek: rt.applied_seek().map_or(0, |seek| seek.serial),
-                };
-            }
-        }
+        let Some(rt) = shared.streaming.windowed_session_rt.load_full() else {
+            return Self {
+                generation,
+                seek,
+                ..Self::default()
+            };
+        };
         Self {
-            pointer: Arc::as_ptr(&shared.audio_buffer.load()) as usize,
+            pointer: Arc::as_ptr(&rt) as usize,
             generation,
+            epoch: rt.identity().epoch,
             seek,
-            ..Self::default()
+            window_seek: rt.applied_seek().map_or(0, |seek| seek.serial),
         }
     }
     fn delivery(self, revision: u64) -> DeliveryIdentity {
@@ -179,27 +175,9 @@ struct Resolver {
     shared: Weak<SharedState>,
     commands: Arc<ArrayQueue<Command>>,
     pending: Option<Command>,
-    channels: usize,
     rate: u32,
     resolved_epoch: u64,
     retained_return: Option<(Key, u64)>,
-}
-struct BufferSource {
-    buffer: Arc<Vec<f64>>,
-    channels: usize,
-}
-impl Source for BufferSource {
-    fn read(&self, frame: u64, output: &mut [f64]) -> SourceRead {
-        let end = self.buffer.len() / self.channels;
-        let start = (frame as usize).min(end);
-        let frames = (output.len() / self.channels).min(end - start);
-        output[..frames * self.channels]
-            .copy_from_slice(&self.buffer[start * self.channels..(start + frames) * self.channels]);
-        SourceRead {
-            frames,
-            eof: start + frames == end,
-        }
-    }
 }
 impl RequestSource for Resolver {
     fn poll(&mut self) -> Option<Request> {
@@ -227,21 +205,14 @@ impl RequestSource for Resolver {
                 controls: command.controls,
             });
         }
-        let source: Arc<dyn Source> = if shared.streaming_v2_enabled.load(Ordering::Acquire) {
-            let rt = shared.streaming_v2_rt.load_full()?;
-            if !command.controls.bypass() && validate_window(&rt, self.rate).is_err() {
-                self.pending = None;
-                return Some(Request::Failed {
-                    epoch: command.epoch,
-                });
-            }
-            Arc::new(WindowSource::capture(rt)?)
-        } else {
-            Arc::new(BufferSource {
-                buffer: shared.audio_buffer.load_full(),
-                channels: self.channels,
-            })
-        };
+        let rt = shared.streaming.windowed_session_rt.load_full()?;
+        if !command.controls.bypass() && validate_window(&rt, self.rate).is_err() {
+            self.pending = None;
+            return Some(Request::Failed {
+                epoch: command.epoch,
+            });
+        }
+        let source: Arc<dyn Source> = Arc::new(WindowSource::capture(rt)?);
         if Key::capture(&shared) != command.key {
             return None;
         }
@@ -260,7 +231,7 @@ impl RequestSource for Resolver {
         let shared = self.shared.upgrade()?;
         // AB retention already excludes queue preloading. Reuse the second lane
         // to warm A before the control-side loop submits its ordinary seek.
-        if let Some(rt) = shared.streaming_v2_rt.load_full() {
+        if let Some(rt) = shared.streaming.windowed_session_rt.load_full() {
             if let Some(origin) = rt.retention_floor() {
                 let mut key = Key::capture(&shared);
                 key.window_seek = key.window_seek.wrapping_add(1);
@@ -277,37 +248,13 @@ impl RequestSource for Resolver {
             }
         }
         self.retained_return = None;
-        if !shared.streaming_v2_enabled.load(Ordering::Acquire) {
-            if !shared.pending_ready.load(Ordering::Acquire) {
-                return None;
-            }
-            let buffer = shared.pending_buffer.load_full()?;
-            let pointer = Arc::as_ptr(&buffer) as usize;
-            let mut key = Key::capture(&shared);
-            if key.pointer == pointer {
-                return None;
-            }
-            key.pointer = pointer;
-            key.seek += 1;
-            let controls = shared.stretch.desired();
-            return Some(Request::Replace {
-                epoch: self.resolved_epoch,
-                identity: key.delivery(pack(controls)),
-                controls,
-                origin: 0,
-                source: Arc::new(BufferSource {
-                    buffer,
-                    channels: self.channels,
-                }),
-                fade_in: false,
-            });
-        }
-        let pending = shared.streaming_pending_v2_rt.load_full()?;
+        let pending = shared.preload.windowed_pending_rt.load_full()?;
         let identity = pending.pending_preload_identity()?;
         let pointer = Arc::as_ptr(&pending) as usize;
         if pointer == Key::capture(&shared).pointer
-            || identity.load_generation != shared.load_generation.load(Ordering::Acquire)
-            || identity.preload_generation != shared.preload_generation.load(Ordering::Acquire)
+            || identity.load_generation != shared.loading.load_generation.load(Ordering::Acquire)
+            || identity.preload_generation
+                != shared.preload.preload_generation.load(Ordering::Acquire)
             || identity.queue_entry_id != shared.pending_queue_entry_id()
         {
             return None;
@@ -349,7 +296,8 @@ impl RequestSource for Resolver {
                     && (active.window_seek == prepared.window_seek
                         || active.window_seek.wrapping_add(1) == prepared.window_seek)
                     && shared
-                        .streaming_v2_rt
+                        .streaming
+                        .windowed_session_rt
                         .load()
                         .as_ref()
                         .is_some_and(|rt| rt.retention_floor() == Some(origin));
@@ -358,28 +306,21 @@ impl RequestSource for Resolver {
         if active.pointer as u64 == identity.track_identity {
             return true;
         }
-        let pending_matches = if shared.streaming_v2_enabled.load(Ordering::Acquire) {
-            shared
-                .streaming_pending_v2_rt
-                .load()
-                .as_ref()
-                .is_some_and(|rt| {
-                    Arc::as_ptr(rt) as u64 == identity.track_identity
-                        && rt.pending_preload_identity().is_some_and(|pending| {
-                            pending.load_generation
-                                == shared.load_generation.load(Ordering::Acquire)
-                                && pending.preload_generation
-                                    == shared.preload_generation.load(Ordering::Acquire)
-                                && pending.queue_entry_id == shared.pending_queue_entry_id()
-                        })
-                })
-        } else {
-            shared
-                .pending_buffer
-                .load()
-                .as_ref()
-                .is_some_and(|buffer| Arc::as_ptr(buffer) as u64 == identity.track_identity)
-        };
+        let pending_matches = shared
+            .preload
+            .windowed_pending_rt
+            .load()
+            .as_ref()
+            .is_some_and(|rt| {
+                Arc::as_ptr(rt) as u64 == identity.track_identity
+                    && rt.pending_preload_identity().is_some_and(|pending| {
+                        pending.load_generation
+                            == shared.loading.load_generation.load(Ordering::Acquire)
+                            && pending.preload_generation
+                                == shared.preload.preload_generation.load(Ordering::Acquire)
+                            && pending.queue_entry_id == shared.pending_queue_entry_id()
+                    })
+            });
         // The callback removes the pending slot before publishing the active
         // source. The existing claim protects that in-between state. Parameter
         // edits retain prepared audio and transition after the adopted prefix.
@@ -390,14 +331,14 @@ impl RequestSource for Resolver {
     fn active_identity(&self) -> Option<DeliveryIdentity> {
         let shared = self.shared.upgrade()?;
         let mut key = Key::capture(&shared);
-        if let Some(rt) = shared.streaming_v2_rt.load().as_ref() {
+        if let Some(rt) = shared.streaming.windowed_session_rt.load().as_ref() {
             key.window_seek = rt.applied_seek().map_or(0, |seek| seek.serial);
         }
         Some(key.delivery(0))
     }
     fn adopted_source(&self) -> Option<Arc<dyn Source>> {
         let shared = self.shared.upgrade()?;
-        let rt = shared.streaming_v2_rt.load_full()?;
+        let rt = shared.streaming.windowed_session_rt.load_full()?;
         Some(Arc::new(WindowSource::capture(rt)?))
     }
     fn needs_poll(&self) -> bool {
@@ -449,7 +390,6 @@ impl Playback {
             shared: Arc::downgrade(shared),
             commands: Arc::clone(&commands),
             pending: None,
-            channels,
             rate,
             resolved_epoch: 0,
             retained_return: None,

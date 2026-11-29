@@ -28,7 +28,7 @@ const EQ_FIELDS: [&str; 5] = [
     "fir_taps",
 ];
 
-const ALL_SETTING_FIELDS: [&str; 29] = [
+const ALL_SETTING_FIELDS: [&str; 27] = [
     "volume",
     "device_id",
     "exclusive_mode",
@@ -53,9 +53,7 @@ const ALL_SETTING_FIELDS: [&str; 29] = [
     "dynamic_loudness_strength",
     "target_samplerate",
     "resample_quality",
-    "use_cache",
     "preemptive_resample",
-    "streaming_first_buffer",
     "streaming_pcm_window_limit_mib",
     "use_next_prefetch",
 ];
@@ -123,6 +121,8 @@ impl std::fmt::Display for AudioSettingsCommitError {
         }
     }
 }
+
+impl std::error::Error for AudioSettingsCommitError {}
 
 #[derive(Debug, Clone)]
 struct VolumePreview {
@@ -391,7 +391,11 @@ impl AudioSettingsCoordinator {
         if let Some(base_revision) = base_revision {
             if base_revision > state.revision {
                 if expired {
-                    let _ = reapply_active_eq_preview(&mut state, player);
+                    if let Err(error) = reapply_active_eq_preview(&mut state, player) {
+                        log::error!(
+                            "Failed to restore EQ preview after a future-base revision: {error}"
+                        );
+                    }
                 }
                 return Err(AudioSettingsCommitError::Invalid(format!(
                     "Base revision {} is newer than current revision {}",
@@ -407,7 +411,11 @@ impl AudioSettingsCoordinator {
                 .collect();
             if !conflicts.is_empty() {
                 if expired {
-                    let _ = reapply_active_eq_preview(&mut state, player);
+                    if let Err(error) = reapply_active_eq_preview(&mut state, player) {
+                        log::error!(
+                            "Failed to restore EQ preview after a settings conflict: {error}"
+                        );
+                    }
                 }
                 return Err(AudioSettingsCommitError::Conflict {
                     fields: conflicts,
@@ -421,7 +429,11 @@ impl AudioSettingsCoordinator {
             Ok(desired) => desired,
             Err(error) => {
                 if expired {
-                    let _ = reapply_active_eq_preview(&mut state, player);
+                    if let Err(restore_error) = reapply_active_eq_preview(&mut state, player) {
+                        log::error!(
+                            "Failed to restore EQ preview after settings persistence failure: {restore_error}"
+                        );
+                    }
                 }
                 return Err(AudioSettingsCommitError::Persistence(error));
             }
@@ -859,9 +871,7 @@ fn apply_state_for_field(field: &str) -> AudioSettingsApplyState {
         "device_id" | "exclusive_mode" => AudioSettingsApplyState::RestartOutput,
         "target_samplerate"
         | "resample_quality"
-        | "use_cache"
         | "preemptive_resample"
-        | "streaming_first_buffer"
         | "streaming_pcm_window_limit_mib"
         | "use_next_prefetch" => AudioSettingsApplyState::NextTrack,
         _ => AudioSettingsApplyState::Applied,
@@ -875,11 +885,7 @@ fn apply_effective_field(effective: &mut EngineSettings, desired: &EngineSetting
         "exclusive_mode" => effective.exclusive_mode = desired.exclusive_mode,
         "target_samplerate" => effective.target_samplerate = desired.target_samplerate,
         "resample_quality" => effective.resample_quality = desired.resample_quality,
-        "use_cache" => effective.use_cache = desired.use_cache,
         "preemptive_resample" => effective.preemptive_resample = desired.preemptive_resample,
-        "streaming_first_buffer" => {
-            effective.streaming_first_buffer = desired.streaming_first_buffer
-        }
         "streaming_pcm_window_limit_mib" => {
             effective.streaming_pcm_window_limit_mib = desired.streaming_pcm_window_limit_mib
         }
@@ -1126,8 +1132,9 @@ fn reapply_active_eq_preview(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::create_settings_manager;
+    use crate::settings::SettingsManager;
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     fn unique_settings_path(label: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
@@ -1143,11 +1150,19 @@ mod tests {
 
     fn fixture(label: &str) -> (PathBuf, AudioSettingsCoordinator, AudioPlayer) {
         let path = unique_settings_path(label);
-        let repository = create_settings_manager(&path);
+        let repository = Arc::new(Mutex::new(SettingsManager::new(path.clone())));
         let settings = repository.lock().get_settings();
         let coordinator = AudioSettingsCoordinator::new(repository);
         let player = AudioPlayer::new(settings).expect("player");
         (path, coordinator, player)
+    }
+
+    fn cleanup_settings_file(path: &std::path::Path) {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("could not remove settings test file {path:?}: {error}"),
+        }
     }
 
     #[test]
@@ -1164,11 +1179,12 @@ mod tests {
                 None,
             )
             .expect("volume commit should succeed");
+        let before_unrelated = coordinator.snapshot();
         let next = coordinator
             .commit(
                 &mut player,
                 EngineSettingsUpdate {
-                    use_cache: Some(true),
+                    preemptive_resample: Some(!before_unrelated.desired.preemptive_resample),
                     ..EngineSettingsUpdate::default()
                 },
                 Some(volume_snapshot.revision),
@@ -1181,19 +1197,19 @@ mod tests {
         assert!((player.get_volume() - 0.35).abs() < 1e-6);
         let persisted = EngineSettings::load_from_file(&path).expect("settings should reload");
         assert!((persisted.volume - 0.35).abs() < f32::EPSILON);
-        let _ = std::fs::remove_file(path);
+        cleanup_settings_file(&path);
     }
 
     #[test]
-    fn next_track_fields_remain_desired_effective_divergent_until_acknowledged() {
+    fn preemptive_resample_remains_desired_effective_divergent_until_acknowledged() {
         let (path, coordinator, mut player) = fixture("next-track-status");
         let before = coordinator.snapshot();
-        let target = !before.desired.use_cache;
+        let target = !before.desired.preemptive_resample;
         let committed = coordinator
             .commit(
                 &mut player,
                 EngineSettingsUpdate {
-                    use_cache: Some(target),
+                    preemptive_resample: Some(target),
                     ..EngineSettingsUpdate::default()
                 },
                 Some(before.revision),
@@ -1201,12 +1217,15 @@ mod tests {
             )
             .expect("next-track setting commit should succeed");
 
-        assert_eq!(committed.desired.use_cache, target);
-        assert_eq!(committed.effective.use_cache, before.effective.use_cache);
+        assert_eq!(committed.desired.preemptive_resample, target);
+        assert_eq!(
+            committed.effective.preemptive_resample,
+            before.effective.preemptive_resample
+        );
         assert_eq!(
             committed
                 .apply_status
-                .get("use_cache")
+                .get("preemptive_resample")
                 .map(|status| status.state),
             Some(AudioSettingsApplyState::NextTrack)
         );
@@ -1217,14 +1236,14 @@ mod tests {
             .store(committed.revision, std::sync::atomic::Ordering::Release);
         assert!(coordinator.reconcile_runtime(&player));
         let applied = coordinator.snapshot();
-        assert_eq!(applied.effective.use_cache, target);
+        assert_eq!(applied.effective.preemptive_resample, target);
         assert_eq!(
-            applied.apply_status["use_cache"].state,
+            applied.apply_status["preemptive_resample"].state,
             AudioSettingsApplyState::Applied
         );
         assert!(applied.state_revision > committed.state_revision);
         assert!(!coordinator.reconcile_runtime(&player));
-        let _ = std::fs::remove_file(path);
+        cleanup_settings_file(&path);
     }
 
     #[test]
@@ -1235,7 +1254,7 @@ mod tests {
             .commit(
                 &mut player,
                 EngineSettingsUpdate {
-                    use_cache: Some(!before.desired.use_cache),
+                    preemptive_resample: Some(!before.desired.preemptive_resample),
                     target_samplerate: Some(Some(96000)),
                     ..Default::default()
                 },
@@ -1261,7 +1280,10 @@ mod tests {
             .store(first.revision, std::sync::atomic::Ordering::Release);
         assert!(coordinator.reconcile_runtime(&player));
         let current = coordinator.snapshot();
-        assert_eq!(current.effective.use_cache, first.desired.use_cache);
+        assert_eq!(
+            current.effective.preemptive_resample,
+            first.desired.preemptive_resample
+        );
         assert_eq!(
             current.effective.target_samplerate,
             before.effective.target_samplerate
@@ -1270,7 +1292,7 @@ mod tests {
             current.apply_status["target_samplerate"].state,
             AudioSettingsApplyState::NextTrack
         );
-        let _ = std::fs::remove_file(path);
+        cleanup_settings_file(&path);
     }
 
     #[test]
@@ -1331,13 +1353,13 @@ mod tests {
             AudioSettingsApplyState::Applied
         );
         assert!(!shared.settings_runtime.requires_output_rebuild());
-        let _ = std::fs::remove_file(path);
+        cleanup_settings_file(&path);
     }
 
     #[test]
     fn subscribers_observe_preview_cancel_expiry_and_commit() {
         let path = unique_settings_path("snapshot-subscription");
-        let repository = create_settings_manager(&path);
+        let repository = Arc::new(Mutex::new(SettingsManager::new(path.clone())));
         let mut player = AudioPlayer::new(repository.lock().get_settings()).unwrap();
         let coordinator =
             AudioSettingsCoordinator::with_preview_ttl(repository, Duration::from_secs(60));
@@ -1389,7 +1411,7 @@ mod tests {
         let committed = updates.borrow_and_update().clone();
         assert_eq!(committed.revision, 1);
         assert!(committed.state_revision > expired.state_revision);
-        let _ = std::fs::remove_file(path);
+        cleanup_settings_file(&path);
     }
 
     #[test]
@@ -1424,7 +1446,7 @@ mod tests {
             Err(AudioSettingsCommitError::Invalid(_))
         ));
         assert_eq!(coordinator.snapshot().revision, before.revision);
-        let _ = std::fs::remove_file(path);
+        cleanup_settings_file(&path);
     }
 
     #[test]
@@ -1441,11 +1463,12 @@ mod tests {
                 None,
             )
             .expect("first commit should succeed");
+        let before_unrelated = coordinator.snapshot();
         coordinator
             .commit(
                 &mut player,
                 EngineSettingsUpdate {
-                    use_cache: Some(true),
+                    preemptive_resample: Some(!before_unrelated.desired.preemptive_resample),
                     ..EngineSettingsUpdate::default()
                 },
                 Some(0),
@@ -1470,7 +1493,7 @@ mod tests {
             }
             other => panic!("unexpected error: {other}"),
         }
-        let _ = std::fs::remove_file(path);
+        cleanup_settings_file(&path);
     }
 
     #[test]
@@ -1498,7 +1521,7 @@ mod tests {
             .expect("late preview after cancel should be ignored");
         assert!(!accepted);
         assert!((after_cancel.effective.volume - after_cancel.desired.volume).abs() < f32::EPSILON);
-        let _ = std::fs::remove_file(path);
+        cleanup_settings_file(&path);
     }
 
     #[test]
@@ -1536,7 +1559,7 @@ mod tests {
                 .unwrap()
                 .0
         );
-        let _ = std::fs::remove_file(path);
+        cleanup_settings_file(&path);
     }
 
     #[test]
@@ -1568,7 +1591,7 @@ mod tests {
         assert!(coordinator
             .preview_equalizer(&mut player, "range", 2, [f64::NAN; 10], 0.0)
             .is_err());
-        let _ = std::fs::remove_file(path);
+        cleanup_settings_file(&path);
     }
 
     #[test]
@@ -1578,6 +1601,7 @@ mod tests {
             .commit(
                 &mut player,
                 EngineSettingsUpdate {
+                    eq_enabled: Some(true),
                     eq_type: Some("FIR".into()),
                     ..Default::default()
                 },
@@ -1638,7 +1662,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(player.eq_request_id(), baseline + 1);
-        let _ = std::fs::remove_file(path);
+        cleanup_settings_file(&path);
     }
 
     #[test]
@@ -1648,6 +1672,7 @@ mod tests {
             .commit(
                 &mut player,
                 EngineSettingsUpdate {
+                    eq_enabled: Some(true),
                     eq_type: Some("FIR".into()),
                     ..Default::default()
                 },
@@ -1675,7 +1700,7 @@ mod tests {
                 .unwrap()
                 .0
         );
-        let _ = std::fs::remove_file(path);
+        cleanup_settings_file(&path);
     }
 
     #[test]
@@ -1718,7 +1743,7 @@ mod tests {
         shared.settings_runtime.acknowledge_eq(request + 1, Ok(()));
         assert!(coordinator.reconcile_runtime(&player));
         assert_eq!(coordinator.snapshot().effective.eq_preamp_db, 7.0);
-        let _ = std::fs::remove_file(path);
+        cleanup_settings_file(&path);
     }
 
     #[test]
@@ -1760,13 +1785,13 @@ mod tests {
             .cancel_preview(&mut player, "settings-eq")
             .expect("EQ preview cancel should succeed");
         assert_eq!(restored.effective.eq_bands, restored.desired.eq_bands);
-        let _ = std::fs::remove_file(path);
+        cleanup_settings_file(&path);
     }
 
     #[test]
     fn expired_preview_restores_latest_desired_volume() {
         let path = unique_settings_path("preview-expiry");
-        let repository = create_settings_manager(&path);
+        let repository = Arc::new(Mutex::new(SettingsManager::new(path.clone())));
         let settings = repository.lock().get_settings();
         let coordinator = AudioSettingsCoordinator::with_preview_ttl(repository, Duration::ZERO);
         let mut player = AudioPlayer::new(settings).expect("player");
@@ -1783,6 +1808,6 @@ mod tests {
             .expect("late preview should be handled");
         assert!(!accepted);
         assert!((late.effective.volume - late.desired.volume).abs() < f32::EPSILON);
-        let _ = std::fs::remove_file(path);
+        cleanup_settings_file(&path);
     }
 }

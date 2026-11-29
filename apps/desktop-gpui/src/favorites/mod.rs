@@ -1,5 +1,4 @@
 //! Account-scoped saved collections. One bounded read lane owns pagination.
-mod data;
 mod view;
 use crate::{
     account::AccountView,
@@ -28,6 +27,7 @@ pub struct FavoritesView {
     scroll: PagedList,
     lane: LatestRequest<(u64, Kind, usize)>,
     task: Option<Task<()>>,
+    kind_transition: Option<Task<()>>,
     _account: Subscription,
     _providers: Task<()>,
     _covers: Task<()>,
@@ -74,6 +74,7 @@ impl FavoritesView {
             scroll: PagedList::default(),
             lane: LatestRequest::default(),
             task: None,
+            kind_transition: None,
             _account: account_sub,
             _providers: providers_task,
             _covers: covers,
@@ -112,9 +113,23 @@ impl FavoritesView {
     pub fn select(&mut self, kind: Kind, cx: &mut Context<Self>) {
         if kind != self.selected_kind {
             self.selected_kind = kind;
-            // An unmounted page has no visible outgoing content to animate.
             if !self.active || cx.reduce_motion() {
+                self.kind_transition = None;
                 self.commit_kind(cx);
+            } else {
+                self.kind_transition = None;
+                self.kind_transition = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(150))
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.kind_transition = None;
+                        if this.kind != this.selected_kind {
+                            this.commit_kind(cx);
+                            cx.notify();
+                        }
+                    });
+                }));
             }
             cx.notify();
         }
@@ -143,9 +158,15 @@ impl FavoritesView {
         };
         let app = self.client.services.clone();
         let work = cx.background_executor().spawn(async move {
-            data::load(&app, user, kind, offset)
-                .await
-                .map_err(|e| crate::i18n::error(&e))
+            let result: Result<_, anyhow::Error> = async {
+                let ticket = app
+                    .ncm()
+                    .favorites_page(user, kind, offset)
+                    .map_err(anyhow::Error::from)?;
+                ticket.result().await.map_err(anyhow::Error::from)
+            }
+            .await;
+            result.map_err(|error| crate::i18n::error(&error))
         });
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;

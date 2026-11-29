@@ -284,6 +284,7 @@ pub(super) fn plain(
         .unwrap_or_default();
         cache.entry = Some((key, shaped.into()));
     }
+    // The miss branch above fills this entry; a hit already has one.
     let shaped = cache.entry.as_ref().unwrap().1.clone();
     let height: Pixels = shaped
         .iter()

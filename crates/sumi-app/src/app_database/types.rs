@@ -3,6 +3,19 @@ use serde_json::Value as JsonValue;
 
 use crate::decoder::TrackMetadata;
 use crate::webdav::WebDavConfig;
+use std::sync::Arc;
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum QueueEntryReadError {
+    #[error("App database lock poisoned while reading queue entry {entry_id}")]
+    LockPoisoned { entry_id: i64 },
+    #[error("Failed to read queue entry {entry_id}: {source}")]
+    Sqlite {
+        entry_id: i64,
+        #[source]
+        source: Arc<rusqlite::Error>,
+    },
+}
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct ListeningSummary {
@@ -438,6 +451,7 @@ pub struct LibraryRootRecord {
 pub struct QueueEntryRecord {
     pub track_id: Option<crate::TrackId>,
     pub online_user_id: Option<u64>,
+    pub provider_metadata_json: Option<String>,
     pub queue_id: String,
     pub entry_id: i64,
     pub position_index: i64,
@@ -469,6 +483,7 @@ pub struct QueueEntryInput {
 pub struct OnlineQueueTrack {
     pub track_id: crate::TrackId,
     pub user_id: Option<u64>,
+    pub provider_metadata_json: Option<String>,
     pub title: String,
     pub artist: String,
     pub album: String,

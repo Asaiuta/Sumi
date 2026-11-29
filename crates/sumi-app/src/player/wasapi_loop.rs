@@ -6,21 +6,18 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
 
 use crossbeam::channel::Sender;
 
-use super::callback::{audio_callback_lockfree, CallbackScratch, LockfreeDspContext};
+use super::callback::{audio_callback_lockfree, CallbackScratch};
 use super::command_handlers::{mark_playback_started, AudioCommandBackend, AudioCommandFlow};
+use super::dsp::LockfreeDspContext;
 use super::settings_runtime::OutputSettingsRequest;
 use super::spectrum::SpectrumBatch;
 use super::state::{PlayerState, SharedState};
 use crate::config::{PhaseResponse, ResampleQuality};
-use crate::processor::{AtomicDynamicLoudnessTelemetry, AtomicLoudnessState};
-use crate::wasapi_output::{WasapiExclusivePlayer, WasapiState};
-
-const WASAPI_STARTUP_POLL: Duration = Duration::from_millis(10);
-const MAX_WASAPI_STARTUP_POLLS: usize = 300;
+use crate::processor::AtomicLoudnessState;
+use crate::wasapi_output::WasapiExclusivePlayer;
 
 pub(super) enum WasapiPlaybackOutcome {
     Started(WasapiExclusivePlayer),
@@ -85,7 +82,6 @@ impl AudioCommandBackend for WasapiCommandBackend<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn handle_wasapi_exclusive(
     shared_state: &Arc<SharedState>,
     dsp_ctx: &Arc<LockfreeDspContext>,
@@ -124,7 +120,7 @@ pub(super) fn handle_wasapi_exclusive(
                 .settings_runtime
                 .acknowledge_output(output_request, Err(error.clone()));
             log::error!("Failed to build WASAPI DSP callback: {error}");
-            *shared_state.load_error.write() = Some(error);
+            *shared_state.loading.load_error.write() = Some(error);
             shared_state.state.store(PlayerState::Stopped);
             return WasapiPlaybackOutcome::Failed;
         }
@@ -153,10 +149,6 @@ pub(super) fn handle_wasapi_exclusive(
                 let _ = wasapi_player.pause();
             } else {
                 mark_playback_started(shared_state);
-            }
-            if !wait_for_wasapi_start(&wasapi_player) {
-                log::warn!("WASAPI did not start; falling back to shared output");
-                return WasapiPlaybackOutcome::Fallback;
             }
             let wasapi_shared = wasapi_player.shared_state();
             let Some(output) = wasapi_shared.started_output.write().take() else {
@@ -208,20 +200,7 @@ fn build_wasapi_callback(
     callback_scratch.attach_stretch(shared_state, sample_rate, channels)?;
 
     let (mut wasapi_dsp_chain, convolver_control) =
-        LockfreeDspContext::build_dsp_chain_with_eq_preamp(
-            channels,
-            sample_rate,
-            Arc::clone(&dsp_ctx.eq_params),
-            Arc::clone(&dsp_ctx.saturation_params),
-            Arc::clone(&dsp_ctx.crossfeed_params),
-            Arc::clone(&dsp_ctx.limiter_params),
-            Arc::clone(&dsp_ctx.volume_params),
-            Arc::clone(&dsp_ctx.noise_shaper_params),
-            Arc::clone(&dsp_ctx.dynamic_loudness_params),
-            Arc::new(AtomicDynamicLoudnessTelemetry::new()),
-            dsp_ctx.convolver_is_enabled(),
-            Arc::clone(&dsp_ctx.eq_preamp_params),
-        )?;
+        dsp_ctx.build_dsp_chain(channels, sample_rate)?;
     dsp_ctx.register_convolver_control(convolver_control, sample_rate);
 
     let mut unused_resampler = None;
@@ -230,28 +209,19 @@ fn build_wasapi_callback(
         move |data: &mut [f32], cb_channels: usize| -> bool {
             audio_callback_lockfree(
                 data,
-                &cb_shared,
-                &mut wasapi_dsp_chain,
-                None,
-                &cb_loudness_state,
-                &cb_spectrum_tx,
-                cb_channels,
-                &mut unused_resampler,
-                &mut callback_scratch,
+                crate::player::CallbackContext {
+                    shared: &cb_shared,
+                    dsp_chain: &mut wasapi_dsp_chain,
+                    final_noise_shaper: None,
+                    loudness_state: &cb_loudness_state,
+                    spectrum_tx: &cb_spectrum_tx,
+                    channels: cb_channels,
+                    resampler: &mut unused_resampler,
+                    scratch: &mut callback_scratch,
+                },
             );
 
             cb_shared.state.load() == PlayerState::Stopped
         },
     ))
-}
-
-fn wait_for_wasapi_start(wasapi_player: &WasapiExclusivePlayer) -> bool {
-    let mut wait_count = 0;
-    while wasapi_player.get_state() == WasapiState::Stopped && wait_count < MAX_WASAPI_STARTUP_POLLS
-    {
-        std::thread::sleep(WASAPI_STARTUP_POLL);
-        wait_count += 1;
-    }
-
-    wasapi_player.get_state() != WasapiState::Stopped
 }

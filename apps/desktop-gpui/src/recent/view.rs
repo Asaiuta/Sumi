@@ -156,7 +156,7 @@ impl RecentView {
             .into_any_element(),
             id: ("recent-track", track.id).into(),
             number: row + 1,
-            current: track.current(&self.playback),
+            current: track.current(&self.snapshot.playback),
             title: crate::typography::label(track.title().to_owned()).into_any_element(),
             subtitle: div()
                 .flex()
@@ -215,7 +215,8 @@ impl RecentView {
                         });
                     let target = crate::list_actions::Target {
                         title: track.title().into(),
-                        info: None,
+                        artist: track.artist.clone().unwrap_or_default(),
+                        artwork_key: track.artwork_key().map(str::to_owned),
                         item: track
                             .track_id
                             .map(crate::selection::TrackRef::Online)
@@ -224,9 +225,13 @@ impl RecentView {
                                     .media_id
                                     .clone()
                                     .filter(|id| {
-                                        this.client.catalog.lock().is_ok_and(|catalog| {
-                                            catalog.collections.media_indices.contains_key(id)
-                                        })
+                                        this.client
+                                            .state
+                                            .snapshot()
+                                            .catalog
+                                            .collections
+                                            .media_indices
+                                            .contains_key(id)
                                     })
                                     .map(crate::selection::TrackRef::Local)
                             }),
@@ -245,6 +250,8 @@ impl RecentView {
                                 cover: track.external_artwork_url.clone(),
                                 quality: None,
                                 download_max_level: None,
+                                provider_metadata:
+                                    sumi_app::application::catalog::ProviderTrackMetadata::Ncm,
                                 vip: false,
                                 cloud: false,
                                 alias: String::new(),
@@ -271,38 +278,131 @@ impl RecentView {
     }
 }
 
+impl RecentView {
+    fn empty_surface(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.tracks.is_empty() {
+            return None;
+        }
+        let failed = self.error.is_some();
+        let content = if let Some(error) = self.error.clone() {
+            div().child(crate::typography::label(error)).child(
+                crate::controls::ActionButton::labeled(
+                    "recent-retry",
+                    crate::tr!("cloud.retry"),
+                    32.,
+                )
+                .icon(Icon::Refresh)
+                .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+            )
+        } else {
+            div().child(if self.loading {
+                crate::tr!("account.loading")
+            } else {
+                crate::tr!("recent.no_playback_history_yet_play_something_to_get_started")
+            })
+        };
+        Some(crate::surface::state(Some(Icon::History), content, failed, cx).into_any_element())
+    }
+
+    fn error_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let error = self.error.clone().filter(|_| !self.tracks.is_empty())?;
+        Some(
+            div()
+                .px(px(20.))
+                .py(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_color(rgb(tokens::ERROR))
+                .child(div().flex_1().child(error))
+                .child(
+                    circle(
+                        "recent-retry",
+                        "assets.refresh",
+                        Icon::Refresh,
+                        32.,
+                        crate::theme::colors(cx).ink,
+                    )
+                    .glyph(16.)
+                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn track_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .pr(px(6.))
+            .child(
+                self.scroll
+                    .render("recent-tracks", cx, |this, row, window, cx| {
+                        this.row(row, window, cx)
+                    }),
+            )
+            .child(crate::controls::scrollbar(
+                "recent-scrollbar",
+                &self.scroll.handle,
+                crate::theme::colors(cx).ink,
+            ))
+            .when_some(self.current_row, |el, row| {
+                el.child(
+                    div().absolute().right(px(26.)).bottom(px(20.)).child(
+                        circle(
+                            "recent-locate",
+                            "assets.locate_current_track",
+                            Icon::Locate,
+                            40.,
+                            crate::theme::colors(cx).accent,
+                        )
+                        .glyph(20.)
+                        .bg(rgb(crate::theme::colors(cx).panel))
+                        .border_1()
+                        .border_color(tint(crate::theme::colors(cx).accent, 0.3))
+                        .shadow_lg()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.scroll
+                                .handle
+                                .scroll_to_item(row, ScrollStrategy::Center);
+                            cx.notify();
+                        })),
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn clear_confirmation(&self, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity().downgrade();
+        crate::confirmation::Confirmation::new(
+            "history-clear",
+            self.confirm,
+            crate::tr!("recent.clear_play_history"),
+            crate::tr!("recent.clear_all_play_history_this_cannot_be_undone"),
+            self.confirm_focus.clone(),
+            move |confirmed, window, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.confirm = false;
+                    if let Some(focus) = this.restore_focus.take() {
+                        window.focus(&focus, cx);
+                    }
+                    if confirmed {
+                        this.clear_pending = true;
+                        this.pump(cx);
+                    }
+                    cx.notify();
+                });
+            },
+        )
+        .into_any_element()
+    }
+}
+
 impl Render for RecentView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::render_probe::record(crate::render_probe::RECENT);
-        let no_tracks = self.tracks.is_empty();
-        let empty_surface = if no_tracks {
-            let failed = self.error.is_some();
-            let content = if let Some(error) = self.error.clone() {
-                div().child(crate::typography::label(error)).child(
-                    crate::controls::ActionButton::labeled(
-                        "recent-retry",
-                        crate::tr!("cloud.retry"),
-                        32.,
-                    )
-                    .icon(Icon::Refresh)
-                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
-                )
-            } else {
-                div().child(if self.loading {
-                    crate::tr!("account.loading")
-                } else {
-                    crate::tr!("recent.no_playback_history_yet_play_something_to_get_started")
-                })
-            };
-            Some(crate::surface::state(
-                Some(Icon::History),
-                content,
-                failed,
-                cx,
-            ))
-        } else {
-            None
-        };
         self.scroll
             .sync(self.visible.len(), 1, px(crate::track_row::row_height(cx)));
         div()
@@ -312,29 +412,7 @@ impl Render for RecentView {
             .flex_col()
             .child(self.heading(window, cx))
             .child(self.row_actions.clone())
-            .when_some(self.error.clone().filter(|_| !no_tracks), |el, error| {
-                el.child(
-                    div()
-                        .px(px(20.))
-                        .py(px(8.))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .text_color(rgb(tokens::ERROR))
-                        .child(div().flex_1().child(error))
-                        .child(
-                            circle(
-                                "recent-retry",
-                                "assets.refresh",
-                                Icon::Refresh,
-                                32.,
-                                crate::theme::colors(cx).ink,
-                            )
-                            .glyph(16.)
-                            .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
-                        ),
-                )
-            })
+            .when_some(self.error_banner(cx), |el, banner| el.child(banner))
             .when(!self.visible.is_empty(), |el| {
                 el.child(crate::track_row::heading_with(
                     true,
@@ -342,76 +420,12 @@ impl Render for RecentView {
                     crate::track_sort::trigger("history", true, Self::filter, cx),
                     cx,
                 ))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .relative()
-                        .pr(px(6.))
-                        .child(
-                            self.scroll
-                                .render("recent-tracks", cx, |this, row, window, cx| {
-                                    this.row(row, window, cx)
-                                }),
-                        )
-                        .child(crate::controls::scrollbar(
-                            &self.scroll.handle,
-                            crate::theme::colors(cx).ink,
-                        ))
-                        .when_some(self.current_row, |el, row| {
-                            el.child(
-                                div().absolute().right(px(26.)).bottom(px(20.)).child(
-                                    circle(
-                                        "recent-locate",
-                                        "assets.locate_current_track",
-                                        Icon::Locate,
-                                        40.,
-                                        crate::theme::colors(cx).accent,
-                                    )
-                                    .glyph(20.)
-                                    .bg(rgb(crate::theme::colors(cx).panel))
-                                    .border_1()
-                                    .border_color(tint(crate::theme::colors(cx).accent, 0.3))
-                                    .shadow_lg()
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.scroll
-                                                .handle
-                                                .scroll_to_item(row, ScrollStrategy::Center);
-                                            cx.notify();
-                                        },
-                                    )),
-                                ),
-                            )
-                        }),
-                )
+                .child(self.track_list(cx))
             })
             .when(!self.tracks.is_empty() && self.visible.is_empty(), |el| {
                 el.child(crate::surface::no_matching_songs(cx))
             })
-            .when_some(empty_surface, |el, state| el.child(state))
-            .map(|el| {
-                let view = cx.entity().downgrade();
-                el.child(crate::confirmation::Confirmation::new(
-                    "history-clear",
-                    self.confirm,
-                    crate::tr!("recent.clear_play_history"),
-                    crate::tr!("recent.clear_all_play_history_this_cannot_be_undone"),
-                    self.confirm_focus.clone(),
-                    move |confirmed, window, cx| {
-                        let _ = view.update(cx, |this, cx| {
-                            this.confirm = false;
-                            if let Some(focus) = this.restore_focus.take() {
-                                window.focus(&focus, cx);
-                            }
-                            if confirmed {
-                                this.clear_pending = true;
-                                this.pump(cx);
-                            }
-                            cx.notify();
-                        });
-                    },
-                ))
-            })
+            .when_some(self.empty_surface(cx), |el, state| el.child(state))
+            .child(self.clear_confirmation(cx))
     }
 }

@@ -1,6 +1,9 @@
 //! Format-specific lyric parsers (LRC, SRT, ASS, YRC, QRC, LYS, ESLRC, TTML)
 //! plus the timestamp, word-timing, and XML/text helpers they share.
 //!
+//! An invalid numeric field rejects its containing line or word while parsing
+//! continues with the remaining lyric records.
+//!
 //! All functions return `Vec<LyricLine>` with normalized timings (`sort_lines`
 //! and `normalize_timed_words`); the umbrella [`super`] module merges translated
 //! and romanized tracks on top.
@@ -246,20 +249,28 @@ pub(super) fn parse_eslrc_lyric_text(lyric: &str) -> Vec<LyricLine> {
     sort_lines(lines)
 }
 
-pub(super) fn parse_ttml_lyric_text(lyric: &str) -> Vec<LyricLine> {
+pub(super) fn parse_ttml_lyric_text(lyric: &str) -> Result<Vec<LyricLine>, String> {
     super::ttml::parse(lyric)
 }
 
-fn parse_timestamp_fraction(raw_fraction: Option<&str>) -> f64 {
-    let Some(raw) = raw_fraction.filter(|value| !value.is_empty()) else {
-        return 0.0;
+fn parse_finite_float(raw: &str) -> Option<f64> {
+    let value = match raw.parse::<f64>() {
+        Ok(value) => value,
+        Err(_) => return None,
     };
-    let value = raw.parse::<f64>().unwrap_or(0.0);
-    match raw.len() {
-        3 => value / 1000.0,
-        2 => value / 100.0,
-        _ => value / 10.0,
+    value.is_finite().then_some(value)
+}
+
+fn parse_timestamp_fraction(raw_fraction: Option<&str>) -> Option<f64> {
+    let Some(raw) = raw_fraction else {
+        return Some(0.0);
+    };
+    if raw.is_empty() || raw.len() > 9 || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
     }
+    let scale = 10_f64.powi(raw.len() as i32);
+    let value = parse_finite_float(raw)? / scale;
+    value.is_finite().then_some(value)
 }
 
 pub(super) fn parse_clock_timestamp(raw_value: &str) -> Option<f64> {
@@ -268,29 +279,31 @@ pub(super) fn parse_clock_timestamp(raw_value: &str) -> Option<f64> {
         return None;
     }
     if let Some(seconds) = text.strip_suffix('s').filter(|_| !text.contains(':')) {
-        return seconds
-            .parse::<f64>()
-            .ok()
-            .filter(|value| value.is_finite());
+        return parse_finite_float(seconds);
     }
 
     let parts = text.split(':').collect::<Vec<_>>();
+    if parts.len() > 3 || parts.iter().any(|part| part.is_empty()) {
+        return None;
+    }
     let seconds_part = parts.last()?;
     let (raw_seconds, raw_fraction) = seconds_part
         .split_once('.')
         .map_or((*seconds_part, None), |(seconds, fraction)| {
             (seconds, Some(fraction))
         });
-    let seconds = raw_seconds.parse::<f64>().unwrap_or(0.0);
-    let minutes = parts
-        .get(parts.len().wrapping_sub(2))
-        .and_then(|value| value.parse::<f64>().ok())
-        .unwrap_or(0.0);
-    let hours = parts
-        .get(parts.len().wrapping_sub(3))
-        .and_then(|value| value.parse::<f64>().ok())
-        .unwrap_or(0.0);
-    let fraction = parse_timestamp_fraction(raw_fraction);
+    let seconds = parse_finite_float(raw_seconds)?;
+    let minutes = match parts.len() {
+        1 => 0.0,
+        2 => parse_finite_float(parts[0])?,
+        _ => parse_finite_float(parts[1])?,
+    };
+    let hours = if parts.len() == 3 {
+        parse_finite_float(parts[0])?
+    } else {
+        0.0
+    };
+    let fraction = parse_timestamp_fraction(raw_fraction)?;
     [seconds, minutes, hours, fraction]
         .into_iter()
         .all(f64::is_finite)
@@ -304,9 +317,9 @@ fn parse_lrc_timestamp(raw_value: &str) -> Option<f64> {
         .map_or((rest, None), |(seconds, fraction)| {
             (seconds, Some(fraction))
         });
-    let minutes = raw_minutes.parse::<f64>().ok()?;
-    let seconds = raw_seconds.parse::<f64>().ok()?;
-    let fraction = parse_timestamp_fraction(raw_fraction);
+    let minutes = parse_finite_float(raw_minutes)?;
+    let seconds = parse_finite_float(raw_seconds)?;
+    let fraction = parse_timestamp_fraction(raw_fraction)?;
     [minutes, seconds, fraction]
         .into_iter()
         .all(f64::is_finite)
@@ -342,8 +355,8 @@ fn parse_ms_pair_line(raw_line: &str) -> Option<(f64, f64, &str)> {
         return None;
     }
     let mut parts = raw_line[1..close].split(',');
-    let start = parts.next()?.parse::<f64>().ok()?;
-    let duration = parts.next()?.parse::<f64>().ok()?;
+    let start = parse_finite_float(parts.next()?)?;
+    let duration = parse_finite_float(parts.next()?)?;
     (start.is_finite() && duration.is_finite()).then_some((start, duration, &raw_line[close + 1..]))
 }
 
@@ -401,8 +414,8 @@ fn parse_qrc_words(body: &str) -> Vec<LyricWord> {
 
 fn parse_word_timing(raw: &str) -> Option<(f64, f64)> {
     let mut parts = raw.split(',');
-    let start = parts.next()?.parse::<f64>().ok()?;
-    let duration = parts.next()?.parse::<f64>().ok()?;
+    let start = parse_finite_float(parts.next()?)?;
+    let duration = parse_finite_float(parts.next()?)?;
     (start.is_finite() && duration.is_finite()).then_some((start, duration))
 }
 
@@ -478,4 +491,17 @@ pub(super) fn sort_lines(mut lines: Vec<LyricLine>) -> Vec<LyricLine> {
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_clock_timestamp;
+
+    #[test]
+    fn rejects_invalid_clock_components_instead_of_treating_them_as_zero() {
+        assert_eq!(parse_clock_timestamp("1:bad"), None);
+        assert_eq!(parse_clock_timestamp("bad:2:3"), None);
+        assert_eq!(parse_clock_timestamp("1:2:3:4"), None);
+        assert_eq!(parse_clock_timestamp("1:02.5"), Some(62.5));
+    }
 }

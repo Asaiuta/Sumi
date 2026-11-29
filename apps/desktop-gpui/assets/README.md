@@ -18,6 +18,11 @@ the native view embeds the split `brand-disc.svg` and `brand-note.svg` so their
 colors and rotation can be controlled independently. The upstream application is AGPL-3.0;
 Lucide's ISC license and applicable notices are included in `licenses/`.
 
+`icons/next/list-minus.svg` and `square-pen.svg` were added for row menus on
+2026-11-28 from the Lucide bodies in the reference checkout's
+`node_modules/@iconify-json/lucide/icons.json`; viewBox, path and stroke attributes
+are preserved. These use the same Lucide ISC license above.
+
 `icons/next/clock.svg` uses the geometry in installed 1.2.0 renderer module
 `clock-_4eD7DPU.js` for the statistics duration card. The historical filenames
 `user.svg` and `user-round.svg` are reversed relative to Lucide's component

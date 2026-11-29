@@ -1,6 +1,7 @@
 //! Online collections have their own bounded I/O lane and virtualized views.
 mod batch;
 pub mod data;
+mod editor;
 mod subscription;
 mod view;
 use crate::{
@@ -24,25 +25,27 @@ enum Response {
     Page(data::Page),
 }
 
+#[derive(Clone)]
+struct PendingCatalogPlayback {
+    route: CollectionRoute,
+    generation: u64,
+    append: bool,
+}
+
 pub struct OnlineView {
     row_actions: Entity<crate::list_actions::ListActions>,
     active: bool,
     selection: crate::selection::Selection<sumi_app::TrackId>,
     picker: Entity<crate::playlist_picker::PlaylistPicker>,
-    edit_open: bool,
-    edit_delete: bool,
-    edit_remove: Vec<sumi_app::TrackId>,
-    edit_name: Entity<InputState>,
-    edit_focus: FocusHandle,
-    edit_work: Option<Task<()>>,
-    _edit_input: Subscription,
+    editor: Entity<editor::Editor>,
+    _editor: Subscription,
     client: Arc<Client>,
     route: Option<CollectionRoute>,
     collection_generation: u64,
     detail: Option<Detail>,
     input: Entity<InputState>,
     query: String,
-    visible: Vec<usize>,
+    visible: Arc<Vec<usize>>,
     filter: Entity<crate::track_filter::TrackFilter>,
     album_layout: Arc<crate::track_filter::album::Layout>,
     search: Arc<crate::track_filter::SearchIndex>,
@@ -53,12 +56,10 @@ pub struct OnlineView {
     collapsed: bool,
     requests: LatestRequest<Request>,
     fetch: Option<Task<()>>,
-    cover_revision: u64,
-    likes_revision: u64,
-    current_song: Option<sumi_app::TrackId>,
     description_open: bool,
     description_focus: FocusHandle,
-    restore_focus: Option<FocusHandle>,
+    description_restore: Option<FocusHandle>,
+    play_all_after_load: Option<PendingCatalogPlayback>,
     prepare: Option<Task<()>>,
     subscription: Option<Task<()>>,
     subscription_state: subscription::Projection,
@@ -66,6 +67,7 @@ pub struct OnlineView {
     _updates: Task<()>,
     _downloads: Subscription,
     _providers: Task<()>,
+    _accounts: Task<()>,
 }
 impl EventEmitter<Navigate> for OnlineView {}
 probe_content!(OnlineView, |view| (
@@ -142,6 +144,9 @@ impl OnlineView {
     pub(crate) fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.active != active {
             self.active = active;
+            if !active {
+                self.editor.update(cx, |editor, cx| editor.invalidate(cx));
+            }
             cx.notify();
         }
     }
@@ -151,7 +156,7 @@ impl OnlineView {
         let filter_subscription = cx.subscribe(
             &filter,
             |this, filter, _: &crate::track_filter::Changed, cx| {
-                this.visible = filter.read(cx).visible.as_ref().clone();
+                this.visible = filter.read(cx).visible.clone();
                 this.album_layout = filter.read(cx).album.clone();
                 this.summarize_selection();
                 cx.notify();
@@ -169,45 +174,36 @@ impl OnlineView {
         let updates = client
             .updates
             .subscribe(crate::updates::TRACK | crate::updates::COVERS | crate::updates::LIKES);
-        let updates_task = crate::updates::observe(updates, cx, |this, cx| {
-            let cover_revision = this.client.covers.revision();
-            let likes_revision = this.client.online_likes.snapshot().revision;
-            let current_song = this.client.playback.lock().ok().and_then(|p| p.track_id);
-            if this.cover_revision != cover_revision
-                || this.likes_revision != likes_revision
-                || this.current_song != current_song
-            {
-                this.cover_revision = cover_revision;
-                this.likes_revision = likes_revision;
-                this.current_song = current_song;
-                cx.notify();
+        let updates_task = crate::updates::observe(updates, cx, |_, cx| cx.notify());
+        let accounts = client.updates.subscribe(crate::updates::ACCOUNTS);
+        let _ = accounts.try_recv();
+        let accounts_task = crate::updates::observe(accounts, cx, |this, cx| {
+            this.collection_generation = this.collection_generation.wrapping_add(1);
+            this.invalidate_collection(cx);
+            if this.active {
+                this.reload(cx);
             }
         });
-        let providers = client
-            .updates
-            .subscribe(crate::updates::PROVIDERS | crate::updates::ACCOUNTS);
+        let providers = client.updates.subscribe(crate::updates::PROVIDERS);
         let _ = providers.try_recv();
         let providers_task = crate::updates::observe(providers, cx, |this, cx| {
-            this.requests.invalidate();
-            // Ownership is hidden until the refreshed account-bound detail arrives.
-            if let Some(detail) = &mut this.detail {
-                detail.account = None;
-            }
-            this.edit_open = false;
-            this.selection.exit();
-            if this.edit_work.is_some() {
+            this.invalidate_collection(cx);
+            if this
+                .editor
+                .read(cx)
+                .owns_completion(this.collection_generation)
+            {
                 // The edit completion owns reload/navigation. A delete
                 // must not start a detail read for the removed playlist.
                 this.loading = false;
             } else if this.active {
                 this.reload(cx);
-            } else {
-                this.detail = None;
-                this.loading = false;
             }
         });
-        let edit_name = cx.new(|cx| InputState::new(window, cx));
-        let edit_input = cx.subscribe(&edit_name, |_, _, _: &InputEvent, cx| cx.notify());
+        let editor = cx.new(|cx| editor::Editor::new(client.clone(), window, cx));
+        let editor_subscription = cx.subscribe(&editor, |this, _, event: &editor::Finished, cx| {
+            this.editor_finished(event, cx);
+        });
         Self {
             _downloads: cx.observe(&crate::downloads::owner(cx), |_, _, cx| cx.notify()),
             row_actions: cx
@@ -215,13 +211,8 @@ impl OnlineView {
             selection: Default::default(),
             picker: cx
                 .new(|cx| crate::playlist_picker::PlaylistPicker::new(client.clone(), window, cx)),
-            edit_open: false,
-            edit_delete: false,
-            edit_remove: vec![],
-            edit_name,
-            edit_focus: cx.focus_handle(),
-            edit_work: None,
-            _edit_input: edit_input,
+            editor,
+            _editor: editor_subscription,
             active: false,
             client,
             route: None,
@@ -229,7 +220,7 @@ impl OnlineView {
             detail: None,
             input,
             query: String::new(),
-            visible: vec![],
+            visible: Arc::default(),
             filter,
             album_layout: Arc::default(),
             search: Arc::default(),
@@ -240,18 +231,17 @@ impl OnlineView {
             collapsed: false,
             requests: LatestRequest::default(),
             fetch: None,
-            cover_revision: 0,
-            likes_revision: 0,
-            current_song: None,
             description_open: false,
             description_focus: cx.focus_handle(),
-            restore_focus: None,
+            description_restore: None,
+            play_all_after_load: None,
             prepare: None,
             subscription: None,
             subscription_state: Default::default(),
             _input: sub,
             _updates: updates_task,
             _providers: providers_task,
+            _accounts: accounts_task,
         }
     }
     pub fn configure(&mut self, route: DetailRoute, window: &mut Window, cx: &mut Context<Self>) {
@@ -278,8 +268,9 @@ impl OnlineView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.play_all_after_load = None;
         self.selection.exit();
-        self.edit_open = false;
+        self.editor.update(cx, |editor, cx| editor.invalidate(cx));
         let same = self
             .route
             .as_ref()
@@ -305,7 +296,7 @@ impl OnlineView {
             self.detail = None;
             self.search = Arc::default();
             self.filter(cx);
-            self.visible.clear();
+            self.visible = Arc::default();
             self.reload(cx);
         } else {
             self.filter(cx);
@@ -313,6 +304,21 @@ impl OnlineView {
             cx.notify();
         }
     }
+    fn invalidate_collection(&mut self, cx: &mut Context<Self>) {
+        self.requests.invalidate();
+        // Ownership is hidden until refreshed account-bound detail arrives.
+        if let Some(detail) = &mut self.detail {
+            detail.account = None;
+        }
+        self.editor.update(cx, |editor, cx| editor.invalidate(cx));
+        self.selection.exit();
+        self.loading = false;
+        if !self.active {
+            self.detail = None;
+        }
+        cx.notify();
+    }
+
     fn reload(&mut self, cx: &mut Context<Self>) {
         if let Some(route) = self.route.clone() {
             self.request(Request::Initial(route), cx);
@@ -496,6 +502,7 @@ impl OnlineView {
                     // Next publishes playlist metadata first, then fills its ID list
                     // in bounded batches. Play-all only becomes available when complete.
                     this.resume_playlist(cx);
+                    this.continue_catalog_playback(cx);
                 }
                 this.pump(cx);
                 cx.notify();
@@ -567,6 +574,23 @@ impl OnlineView {
         };
         self.request(Request::Page(route, page), cx);
     }
+    fn continue_catalog_playback(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.play_all_after_load.clone() else {
+            return;
+        };
+        let still_showing_collection = self.collection_generation == pending.generation
+            && self.route.as_ref() == Some(&pending.route);
+        if !still_showing_collection || !self.active || self.error.is_some() {
+            self.play_all_after_load = None;
+            return;
+        }
+        if self.more() {
+            self.load_more(cx);
+            return;
+        }
+        self.play_all_after_load = None;
+        self.play_all(pending.append, cx);
+    }
     fn play_all(&mut self, append: bool, cx: &mut Context<Self>) {
         if self.prepare.is_some() {
             return;
@@ -575,8 +599,16 @@ impl OnlineView {
             return;
         };
         let account = detail.account;
-        if route.is_catalog() {
-            crate::feedback::show(crate::tr!("search.provider_playback_unavailable"), true, cx);
+        if route.is_catalog() && self.more() {
+            self.play_all_after_load = Some(PendingCatalogPlayback {
+                route,
+                generation: self.collection_generation,
+                append,
+            });
+            if !self.loading {
+                self.load_more(cx);
+            }
+            cx.notify();
             return;
         }
         let tracks: Vec<_> = self
@@ -660,6 +692,60 @@ impl OnlineView {
                 cx.notify();
             });
         }));
+        cx.notify();
+    }
+}
+
+#[cfg(all(windows, feature = "native-probe"))]
+impl OnlineView {
+    pub(crate) fn probe_row_menu(
+        &mut self,
+        artwork_key: String,
+        owned: bool,
+        cx: &mut Context<Self>,
+    ) {
+        use sumi_app::application::catalog::{
+            CatalogCollection, CollectionId, CollectionKind as Kind, Provider,
+        };
+        self.requests.invalidate();
+        self.loading = false;
+        self.error = None;
+        let tracks = vec![crate::list_actions::probe::track(artwork_key.clone())];
+        self.search = crate::list_actions::probe::index(&tracks);
+        self.route = Some(CollectionRoute::Ncm(DetailRoute::new(
+            CollectionKind::Playlist,
+            78,
+        )));
+        self.detail = Some(Detail {
+            collection: CatalogCollection {
+                id: CollectionId::new(Provider::Ncm, Kind::Playlist, "78").expect("fixture id"),
+                title: "Offline menu fixture".into(),
+                related_artists: vec![],
+                artwork_url: Some(artwork_key),
+                track_count: Some(1),
+                album_count: None,
+            },
+            description: String::new(),
+            tracks,
+            discs: Default::default(),
+            creator_id: Some(if owned { 7 } else { 8 }),
+            favorite: false,
+            account: Some((7, 0)),
+            albums: vec![],
+            missing: vec![],
+            next_offset: 1,
+            more: false,
+            albums_offset: 0,
+            more_albums: false,
+            subscribed: None,
+            track_query: None,
+            track_continuation: None,
+            albums_query: None,
+            albums_continuation: None,
+        });
+        self.query.clear();
+        self.scroll.reset();
+        self.filter(cx);
         cx.notify();
     }
 }

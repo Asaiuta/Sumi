@@ -99,21 +99,64 @@ pub const MAX_STREAMING_PCM_WINDOW_LIMIT_MIB: u64 = 4096;
 static SETTINGS_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn env_flag(name: &str, default: bool) -> bool {
-    env::var(name)
-        .map(|s| s.eq_ignore_ascii_case("true"))
-        .unwrap_or(default)
+    match env_value(name) {
+        Some(value) if value.eq_ignore_ascii_case("true") => true,
+        Some(value) if value.eq_ignore_ascii_case("false") => false,
+        Some(_) => {
+            log::warn!("Invalid boolean in environment variable {name}; using the default");
+            default
+        }
+        None => default,
+    }
 }
 
 fn env_parse<T>(name: &str) -> Option<T>
 where
     T: std::str::FromStr,
+    T::Err: std::fmt::Display,
 {
-    env::var(name).ok().and_then(|s| s.parse::<T>().ok())
+    let value = env_value(name)?;
+    match value.parse::<T>() {
+        Ok(value) => Some(value),
+        Err(error) => {
+            log::warn!("Invalid value in environment variable {name}: {error}");
+            None
+        }
+    }
+}
+
+fn env_value(name: &str) -> Option<String> {
+    match env::var(name) {
+        Ok(value) => Some(value),
+        Err(env::VarError::NotPresent) => None,
+        Err(env::VarError::NotUnicode(_)) => {
+            log::warn!("Environment variable {name} is not valid Unicode");
+            None
+        }
+    }
+}
+
+fn load_dotenv() {
+    match dotenv::dotenv() {
+        Ok(_) => {}
+        Err(error) if error.not_found() => {}
+        Err(dotenv::Error::LineParse(_, line)) => {
+            log::warn!("Invalid .env syntax on line {line}");
+        }
+        Err(dotenv::Error::Io(error)) => {
+            log::warn!("Could not read .env configuration: {error}");
+        }
+        Err(dotenv::Error::EnvVar(_)) => {
+            log::warn!("Could not load a non-Unicode value from .env configuration");
+        }
+        Err(_) => log::warn!("Could not load .env configuration"),
+    }
 }
 
 fn env_parse_clamped<T>(name: &str, default: T, min: T, max: T) -> T
 where
     T: std::str::FromStr + PartialOrd + Copy,
+    T::Err: std::fmt::Display,
 {
     let value = env_parse(name).unwrap_or(default);
     if value < min {
@@ -126,8 +169,7 @@ where
 }
 
 fn env_string(name: &str) -> Option<String> {
-    env::var(name)
-        .ok()
+    env_value(name)
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
 }
@@ -139,6 +181,7 @@ fn env_string_or(name: &str, default: &str) -> String {
 fn env_parse_or<T>(name: &str, default: T) -> T
 where
     T: std::str::FromStr + Copy,
+    T::Err: std::fmt::Display,
 {
     env_parse(name).unwrap_or(default)
 }
@@ -230,14 +273,8 @@ pub struct EngineSettings {
     pub target_samplerate: Option<u32>,
     pub resample_quality: ResampleQuality,
     pub phase_response: PhaseResponse,
-    pub use_cache: bool,
     pub preemptive_resample: bool,
-    #[serde(default = "default_streaming_first_buffer")]
-    pub streaming_first_buffer: bool,
-    #[serde(
-        default = "default_streaming_pcm_window_limit_mib",
-        alias = "streaming_full_buffer_limit_mib"
-    )]
+    #[serde(default = "default_streaming_pcm_window_limit_mib")]
     pub streaming_pcm_window_limit_mib: u64,
     #[serde(default = "default_use_next_prefetch")]
     pub use_next_prefetch: bool,
@@ -294,13 +331,11 @@ impl Default for EngineSettings {
             target_samplerate: None,
             resample_quality: ResampleQuality::default(),
             phase_response: PhaseResponse::default(),
-            use_cache: false,
             preemptive_resample: true,
-            streaming_first_buffer: true,
             streaming_pcm_window_limit_mib: DEFAULT_STREAMING_PCM_WINDOW_LIMIT_MIB,
             use_next_prefetch: true,
             eq_type: "IIR".to_string(),
-            eq_enabled: true,
+            eq_enabled: default_eq_enabled(),
             eq_preamp_db: 0.0,
             volume: 0.7,
             device_id: None,
@@ -349,16 +384,7 @@ impl EngineSettings {
 
     pub fn load_from_file(path: &Path) -> Result<Self, String> {
         let settings = Self::load_with_defaults(path, Self::from_env_defaults())?;
-        // Explicit env flags override persisted JSON (the file predates newer
-        // fields such as `streaming_first_buffer`; env is the dev rollback
-        // switch for the windowed decode default).
         let mut settings = settings;
-        if std::env::var_os("AUDIO_STREAMING_FIRST_BUFFER").is_some() {
-            settings.streaming_first_buffer = env_flag(
-                "AUDIO_STREAMING_FIRST_BUFFER",
-                settings.streaming_first_buffer,
-            );
-        }
         if std::env::var_os("AUDIO_STREAMING_PCM_WINDOW_LIMIT_MIB").is_some() {
             settings.streaming_pcm_window_limit_mib = env_parse_clamped(
                 "AUDIO_STREAMING_PCM_WINDOW_LIMIT_MIB",
@@ -390,7 +416,7 @@ impl EngineSettings {
 
     pub fn from_env_defaults() -> Self {
         // Load .env file if it exists
-        dotenv::dotenv().ok();
+        load_dotenv();
         let defaults = Self::application_defaults();
 
         let target_samplerate = env_parse("AUDIO_TARGET_SAMPLERATE");
@@ -398,16 +424,10 @@ impl EngineSettings {
         let resample_quality =
             parse_resample_quality(env_string_or("AUDIO_RESAMPLE_QUALITY", "hq").as_str());
 
-        let use_cache = env_flag("AUDIO_USE_CACHE", false);
-
         let preemptive_resample = env_flag("AUDIO_PREEMPTIVE_RESAMPLE", true);
-        let streaming_first_buffer = env_flag("AUDIO_STREAMING_FIRST_BUFFER", true);
         let streaming_pcm_window_limit_mib = env_parse_clamped(
             "AUDIO_STREAMING_PCM_WINDOW_LIMIT_MIB",
-            std::env::var("AUDIO_STREAMING_FULL_BUFFER_LIMIT_MIB")
-                .ok()
-                .and_then(|value| value.parse().ok())
-                .unwrap_or(DEFAULT_STREAMING_PCM_WINDOW_LIMIT_MIB),
+            DEFAULT_STREAMING_PCM_WINDOW_LIMIT_MIB,
             0,
             MAX_STREAMING_PCM_WINDOW_LIMIT_MIB,
         );
@@ -490,21 +510,28 @@ impl EngineSettings {
         // Load output bit depth for noise shaper (M-1 fix)
         let output_bits = env_parse_clamped("AUDIO_OUTPUT_BITS", 24_u32, 8_u32, 32_u32);
 
-        log::info!("Loaded config: Quality={:?}, Phase={:?}, Cache={}, Preemptive={}, StreamingFirstBuffer={}, StreamingPcmWindowLimitMiB={}, EQ={}, Loudness={} LUFS, DynamicLoudness={} (ref={}dB), Saturation={}",
-            resample_quality, phase_response, use_cache, preemptive_resample, streaming_first_buffer, streaming_pcm_window_limit_mib, eq_type, loudness.target_lufs,
-            dynamic_loudness.enabled, dynamic_loudness.ref_volume_db, saturation.enabled);
+        log::info!(
+            "Loaded config: Quality={:?}, Phase={:?}, Preemptive={}, StreamingPcmWindowLimitMiB={}, EQ={}, Loudness={} LUFS, DynamicLoudness={} (ref={}dB), Saturation={}",
+            resample_quality,
+            phase_response,
+            preemptive_resample,
+            streaming_pcm_window_limit_mib,
+            eq_type,
+            loudness.target_lufs,
+            dynamic_loudness.enabled,
+            dynamic_loudness.ref_volume_db,
+            saturation.enabled
+        );
 
         Self {
             target_samplerate,
             resample_quality,
             phase_response,
-            use_cache,
             preemptive_resample,
-            streaming_first_buffer,
             streaming_pcm_window_limit_mib,
             use_next_prefetch,
             eq_type,
-            eq_enabled: true,
+            eq_enabled: default_eq_enabled(),
             eq_preamp_db: 0.0,
             volume: 0.7,
             device_id: None,
@@ -652,14 +679,8 @@ impl EngineSettings {
         if let Some(quality) = update.resample_quality {
             self.resample_quality = parse_resample_quality(&quality);
         }
-        if let Some(use_cache) = update.use_cache {
-            self.use_cache = use_cache;
-        }
         if let Some(preemptive_resample) = update.preemptive_resample {
             self.preemptive_resample = preemptive_resample;
-        }
-        if let Some(streaming_first_buffer) = update.streaming_first_buffer {
-            self.streaming_first_buffer = streaming_first_buffer;
         }
         if let Some(streaming_pcm_window_limit_mib) = update.streaming_pcm_window_limit_mib {
             self.streaming_pcm_window_limit_mib =
@@ -707,10 +728,7 @@ pub struct EngineSettingsUpdate {
     #[serde(default, deserialize_with = "deserialize_present_optional")]
     pub target_samplerate: Option<Option<u32>>,
     pub resample_quality: Option<String>,
-    pub use_cache: Option<bool>,
     pub preemptive_resample: Option<bool>,
-    pub streaming_first_buffer: Option<bool>,
-    #[serde(alias = "streaming_full_buffer_limit_mib")]
     pub streaming_pcm_window_limit_mib: Option<u64>,
     pub use_next_prefetch: Option<bool>,
 }
@@ -750,9 +768,7 @@ impl EngineSettingsUpdate {
         push_if_present!(dynamic_loudness_strength);
         push_if_present!(target_samplerate);
         push_if_present!(resample_quality);
-        push_if_present!(use_cache);
         push_if_present!(preemptive_resample);
-        push_if_present!(streaming_first_buffer);
         push_if_present!(streaming_pcm_window_limit_mib);
         push_if_present!(use_next_prefetch);
         fields
@@ -813,7 +829,14 @@ pub(crate) fn atomic_write_settings(path: &Path, content: &[u8]) -> Result<(), S
     })();
 
     if write_result.is_err() {
-        let _ = fs::remove_file(&temp_path);
+        if let Err(error) = fs::remove_file(&temp_path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                log::warn!(
+                    "Failed to remove temporary settings file '{}': {error}",
+                    temp_path.display()
+                );
+            }
+        }
     }
     write_result
 }
@@ -883,13 +906,6 @@ fn default_streaming_pcm_window_limit_mib() -> u64 {
     DEFAULT_STREAMING_PCM_WINDOW_LIMIT_MIB
 }
 
-/// Serde default for the windowed-first decode switch. The JSON file predates
-/// the field, and a plain `#[serde(default)]` would resolve to `false` for an
-/// absent key — silently forcing legacy full-buffer decoding.
-fn default_streaming_first_buffer() -> bool {
-    true
-}
-
 fn clamp_streaming_pcm_window_limit_mib(value: u64) -> u64 {
     let process_limit_mib = crate::diagnostics::decode_memory_budget().limit_bytes / (1024 * 1024);
     value
@@ -898,7 +914,7 @@ fn clamp_streaming_pcm_window_limit_mib(value: u64) -> u64 {
 }
 
 pub(crate) fn default_eq_enabled() -> bool {
-    true
+    false
 }
 
 fn default_use_next_prefetch() -> bool {
@@ -925,7 +941,7 @@ impl Default for RuntimeServerConfig {
 
 impl RuntimeServerConfig {
     pub fn from_env() -> Self {
-        dotenv::dotenv().ok();
+        load_dotenv();
         let analysis_max_concurrency = read_env_usize("ANALYSIS_MAX_CONCURRENCY", 2).max(1);
         let analysis_max_blocking_threads = read_env_usize(
             "ANALYSIS_MAX_BLOCKING_THREADS",
@@ -980,8 +996,7 @@ fn read_env_u64(key: &str, default: u64) -> u64 {
 fn configured_allowed_origins_from_env() -> Vec<String> {
     // Native HTTP/WS clients send no browser Origin, so no origin is allowed
     // by default; browser-based tools must opt in explicitly.
-    env::var(audio_runtime_paths::ENV_AUDIO_ALLOWED_ORIGINS)
-        .ok()
+    env_value(audio_runtime_paths::ENV_AUDIO_ALLOWED_ORIGINS)
         .map(|value| {
             value
                 .split(',')
@@ -994,15 +1009,15 @@ fn configured_allowed_origins_from_env() -> Vec<String> {
 }
 
 fn read_webdav_fallback_from_env() -> Option<WebDavFallbackConfig> {
-    let base_url = env::var("WEBDAV_URL").unwrap_or_default();
+    let base_url = env_value("WEBDAV_URL").unwrap_or_default();
     if base_url.trim().is_empty() {
         return None;
     }
 
     Some(WebDavFallbackConfig {
         base_url,
-        username: env::var("WEBDAV_USER").ok(),
-        password: env::var("WEBDAV_PASS").ok(),
+        username: env_value("WEBDAV_USER"),
+        password: env_value("WEBDAV_PASS"),
     })
 }
 
@@ -1134,7 +1149,7 @@ mod tests {
     }
 
     #[test]
-    fn old_eq_json_keeps_enabled_curve_and_zero_preamp_on_restart() {
+    fn old_eq_json_defaults_disabled_and_keeps_curve_on_restart() {
         let path = unique_settings_path("legacy-eq");
         let mut value = serde_json::to_value(EngineSettings {
             eq_bands: Some(HashMap::from([
@@ -1149,13 +1164,13 @@ mod tests {
         object.remove("eq_preamp_db");
         fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
         let loaded = EngineSettings::load_from_file(&path).unwrap();
-        assert!(loaded.eq_enabled);
+        assert!(!loaded.eq_enabled);
         assert_eq!(loaded.eq_preamp_db, 0.0);
         assert_eq!(loaded.eq_bands.as_ref().unwrap()["31"], 15.0);
         assert_eq!(loaded.eq_bands.as_ref().unwrap()["16000"], -15.0);
         loaded.save(&path).unwrap();
-        assert!(EngineSettings::load_from_file(&path).unwrap().eq_enabled);
-        let _ = fs::remove_file(path);
+        assert!(!EngineSettings::load_from_file(&path).unwrap().eq_enabled);
+        fs::remove_file(path).expect("remove legacy EQ settings fixture");
     }
 
     #[test]
@@ -1169,7 +1184,7 @@ mod tests {
 
         settings.save(&path).expect("settings should save");
         let loaded = EngineSettings::load_from_file(&path).expect("settings should load");
-        let _ = fs::remove_file(&path);
+        fs::remove_file(&path).expect("remove settings round-trip fixture");
 
         assert!((loaded.volume - 0.42).abs() < f32::EPSILON);
         assert!(loaded.dynamic_loudness.enabled);
@@ -1201,7 +1216,7 @@ mod tests {
         let settings =
             EngineSettings::load_from_file(&path).expect("missing settings should bootstrap");
         let exists = path.exists();
-        let _ = fs::remove_file(&path);
+        fs::remove_file(&path).expect("remove bootstrapped settings fixture");
 
         assert!(exists);
         assert_eq!(settings.output_bits, 24);

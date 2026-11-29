@@ -12,7 +12,7 @@ pub(super) struct OpenAbLoop;
 pub(super) struct OpenSpeed;
 
 pub(super) struct TimedText {
-    playback: Playback,
+    playback: Arc<Playback>,
     lyrics: Arc<Vec<crate::model::LyricLine>>,
     kind: Kind,
     active: bool,
@@ -43,11 +43,12 @@ impl TimedText {
                 0
             };
         let updates = client.updates.subscribe(topics);
+        let source = client.clone();
         let task = cx.spawn(async move |this, cx| {
             while updates.recv().await.is_ok() {
-                let playback = client.playback.lock().unwrap().clone();
-                let lyrics =
-                    (kind == Kind::Subtitle).then(|| client.lyrics.lock().unwrap().lines.clone());
+                let snapshot = source.state.snapshot();
+                let playback = snapshot.playback.clone();
+                let lyrics = (kind == Kind::Subtitle).then(|| snapshot.lyrics.lines.clone());
                 if this
                     .update(cx, |this, cx| {
                         let ab_changed = this.playback.ab_loop != playback.ab_loop
@@ -69,7 +70,7 @@ impl TimedText {
             }
         });
         Self {
-            playback: Playback::default(),
+            playback: Arc::new(Playback::default()),
             lyrics: Arc::default(),
             kind,
             active: false,

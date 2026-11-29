@@ -6,7 +6,7 @@
 //!
 //! Modes:
 //! - Report (no flag): measure, print, never fail on timing.
-//! - Check (`--check`, legacy alias `--enforce`): deterministic guards only
+//! - Check (`--check`): deterministic guards only
 //!   — finite/positive metrics plus the relative regression guard
 //!   (persistent p50 <= reopen p50 + 2 ms). Failure -> exit 3.
 //! - Gate (`--gate`): evaluate absolute `budget_ns` metrics from
@@ -107,7 +107,11 @@ fn main() {
         .windows(2)
         .find(|pair| pair[0] == "--report")
         .map(|pair| PathBuf::from(&pair[1]));
-    let (gate_mode, gate_spec, gate_self_test) = bench_gate::parse_args(&args);
+    let (gate_mode, gate_spec, gate_self_test) =
+        bench_gate::parse_args(&args).unwrap_or_else(|error| {
+            eprintln!("{error}");
+            std::process::exit(2);
+        });
 
     let (iterations, warmup_iterations) = if quick {
         (20, 5)

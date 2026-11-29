@@ -22,7 +22,7 @@ impl LikedView {
             self.remote[index].id.track().map(SelectionKey::Online)
         } else {
             Some(SelectionKey::Local(
-                self.catalog.library.tracks[index].track_key,
+                self.snapshot.catalog.library.tracks[index].track_key,
             ))
         }
     }
@@ -39,7 +39,7 @@ impl LikedView {
                     self.remote[index].id.track().map(TrackRef::Online)
                 } else {
                     Some(TrackRef::Local(
-                        self.catalog.library.tracks[index].media_id.clone(),
+                        self.snapshot.catalog.library.tracks[index].media_id.clone(),
                     ))
                 }
             })
@@ -49,7 +49,7 @@ impl LikedView {
         self.visible
             .iter()
             .filter_map(|&index| {
-                let track = &self.catalog.library.tracks[index];
+                let track = &self.snapshot.catalog.library.tracks[index];
                 (self
                     .selection
                     .contains(SelectionKey::Local(track.track_key))
@@ -112,7 +112,7 @@ impl LikedView {
             .iter()
             .map(|&i| &self.remote[i])
             .filter(|track| track.id.track().is_some_and(|id| ids.contains(&id)))
-            .cloned()
+            .map(|track| track.as_ref().clone())
             .collect();
         self.prepare = crate::online_playback::queue_task(
             client,
@@ -181,10 +181,15 @@ impl LikedView {
                     if this.selection.epoch == epoch {
                         let removed: std::collections::HashSet<_> = removed.into_iter().collect();
                         this.selection.retain_available(
-                            this.catalog.library.tracks.iter().filter_map(|track| {
-                                (!removed.contains(&track.media_id))
-                                    .then_some(SelectionKey::Local(track.track_key))
-                            }),
+                            this.snapshot
+                                .catalog
+                                .library
+                                .tracks
+                                .iter()
+                                .filter_map(|track| {
+                                    (!removed.contains(&track.media_id))
+                                        .then_some(SelectionKey::Local(track.track_key))
+                                }),
                         );
                         this.summarize_selection();
                     }
@@ -205,7 +210,7 @@ impl LikedView {
         }
         let editable = !self.online
             && self.visible.iter().any(|&i| {
-                let track = &self.catalog.library.tracks[i];
+                let track = &self.snapshot.catalog.library.tracks[i];
                 self.selection
                     .contains(SelectionKey::Local(track.track_key))
                     && crate::metadata_editor::supports_file(&track.source_path)
@@ -236,7 +241,7 @@ impl LikedView {
                         self.remote[index].id.track().map(SelectionKey::Online)
                     } else {
                         Some(SelectionKey::Local(
-                            self.catalog.library.tracks[index].track_key,
+                            self.snapshot.catalog.library.tracks[index].track_key,
                         ))
                     }
                 });

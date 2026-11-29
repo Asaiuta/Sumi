@@ -7,7 +7,7 @@ use crate::{
 };
 use gpui_kit::base::{
     Dialog,
-    motion::{self, Easing, Presence, Transition},
+    motion::{self, Easing, Presence, PresenceSample, Transition},
 };
 
 impl SearchView {
@@ -79,6 +79,28 @@ impl SearchView {
             })
     }
     pub(super) fn dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.scroll_selected_option_into_view();
+        let presence = Presence::new("search-dialog", self.open)
+            .transition(
+                Transition::new(Duration::from_millis(200)).easing(Easing::CubicBezier {
+                    x1: 0.16,
+                    y1: 1.,
+                    x2: 0.3,
+                    y2: 1.,
+                }),
+            )
+            .sample(window, cx);
+        if !presence.should_render() {
+            return div().into_any_element();
+        }
+
+        let query = self.input.read(cx).value().trim().to_owned();
+        let (body, height) = self.dialog_body(&query, window, cx);
+        let contents = self.dialog_contents(body, height, &presence, window, cx);
+        self.dialog_layer(contents, presence.progress, window, cx)
+    }
+
+    fn scroll_selected_option_into_view(&mut self) {
         if self.scroll_selection {
             self.scroll_selection = false;
             if let Some(bounds) = self.selected.and_then(|i| self.option_bounds.get(&i)) {
@@ -95,234 +117,20 @@ impl SearchView {
                 self.body_scroll.set_offset(offset);
             }
         }
-        let presence = Presence::new("search-dialog", self.open)
-            .transition(
-                Transition::new(Duration::from_millis(200)).easing(Easing::CubicBezier {
-                    x1: 0.16,
-                    y1: 1.,
-                    x2: 0.3,
-                    y2: 1.,
-                }),
-            )
-            .sample(window, cx);
-        if !presence.should_render() {
-            return div().into_any_element();
-        }
-        let query = self.input.read(cx).value().trim().to_owned();
-        let mut body = div().flex().flex_col().gap(px(16.)).px(px(16.)).pb(px(16.));
-        if query.is_empty() {
-            let history_len = cx.global::<history::HistoryStore>().values().len();
-            if history_len > 0 {
-                let mut chips = div().flex().flex_wrap().gap(px(6.));
-                for i in 0..history_len {
-                    let word = cx.global::<history::HistoryStore>().values()[i].clone();
-                    let remove = word.clone();
-                    chips = chips.child(
-                        self.option(("search-history", i).into(), i, (0.12, 0.20), window, cx)
-                            .h(px(24.))
-                            .min_h(px(24.))
-                            .max_w(px(200.))
-                            .py_0()
-                            .pr(px(4.))
-                            .rounded_full()
-                            .font_weight(FontWeight::MEDIUM)
-                            .gap(px(4.))
-                            .child(div().truncate().child(word.clone()))
-                            .child(
-                                circle(
-                                    ("remove-history", i),
-                                    "account.close",
-                                    Icon::Close,
-                                    16.,
-                                    crate::theme::colors(cx).ink,
-                                )
-                                .glyph(11.)
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        cx.global_mut::<history::HistoryStore>().remove(&remove);
-                                        this.selected = None;
-                                        window.focus(&this.input.read(cx).focus_handle(cx), cx);
-                                        cx.stop_propagation();
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.submit(word.clone(), Kind::Song, window, cx)
-                            })),
-                    );
-                }
-                body = body.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(Self::section(
-                                    crate::tr!("search.recent_searches"),
-                                    Icon::History,
-                                    cx,
-                                ))
-                                .child(
-                                    circle(
-                                        "clear-search-history",
-                                        "assets.clear",
-                                        Icon::Trash,
-                                        24.,
-                                        crate::theme::colors(cx).ink,
-                                    )
-                                    .glyph(14.)
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| {
-                                            cx.global_mut::<history::HistoryStore>().clear();
-                                            this.selected = None;
-                                            window.focus(&this.input.read(cx).focus_handle(cx), cx);
-                                            cx.notify();
-                                        },
-                                    )),
-                                ),
-                        )
-                        .child(chips),
-                );
-            }
-            if !self.hot_words().is_empty() {
-                let mut grid = div().grid().grid_cols(2).gap_x(px(8.)).gap_y(px(2.));
-                for (i, word) in self.hot_words().iter().cloned().enumerate() {
-                    let score =
-                        crate::i18n::compact_count(word.score, crate::i18n::Locale::current());
-                    grid = grid.child(
-                        self.option(
-                            ("search-hot", i).into(),
-                            history_len + i,
-                            (0., 0.05),
-                            window,
-                            cx,
-                        )
-                        .min_h(px(44.))
-                        .child(
-                            div()
-                                .w(px(20.))
-                                .flex_shrink_0()
-                                .text_center()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(tint(crate::theme::colors(cx).muted, 0.5))
-                                .child((i + 1).to_string()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(crate::typography::label(word.text.clone())),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(12.))
-                                .text_color(tint(crate::theme::colors(cx).muted, 0.5))
-                                .child(score),
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.submit(word.text.clone(), Kind::Song, window, cx)
-                            },
-                        )),
-                    );
-                }
-                body = body.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .child(Self::section(
-                            crate::tr!("assets.trending_searches"),
-                            Icon::Flame,
-                            cx,
-                        ))
-                        .child(grid),
-                );
-            }
+    }
+
+    fn dialog_body(
+        &mut self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Div, f32) {
+        let body = div().flex().flex_col().gap(px(16.)).px(px(16.)).pb(px(16.));
+        let mut body = if query.is_empty() {
+            self.append_empty_query_sections(body, window, cx)
         } else {
-            let keyword = query.clone();
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(Self::section(crate::tr!("search.quick"), Icon::Zap, cx))
-                    .child(
-                        self.option("search-quick".into(), 0, (0., 0.05), window, cx)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(crate::tf!("search.search_for", query = query)),
-                            )
-                            .child(icon(
-                                Icon::ChevronRight,
-                                16.,
-                                crate::theme::colors(cx).muted,
-                            ))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.submit(keyword.clone(), Kind::Song, window, cx)
-                            })),
-                    ),
-            );
-            for kind in [Kind::Song, Kind::Artist, Kind::Album, Kind::Playlist] {
-                let entries: Vec<_> = self
-                    .suggestions
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, e)| e.kind == kind)
-                    .map(|(i, e)| (i, e.clone()))
-                    .collect();
-                if entries.is_empty() {
-                    continue;
-                }
-                let mut group = div().flex().flex_col().gap(px(6.)).child(Self::section(
-                    crate::ncm::kind_label(kind),
-                    crate::ncm::kind_icon(kind),
-                    cx,
-                ));
-                for (i, entry) in entries {
-                    let subtitle = crate::ncm::entry_subtitle(&entry);
-                    group = group.child(
-                        self.option(("suggestion", i).into(), i + 1, (0., 0.05), window, cx)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .child(crate::typography::label(entry.name.clone())),
-                                    )
-                                    .when(!subtitle.is_empty(), |el| {
-                                        el.child(
-                                            div()
-                                                .truncate()
-                                                .text_size(px(12.))
-                                                .line_height(px(16.))
-                                                .text_color(rgb(crate::theme::colors(cx).muted))
-                                                .child(subtitle),
-                                        )
-                                    }),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.pick(entry.clone(), window, cx)
-                            })),
-                    );
-                }
-                body = body.child(group);
-            }
-        }
+            self.append_search_sections(body, query, window, cx)
+        };
         if let Some(error) = &self.dialog_error {
             body = body.child(
                 div()
@@ -356,7 +164,245 @@ impl SearchView {
             window,
             cx,
         );
-        let contents = div()
+        (body, height)
+    }
+
+    fn append_empty_query_sections(
+        &mut self,
+        mut body: Div,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let history_len = cx.global::<history::HistoryStore>().values().len();
+        if history_len > 0 {
+            let mut chips = div().flex().flex_wrap().gap(px(6.));
+            for i in 0..history_len {
+                let word = cx.global::<history::HistoryStore>().values()[i].clone();
+                let remove = word.clone();
+                chips = chips.child(
+                    self.option(("search-history", i).into(), i, (0.12, 0.20), window, cx)
+                        .h(px(24.))
+                        .min_h(px(24.))
+                        .max_w(px(200.))
+                        .py_0()
+                        .pr(px(4.))
+                        .rounded_full()
+                        .font_weight(FontWeight::MEDIUM)
+                        .gap(px(4.))
+                        .child(div().truncate().child(word.clone()))
+                        .child(
+                            circle(
+                                ("remove-history", i),
+                                "account.close",
+                                Icon::Close,
+                                16.,
+                                crate::theme::colors(cx).ink,
+                            )
+                            .glyph(11.)
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    cx.global_mut::<history::HistoryStore>().remove(&remove);
+                                    this.selected = None;
+                                    window.focus(&this.input.read(cx).focus_handle(cx), cx);
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.submit(word.clone(), Kind::Song, window, cx)
+                        })),
+                );
+            }
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(Self::section(
+                                crate::tr!("search.recent_searches"),
+                                Icon::History,
+                                cx,
+                            ))
+                            .child(
+                                circle(
+                                    "clear-search-history",
+                                    "assets.clear",
+                                    Icon::Trash,
+                                    24.,
+                                    crate::theme::colors(cx).ink,
+                                )
+                                .glyph(14.)
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        cx.global_mut::<history::HistoryStore>().clear();
+                                        this.selected = None;
+                                        window.focus(&this.input.read(cx).focus_handle(cx), cx);
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(chips),
+            );
+        }
+        if !self.hot_words().is_empty() {
+            let mut grid = div().grid().grid_cols(2).gap_x(px(8.)).gap_y(px(2.));
+            for (i, word) in self.hot_words().iter().cloned().enumerate() {
+                let score = crate::i18n::compact_count(word.score, crate::i18n::Locale::current());
+                grid = grid.child(
+                    self.option(
+                        ("search-hot", i).into(),
+                        history_len + i,
+                        (0., 0.05),
+                        window,
+                        cx,
+                    )
+                    .min_h(px(44.))
+                    .child(
+                        div()
+                            .w(px(20.))
+                            .flex_shrink_0()
+                            .text_center()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(tint(crate::theme::colors(cx).muted, 0.5))
+                            .child((i + 1).to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(crate::typography::label(word.text.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(12.))
+                            .text_color(tint(crate::theme::colors(cx).muted, 0.5))
+                            .child(score),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.submit(word.text.clone(), Kind::Song, window, cx)
+                    })),
+                );
+            }
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(Self::section(
+                        crate::tr!("assets.trending_searches"),
+                        Icon::Flame,
+                        cx,
+                    ))
+                    .child(grid),
+            );
+        }
+        body
+    }
+
+    fn append_search_sections(
+        &mut self,
+        mut body: Div,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let query = query.to_owned();
+        let keyword = query.clone();
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(Self::section(crate::tr!("search.quick"), Icon::Zap, cx))
+                .child(
+                    self.option("search-quick".into(), 0, (0., 0.05), window, cx)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(crate::tf!("search.search_for", query = query)),
+                        )
+                        .child(icon(
+                            Icon::ChevronRight,
+                            16.,
+                            crate::theme::colors(cx).muted,
+                        ))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.submit(keyword.clone(), Kind::Song, window, cx)
+                        })),
+                ),
+        );
+        for kind in [Kind::Song, Kind::Artist, Kind::Album, Kind::Playlist] {
+            let entries: Vec<_> = self
+                .suggestions
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.kind == kind)
+                .map(|(i, e)| (i, e.clone()))
+                .collect();
+            if entries.is_empty() {
+                continue;
+            }
+            let mut group = div().flex().flex_col().gap(px(6.)).child(Self::section(
+                crate::ncm::kind_label(kind),
+                crate::ncm::kind_icon(kind),
+                cx,
+            ));
+            for (i, entry) in entries {
+                let subtitle = crate::ncm::entry_subtitle(&entry);
+                group = group.child(
+                    self.option(("suggestion", i).into(), i + 1, (0., 0.05), window, cx)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .child(crate::typography::label(entry.name.clone())),
+                                )
+                                .when(!subtitle.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(12.))
+                                            .line_height(px(16.))
+                                            .text_color(rgb(crate::theme::colors(cx).muted))
+                                            .child(subtitle),
+                                    )
+                                }),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.pick(entry.clone(), window, cx)
+                        })),
+                );
+            }
+            body = body.child(group);
+        }
+        body
+    }
+
+    fn dialog_contents(
+        &mut self,
+        body: Div,
+        height: f32,
+        presence: &PresenceSample,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
             .font(app_font(cx))
             .w(px(
                 560_f32.min(f32::from(window.viewport_size().width) - 32.)
@@ -378,37 +424,9 @@ impl SearchView {
             .top(px(-8. * (1. - presence.progress)))
             .opacity(presence.progress)
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                let down = event.keystroke.key == "down";
-                if down || event.keystroke.key == "up" {
-                    let count = if this.input.read(cx).value().trim().is_empty() {
-                        cx.global::<history::HistoryStore>().values().len() + this.hot_words().len()
-                    } else {
-                        1 + this.suggestions.len()
-                    };
-                    if count > 0 {
-                        this.selected = Some(match this.selected {
-                            None => {
-                                if down {
-                                    0
-                                } else {
-                                    count - 1
-                                }
-                            }
-                            Some(i) => {
-                                if down {
-                                    (i + 1) % count
-                                } else {
-                                    (i + count - 1) % count
-                                }
-                            }
-                        });
-                        this.scroll_selection = true;
-                        cx.notify();
-                    }
-                    cx.stop_propagation();
-                }
-            }))
+            .on_key_down(
+                cx.listener(|this, event: &KeyDownEvent, _, cx| this.move_selection(event, cx)),
+            )
             .child(
                 div()
                     .px(px(16.))
@@ -463,10 +481,46 @@ impl SearchView {
                             .child(body),
                     )
                     .child(crate::controls::scrollbar(
+                        "search-dialog-scrollbar",
                         &self.body_scroll,
                         crate::theme::colors(cx).ink,
                     )),
-            );
+            )
+    }
+
+    fn move_selection(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let moving_down = match event.keystroke.key.as_str() {
+            "down" => true,
+            "up" => false,
+            _ => return,
+        };
+        let count = if self.input.read(cx).value().trim().is_empty() {
+            cx.global::<history::HistoryStore>().values().len() + self.hot_words().len()
+        } else {
+            1 + self.suggestions.len()
+        };
+        if count == 0 {
+            cx.stop_propagation();
+            return;
+        }
+        self.selected = Some(match (self.selected, moving_down) {
+            (None, true) => 0,
+            (None, false) => count - 1,
+            (Some(index), true) => (index + 1) % count,
+            (Some(index), false) => (index + count - 1) % count,
+        });
+        self.scroll_selection = true;
+        cx.notify();
+        cx.stop_propagation();
+    }
+
+    fn dialog_layer(
+        &self,
+        contents: Div,
+        progress: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let view = cx.entity().downgrade();
         Dialog::new(cx)
             .focus_handle(self.dialog_focus.clone())
@@ -481,11 +535,7 @@ impl SearchView {
                     }
                 });
             })
-            .backdrop(
-                div()
-                    .size_full()
-                    .bg(tint(tokens::BLACK, 0.4 * presence.progress)),
-            )
+            .backdrop(div().size_full().bg(tint(tokens::BLACK, 0.4 * progress)))
             .popup(contents)
             .into_any_element()
     }

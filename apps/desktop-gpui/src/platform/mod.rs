@@ -272,7 +272,8 @@ pub fn connect(client: Arc<Client>, cx: &mut App) {
                 )
             });
             {
-                let playback = client.playback.lock().expect("playback state poisoned");
+                let snapshot = client.state.snapshot();
+                let playback = &snapshot.playback;
                 if previous_title.as_ref() != Some(&playback.title) {
                     if !worker_sender.refresh(REFRESH_TITLE) {
                         break;
@@ -280,21 +281,17 @@ pub fn connect(client: Arc<Client>, cx: &mut App) {
                     previous_title = Some(playback.title.clone());
                 }
 
-                let artwork = client
-                    .artwork
-                    .lock()
-                    .expect("artwork state poisoned")
-                    .clone();
+                let artwork = &snapshot.artwork;
                 let now = std::time::Instant::now();
-                if media_enabled && media.due(&playback, artwork.revision, now) {
+                if media_enabled && media.due(playback, artwork.revision, now) {
                     if !worker_sender.refresh(REFRESH_MEDIA) {
                         break;
                     }
-                    media.sent(&playback, artwork.revision, now);
+                    media.sent(playback, artwork.revision, now);
                 }
                 let taskbar = taskbar::Snapshot::new(
-                    &playback,
-                    playback_liked(&client, &playback),
+                    playback,
+                    playback_liked(&client, playback),
                     taskbar_progress,
                 );
                 if previous_taskbar != Some(taskbar) {
@@ -304,7 +301,7 @@ pub fn connect(client: Arc<Client>, cx: &mut App) {
                     previous_taskbar = Some(taskbar);
                 }
                 let preview = preview_enabled
-                    .then(|| taskbar_preview::Key::current(&playback, &artwork))
+                    .then(|| taskbar_preview::Key::current(playback, artwork))
                     .flatten();
                 if previous_preview.as_ref() != Some(&preview) {
                     if !worker_sender.refresh(REFRESH_PREVIEW) {
@@ -503,18 +500,9 @@ impl NativeOwner {
     fn refresh_media(&mut self, cx: &mut AsyncApp) {
         let state = cx.update(|cx| {
             let owner = cx.try_global::<actions::Controller>()?;
-            let playback = owner
-                .client
-                .playback
-                .lock()
-                .expect("playback state poisoned")
-                .clone();
-            let artwork = owner
-                .client
-                .artwork
-                .lock()
-                .expect("artwork state poisoned")
-                .clone();
+            let snapshot = owner.client.state.snapshot();
+            let playback = snapshot.playback.clone();
+            let artwork = snapshot.artwork.clone();
             let preferences = cx.global::<crate::preferences::Preferences>();
             let taskbar = taskbar::Snapshot::new(
                 &playback,
@@ -554,14 +542,11 @@ impl NativeOwner {
                 return None;
             }
             let owner = cx.try_global::<actions::Controller>()?;
-            let playback = owner
-                .client
-                .playback
-                .lock()
-                .expect("playback state poisoned");
-            let artwork = owner.client.artwork.lock().expect("artwork state poisoned");
+            let snapshot = owner.client.state.snapshot();
+            let playback = &snapshot.playback;
+            let artwork = &snapshot.artwork;
             Some((
-                taskbar_preview::Key::current(&playback, &artwork)?,
+                taskbar_preview::Key::current(playback, artwork)?,
                 artwork.bytes.clone(),
             ))
         });
@@ -625,13 +610,10 @@ impl NativeOwner {
             let Some(owner) = cx.try_global::<actions::Controller>() else {
                 return false;
             };
-            let playback = owner
-                .client
-                .playback
-                .lock()
-                .expect("playback state poisoned");
-            let artwork = owner.client.artwork.lock().expect("artwork state poisoned");
-            taskbar_preview::Key::current(&playback, &artwork).as_ref() == Some(key)
+            let snapshot = owner.client.state.snapshot();
+            let playback = &snapshot.playback;
+            let artwork = &snapshot.artwork;
+            taskbar_preview::Key::current(playback, artwork).as_ref() == Some(key)
         })
     }
 
@@ -683,14 +665,11 @@ impl NativeOwner {
                 }
                 let taskbar = cx.update(|cx| {
                     let owner = cx.try_global::<actions::Controller>()?;
-                    let playback = owner
-                        .client
-                        .playback
-                        .lock()
-                        .expect("playback state poisoned");
+                    let snapshot = owner.client.state.snapshot();
+                    let playback = &snapshot.playback;
                     Some(taskbar::Snapshot::new(
-                        &playback,
-                        playback_liked(&owner.client, &playback),
+                        playback,
+                        playback_liked(&owner.client, playback),
                         cx.global::<crate::preferences::Preferences>()
                             .taskbar_progress,
                     ))
@@ -829,12 +808,7 @@ fn tray_snapshot(cx: &mut App) -> tray::TrayState {
             .enabled,
     };
     if let Some(owner) = cx.try_global::<actions::Controller>() {
-        let playback = owner
-            .client
-            .playback
-            .lock()
-            .expect("playback state poisoned")
-            .clone();
+        let playback = owner.client.state.snapshot().playback.clone();
         state.title = playback.title.clone();
         state.playing = playback.playing;
         state.repeat = playback.repeat;

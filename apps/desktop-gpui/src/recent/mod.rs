@@ -2,8 +2,8 @@ mod data;
 mod view;
 
 use crate::{
-    client::{Client, Command},
-    model::{Playback, TrackPresentation as _},
+    client::{Client, Command, state::Snapshot},
+    model::TrackPresentation as _,
     paged_list::PagedList,
 };
 use data::Track;
@@ -23,7 +23,7 @@ pub struct RecentView {
     filter: Entity<crate::track_filter::TrackFilter>,
     _filter: Subscription,
     current_row: Option<usize>,
-    playback: Playback,
+    snapshot: Arc<Snapshot>,
     input: Entity<InputState>,
     query: String,
     scroll: PagedList,
@@ -88,7 +88,7 @@ impl RecentView {
             _downloads: cx.observe(&crate::downloads::owner(cx), |_, _, cx| cx.notify()),
             row_actions: cx
                 .new(|cx| crate::list_actions::ListActions::new(client.clone(), window, cx)),
-            client,
+            client: client.clone(),
             active: false,
             tracks: vec![],
             visible: Arc::default(),
@@ -96,7 +96,7 @@ impl RecentView {
             filter,
             _filter: filter_sub,
             current_row: None,
-            playback: Playback::default(),
+            snapshot: client.state.snapshot(),
             input,
             query: String::new(),
             scroll: PagedList::default(),
@@ -122,16 +122,14 @@ impl RecentView {
         }
     }
     fn read_playback(&mut self) {
-        if let Ok(playback) = self.client.playback.lock() {
-            self.playback = playback.clone();
-        }
+        self.snapshot = self.client.state.snapshot();
         self.locate_current();
     }
     fn locate_current(&mut self) {
         self.current_row = self
             .visible
             .iter()
-            .position(|&i| self.tracks[i].current(&self.playback));
+            .position(|&i| self.tracks[i].current(&self.snapshot.playback));
     }
     fn filter(&mut self, cx: &mut Context<Self>) {
         let sort = crate::track_sort::preference("history", true, cx);
@@ -154,12 +152,9 @@ impl RecentView {
         self.loading = true;
         self.error = None;
         let app = self.client.services.clone();
-        let library = self
-            .client
-            .catalog
-            .lock()
-            .ok()
-            .map(|catalog| (catalog.library.clone(), catalog.collections.clone()));
+        let snapshot = self.client.state.snapshot();
+        let catalog = &snapshot.catalog;
+        let library = Some((catalog.library.clone(), catalog.collections.clone()));
         let work = cx.background_executor().spawn(async move {
             let result: anyhow::Result<Vec<Track>> = async {
                 if clear {

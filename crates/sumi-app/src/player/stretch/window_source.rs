@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::stream::{Source, SourceRead};
 use crate::player::streaming::callback_window::render_window_frames;
-use crate::player::streaming::pcm_window::{PcmWindow, PcmWindowReader};
+use crate::player::streaming::pcm_window::{reader::PcmWindowReader, PcmWindow};
 use crate::player::streaming::rt_view::{
     StreamingDecodeState, StreamingRtView, WindowIdentitySnapshot,
 };
@@ -98,7 +98,9 @@ impl Source for WindowSource {
 mod tests {
     use super::*;
     use crate::player::streaming::memory::DecodedMemoryOwner;
-    use crate::player::streaming::pcm_window::{PcmWindowGeometry, PcmWindowWriter};
+    use crate::player::streaming::pcm_window::{
+        geometry::PcmWindowGeometry, writer::PcmWindowWriter,
+    };
     use crate::player::streaming::rt_view::{ProducerSnapshot, WindowSeekKind};
 
     struct Fixture {

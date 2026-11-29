@@ -188,21 +188,18 @@ impl MetadataEditor {
         window.focus(&self.focus, cx);
         self.set_preview(None, window, cx);
         let app = self.client.services.clone();
-        let durations: std::collections::HashMap<_, _> =
-            self.client
-                .catalog
-                .lock()
-                .ok()
-                .map(|catalog| {
-                    ids.iter()
-                        .filter_map(|id| {
-                            catalog.collections.media_indices.get(id).map(|&index| {
-                                (id.clone(), catalog.library.tracks[index].duration_secs)
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+        let snapshot = self.client.state.snapshot();
+        let catalog = &snapshot.catalog;
+        let durations: std::collections::HashMap<_, _> = ids
+            .iter()
+            .filter_map(|id| {
+                catalog
+                    .collections
+                    .media_indices
+                    .get(id)
+                    .map(|&index| (id.clone(), catalog.library.tracks[index].duration_secs))
+            })
+            .collect();
         let generation = self.generation;
         let cancel = self.cancel.clone();
         let work = cx.background_executor().spawn(async move {

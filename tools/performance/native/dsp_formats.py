@@ -17,14 +17,14 @@ RATES = (44100, 48000, 96000)
 
 def measure(endpoint, path, rate, channels, seconds):
     before = endpoint.request("/diagnostics/runtime")
-    previous = (before["snapshot"]["playback"]["streaming_v2"] or {}).get("generation", 0)
+    previous = (before["snapshot"]["playback"]["windowed_streaming"] or {}).get("generation", 0)
     endpoint.request("/domain/playback/load", dict(path=str(path), autoplay=True))
     deadline = time.perf_counter() + 20
     while True:
         start = endpoint.request("/diagnostics/runtime")
         p = start["snapshot"]["playback"]
         if (
-            (p["streaming_v2"] or {}).get("generation", 0) > previous
+            (p["windowed_streaming"] or {}).get("generation", 0) > previous
             and p["is_playing"]
             and p["active_stream_matches_current"]
             and p["sample_rate"] == rate

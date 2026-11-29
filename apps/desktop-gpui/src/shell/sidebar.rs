@@ -94,6 +94,7 @@ impl Sidebar {
             .child(list)
             .when(!collapsed, |el| {
                 el.child(crate::controls::scrollbar(
+                    "shell-sidebar-scrollbar",
                     &self.scroll,
                     crate::theme::colors(cx).ink,
                 ))

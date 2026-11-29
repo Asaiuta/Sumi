@@ -27,7 +27,7 @@ pub struct LyricLine {
     pub words: Option<Vec<LyricWord>>,
 }
 
-pub fn read_lyric_lines_from_payload(payload: &JsonValue) -> Vec<LyricLine> {
+pub fn read_lyric_lines_from_payload(payload: &JsonValue) -> Result<Vec<LyricLine>, String> {
     let body = payload.get("data").unwrap_or(payload);
     let yrc = read_payload_lyric(body, "yrc");
     let klyric = read_payload_lyric(body, "klyric");
@@ -40,10 +40,15 @@ pub fn read_lyric_lines_from_payload(payload: &JsonValue) -> Vec<LyricLine> {
     let lys = read_payload_lyric(body, "lys");
     let eslrc = read_payload_lyric(body, "eslrc");
 
+    let (ttml_lines, ttml_error) = match ttml.as_deref().map(parse_ttml_lyric_text) {
+        Some(Ok(lines)) => (Some(lines), None),
+        Some(Err(error)) => (None, Some(error)),
+        None => (None, None),
+    };
     let candidates = [
         yrc.as_deref().map(parse_yrc_lyric_text),
         klyric.as_deref().map(parse_qrc_lyric_text),
-        ttml.as_deref().map(parse_ttml_lyric_text),
+        ttml_lines,
         lys.as_deref().map(parse_lys_lyric_text),
         eslrc.as_deref().map(parse_eslrc_lyric_text),
         lrc.as_deref().map(parse_timed_lyric_text),
@@ -82,15 +87,23 @@ pub fn read_lyric_lines_from_payload(payload: &JsonValue) -> Vec<LyricLine> {
         } else {
             merged = merge_extra_lyric_lines(merged, &roman_lines, ExtraLyricKind::Roman);
         }
-        return merged;
+        if let Some(error) = ttml_error.as_deref() {
+            log::warn!(
+                "Ignoring invalid TTML lyrics in provider payload after using another format: {error}"
+            );
+        }
+        return Ok(merged);
     }
 
-    Vec::new()
+    match ttml_error {
+        Some(error) => Err(error),
+        None => Ok(Vec::new()),
+    }
 }
 
-pub fn read_lyric_lines_from_source(lyric: &str, source: &str) -> Vec<LyricLine> {
-    match source {
-        "ttml" => parse_ttml_lyric_text(lyric),
+pub fn read_lyric_lines_from_source(lyric: &str, source: &str) -> Result<Vec<LyricLine>, String> {
+    Ok(match source {
+        "ttml" => return parse_ttml_lyric_text(lyric),
         "yrc" => parse_yrc_lyric_text(lyric),
         "qrc" | "klyric" => parse_qrc_lyric_text(lyric),
         "lys" => parse_lys_lyric_text(lyric),
@@ -98,7 +111,7 @@ pub fn read_lyric_lines_from_source(lyric: &str, source: &str) -> Vec<LyricLine>
         "srt" => parse_srt_lyric_text(lyric),
         "ass" | "ssa" => parse_ass_lyric_text(lyric),
         _ => parse_timed_lyric_text(lyric),
-    }
+    })
 }
 
 pub fn read_embedded_lyric_lines(lyric: &str) -> Vec<LyricLine> {
@@ -213,7 +226,7 @@ mod tests {
             "romalrc": { "lyric": "[00:01.00]ni hao" }
         });
 
-        let lines = read_lyric_lines_from_payload(&payload);
+        let lines = read_lyric_lines_from_payload(&payload).unwrap();
 
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].time, 1.0);
@@ -231,7 +244,7 @@ mod tests {
             "yromalrc": { "lyric": "[00:01.00]ni hao" }
         });
 
-        let lines = read_lyric_lines_from_payload(&payload);
+        let lines = read_lyric_lines_from_payload(&payload).unwrap();
 
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].text, "你好");
@@ -247,7 +260,7 @@ mod tests {
             "klyric": { "lyric": "[1000,900]Hel(1000,300)lo(1300,600)" }
         });
 
-        let lines = read_lyric_lines_from_payload(&payload);
+        let lines = read_lyric_lines_from_payload(&payload).unwrap();
 
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].text, "Hello");
@@ -256,7 +269,8 @@ mod tests {
 
     #[test]
     fn parses_qrc_sidecar_text() {
-        let lines = read_lyric_lines_from_source("[1000,900]Hel(1000,300)lo(1300,600)", "qrc");
+        let lines =
+            read_lyric_lines_from_source("[1000,900]Hel(1000,300)lo(1300,600)", "qrc").unwrap();
 
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].text, "Hello");
@@ -269,7 +283,7 @@ mod tests {
             "ttml": "<tt><body><p begin=\"00:01.000\" end=\"00:02.000\"><span begin=\"00:01.000\" end=\"00:01.400\">Hi</span><span begin=\"00:01.400\" end=\"00:02.000\">!</span></p></body></tt>"
         });
 
-        let lines = read_lyric_lines_from_payload(&payload);
+        let lines = read_lyric_lines_from_payload(&payload).unwrap();
 
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].time, 1.0);
@@ -284,7 +298,7 @@ mod tests {
             "ttml": "<tt><body><p begin=\"00:01.000\" end=\"00:02.000\"><span begin=\"00:01.000\" end=\"00:01.500\">Hello</span><span ttm:role=\"x-translation\">你好</span><span ttm:role=\"x-roman\">ni hao</span></p></body></tt>"
         });
 
-        let lines = read_lyric_lines_from_payload(&payload);
+        let lines = read_lyric_lines_from_payload(&payload).unwrap();
 
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].text, "Hello");
@@ -294,11 +308,33 @@ mod tests {
     }
 
     #[test]
+    fn reports_invalid_ttml_when_no_other_lyric_format_is_usable() {
+        let error = read_lyric_lines_from_payload(&json!({
+            "ttml": "<tt><body><p begin='1s'>unfinished</tt>"
+        }))
+        .unwrap_err();
+
+        assert!(error.contains("TTML"));
+    }
+
+    #[test]
+    fn uses_valid_lrc_when_ttml_candidate_is_invalid() {
+        let lines = read_lyric_lines_from_payload(&json!({
+            "ttml": "<tt><body><p begin='1s'>unfinished</tt>",
+            "lrc": { "lyric": "[00:01.00]Fallback" }
+        }))
+        .unwrap();
+
+        assert_eq!(lines[0].text, "Fallback");
+    }
+
+    #[test]
     fn parses_srt_sidecar_text() {
         let lines = read_lyric_lines_from_source(
             "1\n00:00:01,200 --> 00:00:03,400\n<i>Hello</i>\nworld\n",
             "srt",
-        );
+        )
+        .unwrap();
 
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].time, 1.2);
@@ -311,7 +347,8 @@ mod tests {
         let lines = read_lyric_lines_from_source(
             "[Events]\nDialogue: 0,0:00:01.20,0:00:03.40,Default,,0,0,0,,{\\an8}Hello\\Nworld",
             "ass",
-        );
+        )
+        .unwrap();
 
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].time, 1.2);

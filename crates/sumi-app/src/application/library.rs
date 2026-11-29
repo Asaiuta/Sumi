@@ -5,15 +5,26 @@ use super::{changes::Domain, jobs::Ticket, state::AppState, AppError, AppService
 use std::sync::{atomic::Ordering, Arc};
 
 pub use crate::app_database::{
-    LibraryFolderSummaryRecord, LibraryRootRecord, LibrarySummaryStatsRecord,
+    LibraryCatalogRecord, LibraryFolderSummaryRecord, LibraryRootRecord, LibrarySummaryStatsRecord,
     LibraryTrackDetailRecord, LibraryTrackGroupsQuery, LibraryTrackGroupsRecord,
     LibraryTrackSummaryRecord, LibraryTrackViewQuery, LibraryTrackViewRecord, ListeningActivity,
-    ListeningSummary, ListeningTopTrack, LocalPlaylistDetailRecord, LocalPlaylistRecord,
-    MediaItemRecord, PlaybackHistoryEntry, PlaybackSessionRecord,
+    ListeningSummary, ListeningTopTrack, LocalPlaylistDetailRecord, LocalPlaylistMutationError,
+    LocalPlaylistRecord, MediaItemRecord, PlaybackHistoryEntry, PlaybackSessionRecord,
 };
 
 pub use super::library_watch::LibraryScanSettings;
-pub use crate::app_database::LibraryCatalogRecord as CatalogSnapshot;
+
+fn map_local_playlist_mutation_error(error: LocalPlaylistMutationError) -> AppError {
+    match &error {
+        LocalPlaylistMutationError::PlaylistNotFound { .. }
+        | LocalPlaylistMutationError::ItemNotFound { .. }
+        | LocalPlaylistMutationError::TargetNotFound { .. } => {
+            AppError::NotFound(error.to_string())
+        }
+        LocalPlaylistMutationError::StalePlaylist => AppError::Conflict(error.to_string()),
+        _ => AppError::Failed(error.to_string()),
+    }
+}
 
 pub struct ExternalMetadata {
     pub source_path: String,
@@ -46,7 +57,7 @@ impl LibraryService {
         })
     }
 
-    pub fn catalog(&self) -> Result<Ticket<Arc<CatalogSnapshot>>, AppError> {
+    pub fn catalog(&self) -> Result<Ticket<Arc<LibraryCatalogRecord>>, AppError> {
         self.read(|state| {
             state
                 .app_db
@@ -60,7 +71,7 @@ impl LibraryService {
     pub fn catalog_if_changed(
         &self,
         known: String,
-    ) -> Result<Ticket<Option<Arc<CatalogSnapshot>>>, AppError> {
+    ) -> Result<Ticket<Option<Arc<LibraryCatalogRecord>>>, AppError> {
         self.read(move |state| {
             state
                 .app_db
@@ -163,7 +174,7 @@ impl LibraryService {
                         }
                     })?
                     .ok_or_else(|| AppError::NotFound("Library root not found".into()))?;
-                super::playback::queue_state::reconcile_runtime_after_library_cleanup(
+                super::playback::queue_order::reconcile_runtime_after_library_cleanup(
                     state,
                     &deleted.cleanup,
                 );
@@ -236,7 +247,7 @@ impl LibraryService {
                 .app_db
                 .clear_playback_history()
                 .map_err(AppError::Failed)?;
-            state.player.lock().shared_state().event_flags.fetch_or(
+            state.player_shared.events.event_flags.fetch_or(
                 crate::player::EVENT_PLAYBACK_HISTORY_UPDATED,
                 Ordering::Release,
             );
@@ -371,13 +382,7 @@ impl LibraryService {
                     .app_db
                     .remove_media_from_local_playlist(&id, &media_ids)
             };
-            result.map_err(|error| {
-                if error.contains("not found") {
-                    AppError::NotFound(error)
-                } else {
-                    AppError::Failed(error)
-                }
-            })
+            result.map_err(map_local_playlist_mutation_error)
         })
     }
 
@@ -392,15 +397,7 @@ impl LibraryService {
             state
                 .app_db
                 .move_local_playlist_item(&id, &media_id, before.as_deref(), &expected)
-                .map_err(|error| {
-                    if error.starts_with("Playlist changed;") {
-                        AppError::Conflict(error)
-                    } else if error.contains("not found") {
-                        AppError::NotFound(error)
-                    } else {
-                        AppError::Failed(error)
-                    }
-                })
+                .map_err(map_local_playlist_mutation_error)
         })
     }
 

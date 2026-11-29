@@ -396,6 +396,7 @@ impl SearchView {
                                 .h_full(),
                         )
                         .child(crate::controls::scrollbar(
+                            "search-results-scrollbar",
                             &self.scroll.handle,
                             crate::theme::colors(cx).ink,
                         )),

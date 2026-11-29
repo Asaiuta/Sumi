@@ -36,6 +36,11 @@ demand lease, cleared on the next audio batch after expiry. Paused playback prod
 no batches, so the demand bit may remain set until resume, but the callback does no
 spectrum work while paused.
 
+`AppState` retains the player's `Arc<SharedState>` separately from
+`Mutex<AudioPlayer>`. Read shared telemetry and atomic controls through that stable
+handle; acquire the player mutex only for control operations or configuration that
+is owned by `AudioPlayer`. Do not lock the player just to clone its shared handle.
+
 Queue mutation receipts are lightweight: replace/enqueue/remove/clear and library
 enqueue return `Ticket<()>`; NCM enqueue returns its resolved track. Native views
 reload from committed domain revisions, never both a command completion and an
@@ -83,7 +88,7 @@ after lag; an old event must not reset a newer clock.
    `allocate_queue_keys_tx` reindexes. Correct: propagate the reindex flag and
    invalidate the partial projection only for that mutation.
 
-V2 seek admission is asynchronous. Publish `seek_revision` and the seek flag
+windowed seek admission is asynchronous. Publish `seek_revision` and the seek flag
 only after the callback successfully applies the authoritative clock position.
 Rejected, superseded and already-consumed requests publish no completion. An
 admission-time notification can expose the old clock forever while paused,
@@ -233,13 +238,13 @@ is separate from deterministic tests.
    [--paused-seek]`, owned by `tools/performance/native/shared_resume.py` with
    `--binary`, `--audio`, `--out`, `--source-commit`, `--window-mib`, `--cycles`,
    `--hold-ms` and optional `--paused-seek`. OUT is fresh; explicit paths isolate
-   settings/DB/cache; shared output and V2 are selected through `AppOptions`.
+   settings/DB/cache; shared output and windowed are selected through `AppOptions`.
 3. **Contracts:** a `Ticket::result()` timeout does not stop accepted blocking
    work. `AppRuntime::start`, `shutdown` and Drop may wait for owner completion.
    A separate process owner bounds startup, measurement and shutdown, persists
    measurement results before shutdown, and reaps its own child after a deadline.
    A forced exit is never successful shutdown. Resume requires both position and
-   heartbeat advancement on a current active shared stream. The public V2
+   heartbeat advancement on a current active shared stream. The public windowed
    `latest/applied_seek_serial` fields describe WindowSeekRequest, not the
    independent ProducerControl source-seek serial. A single-sender source probe
    can require generation unchanged, epoch increased, exact target origin,
@@ -300,7 +305,7 @@ one NCM song. Display metadata is not a stable provider identity.
 ### 3. Contracts
 
 Capture playback path/generation/account revision on control. Infer NCM song ID
-from `ncm_track_sources` for that path off-thread, not from a newer UI snapshot.
+from `online_track_sources` for that path off-thread, not from a newer UI snapshot.
 A conflicting explicit/stored ID fails closed. Overrides precede sidecar/embedded
 lyrics, which precede cache/provider. Runtime embedded lyrics are valid for HTTP
 tracks without filesystem probing. Known IDs use `online-lyrics/ncm-{id}.json`;

@@ -10,8 +10,64 @@ use super::{
     LibraryFolderSummaryRecord, LibrarySummaryStatsRecord, LibraryTrackDetailRecord,
     LibraryTrackGroupKind, LibraryTrackGroupSummaryRecord, LibraryTrackGroupsQuery,
     LibraryTrackGroupsRecord, LibraryTrackSummaryRecord, LibraryTrackViewQuery,
-    LibraryTrackViewRecord, LibraryTrackViewSortField, LibraryTrackViewSortOrder, MediaItemRecord,
+    LibraryTrackViewRange, LibraryTrackViewRecord, LibraryTrackViewSortField,
+    LibraryTrackViewSortOrder, MediaItemRecord,
 };
+
+pub(super) const LIBRARY_SUMMARY_STATS_SQL: &str = r#"
+    WITH visible AS (
+        SELECT media_items.media_id,
+               COALESCE(cue_tracks.physical_media_id, media_items.media_id) AS asset_id,
+               CASE WHEN cue_tracks.media_id IS NULL
+                    THEN media_items.size_bytes ELSE physical_media.size_bytes END AS asset_size
+        FROM media_items
+        LEFT JOIN cue_tracks ON cue_tracks.media_id = media_items.media_id
+        LEFT JOIN media_items physical_media ON physical_media.media_id = cue_tracks.physical_media_id
+        WHERE EXISTS (
+            SELECT 1 FROM library_root_memberships membership
+            WHERE membership.media_id = media_items.media_id
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM cue_tracks
+                  JOIN library_root_memberships cue_membership
+                    ON cue_membership.media_id = cue_tracks.media_id
+                  WHERE cue_tracks.physical_media_id = media_items.media_id
+                    AND cue_membership.root_id = membership.root_id
+              )
+        )
+    ),
+    per_asset AS (
+        SELECT asset_id,
+               COUNT(*) AS visible_count,
+               MAX(COALESCE(asset_size, 0)) AS asset_size
+        FROM visible
+        GROUP BY asset_id
+    )
+    SELECT COALESCE(SUM(visible_count), 0),
+           COALESCE(SUM(asset_size), 0),
+           (SELECT revision FROM catalog_revision WHERE id = 1)
+    FROM per_asset
+"#;
+
+const LIBRARY_VISIBLE_TRACKS_CTE: &str = r#"
+    WITH visible_library_tracks AS (
+        SELECT media_items.rowid AS track_key, media_items.*
+        FROM media_items
+        WHERE EXISTS (
+            SELECT 1
+            FROM library_root_memberships
+            WHERE library_root_memberships.media_id = media_items.media_id
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM cue_tracks
+                  JOIN library_root_memberships cue_membership
+                    ON cue_membership.media_id = cue_tracks.media_id
+                  WHERE cue_tracks.physical_media_id = media_items.media_id
+                    AND cue_membership.root_id = library_root_memberships.root_id
+              )
+        )
+    )
+"#;
 
 fn library_track_summary_from_row(
     row: &rusqlite::Row<'_>,
@@ -292,6 +348,86 @@ fn sort_tracks_for_view(
     });
 }
 
+fn filter_and_sort_library_tracks(
+    tracks: Vec<LibraryTrackSummaryRecord>,
+    query_terms: &[String],
+    folder_path: Option<&str>,
+    sort_field: LibraryTrackViewSortField,
+    sort_order: LibraryTrackViewSortOrder,
+) -> (
+    Vec<LibraryTrackSummaryRecord>,
+    Vec<LibraryFolderSummaryRecord>,
+) {
+    let queries = query_terms
+        .iter()
+        .map(|value| normalize_query(value))
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>();
+    let query_filtered = tracks
+        .into_iter()
+        .filter(|track| track_matches_queries(track, &queries))
+        .collect::<Vec<_>>();
+    let folders = build_library_folder_summaries(&query_filtered);
+    let mut filtered = match folder_path {
+        Some(path) if !path.trim().is_empty() => query_filtered
+            .into_iter()
+            .filter(|track| track_is_in_folder(track, path))
+            .collect::<Vec<_>>(),
+        _ => query_filtered,
+    };
+    sort_tracks_for_view(&mut filtered, sort_field, sort_order);
+    (filtered, folders)
+}
+
+fn add_library_folder_summary(
+    folders: &mut HashMap<String, LibraryFolderSummaryRecord>,
+    key: &str,
+    path: &str,
+    label: &str,
+) {
+    let folder = folders
+        .entry(key.to_owned())
+        .or_insert_with(|| LibraryFolderSummaryRecord {
+            key: key.to_owned(),
+            label: if label.is_empty() {
+                path.to_owned()
+            } else {
+                label.to_owned()
+            },
+            path: path.to_owned(),
+            count: 0,
+        });
+    folder.count += 1;
+}
+
+fn finish_library_folder_summaries(
+    folders: HashMap<String, LibraryFolderSummaryRecord>,
+) -> Vec<LibraryFolderSummaryRecord> {
+    let mut folders = folders.into_values().collect::<Vec<_>>();
+    folders.sort_by(|left, right| {
+        left.label
+            .to_lowercase()
+            .cmp(&right.label.to_lowercase())
+            .then_with(|| left.path.to_lowercase().cmp(&right.path.to_lowercase()))
+    });
+    folders
+}
+
+fn build_library_folder_summaries(
+    tracks: &[LibraryTrackSummaryRecord],
+) -> Vec<LibraryFolderSummaryRecord> {
+    let mut folders = HashMap::new();
+    for track in tracks {
+        add_library_folder_summary(
+            &mut folders,
+            &track.folder_key,
+            &track.folder_path,
+            &track.folder_label,
+        );
+    }
+    finish_library_folder_summaries(folders)
+}
+
 fn unique_media_size_bytes(tracks: &[LibraryTrackSummaryRecord]) -> u64 {
     let mut assets = HashSet::with_capacity(tracks.len());
     tracks
@@ -386,71 +522,64 @@ impl AppDatabase {
 
     pub fn library_summary_stats(&self) -> Result<LibrarySummaryStatsRecord, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.query_row(
-            r#"
-            WITH visible AS (
-                SELECT media_items.media_id,
-                       COALESCE(cue_tracks.physical_media_id, media_items.media_id) AS asset_id,
-                       CASE WHEN cue_tracks.media_id IS NULL
-                            THEN media_items.size_bytes ELSE physical_media.size_bytes END AS asset_size
-                FROM media_items
-                LEFT JOIN cue_tracks ON cue_tracks.media_id = media_items.media_id
-                LEFT JOIN media_items physical_media ON physical_media.media_id = cue_tracks.physical_media_id
-                WHERE EXISTS (
-                    SELECT 1 FROM library_root_memberships membership
-                    WHERE membership.media_id = media_items.media_id
-                      AND NOT EXISTS (
-                          SELECT 1
-                          FROM cue_tracks
-                          JOIN library_root_memberships cue_membership
-                            ON cue_membership.media_id = cue_tracks.media_id
-                          WHERE cue_tracks.physical_media_id = media_items.media_id
-                            AND cue_membership.root_id = membership.root_id
-                      )
-                )
-            )
-            SELECT (SELECT COUNT(*) FROM visible),
-                   (SELECT COALESCE(SUM(asset_size), 0) FROM (
-                       SELECT asset_id, MAX(COALESCE(asset_size, 0)) AS asset_size
-                       FROM visible GROUP BY asset_id
-                   )),
-                   (SELECT revision FROM catalog_revision WHERE id = 1)
-            "#,
-            [],
-            |row| {
-                let total_count = row.get::<_, i64>(0)? as u64;
-                let total_size_bytes = row.get::<_, i64>(1)? as u64;
-                let revision = row.get::<_, i64>(2)?;
-                Ok(LibrarySummaryStatsRecord {
-                    total_count,
-                    total_size_bytes,
-                    revision: revision.to_string(),
-                })
-            },
-        )
+        conn.query_row(LIBRARY_SUMMARY_STATS_SQL, [], |row| {
+            let total_count = row.get::<_, i64>(0)? as u64;
+            let total_size_bytes = row.get::<_, i64>(1)? as u64;
+            let revision = row.get::<_, i64>(2)?;
+            Ok(LibrarySummaryStatsRecord {
+                total_count,
+                total_size_bytes,
+                revision: revision.to_string(),
+            })
+        })
         .map_err(|e| format!("Failed to read library summary stats: {}", e))
+    }
+
+    fn library_track_snapshot_on(
+        conn: &rusqlite::Connection,
+        known: Option<&str>,
+    ) -> Result<Option<(LibrarySummaryStatsRecord, Vec<LibraryTrackSummaryRecord>)>, String> {
+        let revision: i64 = conn
+            .query_row(
+                "SELECT revision FROM catalog_revision WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        let revision = revision.to_string();
+        if known == Some(revision.as_str()) {
+            return Ok(None);
+        }
+        let tracks = Self::library_tracks_on(conn, None)?;
+        let stats = Self::library_stats_for_tracks(&tracks, revision);
+        Ok(Some((stats, tracks)))
+    }
+
+    fn library_tracks_snapshot(
+        &self,
+    ) -> Result<(LibrarySummaryStatsRecord, Vec<LibraryTrackSummaryRecord>), String> {
+        let snapshot = {
+            let conn = self.conn.lock().map_err(|error| error.to_string())?;
+            let tx = conn
+                .unchecked_transaction()
+                .map_err(|error| error.to_string())?;
+            Self::library_track_snapshot_on(&tx, None)?
+        };
+        snapshot.ok_or_else(|| "Missing catalog snapshot".to_string())
     }
 
     pub fn library_catalog_if_changed(
         &self,
         known: Option<&str>,
     ) -> Result<Option<super::LibraryCatalogRecord>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-        let revision: i64 = tx
-            .query_row(
-                "SELECT revision FROM catalog_revision WHERE id = 1",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|e| e.to_string())?;
-        let revision = revision.to_string();
-        if known == Some(revision.as_str()) {
+        let conn = self.conn.lock().map_err(|error| error.to_string())?;
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|error| error.to_string())?;
+        let Some((stats, tracks)) = Self::library_track_snapshot_on(&tx, known)? else {
             return Ok(None);
-        }
-        let tracks = Self::library_tracks_on(&tx)?;
-        let stats = Self::library_stats_for_tracks(&tracks, revision);
-        let folders = self.library_folder_summaries_for_tracks(&tracks);
+        };
+        let folders = build_library_folder_summaries(&tracks);
         let roots = Self::library_roots_on(&tx)?;
         Ok(Some(super::LibraryCatalogRecord {
             stats,
@@ -462,16 +591,17 @@ impl AppDatabase {
 
     pub fn list_library_track_summaries(&self) -> Result<Vec<LibraryTrackSummaryRecord>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        Self::library_tracks_on(&conn)
+        Self::library_tracks_on(&conn, None)
     }
 
     fn library_tracks_on(
         conn: &rusqlite::Connection,
+        page: Option<(i64, i64)>,
     ) -> Result<Vec<LibraryTrackSummaryRecord>, String> {
-        let mut stmt = conn
-            .prepare(
-                r#"
-                SELECT rowid, source_path, title, artist, album, track_number, duration_secs,
+        let (limit, offset) = page.unwrap_or((-1, 0));
+        let sql = format!(
+            r#"{LIBRARY_VISIBLE_TRACKS_CTE}
+                SELECT track_key, source_path, title, artist, album, track_number, duration_secs,
                        sample_rate, bitrate_bps, bits_per_sample,
                        media_id, added_at, updated_at,
                        EXISTS (
@@ -482,62 +612,135 @@ impl AppDatabase {
                        ) AS has_cover_art,
                        external_artwork_url,
                        size_bytes, codec, mtime, disc_number, file_created_at
-                 FROM media_items
-                 WHERE EXISTS (
-                     SELECT 1
-                     FROM library_root_memberships
-                     WHERE library_root_memberships.media_id = media_items.media_id
-                       AND NOT EXISTS (
-                           SELECT 1
-                           FROM cue_tracks
-                           JOIN library_root_memberships cue_membership
-                             ON cue_membership.media_id = cue_tracks.media_id
-                           WHERE cue_tracks.physical_media_id = media_items.media_id
-                             AND cue_membership.root_id = library_root_memberships.root_id
-                       )
-                 )
-                 ORDER BY lower(COALESCE(NULLIF(title, ''), source_path)), media_id
-                "#,
-            )
+                FROM visible_library_tracks AS media_items
+                ORDER BY lower(COALESCE(NULLIF(title, ''), source_path)), media_id
+                LIMIT ?1 OFFSET ?2"#
+        );
+        let mut stmt = conn
+            .prepare(&sql)
             .map_err(|e| format!("Failed to prepare library summaries query: {}", e))?;
 
         let rows = stmt
-            .query_map([], library_track_summary_from_row)
+            .query_map(params![limit, offset], library_track_summary_from_row)
             .map_err(|e| format!("Failed to query library summaries: {}", e))?;
 
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("Failed to decode library summaries: {}", e))
     }
 
+    fn plain_library_page_on(
+        conn: &rusqlite::Connection,
+        range: LibraryTrackViewRange,
+    ) -> Result<
+        (
+            LibrarySummaryStatsRecord,
+            Vec<LibraryFolderSummaryRecord>,
+            Vec<LibraryTrackSummaryRecord>,
+        ),
+        String,
+    > {
+        let revision: i64 = conn
+            .query_row(
+                "SELECT revision FROM catalog_revision WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+
+        let mut folder_counts = HashMap::new();
+        let mut assets = HashSet::new();
+        let mut total_count = 0u64;
+        let mut total_size_bytes = 0u64;
+        let mut statement = conn
+        .prepare(&format!(
+            "{LIBRARY_VISIBLE_TRACKS_CTE} SELECT source_path, size_bytes FROM visible_library_tracks"
+        ))
+        .map_err(|error| format!("Failed to prepare library page statistics: {error}"))?;
+        let mut rows = statement
+            .query([])
+            .map_err(|error| format!("Failed to query library page statistics: {error}"))?;
+        while let Some(row) = rows
+            .next()
+            .map_err(|error| format!("Failed to read library page statistics: {error}"))?
+        {
+            let source_path: String = row
+                .get(0)
+                .map_err(|error| format!("Failed to decode library page path: {error}"))?;
+            let size_bytes: Option<i64> = row
+                .get(1)
+                .map_err(|error| format!("Failed to decode library page size: {error}"))?;
+            total_count += 1;
+            let asset_path = source_path
+                .split_once(crate::cue_sheet::VIRTUAL_SOURCE_MARKER)
+                .map_or(source_path.as_str(), |(physical, _)| physical);
+            if assets.insert(asset_path.to_owned()) {
+                total_size_bytes += size_bytes.unwrap_or(0) as u64;
+            }
+            let (folder_path, folder_label, _) = split_source_path_for_library(&source_path);
+            add_library_folder_summary(
+                &mut folder_counts,
+                &stable_key_for_text(&folder_path),
+                &folder_path,
+                &folder_label,
+            );
+        }
+
+        let start = range.start;
+        let length = range.end.saturating_sub(start);
+        let limit = i64::try_from(length).unwrap_or(i64::MAX);
+        let offset = i64::try_from(start).unwrap_or(i64::MAX);
+        let page = Self::library_tracks_on(conn, Some((limit, offset)))?;
+        let stats = LibrarySummaryStatsRecord {
+            total_count,
+            total_size_bytes,
+            revision: revision.to_string(),
+        };
+        Ok((stats, finish_library_folder_summaries(folder_counts), page))
+    }
+
     pub fn library_track_view(
         &self,
         query: LibraryTrackViewQuery,
     ) -> Result<LibraryTrackViewRecord, String> {
-        let catalog = self
-            .library_catalog_if_changed(None)?
-            .ok_or("Missing catalog snapshot")?;
-        let tracks = catalog.tracks;
-        let stats = catalog.stats;
-        let queries = query
+        let plain_page = query
             .queries
             .iter()
-            .map(|value| normalize_query(value))
-            .filter(|value| !value.is_empty())
-            .collect::<Vec<_>>();
+            .all(|term| normalize_query(term).is_empty())
+            && query
+                .folder_path
+                .as_deref()
+                .is_none_or(|path| path.trim().is_empty())
+            && (query.sort.field == LibraryTrackViewSortField::Default
+                || query.sort.order == LibraryTrackViewSortOrder::Default)
+            && !query.include_media_ids;
+        if plain_page {
+            if let Some(range) = query.range {
+                let conn = self.conn.lock().map_err(|error| error.to_string())?;
+                let tx = conn
+                    .unchecked_transaction()
+                    .map_err(|error| error.to_string())?;
+                let (stats, folders, rows) = Self::plain_library_page_on(&tx, range)?;
+                return Ok(LibraryTrackViewRecord {
+                    revision: stats.revision,
+                    library_total_count: stats.total_count,
+                    library_total_size_bytes: stats.total_size_bytes,
+                    total_count: stats.total_count,
+                    total_size_bytes: stats.total_size_bytes,
+                    folders,
+                    rows,
+                    media_ids: None,
+                });
+            }
+        }
 
-        let query_filtered = tracks
-            .into_iter()
-            .filter(|track| track_matches_queries(track, &queries))
-            .collect::<Vec<_>>();
-        let folders = self.library_folder_summaries_for_tracks(&query_filtered);
-        let mut folder_filtered = match query.folder_path.as_deref() {
-            Some(folder_path) if !folder_path.trim().is_empty() => query_filtered
-                .into_iter()
-                .filter(|track| track_is_in_folder(track, folder_path))
-                .collect::<Vec<_>>(),
-            _ => query_filtered,
-        };
-        sort_tracks_for_view(&mut folder_filtered, query.sort.field, query.sort.order);
+        let (stats, tracks) = self.library_tracks_snapshot()?;
+        let (folder_filtered, folders) = filter_and_sort_library_tracks(
+            tracks,
+            &query.queries,
+            query.folder_path.as_deref(),
+            query.sort.field,
+            query.sort.order,
+        );
 
         let total_count = folder_filtered.len() as u64;
         let total_size_bytes = unique_media_size_bytes(&folder_filtered);
@@ -572,31 +775,14 @@ impl AppDatabase {
         &self,
         query: LibraryTrackGroupsQuery,
     ) -> Result<LibraryTrackGroupsRecord, String> {
-        let catalog = self
-            .library_catalog_if_changed(None)?
-            .ok_or("Missing catalog snapshot")?;
-        let tracks = catalog.tracks;
-        let stats = catalog.stats;
-        let queries = query
-            .queries
-            .iter()
-            .map(|value| normalize_query(value))
-            .filter(|value| !value.is_empty())
-            .collect::<Vec<_>>();
-
-        let query_filtered = tracks
-            .into_iter()
-            .filter(|track| track_matches_queries(track, &queries))
-            .collect::<Vec<_>>();
-        let folders = self.library_folder_summaries_for_tracks(&query_filtered);
-        let mut folder_filtered = match query.folder_path.as_deref() {
-            Some(folder_path) if !folder_path.trim().is_empty() => query_filtered
-                .into_iter()
-                .filter(|track| track_is_in_folder(track, folder_path))
-                .collect::<Vec<_>>(),
-            _ => query_filtered,
-        };
-        sort_tracks_for_view(&mut folder_filtered, query.sort.field, query.sort.order);
+        let (stats, tracks) = self.library_tracks_snapshot()?;
+        let (folder_filtered, folders) = filter_and_sort_library_tracks(
+            tracks,
+            &query.queries,
+            query.folder_path.as_deref(),
+            query.sort.field,
+            query.sort.order,
+        );
 
         let groups = group_summaries_for_tracks(&folder_filtered, query.kind);
         let selected_group_key = query
@@ -633,30 +819,7 @@ impl AppDatabase {
         &self,
         tracks: &[LibraryTrackSummaryRecord],
     ) -> Vec<LibraryFolderSummaryRecord> {
-        let mut folders = HashMap::<String, LibraryFolderSummaryRecord>::new();
-        for track in tracks {
-            let entry = folders.entry(track.folder_key.clone()).or_insert_with(|| {
-                LibraryFolderSummaryRecord {
-                    key: track.folder_key.clone(),
-                    label: if track.folder_label.is_empty() {
-                        track.folder_path.clone()
-                    } else {
-                        track.folder_label.clone()
-                    },
-                    path: track.folder_path.clone(),
-                    count: 0,
-                }
-            });
-            entry.count += 1;
-        }
-        let mut folders = folders.into_values().collect::<Vec<_>>();
-        folders.sort_by(|left, right| {
-            left.label
-                .to_lowercase()
-                .cmp(&right.label.to_lowercase())
-                .then_with(|| left.path.to_lowercase().cmp(&right.path.to_lowercase()))
-        });
-        folders
+        build_library_folder_summaries(tracks)
     }
 
     pub fn library_track_detail(

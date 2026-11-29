@@ -1,3 +1,5 @@
+pub(super) mod source;
+
 use super::*;
 use crate::assets::Icon;
 
@@ -8,7 +10,7 @@ impl LibraryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(detail) = &self.playlist {
+        if let Some(detail) = &self.playlist.detail {
             let playlist = detail.playlist.clone();
             self.playlist_editor
                 .update(cx, |view, cx| view.open(playlist, delete, window, cx));
@@ -21,53 +23,45 @@ impl LibraryView {
         let Route::Playlist(id) = &self.route else {
             return;
         };
-        self.playlist_lane.replace(id.clone());
-        self.playlist_error = None;
-        self.pump_playlist(cx);
+        let id = id.clone();
+        self.playlist_source
+            .update(cx, |source, cx| source.load(id, cx));
         cx.notify();
     }
-    fn pump_playlist(&mut self, cx: &mut Context<Self>) {
-        let Some((generation, id)) = self.playlist_lane.start() else {
-            return;
+
+    pub(super) fn playlist_changed(
+        &mut self,
+        next: &Arc<source::Snapshot>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = match (&self.playlist.detail, &next.detail) {
+            (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
+            (None, None) => false,
+            _ => true,
         };
-        let app = self.client.services.clone();
-        let work = cx.background_executor().spawn(async move {
-            crate::playlists::data::detail(&app, &id)
-                .await
-                .map_err(|e| crate::i18n::error(&e))
-        });
-        self.playlist_task = Some(cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |this, cx| {
-                this.playlist_task = None;
-                if this.playlist_lane.finish(generation) {
-                    match result {
-                        Ok(detail) => {
-                            this.selection
-                                .retain_available(detail.ids.iter().filter_map(|id| {
-                                    this.catalog
-                                        .collections
-                                        .media_indices
-                                        .get(id)
-                                        .map(|&i| this.catalog.library.tracks[i].track_key)
-                                }));
-                            this.playlist = Some(detail);
-                            this.update_playlist_duration();
-                            this.filter_playlist(cx);
-                        }
-                        Err(error) => this.playlist_error = Some(error),
-                    }
-                    cx.notify();
-                }
-                this.pump_playlist(cx);
-            });
-        }));
+        self.playlist = next.clone();
+        if changed {
+            if let Some(detail) = &self.playlist.detail {
+                self.selection
+                    .retain_available(detail.ids.iter().filter_map(|id| {
+                        self.snapshot
+                            .catalog
+                            .collections
+                            .media_indices
+                            .get(id)
+                            .map(|&i| self.snapshot.catalog.library.tracks[i].track_key)
+                    }));
+            }
+            self.rebuild_playlist_projection();
+            self.filter_tracks(cx);
+        }
+        cx.notify();
     }
-    pub(super) fn filter_playlist(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn filter_tracks(&mut self, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value().trim().to_lowercase();
         let sort = crate::track_sort::preference(self.sort_scope(), false, cx);
-        let (visible, album) = self.playlist_filter.update(cx, |filter, cx| {
-            filter.configure_sorted(self.playlist_index.clone(), &query, sort, cx);
+        let (visible, album) = self.track_filter.update(cx, |filter, cx| {
+            filter.configure_sorted(self.track_index.clone(), &query, sort, cx);
             (filter.visible.clone(), filter.album.clone())
         });
         self.visible = visible;
@@ -84,33 +78,38 @@ impl LibraryView {
     }
     pub(super) fn rebuild_index(&mut self, cx: &App) {
         if matches!(self.route, Route::Playlist(_)) {
-            self.update_playlist_duration();
+            self.rebuild_playlist_projection();
         } else {
-            self.playlist_index = Arc::new(
-                self.catalog
+            self.track_index = Arc::new(
+                self.snapshot
+                    .catalog
                     .collections
                     .search
-                    .scoped(self.catalog.library.clone(), self.filter(cx)),
+                    .scoped(self.snapshot.catalog.library.clone(), self.filter(cx)),
             );
         }
     }
-    pub(super) fn update_playlist_duration(&mut self) {
+    pub(super) fn rebuild_playlist_projection(&mut self) {
         let order = self
             .playlist
+            .detail
             .as_ref()
-            .map_or_else(Vec::new, |detail| detail.order(&self.catalog.collections));
-        self.playlist_index = Arc::new(self.catalog.collections.search.in_order(order));
+            .map_or_else(Vec::new, |detail| {
+                detail.order(&self.snapshot.catalog.collections)
+            });
+        self.track_index = Arc::new(self.snapshot.catalog.collections.search.in_order(order));
         self.playlist_duration = self
             .playlist
+            .detail
             .as_ref()
             .into_iter()
             .flat_map(|d| d.ids.iter())
-            .filter_map(|id| self.catalog.collections.media_indices.get(id))
-            .filter_map(|&i| self.catalog.library.tracks[i].duration_secs)
+            .filter_map(|id| self.snapshot.catalog.collections.media_indices.get(id))
+            .filter_map(|&i| self.snapshot.catalog.library.tracks[i].duration_secs)
             .sum();
     }
     pub(super) fn playlist_heading(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let playlist = self.playlist.as_ref().map(|d| &d.playlist);
+        let playlist = self.playlist.detail.as_ref().map(|d| &d.playlist);
         let duration = self.playlist_duration;
         let colors = crate::theme::colors(cx);
         let mut fields = vec![(

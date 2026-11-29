@@ -2,6 +2,17 @@ use super::*;
 
 impl SettingsView {
     pub(super) fn appearance(&self, window: &mut Window, cx: &mut App) -> Vec<Section> {
+        vec![
+            self.appearance_theme(window, cx),
+            self.appearance_fonts(window, cx),
+            self.appearance_layout(window, cx),
+            self.appearance_motion(window, cx),
+            self.appearance_bar(window, cx),
+            self.appearance_player(window, cx),
+        ]
+    }
+
+    fn appearance_theme(&self, window: &mut Window, cx: &mut App) -> Section {
         use preferences::ColorMode;
         let mode = cx.global::<Preferences>().color_mode;
         let modes = [ColorMode::Light, ColorMode::Dark, ColorMode::System];
@@ -17,7 +28,7 @@ impl SettingsView {
                 "settings.theme_color_source",
                 SettingVisibility::CustomTheme,
             );
-        let theme = self.section(
+        self.section(
             "settings.theme",
             [
                 self.lazy_row(
@@ -81,9 +92,12 @@ impl SettingsView {
                 ),
             ],
             cx,
-        );
+        )
+    }
+
+    fn appearance_fonts(&self, window: &mut Window, cx: &mut App) -> Section {
         let fonts = self.fonts.clone();
-        let font = self.section(
+        self.section(
             "settings.fonts",
             [self.lazy_row(
                 "settings.font_settings",
@@ -111,8 +125,11 @@ impl SettingsView {
                 window,
             )],
             cx,
-        );
-        let layout = self.section(
+        )
+    }
+
+    fn appearance_layout(&self, window: &mut Window, cx: &mut App) -> Section {
+        self.section(
             "settings.layout",
             [
                 self.lazy_row(
@@ -162,7 +179,10 @@ impl SettingsView {
                 ),
             ],
             cx,
-        );
+        )
+    }
+
+    fn appearance_motion(&self, window: &mut Window, cx: &mut App) -> Section {
         let reduce = self.toggle(
             "reduce-motion",
             (
@@ -191,7 +211,10 @@ impl SettingsView {
             cx,
             window,
         );
-        let motion = self.section("settings.transitions_animations", [reduce, route], cx);
+        self.section("settings.transitions_animations", [reduce, route], cx)
+    }
+
+    fn appearance_bar(&self, window: &mut Window, cx: &mut App) -> Section {
         let time = self.lazy_row(
             "settings.time_display_format",
             crate::tr!("settings.how_to_display_time_in_the_player_bar_and_full_player_click_to"),
@@ -226,7 +249,7 @@ impl SettingsView {
                 "settings.show_progress_tooltip",
                 SettingVisibility::ProgressTooltip,
             );
-        let bar = self.section(
+        self.section(
             "settings.player_bar",
             [
                 self.toggle(
@@ -257,7 +280,10 @@ impl SettingsView {
                 time,
             ],
             cx,
-        );
+        )
+    }
+
+    fn appearance_player(&self, window: &mut Window, cx: &mut App) -> Section {
         let ratio = self.lazy_row(
             "settings.cover_lyrics_ratio",
             crate::tr!("settings.width_ratio_of_artwork_and_lyrics_in_the_player"),
@@ -273,7 +299,7 @@ impl SettingsView {
             cx,
             window,
         );
-        let full = self.section(
+        self.section(
             "settings.player_view",
             [
                 self.lazy_row(
@@ -357,7 +383,6 @@ impl SettingsView {
                 ),
             ],
             cx,
-        );
-        vec![theme, font, layout, motion, bar, full]
+        )
     }
 }

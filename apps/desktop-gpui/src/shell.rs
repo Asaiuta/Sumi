@@ -8,7 +8,7 @@ use crate::{
     theme::*,
 };
 use gpui_kit::{base::motion, prelude::FluentBuilder, *};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 mod header;
 use crate::recognition;
 mod sidebar;
@@ -47,6 +47,7 @@ pub struct Shell {
     history: Entity<History>,
     displayed_route: Route,
     sidebar: Entity<Sidebar>,
+    route_transition: Option<Task<()>>,
     _navigation: Vec<Subscription>,
     _preferences: Subscription,
 }
@@ -215,6 +216,7 @@ impl Shell {
             history,
             displayed_route: Route::default(),
             sidebar,
+            route_transition: None,
             _navigation: navigation,
             _preferences: crate::preferences::observe(
                 crate::preferences::Scope::Shell,
@@ -301,7 +303,24 @@ impl Shell {
     ) {
         crate::menu::dismiss(window, cx);
         if !animate || self.displayed_route == *route {
+            self.route_transition = None;
             self.commit_route(window, cx);
+        } else {
+            self.route_transition = None;
+            let window = window.window_handle();
+            self.route_transition = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let _ = window.update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.route_transition = None;
+                        if this.history.read(cx).current != this.displayed_route {
+                            this.commit_route(window, cx);
+                        }
+                    })
+                });
+            }));
         }
         cx.notify();
     }
@@ -391,15 +410,6 @@ impl Render for Shell {
             window,
             cx,
         );
-        if leaving_route
-            && matches!(
-                opacity.status,
-                motion::MotionStatus::Idle | motion::MotionStatus::Finished
-            )
-        {
-            self.commit_route(window, cx);
-            window.request_animation_frame();
-        }
         let expansion = self
             .sidebar
             .update(cx, |sidebar, cx| sidebar.expansion(window, cx));

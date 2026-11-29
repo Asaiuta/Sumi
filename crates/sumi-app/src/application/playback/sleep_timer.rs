@@ -1,5 +1,5 @@
 //! One application-owned deadline; no per-second work or persistent timer state.
-use super::{apply_transport, queue_state, PlaybackService, PlaybackSnapshot, Transport};
+use super::{apply_transport, queue_preload, PlaybackService, PlaybackSnapshot, Transport};
 use crate::application::{changes::Domain, jobs::Ticket, state::AppState, AppError, AppServices};
 use crate::player::PlayerState;
 use parking_lot::Mutex;
@@ -136,7 +136,7 @@ fn configure(
     app.player.lock().stop_after_current = false;
     app.playback.sleep_timer.publish(app);
     if was_pending {
-        queue_state::resume_preload(app);
+        queue_preload::resume_preload(app);
     }
     Ok(())
 }
@@ -168,18 +168,18 @@ fn expire(app: &Arc<AppState>, revision: u64, now: Instant) -> Result<(), AppErr
         player.stop_after_current = wait;
         (
             wait,
-            staged.filter(|entry| queue_state::preload_was_cancelled(&shared, *entry)),
+            staged.filter(|entry| queue_preload::preload_was_cancelled(&shared, *entry)),
         )
     };
     let result = if wait {
         Ok(())
-    } else if app.player.lock().shared_state().state.load() == PlayerState::Playing {
+    } else if app.player_shared.state.load() == PlayerState::Playing {
         apply_transport(app, Transport::Pause).map(|_| ())
     } else {
         Ok(())
     };
     let result = result.and_then(|()| match cancelled {
-        Some(entry) => queue_state::requeue_cancelled_preload(app, entry),
+        Some(entry) => queue_preload::requeue_cancelled_preload(app, entry),
         None => Ok(()),
     });
     {

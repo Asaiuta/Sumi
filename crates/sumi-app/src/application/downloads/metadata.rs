@@ -20,7 +20,7 @@ pub(super) async fn prepare(
     let mut warnings = vec![];
     let mut sidecars = vec![];
     let mut cover_url = job.track.cover_url.clone();
-    if job.settings.embed_cover && cover_url.is_none() {
+    if job.settings.embed_cover && cover_url.is_none() && job.track.track_id.ncm().is_some() {
         let mut query = ncm_api_rs::Query::new().param("ids", &job.track.track_id.local());
         query.cookie = cookie.map(str::to_owned);
         let response = tokio::select! {
@@ -37,12 +37,35 @@ pub(super) async fn prepare(
         }
     }
     if job.settings.embed_lyric || job.settings.write_lrc || job.settings.save_ttml {
-        let mut query = ncm_api_rs::Query::new().param("id", &job.track.track_id.local());
-        query.cookie = cookie.map(str::to_owned);
-        let response = tokio::select! { _ = cancel.cancelled() => return Err(AppError::Cancelled), value = tokio::time::timeout(Duration::from_secs(12), state.online.ncm_client.lyric_new(&query)) => value };
-        if let Ok(Ok(response)) = response {
-            let lines = crate::application::lyrics::read_lyric_lines_from_payload(&response.body);
-            if !lines.is_empty() {
+        let lyric_result = if job.track.track_id.ncm().is_some() {
+            let mut query = ncm_api_rs::Query::new().param("id", &job.track.track_id.local());
+            query.cookie = cookie.map(str::to_owned);
+            let response = tokio::select! {
+                _ = cancel.cancelled() => return Err(AppError::Cancelled),
+                value = tokio::time::timeout(
+                    Duration::from_secs(12),
+                    state.online.ncm_client.lyric_new(&query),
+                ) => value
+                    .map_err(|_| AppError::Timeout("获取歌词超时".into()))?
+                    .map_err(|error| AppError::Upstream(error.to_string()))?,
+            };
+            crate::application::lyrics::read_lyric_lines_from_payload(&response.body)
+                .map_err(AppError::Failed)
+        } else {
+            tokio::select! {
+                _ = cancel.cancelled() => return Err(AppError::Cancelled),
+                result = crate::application::catalog::stream::lyrics::resolve(
+                    crate::application::ncm::http::http_client(),
+                    job.track.track_id,
+                    Some(job.track.provider_metadata.clone()),
+                    &job.track.title,
+                    Some(&job.track.artist),
+                    job.track.duration_secs,
+                ) => result,
+            }
+        };
+        match lyric_result {
+            Ok(lines) if !lines.is_empty() => {
                 let lrc = export::lrc(&lines, job.settings.lyric_format);
                 let ttml = export::ttml(&lines);
                 if lrc.len() <= 256 * 1024 && ttml.len() <= 1024 * 1024 {
@@ -59,8 +82,9 @@ pub(super) async fn prepare(
                     warnings.push("歌词超过大小上限".to_string());
                 }
             }
-        } else {
-            warnings.push("歌词获取失败，音频已保留".into());
+            Ok(_) => {}
+            Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+            Err(_) => warnings.push("歌词获取失败，音频已保留".into()),
         }
     }
     if job.settings.embed_cover {

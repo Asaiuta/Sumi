@@ -20,6 +20,7 @@ pub(crate) use pagination::ParsedCatalogPage;
 pub use pagination::{CatalogPage, CatalogPageRequest, CatalogPosition, Continuation};
 pub use parsers::{parse_kugou_page, parse_qq_page};
 pub use service::CatalogService;
+pub use stream::ResolvedCatalogStream;
 pub use types::{
     CatalogCollection, CatalogEntry, CatalogId, CatalogKind, CatalogQuery, CatalogTrack,
     CollectionId, CollectionKind, CollectionReference, KugouQuality, KugouQualityHash, Provider,

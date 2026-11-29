@@ -10,11 +10,12 @@ use gpui_kit::{
     base::{Button, motion},
     prelude::FluentBuilder,
 };
+use sumi_app::application::ncm::favorites_page::KINDS;
 
 impl FavoritesView {
     fn heading(&self, opacity: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::colors(cx);
-        let selected = data::KINDS
+        let selected = KINDS
             .iter()
             .position(|kind| *kind == self.selected_kind)
             .unwrap_or(0);
@@ -87,7 +88,7 @@ impl FavoritesView {
                             .rounded_full()
                             .bg(rgb(colors.accent)),
                     )
-                    .children(data::KINDS.into_iter().enumerate().map(|(i, kind)| {
+                    .children(KINDS.into_iter().enumerate().map(|(i, kind)| {
                         Button::new(("favorites-tab", i))
                             .w(px(52.))
                             .h(px(32.))
@@ -137,15 +138,6 @@ impl Render for FavoritesView {
             window,
             cx,
         );
-        if leaving
-            && matches!(
-                opacity.status,
-                motion::MotionStatus::Idle | motion::MotionStatus::Finished
-            )
-        {
-            self.commit_kind(cx);
-            window.request_animation_frame();
-        }
         let page = div()
             .size_full()
             .min_h_0()
@@ -168,23 +160,29 @@ impl Render for FavoritesView {
         let rows = self.items.len().div_ceil(columns);
         self.scroll
             .sync_padded(rows, columns, px(edge + 96.), px(8.), px(20.));
+        let observer = self.scroll.observe(cx, |this, y, cx| {
+            let remaining = this.scroll.handle.max_offset().y - y;
+            if this.active
+                && this.more
+                && !this.loading
+                && this.error.is_none()
+                && remaining <= px(44.)
+            {
+                this.load_more(cx);
+            }
+        });
         page.child(
             div()
                 .flex_1()
                 .min_h_0()
                 .relative()
                 .opacity(opacity.value)
+                .child(observer)
                 .child(div().size_full().pr(px(6.)).child(self.scroll.render(
                     "favorites-list",
                     cx,
                     move |this, row, window, cx| {
                         if row == rows {
-                            if this.more && !this.loading && this.error.is_none() {
-                                let view = cx.entity().downgrade();
-                                cx.defer(move |cx| {
-                                    let _ = view.update(cx, |this, cx| this.load_more(cx));
-                                });
-                            }
                             return crate::paged_list::footer(
                                 if this.loading {
                                     crate::tr!("cloud.loading")
@@ -246,6 +244,7 @@ impl Render for FavoritesView {
                 .child(
                     div().absolute().inset_0().child(
                         crate::controls::scrollbar(
+                            "favorites-scrollbar",
                             &self.scroll.handle,
                             crate::theme::colors(cx).ink,
                         )

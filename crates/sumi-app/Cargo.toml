@@ -59,10 +59,6 @@ name = "audio_quality_measurements"
 harness = false
 
 [[bench]]
-name = "playback_load_budget_perf"
-harness = false
-
-[[bench]]
 name = "backend_ws_event_fanout_perf"
 harness = false
 
@@ -127,7 +123,7 @@ arc-swap = "1.7"           # Lock-free Arc pointer swapping for audio buffers
 assert_no_alloc = "1.1"
 
 # --- Database ---
-rusqlite = { version = "0.32", features = ["bundled"] }  # Loudness metadata persistence
+rusqlite = { version = "0.32", features = ["bundled", "collation"] }  # Loudness metadata persistence
 
 # --- Utilities ---
 log = "0.4"

@@ -539,6 +539,7 @@ mod catalog_entry_tests {
             duration: 123.0,
             quality: Some("HQ".into()),
             download_max_level: None,
+            provider_metadata: crate::application::catalog::ProviderTrackMetadata::Ncm,
             vip: false,
             cloud: false,
             alias: String::new(),
@@ -776,14 +777,13 @@ mod playlist_account_tests {
                     })
                     .unwrap()
                     .blocking_result();
-                assert_eq!(
-                    result,
-                    if success {
-                        Ok(())
-                    } else {
-                        Err(AppError::Upstream("owned rejection".into()))
-                    }
-                );
+                if success {
+                    result.unwrap();
+                } else {
+                    assert!(
+                        matches!(result, Err(AppError::Upstream(message)) if message == "owned rejection")
+                    );
+                }
                 let after = app.subscribe().unwrap().initial;
                 assert_eq!(after.providers > before.providers, success);
                 assert_eq!(after.playlists > before.playlists, success);

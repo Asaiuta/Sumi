@@ -749,7 +749,6 @@
   "settings.cache_operation_failed": "Cache operation failed: %{error}",
   "settings.song_files": "Song Files",
   "settings.lyric_cache": "Lyric cache",
-  "settings.resampling_cache": "Resampling cache",
   "settings.clear_all_file_caches": "Clear all file caches?",
   "settings.clear": "Clear \"%{name}\"?",
   "settings.delete_all_file_caches_listed_above_they_will_be_recreated_whe": "Delete all file caches listed above? They will be recreated when needed. This cannot be undone. Playing and preloaded files will be kept.",

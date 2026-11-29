@@ -179,7 +179,16 @@ impl LocalLyricLibrary {
                 continue;
             }
             let extension = if entry.ttml { "ttml" } else { "lrc" };
-            let lines = lyrics::read_lyric_lines_from_source(&content, extension);
+            let lines = match lyrics::read_lyric_lines_from_source(&content, extension) {
+                Ok(lines) => lines,
+                Err(error) => {
+                    log::warn!(
+                        "Could not parse local lyric file '{}': {error}",
+                        entry.path.display()
+                    );
+                    continue;
+                }
+            };
             check()?;
             if !lines.is_empty() {
                 return Ok(Some(CurrentLyrics {
@@ -359,7 +368,16 @@ impl Entry {
             .ok()
             .filter(|id| *id != 0);
         let (title, artists, id) = if ttml {
-            let metadata = lyrics::ttml::metadata(content)?;
+            let metadata = match lyrics::ttml::metadata(content) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    log::warn!(
+                        "Could not read TTML metadata from '{}': {error}",
+                        path.display()
+                    );
+                    return None;
+                }
+            };
             let mut ids = metadata.ncm_ids;
             if let Some(id) = filename_id {
                 ids.push(id);

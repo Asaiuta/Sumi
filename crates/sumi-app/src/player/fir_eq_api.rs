@@ -149,7 +149,7 @@ impl AudioPlayer {
         for (band, gain) in self.fir_bands.iter_mut().zip(gains) {
             band.1 = gain;
         }
-        *self.shared_state.eq_type.write() = if target.fir { "FIR" } else { "IIR" }.into();
+        *self.shared_state.dsp.eq_type.write() = if target.fir { "FIR" } else { "IIR" }.into();
         self.eq_runtime_configuration = Some(target);
         Ok(())
     }

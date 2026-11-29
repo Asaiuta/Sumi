@@ -286,19 +286,6 @@ const ensureAudioFile = async (filePath, label = "track") => {
   return filePath;
 };
 
-// Tri-state decode-path selector. `null` means: leave the env var unset so the
-// engine's product default applies. An explicit boolean option, or an explicit
-// ambient override, is the only way to pin a non-default path. The previous
-// `|| "false"` default silently measured the legacy full-buffer decoder while
-// the product streams by default, so every report described the wrong path.
-const streamingFirstBufferEnv = (options) => {
-  if (typeof options.streamingFirstBuffer === "boolean") {
-    return options.streamingFirstBuffer ? "true" : "false";
-  }
-  const ambient = process.env.AUDIO_STREAMING_FIRST_BUFFER;
-  return typeof ambient === "string" && ambient.trim() !== "" ? ambient : null;
-};
-
 const startAudioServer = async (options) => {
   const serverPath = options.serverPath || path.join(repoRoot, "target", "release", "audio_server.exe");
   await ensureFile(serverPath, "audio_server");
@@ -329,13 +316,6 @@ const startAudioServer = async (options) => {
     LIBRARY_SCAN_MAX_WORKERS: String(options.scanWorkers || 2)
   };
 
-  const streamingFirstBuffer = streamingFirstBufferEnv(options);
-  if (streamingFirstBuffer === null) {
-    delete env.AUDIO_STREAMING_FIRST_BUFFER;
-  } else {
-    env.AUDIO_STREAMING_FIRST_BUFFER = streamingFirstBuffer;
-  }
-
   const child = spawn(serverPath, ["--port", String(options.port)], {
     cwd: path.dirname(serverPath),
     env,
@@ -357,10 +337,7 @@ const startAudioServer = async (options) => {
     child,
     logs,
     runtime: { runtimeDir, dataDir, cacheDir, logsDir },
-    serverPath,
-    // `null` = not overridden, so the engine default decides; reports must read
-    // the effective value back from the server instead of assuming this one.
-    streamingFirstBufferEnv: streamingFirstBuffer
+    serverPath
   };
 };
 
@@ -417,32 +394,25 @@ const writeJsonReport = async (outputDir, fileName, report) => {
   return outputPath;
 };
 
-// The report must state the decode path that actually ran, not the one the
-// launcher intended. The engine resolves `streaming_first_buffer` from
-// persisted JSON with an env override on top, so a launcher flag alone cannot
-// prove which decoder executed; `effective` is the coordinator's verified
-// runtime value. A run that silently measured the legacy full-buffer decoder is
-// not comparable with a streaming run, and without this readback nothing in the
-// report would show that.
-const DECODE_PATH_FIELDS = [
-  "streaming_first_buffer",
+// Playback has one bounded windowed transport. Read the effective tunables so
+// each report records the active capacity and rate policy.
+const PLAYBACK_CONFIG_FIELDS = [
   "streaming_pcm_window_limit_mib",
   "preemptive_resample",
-  "use_cache",
   "target_samplerate",
   "resample_quality",
   "exclusive_mode",
   "device_id"
 ];
 
-const readEffectiveDecodePath = async (options) => {
+const readEffectivePlaybackConfig = async (options) => {
   const { json, latencyMs } = await requestJson(options, "GET", "/audio_settings");
   const effective = json && json.snapshot && json.snapshot.effective ? json.snapshot.effective : null;
   if (!effective) {
     return { available: false, latency_ms: Number(latencyMs.toFixed(3)), effective: null };
   }
   const fields = {};
-  for (const field of DECODE_PATH_FIELDS) {
+  for (const field of PLAYBACK_CONFIG_FIELDS) {
     fields[field] = Object.prototype.hasOwnProperty.call(effective, field) ? effective[field] : null;
   }
   return {
@@ -450,16 +420,8 @@ const readEffectiveDecodePath = async (options) => {
     latency_ms: Number(latencyMs.toFixed(3)),
     revision: json.snapshot.revision ?? null,
     effective: fields,
-    decode_path: decodePathLabel({ available: true, effective: fields })
+    playback_path: "windowed_pcm"
   };
-};
-
-const decodePathLabel = (decodePath) => {
-  if (!decodePath || !decodePath.available) return "unknown";
-  const streaming = decodePath.effective ? decodePath.effective.streaming_first_buffer : null;
-  if (streaming === true) return "streaming_first_buffer";
-  if (streaming === false) return "full_buffer";
-  return "unknown";
 };
 
 module.exports = {
@@ -482,8 +444,7 @@ module.exports = {
   startAudioServer,
   waitForAudioServer,
   shutdownAudioServer,
-  readEffectiveDecodePath,
-  decodePathLabel,
+  readEffectivePlaybackConfig,
   writeJsonReport,
   collectProvenance: provenance.collectProvenance,
   attachReportProvenance: provenance.attachReportProvenance,

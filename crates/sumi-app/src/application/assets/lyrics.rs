@@ -1,6 +1,7 @@
 //! One current-track lyric pipeline for native and HTTP clients.
 use super::{local, CurrentLyrics, CurrentLyricsRequest};
 use crate::application::{
+    catalog::ProviderTrackMetadata,
     jobs::{Cancellation, Ticket},
     lyrics::LyricLine,
     ncm::types::ResolveNcmTrackLyricsRequest,
@@ -22,25 +23,46 @@ struct CurrentTrack {
     lyrics: Option<String>,
     title: Option<String>,
     artist: Option<String>,
+    provider_metadata: Option<ProviderTrackMetadata>,
+    duration_secs: Option<f64>,
 }
 
 impl CurrentTrack {
     fn capture(state: &AppState) -> Self {
-        let player = state.player.lock();
-        let shared = player.shared_state();
-        let path = shared
-            .current_track_path
-            .read()
-            .clone()
-            .or_else(|| shared.file_path.read().clone());
-        let metadata = shared.track_metadata.read();
+        let (generation, path, lyrics, title, artist, entry_id) = {
+            let player = state.player.lock();
+            let shared = player.shared_state();
+            let metadata = shared.track_metadata.read();
+            let path = shared
+                .current_track_path
+                .read()
+                .clone()
+                .or_else(|| shared.file_path.read().clone());
+            (
+                shared.loading.load_generation.load(Ordering::Acquire),
+                path,
+                metadata.lyrics.clone(),
+                metadata.title.clone(),
+                metadata.artist.clone(),
+                shared.current_queue_entry_id(),
+            )
+        };
+        let queue_entry =
+            entry_id.and_then(|id| state.app_db.queue_entry_by_id("active", id).ok().flatten());
+        let provider_metadata = queue_entry
+            .as_ref()
+            .and_then(|entry| entry.provider_metadata_json.as_deref())
+            .and_then(|text| serde_json::from_str(text).ok());
+        let duration_secs = queue_entry.and_then(|entry| entry.duration_secs);
         Self {
-            generation: shared.load_generation.load(Ordering::Acquire),
+            generation,
             account_revision: state.online.account_revision.load(Ordering::Acquire),
             path,
-            lyrics: metadata.lyrics.clone(),
-            title: metadata.title.clone(),
-            artist: metadata.artist.clone(),
+            lyrics,
+            title,
+            artist,
+            provider_metadata,
+            duration_secs,
         }
     }
 
@@ -53,7 +75,9 @@ impl CurrentTrack {
             .read()
             .clone()
             .or_else(|| shared.file_path.read().clone());
-        if self.generation != shared.load_generation.load(Ordering::Acquire) || self.path != path {
+        if self.generation != shared.loading.load_generation.load(Ordering::Acquire)
+            || self.path != path
+        {
             return Err(AppError::Conflict(
                 "Track changed while loading lyrics".into(),
             ));
@@ -163,7 +187,17 @@ fn prepare(
         }
     }
     let key = match song_id {
-        Some(song_id) => Some(OnlineLyricKey::Track(song_id)),
+        Some(song_id) if song_id.ncm().is_some() => Some(OnlineLyricKey::Track(song_id)),
+        Some(song_id) => Some(OnlineLyricKey::CatalogTrack {
+            id: song_id,
+            metadata: track.provider_metadata.clone(),
+            title: title.unwrap_or_default().to_owned(),
+            artist: artist.map(str::to_owned),
+            duration_secs: track
+                .duration_secs
+                .filter(|duration| duration.is_finite() && *duration >= 0.0)
+                .map(|duration| duration.floor() as u64),
+        }),
         None if !remote => {
             OnlineLyricKey::from_metadata(track.title.as_deref(), track.artist.as_deref())
         }
@@ -282,6 +316,26 @@ pub(super) fn current_lyrics(
                 .result()
                 .await
                 .map(|value| value.lyrics),
+            OnlineLyricKey::CatalogTrack {
+                id,
+                metadata,
+                title,
+                artist,
+                duration_secs,
+            } => {
+                provider
+                    .catalog()
+                    .lyrics(
+                        id,
+                        metadata,
+                        title,
+                        artist,
+                        duration_secs.map(|duration| duration as f64),
+                        cancel,
+                    )?
+                    .result()
+                    .await
+            }
             OnlineLyricKey::Metadata { title, artist } => {
                 provider
                     .ncm()
@@ -328,6 +382,10 @@ where
             match prepared {
                 PreparedLyrics::Ready(value) => Ok(value),
                 PreparedLyrics::Online(key) => {
+                    let source = match &key {
+                        OnlineLyricKey::CatalogTrack { id, .. } => id.provider(),
+                        _ => "ncm",
+                    };
                     let lyrics = tokio::select! {
                         biased;
                         _ = owned.closing.cancelled() => return Err(AppError::Cancelled),
@@ -347,7 +405,7 @@ where
                             closing.check()?;
                             cache_cancel.check()?;
                             cache_track.check(&cache_state)?;
-                            let shared = cache_state.player.lock().shared_state();
+                            let shared = &cache_state.player_shared;
                             if let Some(_writer) = shared.cache_writes.try_read() {
                                 cache::write(
                                     &cache_state.runtime_paths.cache_dir,
@@ -365,7 +423,7 @@ where
                         }
                         Ok(CurrentLyrics {
                             lyrics,
-                            source: Some("ncm".into()),
+                            source: Some(source.into()),
                         })
                     }
                 }

@@ -8,6 +8,8 @@ use super::{
 use std::sync::Arc;
 pub const MAX_LOCAL_LYRIC_DIRECTORIES: usize = 16;
 pub(crate) mod library;
+pub(in crate::application) mod local_cover;
+
 mod local;
 mod lyrics;
 pub(crate) mod remote;
@@ -200,8 +202,6 @@ enum PreparedCover {
 mod tests {
     use super::*;
     use crate::application::{AppOptions, AppRuntime};
-    use std::sync::atomic::Ordering;
-
     #[test]
     fn assets_use_local_bytes_and_lyrics_without_http() {
         let directory = std::env::temp_dir().join(format!("sumi-assets-{}", rand::random::<u64>()));
@@ -222,7 +222,7 @@ mod tests {
             .app_db
             .record_media_metadata(&source, &metadata, None, None, None)
             .unwrap();
-        let shared = state.player.lock().shared_state();
+        let shared = &state.player_shared;
         *shared.current_track_path.write() = Some(source);
         let cover = services
             .assets()
@@ -265,7 +265,7 @@ mod tests {
             std::env::temp_dir().join(format!("sumi-assets-stale-{}", rand::random::<u64>()));
         let (owner, services) = AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
         let state = services.state().unwrap();
-        let shared = state.player.lock().shared_state();
+        let shared = Arc::clone(&state.player_shared);
         // Hold control before admission. Queue capture, then the replacement
         // command. Regardless of I/O scheduling, the final publication follows it.
         let (entered, started) = std::sync::mpsc::channel();
@@ -292,7 +292,7 @@ mod tests {
         let replacement = state
             .control
             .submit(move || {
-                shared.load_generation.fetch_add(1, Ordering::AcqRel);
+                shared.next_load_generation();
                 *shared.current_track_path.write() = Some("replacement.wav".into());
                 Ok(())
             })

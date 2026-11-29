@@ -1,0 +1,141 @@
+{
+  "crate": "gpui-pre-windows-0.3.12",
+  "archive_sha256": "7201762420222d5b5ce5bdf0056996199212a3349bfb2457a3a0238c688681f3",
+  "files": [
+    {
+      "path": "Cargo.lock",
+      "size": 113772,
+      "sha256": "bc91c4d7ab70240e95d4d42243fb3a7a5cf021b919daa2ef11f2b9d04e858918"
+    },
+    {
+      "path": "Cargo.toml",
+      "size": 5452,
+      "sha256": "487f6fb8650782588e18ea6ca3f5dd704fc9e7d54a6a4e0cce19ca4d40769d66"
+    },
+    {
+      "path": "Cargo.toml.orig",
+      "size": 2424,
+      "sha256": "de95bc2cbb34ec3b061d0f1ac300e6484a72db5f56e945d8c8589c6c4c12f9b2"
+    },
+    {
+      "path": "LICENSE-APACHE",
+      "size": 10768,
+      "sha256": "752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a"
+    },
+    {
+      "path": "build.rs",
+      "size": 7406,
+      "sha256": "11d433546230b6b4dbb98b0532c3428a6157f480b160e18e52ac18b8f6a5702c"
+    },
+    {
+      "path": "src/alpha_correction.hlsl",
+      "size": 2010,
+      "sha256": "d37b106f1266b40a0e17478455dfaac1205214f597e23fbd0a26455c49806bf4"
+    },
+    {
+      "path": "src/clipboard.rs",
+      "size": 13208,
+      "sha256": "eb68368598663c85916328d03582435d923e2b6eeae87a7a365a386848b87bf9"
+    },
+    {
+      "path": "src/destination_list.rs",
+      "size": 7044,
+      "sha256": "2f9bfdb5e7fdfdb2f72e4e150683677538b38dc4087390e916df765fab46a6e4"
+    },
+    {
+      "path": "src/dialog.rs",
+      "size": 11442,
+      "sha256": "94f35e514b4f42ef96aa0a66934193a33534bd1536cc526e2be3547c745adb41"
+    },
+    {
+      "path": "src/direct_manipulation.rs",
+      "size": 12185,
+      "sha256": "df30e9866c51ed03643fbe9c422837298e8fd5741b2f1b005f575505ae4e4acd"
+    },
+    {
+      "path": "src/direct_write.rs",
+      "size": 75912,
+      "sha256": "ecac3afb76ab93fef713464cca43ef4326e4674f717cf0c2fb50427075e175e9"
+    },
+    {
+      "path": "src/directx_atlas.rs",
+      "size": 14420,
+      "sha256": "eff897707e3b8b4e549cd247725a6cee9c14b6a8188e32d32ad6360d693ce455"
+    },
+    {
+      "path": "src/directx_devices.rs",
+      "size": 6143,
+      "sha256": "83372170f6225db45033473d118fc43708942ec9687467de09e2b5215c835cf1"
+    },
+    {
+      "path": "src/directx_renderer.rs",
+      "size": 72268,
+      "sha256": "d38ea8338ba50d36f0f362204e25fb52c52baf15b3d8c12ce08ba37378534690"
+    },
+    {
+      "path": "src/dispatcher.rs",
+      "size": 7052,
+      "sha256": "a24daa0105ceadc2a4d50f0d1afab5a4af441a6a1254412d9811a04095f8cdd4"
+    },
+    {
+      "path": "src/display.rs",
+      "size": 7569,
+      "sha256": "466c0c2a4e3e9b001f26681f9f992d7dcc4a930954749942b980f228c5c0b83f"
+    },
+    {
+      "path": "src/events.rs",
+      "size": 66965,
+      "sha256": "110f57879a626d2f09db307824b6cb47ad37765d873ca9203154eceb60190dfd"
+    },
+    {
+      "path": "src/gpui_windows.rs",
+      "size": 952,
+      "sha256": "75343c98433a942fa1f4a700592e11361edb9a236a5523fd9a6327523b0c9b6a"
+    },
+    {
+      "path": "src/keyboard.rs",
+      "size": 11243,
+      "sha256": "4e373ce1a3f23b6527b1abb3051b59c96d5cc2b0f777d4d4097dd27dd1673516"
+    },
+    {
+      "path": "src/platform.rs",
+      "size": 72084,
+      "sha256": "2249e81cbdd101f26cafa43aa03fdaaa5d52dbf819d100f1592c472e5c2f39d0"
+    },
+    {
+      "path": "src/shaders.hlsl",
+      "size": 46996,
+      "sha256": "16045fea900725fcd9cc349266207078c7fe774507d38ed0b5832a320c7c55c5"
+    },
+    {
+      "path": "src/system_notifications.rs",
+      "size": 7614,
+      "sha256": "d0159dbf6fd10622a5b106806ea2f57b3fe983eb6e2fc8635ab38bdf6529879d"
+    },
+    {
+      "path": "src/system_settings.rs",
+      "size": 2551,
+      "sha256": "a9d22571c2405f610d44b85d86fbcf0356f7cc6aeeffad269a534b42eeffbdd9"
+    },
+    {
+      "path": "src/util.rs",
+      "size": 5638,
+      "sha256": "e9bdd79c80149f7d60d2a35f4e86398343762a6c2549fd67de1de4de9ab65147"
+    },
+    {
+      "path": "src/vsync.rs",
+      "size": 4038,
+      "sha256": "01dd8a23fdf57877b34ca674e7d17b2a98bf2e578d2250b9c04efd23f3163cde"
+    },
+    {
+      "path": "src/window.rs",
+      "size": 61879,
+      "sha256": "f57b35718272a6feb67a49fd7a044eea3785605ceb6bcefbd7fc5fa54c649ca9"
+    },
+    {
+      "path": "src/wrapper.rs",
+      "size": 940,
+      "sha256": "a17bfb94697904d650a0db4007880262256d06bf96cb00af387e73fde7536c8b"
+    }
+  ]
+}

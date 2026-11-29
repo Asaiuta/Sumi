@@ -191,12 +191,7 @@ impl Render for RepositoryDialog {
                     ),
             );
         }
-        let error = self
-            .client
-            .lyrics
-            .lock()
-            .ok()
-            .and_then(|lyrics| lyrics.error.clone());
+        let error = self.client.state.snapshot().lyrics.error.clone();
         let view = cx.entity().downgrade();
         div().absolute().child(
             Dialog::new(cx)

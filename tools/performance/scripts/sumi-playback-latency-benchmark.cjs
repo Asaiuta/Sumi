@@ -22,7 +22,7 @@ const {
   startAudioServer,
   waitForAudioServer,
   shutdownAudioServer,
-  readEffectiveDecodePath,
+  readEffectivePlaybackConfig,
   writeJsonReport,
   attachReportProvenance
 } = require("./perf-utils.cjs");
@@ -240,7 +240,7 @@ Options:
                                  measures that seek's progress_after_convergence_ms.
   --in-window-forward-seek       Add the decoded-ahead forward-seek scenario (default off).
                                  On the current pipeline this records the source-seek
-                                 fallback baseline; v2 must turn it into a window hit.
+                                 fallback baseline; windowed must turn it into a window hit.
   --in-window-preroll-ms <ms>    Playback time before a window seek so PCM becomes resident
                                  (default: 10000)
   --in-window-back-secs <s>      Backward hop distance from the live playhead. Must exceed
@@ -406,9 +406,9 @@ const firstNumericField = (sources, fields) => {
   return null;
 };
 
-const pipelineV2FieldsFromSnapshot = (snapshot) => {
+const windowedFieldsFromSnapshot = (snapshot) => {
   const playback = snapshot && snapshot.playback ? snapshot.playback : null;
-  const streaming = snapshot && snapshot.streaming_v2 ? snapshot.streaming_v2 : null;
+  const streaming = snapshot && snapshot.windowed_streaming ? snapshot.windowed_streaming : null;
   const sources = [streaming, playback];
   return {
     output_sample_rate: firstNumericField(sources, ["output_sample_rate", "sample_rate"]),
@@ -457,9 +457,7 @@ const playbackCountersFromSnapshot = (snapshot) => {
     "output_callback_activity_count",
     "output_callback_silenced_inactive_count",
     "output_callback_silenced_loading_count",
-    "output_callback_silenced_stream_mismatch_count",
-    "legacy_decode_disabled_count",
-    "legacy_decode_scheme_fallback_count"
+    "output_callback_silenced_stream_mismatch_count"
   ];
   return Object.fromEntries(
     fields.map((field) => [field, typeof playback[field] === "number" ? playback[field] : null])
@@ -499,7 +497,7 @@ const readPlaybackPhaseDiagnostics = async (options) => {
     playback: playbackCountersFromSnapshot(diagnostics.snapshot),
     playback_queue: playbackQueueFromSnapshot(diagnostics.snapshot),
     playback_phases: playbackPhasesFromSnapshot(diagnostics.snapshot),
-    pipeline_v2: pipelineV2FieldsFromSnapshot(diagnostics.snapshot)
+    windowed_pipeline: windowedFieldsFromSnapshot(diagnostics.snapshot)
   };
 };
 
@@ -873,8 +871,6 @@ const collectStabilitySamples = async (options, duration) => {
         underrun_silence_frames_delta: null,
         streaming_output_shortfall_delta: null,
         streaming_output_shortfall_frames_delta: null,
-        legacy_decode_disabled_delta: null,
-        legacy_decode_scheme_fallback_delta: null,
         current_time_monotonic_resets: null,
         loop_seek_count: 0,
         current_time_delta_ms: summarizeNumeric([])
@@ -912,11 +908,6 @@ const collectStabilitySamples = async (options, duration) => {
         underrun_silence_frames: playback.underrun_silence_frames,
         streaming_output_shortfall_count: playback.streaming_output_shortfall_count,
         streaming_output_shortfall_frames: playback.streaming_output_shortfall_frames,
-        // Reachability, not health. A long run whose deltas stay flat is the
-        // evidence that the legacy whole-track decode can be deleted, and the
-        // two counters stay separate so a product gap cannot hide in a switch.
-        legacy_decode_disabled_count: playback.legacy_decode_disabled_count,
-        legacy_decode_scheme_fallback_count: playback.legacy_decode_scheme_fallback_count,
         streaming_queue_len: playback.streaming_queue_len,
         streaming_queue_min_len: playback.streaming_queue_min_len,
         streaming_queue_max_len: playback.streaming_queue_max_len,
@@ -963,8 +954,6 @@ const collectStabilitySamples = async (options, duration) => {
       underrun_silence_frames_delta: delta("underrun_silence_frames"),
       streaming_output_shortfall_delta: delta("streaming_output_shortfall_count"),
       streaming_output_shortfall_frames_delta: delta("streaming_output_shortfall_frames"),
-      legacy_decode_disabled_delta: delta("legacy_decode_disabled_count"),
-      legacy_decode_scheme_fallback_delta: delta("legacy_decode_scheme_fallback_count"),
       current_time_monotonic_resets: monotonicResets,
       loop_seek_count: loopSeekCount,
       current_time_delta_ms: summarizeNumeric(
@@ -1036,8 +1025,8 @@ const summarizeOperationDiagnosticDeltas = (measurements) => {
   return summary;
 };
 
-const buildPipelineV2Evidence = (report) => {
-  const latest = pipelineV2FieldsFromSnapshot(report.diagnostics && report.diagnostics.after);
+const buildWindowedPipelineEvidence = (report) => {
+  const latest = windowedFieldsFromSnapshot(report.diagnostics && report.diagnostics.after);
   const seekSamples = (report.measurements || [])
     .filter((measurement) =>
       ["seek_convergence", "in_window_backward_seek", "in_window_forward_seek"].includes(
@@ -1050,9 +1039,9 @@ const buildPipelineV2Evidence = (report) => {
         phaseDiagnostics.playback_phases && phaseDiagnostics.playback_phases.timestamps_ms
           ? phaseDiagnostics.playback_phases.timestamps_ms
           : {};
-      const v2 = phaseDiagnostics.pipeline_v2 || {};
+      const windowed = phaseDiagnostics.windowed_pipeline || {};
       const outputSampleRate =
-        typeof v2.output_sample_rate === "number" ? v2.output_sample_rate : null;
+        typeof windowed.output_sample_rate === "number" ? windowed.output_sample_rate : null;
       return {
         operation: measurement.operation,
         trial: measurement.trial ?? null,
@@ -1063,9 +1052,9 @@ const buildPipelineV2Evidence = (report) => {
           typeof measurement.target_secs === "number" && typeof outputSampleRate === "number"
             ? Math.round(measurement.target_secs * outputSampleRate)
             : null,
-        seek_request_serial: v2.seek_request_serial ?? null,
-        seek_applied_serial: v2.seek_applied_serial ?? null,
-        first_audible_target_frame: v2.first_audible_target_frame ?? null,
+        seek_request_serial: windowed.seek_request_serial ?? null,
+        seek_applied_serial: windowed.seek_applied_serial ?? null,
+        first_audible_target_frame: windowed.first_audible_target_frame ?? null,
         first_position_advance_ms: measurement.first_position_advance_ms ?? null,
         decoder_open_count_delta:
           typeof phaseTimestamps.seek_decoder_open_started === "number" ? 1 : 0,
@@ -1176,7 +1165,7 @@ const runBenchmark = async (options) => {
     stability: null,
     process_metrics: null,
     output_setup: null,
-    decode_path: null,
+    playback_config: null,
     first_audible_metric: {
       authoritative: "first_position_advance_ms",
       source: "playback_phases.durations_ms phase markers on the audio thread",
@@ -1204,7 +1193,6 @@ const runBenchmark = async (options) => {
         pid: server.child.pid,
         server_path: server.serverPath,
         runtime: server.runtime,
-        streaming_first_buffer_env: server.streamingFirstBufferEnv ?? null,
         ready_ms: await waitForAudioServer(options, server.child)
       };
       monitor = createProcessMonitor(server.child.pid, options.sampleMs);
@@ -1218,10 +1206,9 @@ const runBenchmark = async (options) => {
       exclusive: options.outputMode === "exclusive"
     });
     report.profile_setup = await applyPlaybackProfile(options);
-    // Must follow the output and profile setup: those commands move effective
-    // values, and this readback is the only place the report names the decoder
-    // that will actually run.
-    report.decode_path = await readEffectiveDecodePath(options);
+    // Read tunables after output and profile setup so they reflect effective
+    // runtime values.
+    report.playback_config = await readEffectivePlaybackConfig(options);
     report.diagnostics.before = (await readRuntimeDiagnostics(options)).snapshot;
     const firstLoad = await requestStateCommand(options, "/domain/playback/load", { path: options.track, autoplay: true });
     await waitForProgressAdvance(options, 0, "initial playback warmup");
@@ -1332,20 +1319,13 @@ const runBenchmark = async (options) => {
     }
   }
 
-  report.pipeline_v2_evidence = buildPipelineV2Evidence(report);
+  report.windowed_pipeline_evidence = buildWindowedPipelineEvidence(report);
 
   return report;
 };
 
 const main = async () => {
   const options = parseArgs(process.argv.slice(2));
-  // In-window seeks address the streaming PCM window, so those runs must stream.
-  // Every other run must keep the product default: forcing `false` here made the
-  // headline latency and RSS numbers describe the legacy full-buffer decoder
-  // that no user runs.
-  if (options.inWindowSeek || options.inWindowForwardSeek) {
-    options.streamingFirstBuffer = true;
-  }
   options.baseUrlExplicit = process.argv.includes("--base-url") || Boolean(process.env.SUMI_AUDIO_SERVER_URL);
   await ensureAudioFile(options.track, "track");
   if (options.nextTrack) {
@@ -1361,9 +1341,9 @@ const main = async () => {
   console.log(
     `[sumi-playback-latency] pass=${report.summary.pass} elapsed=${report.summary.total_elapsed_ms || 0}ms measurements=${report.measurements.length}`
   );
-  if (report.decode_path) {
+  if (report.playback_config) {
     console.log(
-      `[sumi-playback-latency] decode_path=${report.decode_path.decode_path} streaming_first_buffer=${report.decode_path.effective ? report.decode_path.effective.streaming_first_buffer : "unknown"} preemptive_resample=${report.decode_path.effective ? report.decode_path.effective.preemptive_resample : "unknown"}`
+      `[sumi-playback-latency] playback_path=${report.playback_config.playback_path} preemptive_resample=${report.playback_config.effective ? report.playback_config.effective.preemptive_resample : "unknown"}`
     );
   }
   if (report.summary.operations) {

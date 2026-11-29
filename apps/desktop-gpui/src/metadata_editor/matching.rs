@@ -609,7 +609,8 @@ mod tests {
                 let mut lyrics = assets();
                 lyrics.lyrics = sumi_app::application::lyrics::read_lyric_lines_from_payload(
                     &serde_json::json!({"lrc":{"lyric":"[00:01.23]Test line"}}),
-                );
+                )
+                .map_err(anyhow::Error::msg)?;
                 Ok((lyrics, Some(bytes.clone())))
             },
         ))

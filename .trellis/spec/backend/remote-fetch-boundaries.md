@@ -108,7 +108,7 @@ and `MediaSourceAccess` as the only producer of credentials.
   the selected row's source only.
 - Base: a local Unix `/music` root still passes through local canonicalization;
   a Windows `/music` request without source identity is rejected.
-- Base: a legacy queue row remains `source_identity = 'infer'` and may recover
+- Base: an inferred-source queue row has `source_identity = 'infer'` and may recover
   one unambiguous library membership; otherwise it remains public-only or fails
   closed when ambiguous.
 - Bad: accept an arbitrary absolute URL, inherit process-global WebDAV
@@ -131,7 +131,7 @@ and `MediaSourceAccess` as the only producer of credentials.
   the temporary seen set, reports zero cleanup, and marks the root partial.
 - Resolver tests cover public-only URLs, explicit source containment, unique and
   ambiguous memberships, NCM exclusion, and duplicate URL/source pairs.
-- Queue tests cover migration 13, nullable legacy rows, restart persistence,
+- Queue tests cover nullable public source keys, restart persistence,
   exact entry-id navigation/status updates, and failed preload ownership.
 - WebDAV tests reject cross-origin/userinfo/query/fragment/encoded traversal
   hrefs and prove same-origin auth redirect behavior.

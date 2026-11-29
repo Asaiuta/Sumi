@@ -1,7 +1,7 @@
 use super::{
     CatalogCollectionPage, CatalogError, CatalogKind, CatalogPage, CatalogPageRequest,
     CatalogPosition, CatalogQuery, CollectionContinuation, CollectionQuery, Continuation, Provider,
-    ProviderTrackMetadata,
+    ProviderTrackMetadata, ResolvedCatalogStream,
 };
 use crate::application::{
     jobs::{Cancellation, Ticket},
@@ -112,6 +112,51 @@ impl CatalogService {
         })
     }
 
+    /// Resolve a public QQ or Kugou stream URL without account credentials.
+    pub fn resolve_stream(
+        &self,
+        track_id: crate::TrackId,
+        metadata: Option<ProviderTrackMetadata>,
+        requested_level: Option<String>,
+        cancel: Cancellation,
+    ) -> Result<Ticket<ResolvedCatalogStream>, AppError> {
+        if track_id.ncm().is_some() {
+            return Err(AppError::InvalidInput(
+                "NCM streams must use the NCM playback resolver".into(),
+            ));
+        }
+        let state = self.0.state()?;
+        let owned = Arc::clone(&state);
+        let deadline = std::time::Instant::now() + REQUEST_DEADLINE;
+        let client = http::http_client().clone();
+        state.online.jobs.spawn_drain(async move {
+            run_catalog_fetch(&owned.closing, &cancel, deadline, async {
+                match track_id {
+                    crate::TrackId::Qq(_) => {
+                        super::stream::qq::resolve(
+                            &client,
+                            track_id,
+                            metadata,
+                            requested_level.as_deref(),
+                        )
+                        .await
+                    }
+                    crate::TrackId::Kugou(_) => {
+                        super::stream::kugou::resolve(
+                            &client,
+                            track_id,
+                            metadata,
+                            requested_level.as_deref(),
+                        )
+                        .await
+                    }
+                    crate::TrackId::Ncm(_) => unreachable!("NCM streams are rejected above"),
+                }
+            })
+            .await
+        })
+    }
+
     pub fn lyrics(
         &self,
         track_id: crate::TrackId,
@@ -135,7 +180,7 @@ impl CatalogService {
                 &owned.closing,
                 &cancel,
                 deadline,
-                super::stream::lyrics(
+                super::stream::lyrics::resolve(
                     &client,
                     track_id,
                     metadata,

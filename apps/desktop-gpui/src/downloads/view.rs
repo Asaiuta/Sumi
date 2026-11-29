@@ -9,7 +9,6 @@ use crate::{
 };
 use gpui_kit::base::Button;
 use gpui_kit::prelude::FluentBuilder;
-use std::time::Duration;
 use sumi_app::application::downloads::{Action, DownloadJob, DownloadPage, Status};
 
 const PAGE_SIZE: usize = 200;
@@ -20,36 +19,42 @@ struct ProgressCell {
     received: u64,
     total: u64,
     visible: bool,
-    timer: Option<Task<()>>,
+    updates: Option<Task<()>>,
 }
 impl ProgressCell {
     fn activate(&mut self, id: i64, visible: bool, cx: &mut Context<Self>) {
         if self.id != id {
+            self.updates = None;
             self.received = 0;
             self.total = 0;
         }
         self.id = id;
         self.visible = visible;
         if !visible {
-            self.timer = None;
+            self.updates = None;
             return;
         }
-        if self.timer.is_some() {
+        if self.updates.is_some() {
             return;
         }
-        self.timer = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(250))
-                    .await;
+        let Ok(mut updates) = self.client.services.downloads().subscribe_progress(id) else {
+            self.updates = None;
+            return;
+        };
+        let progress = *updates.borrow_and_update();
+        self.received = progress.received;
+        self.total = progress.total;
+        self.updates = Some(cx.spawn(async move |this, cx| {
+            while updates.changed().await.is_ok() {
+                let progress = *updates.borrow_and_update();
                 if this
-                    .update(cx, |s, cx| {
-                        if let Ok(Some(p)) = s.client.services.downloads().progress()
-                            && p.job_id == s.id
-                            && (s.received, s.total) != (p.received, p.total)
+                    .update(cx, |state, cx| {
+                        if state.visible
+                            && state.id == progress.job_id
+                            && (state.received, state.total) != (progress.received, progress.total)
                         {
-                            s.received = p.received;
-                            s.total = p.total;
+                            state.received = progress.received;
+                            state.total = progress.total;
                             cx.notify();
                         }
                     })
@@ -108,15 +113,15 @@ pub struct DownloadsView {
     page: Option<DownloadPage>,
     error: Option<crate::i18n::Message>,
     fetch: Option<Task<()>>,
-    again: bool,
+    request_generation: u64,
     work: Option<Task<()>>,
     progress: Entity<ProgressCell>,
     pending: Option<i64>,
     clear_pending: bool,
     focus: FocusHandle,
     restore: Option<FocusHandle>,
-    _updates: Task<()>,
     _state: Subscription,
+    _updates: Task<()>,
     visible: bool,
     _visibility: Vec<Subscription>,
 }
@@ -127,17 +132,14 @@ probe_content!(DownloadsView, |view| (
 ));
 impl DownloadsView {
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let updates = client.updates.subscribe(crate::updates::DOWNLOADS);
-        let task = crate::updates::observe(updates, cx, |s, cx| {
-            if s.active {
-                s.refresh(cx);
-            }
-        });
         let state = super::owner(cx);
-        let observer = cx.observe(&state, |s, _, cx| {
+        let observer = cx.observe(&state, |_, _, cx| {
             cx.notify();
-            if s.active {
-                s.refresh(cx);
+        });
+        let updates = client.updates.subscribe(crate::updates::DOWNLOADS);
+        let updates_task = crate::updates::observe(updates, cx, |view, cx| {
+            if view.active {
+                view.refresh(cx);
             }
         });
         Self {
@@ -156,7 +158,7 @@ impl DownloadsView {
                 received: 0,
                 total: 0,
                 visible: false,
-                timer: None,
+                updates: None,
             }),
             client,
             active: false,
@@ -165,14 +167,14 @@ impl DownloadsView {
             page: None,
             error: None,
             fetch: None,
-            again: false,
+            request_generation: 0,
             work: None,
             pending: None,
             clear_pending: false,
             focus: cx.focus_handle(),
             restore: None,
-            _updates: task,
             _state: observer,
+            _updates: updates_task,
         }
     }
     pub fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -185,11 +187,11 @@ impl DownloadsView {
         cx.notify();
     }
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.request_generation = self.request_generation.wrapping_add(1);
         if self.fetch.is_some() {
-            self.again = true;
             return;
         }
-        self.again = false;
+        let generation = self.request_generation;
         let app = self.client.services.clone();
         let filter = self.filter;
         let offset = self.offset;
@@ -203,7 +205,7 @@ impl DownloadsView {
             let result = work.await;
             let _ = this.update(cx, |s, cx| {
                 s.fetch = None;
-                if s.offset != offset || s.filter != filter {
+                if s.request_generation != generation || s.offset != offset || s.filter != filter {
                     if s.active {
                         s.refresh(cx);
                     }
@@ -223,9 +225,6 @@ impl DownloadsView {
                         s.error = None;
                     }
                     Err(error) => s.error = Some(crate::i18n::error(&error)),
-                }
-                if s.again && s.active {
-                    s.refresh(cx);
                 }
                 cx.notify();
             });
@@ -301,8 +300,11 @@ impl DownloadsView {
                 if paths.is_empty() {
                     return Ok(());
                 }
-                app.queue().replace(paths)?.result().await?;
-                app.queue().play(None, None)?.result().await.map(|_| ())
+                app.queue()
+                    .replace_and_play(paths, 0)?
+                    .result()
+                    .await
+                    .map(|_| ())
             });
         self.work = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -315,33 +317,68 @@ impl DownloadsView {
             });
         }));
     }
-    fn row(&self, index: usize, job: &DownloadJob, window: &Window, cx: &mut Context<Self>) -> Div {
-        let colors = crate::theme::colors(cx);
+    fn row_details(
+        &self,
+        job: &DownloadJob,
+        quality_label: &str,
+        colors: crate::theme::Colors,
+    ) -> Div {
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(label(job.track.title.clone())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .text_size(px(14.))
+                    .text_color(rgb(colors.muted))
+                    .child(crate::track_row::quality_tag(
+                        quality_label.to_owned(),
+                        if matches!(
+                            job.actual_quality.as_deref().unwrap_or(&job.quality),
+                            "lossless" | "hires"
+                        ) {
+                            tokens::WARNING
+                        } else {
+                            colors.muted
+                        },
+                    ))
+                    .child(div().truncate().child(label(job.track.artist.clone()))),
+            )
+            .when_some(job.error.as_ref().or(job.warning.as_ref()), |el, error| {
+                el.child(
+                    div()
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(rgb(if job.error.is_some() {
+                            tokens::ERROR
+                        } else {
+                            tokens::WARNING_INK
+                        }))
+                        .child(label(crate::i18n::diagnostic(error))),
+                )
+            })
+    }
+
+    fn row_actions(
+        &self,
+        job: &DownloadJob,
+        colors: crate::theme::Colors,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let id = job.id;
-        let quality = job.actual_quality.as_deref().unwrap_or(&job.quality);
-        let quality_label = match quality {
-            "standard" => "LQ",
-            "higher" => "SQ",
-            "exhigh" => "HQ",
-            "lossless" => "Lossless",
-            "hires" => "Hi-Res",
-            other => other,
-        };
-        let artwork = job
-            .track
-            .cover_url
-            .as_ref()
-            .and_then(|url| self.client.covers.get(url, 48., window))
-            .map(|image| img(image).size(px(48.)).rounded(px(8.)).into_any_element())
-            .unwrap_or_else(|| crate::theme::cover(48., 8.).into_any_element());
-        let state = match job.status {
-            Status::Queued => crate::tr!("downloads.waiting_to_download"),
-            Status::Downloading => crate::tr!("downloads.downloading"),
-            Status::Paused => crate::tr!("downloads.paused"),
-            Status::Done => crate::tr!("downloads.completed"),
-            Status::Failed => crate::tr!("downloads.download_failed"),
-            Status::Cancelled => crate::tr!("downloads.canceled"),
-        };
         let action = match job.status {
             Status::Queued | Status::Downloading => {
                 Some(("assets.pause", Icon::Pause, Action::Pause))
@@ -352,240 +389,117 @@ impl DownloadsView {
             }
             Status::Done => None,
         };
-        let card = div()
-            .id(("download-card", id as u64))
-            .when(job.status == Status::Done, |el| {
-                let path = job.file_path.clone();
-                let client = self.client.clone();
-                el.cursor_pointer().on_click(move |event, _, _| {
-                    if event.click_count() == 2
-                        && let Some(path) = &path
-                    {
-                        client.send(crate::client::Command::Load {
-                            path: path.to_string_lossy().into_owned(),
-                            source_key: None,
-                        });
+        let mut actions = Vec::with_capacity(4);
+        if let Some((text, icon, action)) = action {
+            actions.push(
+                ActionButton::new(
+                    ("download-action", id as u64),
+                    text,
+                    icon,
+                    28.,
+                    colors.muted,
+                )
+                .disabled(self.work.is_some())
+                .on_click(cx.listener(move |s, _, _, cx| s.action(id, action, cx)))
+                .into_any_element(),
+            );
+        }
+        if matches!(
+            job.status,
+            Status::Queued | Status::Downloading | Status::Paused
+        ) {
+            actions.push(
+                ActionButton::new(
+                    ("download-cancel", id as u64),
+                    "account.cancel",
+                    Icon::Close,
+                    28.,
+                    colors.muted,
+                )
+                .disabled(self.work.is_some())
+                .on_click(cx.listener(move |s, _, _, cx| s.action(id, Action::Cancel, cx)))
+                .into_any_element(),
+            );
+        }
+        if job.status == Status::Done {
+            let path = job.file_path.clone();
+            actions.push(
+                ActionButton::new(
+                    ("download-folder", id as u64),
+                    "assets.open_folder",
+                    Icon::FolderOpen,
+                    28.,
+                    colors.muted,
+                )
+                .on_click(move |_, _, cx| {
+                    if let Some(path) = &path {
+                        cx.reveal_path(path);
                     }
                 })
-            })
-            .h(px(76.))
-            .pl(px(12.))
-            .pr(px(24.))
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .rounded(px(12.))
-            .border_2()
-            .border_color(tint(colors.accent, 0.12))
-            .bg(rgb(colors.panel))
-            .child(
-                div()
-                    .w(px(32.))
-                    .flex_shrink_0()
-                    .text_size(px(14.))
-                    .text_color(rgb(colors.muted))
-                    .child((index + self.offset + 1).to_string()),
-            )
-            .child(artwork)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(label(job.track.title.clone())),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .min_w_0()
-                            .text_size(px(14.))
-                            .text_color(rgb(colors.muted))
-                            .child(crate::track_row::quality_tag(
-                                quality_label.to_owned(),
-                                if matches!(quality, "lossless" | "hires") {
-                                    tokens::WARNING
-                                } else {
-                                    colors.muted
-                                },
-                            ))
-                            .child(div().truncate().child(label(job.track.artist.clone()))),
-                    )
-                    .when_some(job.error.as_ref().or(job.warning.as_ref()), |el, error| {
-                        el.child(
-                            div()
-                                .truncate()
-                                .text_size(px(11.))
-                                .text_color(rgb(if job.error.is_some() {
-                                    tokens::ERROR
-                                } else {
-                                    tokens::WARNING_INK
-                                }))
-                                .child(label(crate::i18n::diagnostic(error))),
-                        )
-                    }),
-            )
-            .child(if job.status == Status::Downloading {
-                self.progress.clone().into_any_element()
-            } else {
-                div()
-                    .w(px(128.))
-                    .flex_shrink_0()
-                    .text_size(px(13.))
-                    .text_color(rgb(colors.muted))
-                    .child(state)
-                    .into_any_element()
-            })
-            .child(
-                div()
-                    .w(px(80.))
-                    .flex_shrink_0()
-                    .text_center()
-                    .text_size(px(13.))
-                    .text_color(rgb(colors.muted))
-                    .child(if job.received > 0 {
-                        format_bytes(job.received)
-                    } else {
-                        "—".into()
-                    }),
-            )
-            .child(
-                div()
-                    .w(px(64.))
-                    .flex_shrink_0()
-                    .text_center()
-                    .text_size(px(13.))
-                    .text_color(rgb(colors.muted))
-                    .child({
-                        let duration = job.track.duration_secs.unwrap_or(0.) as u64;
-                        format!("{}:{:02}", duration / 60, duration % 60)
-                    }),
-            )
-            .when_some(action, |el, (text, icon, action)| {
-                el.child(
-                    ActionButton::new(
-                        ("download-action", id as u64),
-                        text,
-                        icon,
-                        28.,
-                        colors.muted,
-                    )
-                    .disabled(self.work.is_some())
-                    .on_click(cx.listener(move |s, _, _, cx| s.action(id, action, cx))),
-                )
-            })
-            .when(
-                matches!(
-                    job.status,
-                    Status::Queued | Status::Downloading | Status::Paused
-                ),
-                |el| {
-                    el.child(
-                        ActionButton::new(
-                            ("download-cancel", id as u64),
-                            "account.cancel",
-                            Icon::Close,
-                            28.,
-                            colors.muted,
-                        )
-                        .disabled(self.work.is_some())
-                        .on_click(cx.listener(move |s, _, _, cx| s.action(id, Action::Cancel, cx))),
-                    )
-                },
-            )
-            .when(job.status == Status::Done, |el| {
-                el.child(
-                    ActionButton::new(
-                        ("download-folder", id as u64),
-                        "assets.open_folder",
-                        Icon::FolderOpen,
-                        28.,
-                        colors.muted,
-                    )
-                    .on_click({
-                        let path = job.file_path.clone();
-                        move |_, _, cx| {
-                            if let Some(path) = &path {
-                                cx.reveal_path(path);
-                            }
-                        }
-                    }),
-                )
-            })
-            .when(
-                matches!(
-                    job.status,
-                    Status::Done | Status::Failed | Status::Cancelled
-                ),
-                |el| {
-                    el.child(
-                        ActionButton::new(
-                            ("download-delete", id as u64),
-                            "downloads.delete",
-                            Icon::Trash,
-                            28.,
-                            colors.muted,
-                        )
-                        .disabled(self.work.is_some())
-                        .on_click(cx.listener(move |s, _, window, cx| {
-                            s.pending = Some(id);
-                            s.restore = window.focused(cx);
-                            window.focus(&s.focus, cx);
-                            cx.notify();
-                        })),
-                    )
-                },
+                .into_any_element(),
             );
-        div().h(px(88.)).px(px(12.)).pb(px(12.)).child(card)
-    }
-}
-impl Render for DownloadsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = crate::theme::colors(cx);
-        let enabled = super::enabled(cx);
-        let count = self.page.as_ref().map_or(0, |p| p.total);
-        let completed = self.page.as_ref().is_some_and(|p| p.completed > 0);
-        let len = self.page.as_ref().map_or(0, |p| p.jobs.len());
-        let empty_surface = if !enabled || len == 0 {
-            let failed = enabled && self.error.is_some();
-            let content = if !enabled {
-                div().child(crate::tr!(
-                    "downloads.downloads_are_disabled_enable_them_in_settings"
-                ))
-            } else if let Some(error) = self.error.clone() {
-                div().child(label(error)).child(
-                    ActionButton::labeled("download-retry-page", crate::tr!("cloud.retry"), 32.)
-                        .icon(Icon::Refresh)
-                        .on_click(cx.listener(|s, _, _, cx| s.refresh(cx))),
+        }
+        if matches!(
+            job.status,
+            Status::Done | Status::Failed | Status::Cancelled
+        ) {
+            actions.push(
+                ActionButton::new(
+                    ("download-delete", id as u64),
+                    "downloads.delete",
+                    Icon::Trash,
+                    28.,
+                    colors.muted,
                 )
-            } else {
-                div().child(if self.fetch.is_some() {
-                    crate::tr!("cloud.loading")
-                } else if self.filter == Filter::Done {
-                    crate::tr!("downloads.no_completed_downloads_yet")
-                } else {
-                    crate::tr!("downloads.no_download_tasks")
-                })
-            };
-            Some(crate::surface::state(
-                Some(Icon::Download),
-                content,
-                failed,
-                cx,
+                .disabled(self.work.is_some())
+                .on_click(cx.listener(move |s, _, window, cx| {
+                    s.pending = Some(id);
+                    s.restore = window.focused(cx);
+                    window.focus(&s.focus, cx);
+                    cx.notify();
+                }))
+                .into_any_element(),
+            );
+        }
+        actions
+    }
+
+    fn empty_state(&self, enabled: bool, len: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if enabled && len > 0 {
+            return None;
+        }
+        let failed = enabled && self.error.is_some();
+        let content = if !enabled {
+            div().child(crate::tr!(
+                "downloads.downloads_are_disabled_enable_them_in_settings"
             ))
+        } else if let Some(error) = self.error.clone() {
+            div().child(label(error)).child(
+                ActionButton::labeled("download-retry-page", crate::tr!("cloud.retry"), 32.)
+                    .icon(Icon::Refresh)
+                    .on_click(cx.listener(|s, _, _, cx| s.refresh(cx))),
+            )
         } else {
-            None
+            div().child(if self.fetch.is_some() {
+                crate::tr!("cloud.loading")
+            } else if self.filter == Filter::Done {
+                crate::tr!("downloads.no_completed_downloads_yet")
+            } else {
+                crate::tr!("downloads.no_download_tasks")
+            })
         };
-        let view = cx.entity().downgrade();
-        let tabs = div()
+        Some(crate::surface::state(Some(Icon::Download), content, failed, cx).into_any_element())
+    }
+
+    fn tabs(
+        &self,
+        enabled: bool,
+        count: usize,
+        completed: bool,
+        colors: crate::theme::Colors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
             .px(px(20.))
             .flex()
             .items_center()
@@ -676,8 +590,11 @@ impl Render for DownloadsView {
                     })),
                 )
             })
-            .into_any_element();
-        let pagination = div()
+            .into_any_element()
+    }
+
+    fn pagination(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
+        div()
             .flex()
             .justify_center()
             .gap(px(12.))
@@ -703,7 +620,125 @@ impl Render for DownloadsView {
                         s.refresh(cx);
                     })),
             )
-            .into_any_element();
+            .into_any_element()
+    }
+
+    fn row(&self, index: usize, job: &DownloadJob, window: &Window, cx: &mut Context<Self>) -> Div {
+        let colors = crate::theme::colors(cx);
+        let id = job.id;
+        let quality = job.actual_quality.as_deref().unwrap_or(&job.quality);
+        let quality_label = match quality {
+            "standard" => "LQ",
+            "higher" => "SQ",
+            "exhigh" => "HQ",
+            "lossless" => "Lossless",
+            "hires" => "Hi-Res",
+            other => other,
+        };
+        let artwork = job
+            .track
+            .cover_url
+            .as_ref()
+            .and_then(|url| self.client.covers.get(url, 48., window))
+            .map(|image| img(image).size(px(48.)).rounded(px(8.)).into_any_element())
+            .unwrap_or_else(|| crate::theme::cover(48., 8.).into_any_element());
+        let state = match job.status {
+            Status::Queued => crate::tr!("downloads.waiting_to_download"),
+            Status::Downloading => crate::tr!("downloads.downloading"),
+            Status::Paused => crate::tr!("downloads.paused"),
+            Status::Done => crate::tr!("downloads.completed"),
+            Status::Failed => crate::tr!("downloads.download_failed"),
+            Status::Cancelled => crate::tr!("downloads.canceled"),
+        };
+        let details = self.row_details(job, quality_label, colors);
+        let actions = self.row_actions(job, colors, cx);
+        let card = div()
+            .id(("download-card", id as u64))
+            .when(job.status == Status::Done, |el| {
+                let path = job.file_path.clone();
+                let client = self.client.clone();
+                el.cursor_pointer().on_click(move |event, _, _| {
+                    if event.click_count() == 2
+                        && let Some(path) = &path
+                    {
+                        client.send(crate::client::Command::Load {
+                            path: path.to_string_lossy().into_owned(),
+                            source_key: None,
+                        });
+                    }
+                })
+            })
+            .h(px(76.))
+            .pl(px(12.))
+            .pr(px(24.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .rounded(px(12.))
+            .border_2()
+            .border_color(tint(colors.accent, 0.12))
+            .bg(rgb(colors.panel))
+            .child(
+                div()
+                    .w(px(32.))
+                    .flex_shrink_0()
+                    .text_size(px(14.))
+                    .text_color(rgb(colors.muted))
+                    .child((index + self.offset + 1).to_string()),
+            )
+            .child(artwork)
+            .child(details)
+            .child(if job.status == Status::Downloading {
+                self.progress.clone().into_any_element()
+            } else {
+                div()
+                    .w(px(128.))
+                    .flex_shrink_0()
+                    .text_size(px(13.))
+                    .text_color(rgb(colors.muted))
+                    .child(state)
+                    .into_any_element()
+            })
+            .child(
+                div()
+                    .w(px(80.))
+                    .flex_shrink_0()
+                    .text_center()
+                    .text_size(px(13.))
+                    .text_color(rgb(colors.muted))
+                    .child(if job.received > 0 {
+                        format_bytes(job.received)
+                    } else {
+                        "—".into()
+                    }),
+            )
+            .child(
+                div()
+                    .w(px(64.))
+                    .flex_shrink_0()
+                    .text_center()
+                    .text_size(px(13.))
+                    .text_color(rgb(colors.muted))
+                    .child({
+                        let duration = job.track.duration_secs.unwrap_or(0.) as u64;
+                        format!("{}:{:02}", duration / 60, duration % 60)
+                    }),
+            )
+            .children(actions);
+        div().h(px(88.)).px(px(12.)).pb(px(12.)).child(card)
+    }
+}
+impl Render for DownloadsView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = crate::theme::colors(cx);
+        let enabled = super::enabled(cx);
+        let count = self.page.as_ref().map_or(0, |p| p.total);
+        let completed = self.page.as_ref().is_some_and(|p| p.completed > 0);
+        let len = self.page.as_ref().map_or(0, |p| p.jobs.len());
+        let empty_surface = self.empty_state(enabled, len, cx);
+        let view = cx.entity().downgrade();
+        let tabs = self.tabs(enabled, count, completed, colors, cx);
+        let pagination = self.pagination(count, cx);
         div()
             .size_full()
             .flex()

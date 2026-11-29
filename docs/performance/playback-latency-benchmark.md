@@ -279,12 +279,13 @@ Current test runs:
 Quick runtime budget benches:
 > Gate contract (2026-08): canonical realtime benches use `--check` for
 > deterministic integrity and `--gate --gate-spec benches/gate-specs/<bench>.gate.json`
-> for real budget verdicts. `--enforce` is a deprecated alias of `--check`.
+> for real budget verdicts. Use only `--check` for integrity validation.
 > Exit codes: 0 passed, 1 budget failed, 2 unsupported/misconfigured env,
 > 3 integrity failed. Report mode (no flag) never fails on timing. Budget
 > verdicts are host-sensitive: the spec's `environment.class` must match
 > `BENCH_GATE_ENV_CLASS`, otherwise the verdict is `unsupported` (exit 2),
-> never passed.
+> never passed. The separate `audio_quality_measurements` executable has its own
+> `--enforce` threshold option and does not use `bench_gate`.
 >
 > Artifact identity (2026-08, PERF-005): every report JSON embeds a versioned
 > `provenance` block (schemaVersion 1) with git HEAD, dirty-tree fingerprint,

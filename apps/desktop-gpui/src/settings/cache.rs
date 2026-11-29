@@ -25,7 +25,7 @@ impl Usage {
         serde_json::json!({
             "busy": self.request.is_some(),
             "confirmation": self.confirm.map(|category| format!("{category:?}")),
-            "bytes": self.snapshot.as_ref().map(|usage| [usage.song_bytes, usage.lyric_bytes, usage.resample_bytes]),
+            "bytes": self.snapshot.as_ref().map(|usage| [usage.song_bytes, usage.lyric_bytes]),
             "error": self.error.as_ref().map(ToString::to_string),
         })
     }
@@ -86,10 +86,10 @@ impl Usage {
         self.confirm.is_some()
     }
 
-    pub(super) fn resample_directory(&self) -> Option<&std::path::Path> {
+    pub(super) fn cache_directory(&self) -> Option<&std::path::Path> {
         self.snapshot
             .as_ref()
-            .map(|usage| usage.resample_directory.as_path())
+            .map(|usage| usage.cache_directory.as_path())
     }
 
     pub(super) fn clear_disabled(&self, category: ClearCache) -> bool {
@@ -99,7 +99,6 @@ impl Usage {
                 (match category {
                     ClearCache::Songs => usage.song_bytes,
                     ClearCache::Lyrics => usage.lyric_bytes,
-                    ClearCache::Resamples => usage.resample_bytes,
                     ClearCache::All => usage.total_bytes(),
                 }) == 0
             })
@@ -189,11 +188,6 @@ impl Usage {
                 crate::tr!("settings.lyric_cache"),
                 Icon::Captions,
             ),
-            (
-                ClearCache::Resamples,
-                crate::tr!("settings.resampling_cache"),
-                Icon::AudioWaveform,
-            ),
         ]
         .into_iter()
         .enumerate()
@@ -214,10 +208,6 @@ impl Usage {
                         ClearCache::Lyrics => (
                             usage.lyric_directory.display().to_string(),
                             usage.lyric_bytes,
-                        ),
-                        ClearCache::Resamples => (
-                            usage.resample_directory.join("*.bin").display().to_string(),
-                            usage.resample_bytes,
                         ),
                         ClearCache::All => {
                             unreachable!("the usage card lists individual categories")
@@ -305,7 +295,6 @@ impl Render for Usage {
         let name = match selected {
             Some(ClearCache::Songs) => crate::tr!("settings.song_files"),
             Some(ClearCache::Lyrics) => crate::tr!("settings.lyric_cache"),
-            Some(ClearCache::Resamples) => crate::tr!("settings.resampling_cache"),
             _ => "",
         };
         let prompt = crate::confirmation::Confirmation::new(
@@ -414,7 +403,7 @@ impl SettingsView {
         let path = self
             .usage
             .read(cx)
-            .resample_directory()
+            .cache_directory()
             .map(std::path::Path::to_owned);
         let directory_label: SharedString = path
             .as_deref()

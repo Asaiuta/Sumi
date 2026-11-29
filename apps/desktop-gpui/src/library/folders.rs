@@ -3,7 +3,7 @@ use crate::assets::Icon;
 
 impl LibraryView {
     pub(super) fn folder_heading(&self, cx: &App) -> Div {
-        let folders = &self.catalog.collections.folders;
+        let folders = &self.snapshot.catalog.collections.folders;
         div()
             .h(px(68.))
             .px(px(20.))
@@ -65,7 +65,7 @@ impl LibraryView {
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.rebuild_index(cx);
-        self.filter_playlist(cx);
+        self.filter_tracks(cx);
         cx.notify();
     }
     fn folder_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -80,12 +80,15 @@ impl LibraryView {
             "enter" | "space" => TreeKey::Select,
             _ => return,
         };
-        if let Some(path) = self.folder_tree.key(key, &self.catalog.collections.folders) {
+        if let Some(path) = self
+            .folder_tree
+            .key(key, &self.snapshot.catalog.collections.folders)
+        {
             self.select_folder(path, window, cx);
         }
         if let Some(row) = self
             .folder_tree
-            .focused_row(&self.catalog.collections.folders)
+            .focused_row(&self.snapshot.catalog.collections.folders)
         {
             self.folder_scroll
                 .scroll_to_item(row, ScrollStrategy::Nearest);
@@ -134,6 +137,7 @@ impl LibraryView {
                         .h_full(),
                     )
                     .child(crate::controls::scrollbar(
+                        "library-folders-scrollbar",
                         &self.folder_scroll,
                         crate::theme::colors(cx).ink,
                     )),
@@ -141,7 +145,7 @@ impl LibraryView {
     }
 
     fn folder_row(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let folder = &self.catalog.collections.folders.nodes[index];
+        let folder = &self.snapshot.catalog.collections.folders.nodes[index];
         let path = folder.path.clone();
         let toggle_path = path.clone();
         let selected = self.folder_path.as_ref() == Some(&path);
@@ -194,7 +198,7 @@ impl LibraryView {
                             window.focus(&this.folder_focus, cx);
                             this.folder_tree.focus(toggle_path.clone());
                             this.folder_tree
-                                .toggle(&toggle_path, &this.catalog.collections.folders);
+                                .toggle(&toggle_path, &this.snapshot.catalog.collections.folders);
                             cx.stop_propagation();
                             cx.notify();
                         })),
@@ -273,7 +277,7 @@ impl LibraryView {
         let folder = self
             .folder_path
             .as_deref()
-            .and_then(|path| self.catalog.collections.folders.get(path));
+            .and_then(|path| self.snapshot.catalog.collections.folders.get(path));
         let view = cx.entity().downgrade();
         div()
             .mx(px(12.))

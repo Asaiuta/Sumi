@@ -45,14 +45,8 @@ pub struct PersistentSettings {
     pub dynamic_loudness_strength: f64,
     pub target_samplerate: Option<u32>,
     pub resample_quality: String,
-    pub use_cache: bool,
     pub preemptive_resample: bool,
-    #[serde(default = "default_streaming_first_buffer")]
-    pub streaming_first_buffer: bool,
-    #[serde(
-        default = "default_streaming_pcm_window_limit_mib",
-        alias = "streaming_full_buffer_limit_mib"
-    )]
+    #[serde(default = "default_streaming_pcm_window_limit_mib")]
     pub streaming_pcm_window_limit_mib: u64,
     pub use_next_prefetch: bool,
 }
@@ -84,9 +78,7 @@ impl From<EngineSettings> for PersistentSettings {
             dynamic_loudness_strength: settings.dynamic_loudness.strength,
             target_samplerate: settings.target_samplerate,
             resample_quality: resample_quality_to_string(settings.resample_quality),
-            use_cache: settings.use_cache,
             preemptive_resample: settings.preemptive_resample,
-            streaming_first_buffer: settings.streaming_first_buffer,
             streaming_pcm_window_limit_mib: settings.streaming_pcm_window_limit_mib,
             use_next_prefetch: settings.use_next_prefetch,
         }
@@ -122,9 +114,7 @@ impl From<PersistentSettings> for EngineSettings {
         engine.dynamic_loudness.strength = settings.dynamic_loudness_strength;
         engine.target_samplerate = settings.target_samplerate;
         engine.resample_quality = parse_resample_quality(&settings.resample_quality);
-        engine.use_cache = settings.use_cache;
         engine.preemptive_resample = settings.preemptive_resample;
-        engine.streaming_first_buffer = settings.streaming_first_buffer;
         engine.streaming_pcm_window_limit_mib = settings.streaming_pcm_window_limit_mib;
         engine.use_next_prefetch = settings.use_next_prefetch;
         engine.normalized()
@@ -133,13 +123,6 @@ impl From<PersistentSettings> for EngineSettings {
 
 fn default_streaming_pcm_window_limit_mib() -> u64 {
     DEFAULT_STREAMING_PCM_WINDOW_LIMIT_MIB
-}
-
-/// Persisted settings written before this field existed must still decode
-/// windowed: a plain `#[serde(default)]` resolves an absent key to `false`,
-/// which silently selects legacy full-buffer decoding.
-fn default_streaming_first_buffer() -> bool {
-    true
 }
 
 impl Default for PersistentSettings {
@@ -254,13 +237,6 @@ fn corrupt_backup_path(path: &Path) -> PathBuf {
 /// Thread-safe settings manager wrapper
 pub type SharedSettingsManager = Arc<Mutex<SettingsManager>>;
 
-/// Create a shared settings manager
-pub fn create_settings_manager(settings_path: &Path) -> SharedSettingsManager {
-    Arc::new(Mutex::new(SettingsManager::new(
-        settings_path.to_path_buf(),
-    )))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,12 +256,15 @@ mod tests {
 
     #[test]
     fn legacy_eq_defaults_and_disabled_preamp_survive_reopen() {
+        assert!(!EngineSettings::default().eq_enabled);
+        assert!(!EngineSettings::from_env_defaults().eq_enabled);
+        assert!(!PersistentSettings::default().eq_enabled);
         let mut value = serde_json::to_value(PersistentSettings::default()).unwrap();
         let object = value.as_object_mut().unwrap();
         object.remove("eq_enabled");
         object.remove("eq_preamp_db");
         let legacy: PersistentSettings = serde_json::from_value(value).unwrap();
-        assert!(legacy.eq_enabled);
+        assert!(!legacy.eq_enabled);
         assert_eq!(legacy.eq_preamp_db, 0.0);
         let path = unique_test_path("eq-reopen");
         let mut manager = SettingsManager::with_defaults(path.clone(), legacy.into());
@@ -309,70 +288,42 @@ mod tests {
         assert_eq!(reopened.eq_preamp_db, -12.0);
         assert_eq!(reopened.eq_bands.as_ref().unwrap()["31"], 15.0);
         assert_eq!(reopened.eq_bands.as_ref().unwrap()["16000"], -15.0);
+        let mut manager = SettingsManager::with_defaults(path.clone(), EngineSettings::default());
+        manager
+            .update(EngineSettingsUpdate {
+                eq_enabled: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        drop(manager);
+        assert!(
+            SettingsManager::with_defaults(path.clone(), EngineSettings::default())
+                .get_settings()
+                .eq_enabled
+        );
         let _ = std::fs::remove_file(path);
     }
 
     #[test]
-    fn persistent_settings_round_trips_streaming_buffer_fields() {
+    fn persistent_settings_round_trips_streaming_window_limit() {
         let engine = EngineSettings {
-            streaming_first_buffer: true,
             streaming_pcm_window_limit_mib: 128,
             ..EngineSettings::default()
         };
 
         let persistent = PersistentSettings::from(engine);
-        assert!(persistent.streaming_first_buffer);
         assert_eq!(persistent.streaming_pcm_window_limit_mib, 128);
 
         let restored = EngineSettings::from(persistent);
-        assert!(restored.streaming_first_buffer);
         assert_eq!(restored.streaming_pcm_window_limit_mib, 128);
     }
 
     #[test]
-    fn persistent_settings_default_legacy_streaming_fields_to_windowed_decode() {
-        let mut value = serde_json::to_value(PersistentSettings::default())
-            .expect("default settings should serialize");
-        let object = value
-            .as_object_mut()
-            .expect("settings should serialize as object");
-        object.remove("streaming_first_buffer");
-        object.remove("streaming_pcm_window_limit_mib");
-
-        let settings: PersistentSettings =
-            serde_json::from_value(value).expect("legacy settings should deserialize");
-
-        // A settings file written before the field existed must keep windowed
-        // decoding on: resolving an absent key to `false` would silently switch
-        // every track to whole-file f64 decoding.
-        assert!(settings.streaming_first_buffer);
+    fn persistent_settings_defaults_the_streaming_window_limit() {
         assert_eq!(
-            settings.streaming_pcm_window_limit_mib,
+            PersistentSettings::default().streaming_pcm_window_limit_mib,
             DEFAULT_STREAMING_PCM_WINDOW_LIMIT_MIB
         );
-    }
-
-    #[test]
-    fn persistent_settings_migrates_legacy_full_buffer_limit() {
-        let mut value = serde_json::to_value(PersistentSettings::default())
-            .expect("default settings should serialize");
-        let object = value
-            .as_object_mut()
-            .expect("settings should serialize as object");
-        object.remove("streaming_pcm_window_limit_mib");
-        object.insert(
-            "streaming_full_buffer_limit_mib".to_string(),
-            serde_json::Value::from(96),
-        );
-
-        let settings: PersistentSettings =
-            serde_json::from_value(value).expect("legacy settings should migrate");
-
-        assert_eq!(settings.streaming_pcm_window_limit_mib, 96);
-        let serialized =
-            serde_json::to_value(settings).expect("migrated settings should serialize");
-        assert_eq!(serialized["streaming_pcm_window_limit_mib"], 96);
-        assert!(serialized.get("streaming_full_buffer_limit_mib").is_none());
     }
 
     #[test]

@@ -60,7 +60,7 @@ pub(crate) fn sync_ncm_scrobble_segment_from_shared(
         return;
     };
     let is_audible_playback = shared_state.state.load() == PlayerState::Playing
-        && !shared_state.is_loading.load(Ordering::Acquire);
+        && !shared_state.loading.is_loading.load(Ordering::Acquire);
     if is_audible_playback {
         start_ncm_scrobble_segment(data, session_id);
     } else {

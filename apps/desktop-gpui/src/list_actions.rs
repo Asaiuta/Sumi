@@ -1,4 +1,6 @@
 //! Shared row menus and their single-item playlist/file action lane.
+#[cfg(all(windows, feature = "native-probe"))]
+pub(crate) mod probe;
 use crate::model::TrackPresentation as _;
 use crate::{
     client::{Client, Command},
@@ -11,7 +13,8 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct Target {
     pub title: String,
-    pub info: Option<String>,
+    pub artist: String,
+    pub artwork_key: Option<String>,
     pub item: Option<TrackRef>,
     pub path: Option<String>,
     pub playlist: Option<String>,
@@ -29,14 +32,8 @@ impl Target {
             });
         Self {
             title: track.label().into(),
-            info: Some(crate::tf!(
-                "list_actions.added_updated",
-                a0 = track.label(),
-                a1 = crate::local_catalog::artist(track),
-                a2 = path,
-                a3 = date(track.added_at_epoch_secs),
-                a4 = date(track.updated_at_epoch_secs)
-            )),
+            artist: crate::local_catalog::artist(track).into(),
+            artwork_key: Some(track.media_id.clone()),
             item: Some(TrackRef::Local(track.media_id.clone())),
             path: std::path::Path::new(path)
                 .is_absolute()
@@ -50,7 +47,8 @@ impl Target {
     pub fn online(track: &crate::ncm::Entry) -> Self {
         Self {
             title: track.name.clone(),
-            info: None,
+            artist: track.artist.clone(),
+            artwork_key: track.cover.clone(),
             item: track.id.track().map(TrackRef::Online),
             path: None,
             playlist: None,
@@ -96,7 +94,7 @@ impl ListActions {
         cx: &mut Context<Self>,
     ) {
         use crate::track_menu::Action;
-        let copy_title = target.info.as_deref().unwrap_or(&target.title);
+        let copy_title = &target.title;
         let track_id = target.item.as_ref().and_then(|item| match item {
             TrackRef::Online(id) => Some(*id),
             TrackRef::Local(_) => None,
@@ -144,7 +142,22 @@ impl ListActions {
                     window.focus(&self.focus, cx);
                 }
             }
-            Action::Comments | Action::SearchSame => {}
+            Action::Comments | Action::SearchSame => {
+                let action = if action == Action::Comments {
+                    crate::actions::Action::SongComments {
+                        title: target.title,
+                        artist: target.artist,
+                        track_id,
+                    }
+                } else {
+                    crate::actions::Action::Navigate(crate::navigation::Route::Search(
+                        target.title,
+                        crate::ncm::Kind::Song,
+                        sumi_app::application::catalog::Provider::Ncm,
+                    ))
+                };
+                cx.defer(move |cx| crate::actions::dispatch(action, cx));
+            }
         }
         cx.notify();
     }
@@ -282,52 +295,53 @@ impl Render for ListActions {
     }
 }
 
+/// Collection owners supply guarded removal actions; the shared builder places
+/// them between file actions and discovery, never before the song header.
 pub fn menu(
-    mut menu: crate::menu::Menu,
+    collection_actions: crate::menu::Menu,
     target: Target,
     client: Arc<Client>,
     actions: WeakEntity<ListActions>,
     cx: &App,
 ) -> crate::menu::Menu {
-    use crate::menu::MenuItem;
-    if target.can_edit_metadata
-        && target.path.is_some()
-        && let Some(TrackRef::Local(id)) = target.item.clone()
-    {
-        let editor = actions.clone();
-        menu = menu.item(
-            MenuItem::new(crate::tr!("batch_toolbar.edit_metadata")).on_click(
-                move |_, window, cx| {
-                    let _ = editor.update(cx, |actions, cx| {
-                        actions.edit_tags(vec![id.clone()], window, cx)
-                    });
-                },
-            ),
-        );
-    }
-    if let Some(entry) = &target.online {
-        menu = crate::downloads::menu(menu, entry, cx);
-    }
+    use crate::{
+        assets::Icon,
+        menu::{Menu, MenuItem},
+        track_menu::Action,
+    };
+    let covers = client.covers.clone();
+    let artwork_key = target.artwork_key.clone();
+    let mut menu =
+        Menu::default().header(target.title.clone(), target.artist.clone(), move |window| {
+            artwork_key
+                .as_deref()
+                .and_then(|key| covers.get(key, 36., window))
+        });
+    let mut playback = Menu::default();
     if target.item.is_none()
         && let Some(path) = target.path.clone()
     {
         let play = client.clone();
         let next = actions.clone();
         let next_path = path.clone();
-        menu = menu
+        playback = playback
             .item(
-                MenuItem::new(crate::tr!("assets.play")).on_click(move |_, _, _| {
-                    play.send(Command::Load {
-                        path: path.clone(),
-                        source_key: None,
-                    })
-                }),
+                MenuItem::new(crate::tr!("assets.play"))
+                    .icon(Icon::Play)
+                    .on_click(move |_, _, _| {
+                        play.send(Command::Load {
+                            path: path.clone(),
+                            source_key: None,
+                        })
+                    }),
             )
             .item(
-                MenuItem::new(crate::tr!("daily.play_next")).on_click(move |_, _, cx| {
-                    let path = next_path.clone();
-                    let _ = next.update(cx, |a, cx| a.enqueue_path(path, cx));
-                }),
+                MenuItem::new(crate::tr!("daily.play_next"))
+                    .icon(Icon::ListEnd)
+                    .on_click(move |_, _, cx| {
+                        let path = next_path.clone();
+                        let _ = next.update(cx, |a, cx| a.enqueue_path(path, cx));
+                    }),
             );
     }
     if let Some(item) = target.item.clone() {
@@ -336,19 +350,22 @@ pub fn menu(
         let next_item = item.clone();
         let target_online = target.online.clone();
         let next_actions = actions.clone();
-        menu = menu
+        playback = playback
             .item(
-                MenuItem::new(crate::tr!("assets.play")).on_click(move |_, _, _| match &item {
-                    TrackRef::Local(id) => play.send(Command::PlayLibrary {
-                        ids: vec![id.clone()],
-                        start: id.clone(),
+                MenuItem::new(crate::tr!("assets.play"))
+                    .icon(Icon::Play)
+                    .on_click(move |_, _, _| match &item {
+                        TrackRef::Local(id) => play.send(Command::PlayLibrary {
+                            ids: vec![id.clone()],
+                            start: id.clone(),
+                        }),
+                        TrackRef::Online(id) => play.play_online(*id),
                     }),
-                    TrackRef::Online(id) => play.play_online(*id),
-                }),
             )
             .item(
-                MenuItem::new(crate::tr!("daily.play_next")).on_click(move |_, _, cx| {
-                    match &next_item {
+                MenuItem::new(crate::tr!("daily.play_next"))
+                    .icon(Icon::ListEnd)
+                    .on_click(move |_, _, cx| match &next_item {
                         TrackRef::Local(id) => {
                             next.send(Command::EnqueueNextMedia(vec![id.clone()]))
                         }
@@ -358,10 +375,10 @@ pub fn menu(
                                     .update(cx, |actions, cx| actions.enqueue(entry, cx));
                             }
                         }
-                    }
-                }),
+                    }),
             );
     }
+
     let context = crate::track_menu::Context {
         title: target.title.clone(),
         track_id: match target.item {
@@ -369,18 +386,14 @@ pub fn menu(
             _ => None,
         },
         can_add: target.item.is_some(),
-        player_actions: false,
+        player_actions: true,
         local_actions: target.path.is_some(),
         local_path: target.path.clone(),
         media_id: match &target.item {
             Some(TrackRef::Local(id)) if target.can_delete_file => Some(id.clone()),
             _ => None,
         },
-        copy_label: if target.info.is_some() {
-            crate::tr!("list_actions.copy_track_information")
-        } else {
-            crate::tr!("list_actions.copy_title")
-        },
+        copy_label: crate::tr!("list_actions.copy_title"),
     };
     let handler_actions = actions.clone();
     let handler_target = target.clone();
@@ -389,26 +402,44 @@ pub fn menu(
             a.action(action, handler_target.clone(), window, cx)
         });
     });
-    let delete = sections.take(crate::track_menu::Action::DeleteFile);
-    menu = sections.append_primary(menu.separator());
-    if matches!(target.item, Some(TrackRef::Local(_))) {
-        let action = actions.clone();
-        let t = target.clone();
-        menu = menu.item(
-            MenuItem::new(crate::tr!("batch_toolbar.remove_from_library")).on_click(
-                move |_, _, cx| {
-                    let _ = action.update(cx, |a, cx| {
-                        a.remove(Operation::RemoveLibrary, t.clone(), cx)
+    menu = menu.group(playback);
+    if let Some(add) = sections.take(Action::AddToPlaylist) {
+        menu = menu.group(Menu::default().item(add));
+    }
+    let mut files = Menu::default();
+    for kind in [Action::OpenLocation, Action::CopyFile, Action::CopyPath] {
+        if let Some(item) = sections.take(kind) {
+            files = files.item(item);
+        }
+    }
+    if target.can_edit_metadata
+        && target.path.is_some()
+        && let Some(TrackRef::Local(id)) = target.item.clone()
+    {
+        let editor = actions.clone();
+        files = files.item(
+            MenuItem::new(crate::tr!("batch_toolbar.edit_metadata"))
+                .icon(Icon::SquarePen)
+                .on_click(move |_, window, cx| {
+                    let _ = editor.update(cx, |actions, cx| {
+                        actions.edit_tags(vec![id.clone()], window, cx)
                     });
-                },
-            ),
+                }),
         );
+    }
+    menu = menu.group(files);
+    if let Some(entry) = &target.online {
+        menu = menu.group(crate::downloads::menu(Menu::default(), entry, cx));
+    }
+    let mut removals = collection_actions;
+    if matches!(target.item, Some(TrackRef::Local(_))) {
         if let Some(id) = target.playlist.clone() {
             let action = actions.clone();
             let t = target.clone();
-            menu = menu.item(
-                MenuItem::new(crate::tr!("batch_toolbar.remove_from_playlist")).on_click(
-                    move |_, window, cx| {
+            removals = removals.item(
+                MenuItem::new(crate::tr!("batch_toolbar.remove_from_playlist"))
+                    .icon(Icon::ListMinus)
+                    .on_click(move |_, window, cx| {
                         let _ = action.update(cx, |a, cx| {
                             if a.work.is_none() {
                                 a.pending = Some(PendingConfirmation {
@@ -420,25 +451,25 @@ pub fn menu(
                                 cx.notify();
                             }
                         });
-                    },
-                ),
+                    }),
             );
         }
+        let action = actions.clone();
+        let t = target.clone();
+        removals = removals.item(
+            MenuItem::new(crate::tr!("batch_toolbar.remove_from_library"))
+                .icon(Icon::ListMinus)
+                .on_click(move |_, _, cx| {
+                    let _ = action.update(cx, |a, cx| {
+                        a.remove(Operation::RemoveLibrary, t.clone(), cx)
+                    });
+                }),
+        );
     }
-    if let Some(delete) = delete {
-        menu = menu.item(delete);
+    if let Some(delete) = sections.take(Action::DeleteFile) {
+        removals = removals.item(delete);
     }
-    sections.append_more(menu.separator())
-}
-
-fn date(epoch: u64) -> String {
-    i64::try_from(epoch)
-        .ok()
-        .and_then(|n| chrono::DateTime::from_timestamp(n, 0))
-        .map(|d| {
-            d.with_timezone(&chrono::Local)
-                .format("%Y/%m/%d %H:%M:%S")
-                .to_string()
-        })
-        .unwrap_or_else(|| crate::tr!("list_actions.unknown").into())
+    menu = menu.group(removals);
+    let discovery = sections.append_primary(Menu::default());
+    menu.group(sections.append_more(discovery))
 }

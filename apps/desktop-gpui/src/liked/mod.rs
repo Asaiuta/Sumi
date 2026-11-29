@@ -3,7 +3,7 @@ mod data;
 mod view;
 use crate::{
     account::AccountView,
-    client::{Catalog, Client, Command},
+    client::{Catalog, Client, Command, state::Snapshot},
     latest_request::LatestRequest,
     navigation::Navigate,
     paged_list::PagedList,
@@ -23,16 +23,16 @@ pub struct LikedView {
     account: Entity<AccountView>,
     active: bool,
     online: bool,
-    catalog: Catalog,
+    snapshot: Arc<Snapshot>,
     likes: Arc<crate::likes::Snapshot>,
     online_likes: Arc<crate::online_likes::Snapshot>,
     local: Vec<usize>,
-    remote: Vec<crate::ncm::Entry>,
+    remote: Arc<Vec<Arc<crate::ncm::Entry>>>,
     visible: Arc<Vec<usize>>,
     filter: Entity<crate::track_filter::TrackFilter>,
     local_index: Arc<crate::track_filter::SearchIndex>,
     remote_index: Arc<crate::track_filter::SearchIndex>,
-    local_lane: LatestRequest<(Catalog, Arc<crate::likes::Snapshot>)>,
+    local_lane: LatestRequest<(Arc<Catalog>, Arc<crate::likes::Snapshot>)>,
     local_task: Option<Task<()>>,
     _filter: Subscription,
     query: String,
@@ -119,7 +119,8 @@ impl LikedView {
                 return;
             }
             let likes = this.client.likes.snapshot();
-            let catalog = this.client.catalog.lock().ok().map(|c| c.clone());
+            let snapshot = this.client.state.snapshot();
+            let catalog = snapshot.catalog.clone();
             let mut changed = this.likes.revision != likes.revision;
             this.likes = likes;
             let online = this.client.online_likes.snapshot();
@@ -127,13 +128,17 @@ impl LikedView {
                 || this.online_likes.ready != online.ready
                 || this.online_likes.revision != online.revision;
             this.online_likes = online;
-            if let Some(catalog) = catalog {
-                let replaced = !Arc::ptr_eq(&this.catalog.library, &catalog.library);
+            {
+                let replaced = !Arc::ptr_eq(&this.snapshot.catalog.library, &catalog.library);
                 if replaced && !this.online {
-                    reconcile_local_selection(&mut this.selection, &this.catalog, &catalog);
+                    reconcile_local_selection(
+                        &mut this.selection,
+                        &this.snapshot.catalog,
+                        &catalog,
+                    );
                 }
                 changed |= replaced;
-                this.catalog = catalog;
+                this.snapshot = snapshot;
             }
             if changed {
                 this.rebuild_local(cx);
@@ -153,15 +158,15 @@ impl LikedView {
             _downloads: cx.observe(&crate::downloads::owner(cx), |_, _, cx| cx.notify()),
             row_actions: cx
                 .new(|cx| crate::list_actions::ListActions::new(client.clone(), window, cx)),
-            client,
+            client: client.clone(),
             account,
             active: false,
             online: false,
-            catalog: Catalog::default(),
+            snapshot: client.state.snapshot(),
             likes: Arc::default(),
             online_likes: Arc::default(),
             local: vec![],
-            remote: vec![],
+            remote: Arc::default(),
             visible: Arc::default(),
             filter,
             local_index: Arc::default(),
@@ -201,19 +206,24 @@ impl LikedView {
             self.account_changed(cx);
             self.likes = self.client.likes.snapshot();
             self.online_likes = self.client.online_likes.snapshot();
-            if let Ok(catalog) = self.client.catalog.lock() {
-                if !self.online && !Arc::ptr_eq(&self.catalog.library, &catalog.library) {
-                    reconcile_local_selection(&mut self.selection, &self.catalog, &catalog);
-                }
-                self.catalog = catalog.clone();
+            let snapshot = self.client.state.snapshot();
+            if !self.online
+                && !Arc::ptr_eq(&self.snapshot.catalog.library, &snapshot.catalog.library)
+            {
+                reconcile_local_selection(
+                    &mut self.selection,
+                    &self.snapshot.catalog,
+                    &snapshot.catalog,
+                );
             }
+            self.snapshot = snapshot;
             self.rebuild_local(cx);
             if self.online {
                 self.sync_online(false, cx);
             }
         } else {
             self.local_lane.invalidate();
-            self.catalog = Catalog::default();
+            self.snapshot = Arc::new(Snapshot::default());
             self.local.clear();
             self.local_index = Arc::default();
         }
@@ -225,7 +235,7 @@ impl LikedView {
                 self.selection.exit();
             }
             self.user = user;
-            self.remote.clear();
+            self.remote = Arc::default();
             self.loaded_online = None;
             self.remote_index = Arc::default();
             self.lane.invalidate();
@@ -288,7 +298,11 @@ impl LikedView {
             return;
         };
         let loaded = (user, snapshot.revision);
-        let known = if force { vec![] } else { self.remote.clone() };
+        let known = if force {
+            Arc::default()
+        } else {
+            self.remote.clone()
+        };
         let work = cx.background_executor().spawn(async move {
             data::load(&app, user, &snapshot.ordered, known, generation, &current)
                 .await
@@ -299,7 +313,7 @@ impl LikedView {
                                 (i, [t.name.as_str(), t.artist.as_str(), t.album.as_str()])
                             }),
                         )
-                        .with_values(|i| (&rows[i]).into());
+                        .with_values(|i| rows[i].as_ref().into());
                         (rows, Arc::new(index))
                     })
                 })
@@ -314,7 +328,7 @@ impl LikedView {
                     match result {
                         Ok(Some((rows, index))) => {
                             this.visible = Arc::default();
-                            this.remote = rows;
+                            this.remote = Arc::new(rows);
                             this.loaded_online = Some(loaded);
                             this.remote_index = index;
                             if this.online {
@@ -344,7 +358,7 @@ impl LikedView {
             self.filter(cx);
         }
         self.local_lane
-            .replace((self.catalog.clone(), self.likes.clone()));
+            .replace((self.snapshot.catalog.clone(), self.likes.clone()));
         self.pump_local(cx);
     }
     fn pump_local(&mut self, cx: &mut Context<Self>) {
@@ -370,7 +384,7 @@ impl LikedView {
                     if !this.online {
                         this.selection.retain_available(this.local.iter().map(|&i| {
                             crate::selection::SelectionKey::Local(
-                                this.catalog.library.tracks[i].track_key,
+                                this.snapshot.catalog.library.tracks[i].track_key,
                             )
                         }));
                         this.filter(cx);
@@ -418,9 +432,9 @@ impl LikedView {
                 ids: self
                     .visible
                     .iter()
-                    .map(|i| self.catalog.library.tracks[*i].media_id.clone())
+                    .map(|i| self.snapshot.catalog.library.tracks[*i].media_id.clone())
                     .collect(),
-                start: self.catalog.library.tracks[index].media_id.clone(),
+                start: self.snapshot.catalog.library.tracks[index].media_id.clone(),
             });
             return;
         }
@@ -429,7 +443,7 @@ impl LikedView {
         let tracks = self
             .visible
             .iter()
-            .map(|i| self.remote[*i].clone())
+            .map(|i| self.remote[*i].as_ref().clone())
             .collect::<Vec<_>>();
         self.prepare = crate::online_playback::queue_task(
             client,
@@ -464,6 +478,24 @@ fn reconcile_local_selection(
         (after.library.tracks[index].track_key == track.track_key)
             .then_some(SelectionKey::Local(track.track_key))
     }));
+}
+
+#[cfg(all(windows, feature = "native-probe"))]
+impl LikedView {
+    pub(crate) fn probe_row_menu(&mut self, artwork_key: String, cx: &mut Context<Self>) {
+        self.lane.invalidate();
+        self.loading = false;
+        self.error = None;
+        self.online = true;
+        self.user = Some(7);
+        let track = crate::list_actions::probe::track(artwork_key);
+        self.remote_index = crate::list_actions::probe::index(std::slice::from_ref(&track));
+        self.remote = Arc::new(vec![Arc::new(track)]);
+        self.query.clear();
+        self.scroll.reset();
+        self.filter(cx);
+        cx.notify();
+    }
 }
 
 #[cfg(test)]

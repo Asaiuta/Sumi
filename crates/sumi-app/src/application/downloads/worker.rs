@@ -8,7 +8,6 @@ use crate::application::{
 };
 use parking_lot::Mutex;
 use std::{
-    collections::HashMap,
     path::{Path, PathBuf},
     sync::{atomic::Ordering, Arc},
     time::Duration,
@@ -18,30 +17,8 @@ use std::{
 pub(crate) struct DownloadState {
     pub wake: tokio::sync::Notify,
     pub active: Mutex<Option<Active>>,
-    quota: Mutex<HashMap<PathBuf, DirectoryUsage>>,
 }
 
-#[derive(Default)]
-struct DirectoryUsage {
-    bytes: u64,
-    files: HashMap<PathBuf, u64>,
-}
-
-impl DirectoryUsage {
-    fn bytes_excluding(&self, path: &Path) -> u64 {
-        self.bytes
-            .saturating_sub(self.files.get(path).copied().unwrap_or(0))
-    }
-
-    fn update_file(&mut self, path: PathBuf, size: Option<u64>) {
-        let previous = self.files.remove(&path).unwrap_or(0);
-        self.bytes = self.bytes.saturating_sub(previous);
-        if let Some(size) = size {
-            self.bytes = self.bytes.saturating_add(size);
-            self.files.insert(path, size);
-        }
-    }
-}
 pub(crate) struct Active {
     pub id: i64,
     pub cancel: Cancellation,
@@ -112,7 +89,7 @@ async fn supervise(state: &Arc<AppState>) -> Result<(), AppError> {
                 .map_err(AppError::Failed)?;
             let Some(job) = job else { return Ok(None) };
             let cancel = Cancellation::default();
-            let meter = Arc::new(Meter::default());
+            let meter = Arc::new(Meter::new(job.id));
             *s.downloads.active.lock() = Some(Active {
                 id: job.id,
                 cancel: cancel.clone(),
@@ -166,10 +143,10 @@ async fn supervise(state: &Arc<AppState>) -> Result<(), AppError> {
                 Ok((job.id, job.status, job.root_id))
             })
             .await?;
+            let partial = part(state, root.0);
             if matches!(root.1, Status::Done | Status::Cancelled) {
-                let _ = tokio::fs::remove_file(part(state, root.0)).await;
+                let _ = tokio::fs::remove_file(&partial).await;
             }
-            reconcile_quota(state.clone(), part(state, root.0)).await;
             continue;
         }
         let roots = control(state, |s| {
@@ -296,23 +273,25 @@ async fn run(
     })
     .await?;
     job.root_id = Some(root_id);
-    let maximum = quota(state.clone(), path.clone()).await?;
+    let maximum = quota(&path).await?;
     let cache = state.online.ncm_audio_cache.clone();
     let cache_path = path.clone();
     let cache_cancel = cancel.clone();
     let track = job.track.track_id;
     let quality = job.quality.clone();
-    let cached = tokio::task::spawn_blocking(move || {
-        copy_cache(&cache, track, &quality, &cache_path, &cache_cancel, maximum)
-    })
-    .await;
-    reconcile_quota(state.clone(), path.clone()).await;
-    let cached = cached.map_err(|e| AppError::Failed(e.to_string()))??;
+    let cached = if track.ncm().is_some() {
+        tokio::task::spawn_blocking(move || {
+            copy_cache(&cache, track, &quality, &cache_path, &cache_cancel, maximum)
+        })
+        .await
+        .map_err(|e| AppError::Failed(e.to_string()))??
+    } else {
+        None
+    };
     let extension;
     if let Some((level, ext, bytes)) = cached {
         job.actual_quality = Some(level);
-        meter.received.store(bytes, Ordering::Relaxed);
-        meter.total.store(bytes, Ordering::Relaxed);
+        meter.update(bytes, bytes);
         extension = ext;
     } else {
         let client = super::network::client().map_err(AppError::Failed)?;
@@ -358,7 +337,6 @@ async fn run(
                 },
             )
             .await;
-            reconcile_quota(state.clone(), path.clone()).await;
             job.validator = resume.validator.clone();
             match result {
                 Ok(value) => {
@@ -417,7 +395,6 @@ async fn run(
     })
     .await
     .map_err(|e| AppError::Failed(e.to_string()))??;
-    reconcile_quota(state.clone(), published.path.clone()).await;
     job.file_path = Some(published.path.clone());
     job.owned_files = published.owned;
     job.warning = match (warning, published.warning) {
@@ -491,27 +468,14 @@ async fn recover_publications(state: &Arc<AppState>) -> Result<(), AppError> {
     Ok(())
 }
 
-async fn quota(state: Arc<AppState>, path: PathBuf) -> Result<u64, AppError> {
+async fn quota(path: &Path) -> Result<u64, AppError> {
     let directory = path
         .parent()
         .ok_or_else(|| AppError::Failed("下载临时目录无效".into()))?;
-    let indexed = state.downloads.quota.lock().contains_key(directory);
-    if !indexed {
-        let usage = scan_directory_usage(directory).await?;
-        state
-            .downloads
-            .quota
-            .lock()
-            .entry(directory.to_owned())
-            .or_insert(usage);
-    }
-    let used = state
-        .downloads
-        .quota
-        .lock()
-        .get(directory)
-        .map_or(0, |usage| usage.bytes_excluding(&path));
-    let available = (4 * MAX_FILE_BYTES / 2)
+    // The supervisor runs one transfer at a time. Other jobs can lose their
+    // partial files on the control lane, so sample usage at each admission.
+    let used = directory_usage_excluding(directory, path.file_name()).await?;
+    let available = (2 * MAX_FILE_BYTES)
         .saturating_sub(used)
         .min(MAX_FILE_BYTES);
     if available == 0 {
@@ -523,50 +487,30 @@ async fn quota(state: Arc<AppState>, path: PathBuf) -> Result<u64, AppError> {
     }
 }
 
-async fn scan_directory_usage(directory: &Path) -> Result<DirectoryUsage, AppError> {
-    let mut entries = tokio::fs::read_dir(directory)
-        .await
-        .map_err(|e| AppError::Failed(e.to_string()))?;
-    let mut usage = DirectoryUsage::default();
-    while let Some(entry) = entries
-        .next_entry()
-        .await
-        .map_err(|e| AppError::Failed(e.to_string()))?
-    {
-        let metadata = entry
-            .metadata()
-            .await
-            .map_err(|e| AppError::Failed(e.to_string()))?;
-        if metadata.is_file() {
-            usage.update_file(entry.path(), Some(metadata.len()));
+async fn directory_usage_excluding(
+    directory: &Path,
+    excluded: Option<&std::ffi::OsStr>,
+) -> Result<u64, AppError> {
+    let failure = |error| {
+        AppError::Failed(format!(
+            "Failed to read download usage in {}: {error}",
+            directory.display()
+        ))
+    };
+    let mut entries = tokio::fs::read_dir(directory).await.map_err(failure)?;
+    let mut bytes = 0u64;
+    while let Some(entry) = entries.next_entry().await.map_err(failure)? {
+        if excluded.is_some_and(|name| entry.file_name() == name) {
+            continue;
+        }
+        match entry.metadata().await {
+            Ok(metadata) if metadata.is_file() => bytes = bytes.saturating_add(metadata.len()),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(failure(error)),
         }
     }
-    Ok(usage)
-}
-
-async fn reconcile_quota(state: Arc<AppState>, path: PathBuf) {
-    let Some(directory) = path.parent().map(Path::to_path_buf) else {
-        return;
-    };
-    if !state.downloads.quota.lock().contains_key(&directory) {
-        return;
-    }
-    let size = match tokio::fs::metadata(&path).await {
-        Ok(metadata) if metadata.is_file() => Some(metadata.len()),
-        Ok(_) => None,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => {
-            log::warn!(
-                "Could not reconcile download quota for {}: {error}",
-                path.display()
-            );
-            state.downloads.quota.lock().remove(&directory);
-            return;
-        }
-    };
-    if let Some(usage) = state.downloads.quota.lock().get_mut(&directory) {
-        usage.update_file(path.to_owned(), size);
-    }
+    Ok(bytes)
 }
 
 fn copy_cache(
@@ -651,48 +595,23 @@ fn copy_cache(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn quota_usage_tracks_partial_resume_and_removal_without_rescanning() {
-        let first = PathBuf::from("downloads/1.part");
-        let second = PathBuf::from("downloads/2.part");
-        let mut usage = DirectoryUsage::default();
-        usage.update_file(first.clone(), Some(100));
-        usage.update_file(second.clone(), Some(200));
-        assert_eq!(usage.bytes_excluding(&first), 200);
-
-        usage.update_file(first.clone(), Some(150));
-        assert_eq!(usage.bytes, 350);
-        usage.update_file(second, None);
-        assert_eq!(usage.bytes, 150);
-        usage.update_file(first, None);
-        assert_eq!(usage.bytes, 0);
-    }
-
     #[tokio::test]
-    async fn quota_rebuilds_partial_and_completed_file_usage_after_restart() {
-        let root =
+    async fn quota_usage_excludes_resumed_file_and_observes_removed_parts() {
+        let directory =
             std::env::temp_dir().join(format!("sumi-download-quota-{}", rand::random::<u64>()));
-        let directory = root.join("downloads");
         std::fs::create_dir_all(&directory).unwrap();
-        let completed = directory.join("completed.flac");
-        let partial = directory.join("paused.part");
-        std::fs::write(&completed, b"complete").unwrap();
-        std::fs::write(&partial, b"partial").unwrap();
+        let resumed = directory.join("1.part");
+        let cancelled = directory.join("2.part");
+        std::fs::write(&resumed, b"resume").unwrap();
+        std::fs::write(&cancelled, b"cancel").unwrap();
+        std::fs::write(directory.join("complete.flac"), b"complete").unwrap();
 
-        let mut usage = scan_directory_usage(&directory).await.unwrap();
-        assert_eq!(usage.bytes, 15);
-        usage.update_file(partial.clone(), Some(12));
-        std::fs::write(&partial, b"partial-data").unwrap();
-        drop(usage);
+        let used = || directory_usage_excluding(&directory, resumed.file_name());
+        assert_eq!(used().await.unwrap(), 14);
+        std::fs::remove_file(cancelled).unwrap();
+        assert_eq!(used().await.unwrap(), 8);
 
-        let mut restarted = scan_directory_usage(&directory).await.unwrap();
-        assert_eq!(restarted.bytes, 20);
-        assert_eq!(restarted.bytes_excluding(&partial), 8);
-        std::fs::remove_file(&partial).unwrap();
-        restarted.update_file(partial, None);
-        assert_eq!(restarted.bytes, 8);
-
-        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[tokio::test]
@@ -728,6 +647,7 @@ mod tests {
                     cover_url: None,
                     duration_secs: Some(1.),
                     download_max_level: None,
+                    provider_metadata: crate::application::catalog::ProviderTrackMetadata::Ncm,
                 }],
                 None,
             )

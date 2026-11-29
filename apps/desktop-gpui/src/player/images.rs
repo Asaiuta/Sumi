@@ -1,6 +1,9 @@
 //! Player-owned decoded artwork. Cleanup never starts a GPUI asset load.
+#[cfg(any(not(windows), test))]
+use gpui_kit::ImageFormat;
 use gpui_kit::base::motion::Easing;
-use gpui_kit::{App, Context, Image, ImageFormat, RenderImage, Task};
+use gpui_kit::{App, Context, Image, RenderImage, Task};
+#[cfg(any(not(windows), test))]
 use std::io::Cursor;
 use std::sync::Arc;
 
@@ -130,7 +133,7 @@ impl Pipeline {
         self.revision = revision;
         self.artwork.clear(cx);
         crate::theme::update_cover(None, cx);
-        if !keep_background {
+        if !keep_background || self.viewport.is_none() {
             self.clear_background(cx);
         }
         self.artwork.pending = (!bytes.is_empty()).then_some(bytes);
@@ -184,6 +187,23 @@ impl Pipeline {
         self.background.invalidate();
     }
 
+    /// Keep only the current song's completed scene between full-player visits.
+    /// No new hidden jobs or multi-song cache; in-flight results still check the viewport.
+    pub fn suspend_background(&mut self, cx: &mut App) {
+        self.viewport = None;
+        self.fade_timer = None;
+        if let Some(scene) = self.previous_scene.take() {
+            scene.release(cx);
+        }
+        if self
+            .background
+            .ready
+            .is_some_and(|key| key.revision != self.revision)
+        {
+            self.clear_background(cx);
+        }
+    }
+
     pub fn request_background(
         &mut self,
         width: f32,
@@ -218,50 +238,70 @@ impl Pipeline {
         let source = self.artwork.source.clone();
         let pixels = self.artwork.pixels.clone();
         let renderer = cx.svg_renderer();
+        // GPU descriptors contain no pixel processing. Commit already-decoded
+        // artwork in this render so the first frame needs no worker round trip.
+        #[cfg(windows)]
+        if pixels.is_some() {
+            let result = crate::background::prepare_scene(None, pixels, key, renderer)
+                .map(|scene| (scene, None));
+            self.finish_background(key, result, cx);
+            return;
+        }
         let prepare = cx.background_executor().spawn(async move {
+            #[cfg(not(windows))]
             let source = match source {
                 Some(source) => Some(source),
                 None => pixels.as_deref().map(encode_source).transpose()?,
             };
-            crate::background::prepare_scene(source.clone(), key, renderer)
+            crate::background::prepare_scene(source.clone(), pixels, key, renderer)
                 .map(|scene| (scene, source))
         });
         self.background_task = Some(cx.spawn(async move |this, cx| {
             let image = prepare.await;
             let _ = this.update(cx, |this, cx| {
                 this.background_task = None;
-                let can_commit = this.viewport
-                    == Some((key.width, key.height, key.fullscreen_cover))
-                    && this.revision == key.revision;
-                let current = this.background.finish(key, image.is_ok(), can_commit);
-                match image {
-                    Ok((scene, source)) if current => {
-                        this.artwork.source = source;
-                        if let Some(retired) = this.previous_scene.take() {
-                            retired.release(cx);
-                        }
-                        this.previous_scene = this.scene.take();
-                        this.scene_changed = std::time::Instant::now();
-                        this.scene = Some(scene);
-                        this.fade_timer = Some(cx.spawn(async move |this, cx| {
-                            cx.background_executor().timer(FADE_DURATION).await;
-                            let _ = this.update(cx, |this, cx| {
-                                if let Some(retired) = this.previous_scene.take() {
-                                    retired.release(cx);
-                                }
-                                this.fade_timer = None;
-                                cx.notify();
-                            });
-                        }));
-                    }
-                    Ok((scene, _)) => scene.release(cx),
-                    Err(error) => log::error!("Cannot render artwork background: {error}"),
-                }
+                this.finish_background(key, image, cx);
                 // Start only the latest viewport/artwork after actual completion.
                 this.prepare_background(cx);
                 cx.notify();
             });
         }));
+    }
+
+    fn finish_background(
+        &mut self,
+        key: crate::background::SceneKey,
+        image: anyhow::Result<(crate::background::ArtworkScene, Option<Arc<Image>>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let can_commit = self.viewport == Some((key.width, key.height, key.fullscreen_cover))
+            && self.revision == key.revision;
+        let current = self.background.finish(key, image.is_ok(), can_commit);
+        match image {
+            Ok((scene, source)) if current => {
+                self.artwork.source = source;
+                if let Some(retired) = self.previous_scene.take() {
+                    retired.release(cx);
+                }
+                self.previous_scene = self.scene.take();
+                self.scene_changed = std::time::Instant::now();
+                self.scene = Some(scene);
+                self.fade_timer = self.previous_scene.as_ref().map(|_| {
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(FADE_DURATION).await;
+                        let _ = this.update(cx, |this, cx| {
+                            if let Some(retired) = this.previous_scene.take() {
+                                retired.release(cx);
+                            }
+                            this.fade_timer = None;
+                            cx.notify();
+                        });
+                    })
+                });
+            }
+            Ok((scene, _)) => scene.release(cx),
+            Err(error) => log::error!("Cannot render artwork background: {error}"),
+        }
     }
 
     pub fn frame(&self, reduce_motion: bool) -> Frame {
@@ -296,7 +336,7 @@ impl ArtworkImage {
         // Keep an in-flight decoder until completion; its owner starts only the latest source.
         // Pixels are decoded by our task, never admitted into App.loading_assets.
         if let Some(image) = self.pixels.take() {
-            cx.drop_image(image, None);
+            cx.defer(move |cx| cx.drop_image(image, None));
         }
         self.source = None;
         self.color = None;
@@ -320,8 +360,9 @@ pub(super) fn decode(bytes: &[u8]) -> anyhow::Result<DecodedArtwork> {
     })
 }
 
-/// The SVG scene needs encoded pixels only while the full player is visible.
+/// Encode normalized pixels on demand for the mask or non-Windows SVG path.
 /// Preserve the normalized foreground exactly; no second source decode or resize.
+#[cfg(any(not(windows), test))]
 pub(super) fn encode_source(pixels: &RenderImage) -> anyhow::Result<Arc<Image>> {
     let size = pixels.size(0);
     let mut bytes = pixels

@@ -216,14 +216,15 @@ pub(crate) fn application_error_response(error: sumi_app::application::AppError)
     use sumi_app::application::AppError;
     let status = match &error {
         AppError::InvalidInput(_) => StatusCode::BAD_REQUEST,
-        AppError::Busy | AppError::Closing => StatusCode::SERVICE_UNAVAILABLE,
+        AppError::Busy => StatusCode::TOO_MANY_REQUESTS,
+        AppError::Closing => StatusCode::SERVICE_UNAVAILABLE,
         AppError::NotFound(_) => StatusCode::NOT_FOUND,
         AppError::Conflict(_) | AppError::Cancelled => StatusCode::CONFLICT,
         AppError::Timeout(_) => StatusCode::GATEWAY_TIMEOUT,
         AppError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
         AppError::RateLimited(_) => StatusCode::TOO_MANY_REQUESTS,
         AppError::Upstream(_) => StatusCode::BAD_GATEWAY,
-        AppError::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        AppError::QueueEntryRead(_) | AppError::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     let message = match error {
         AppError::InvalidInput(message)
@@ -237,4 +238,22 @@ pub(crate) fn application_error_response(error: sumi_app::application::AppError)
         other => other.to_string(),
     };
     HttpResponse::build(status).json(serde_json::json!({"status": "error", "message": message}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sumi_app::application::AppError;
+
+    #[test]
+    fn busy_is_rate_limited_and_closing_is_unavailable() {
+        assert_eq!(
+            application_error_response(AppError::Busy).status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(
+            application_error_response(AppError::Closing).status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
 }

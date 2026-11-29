@@ -32,6 +32,7 @@ Managed by mini-trellis. Edits outside this block are preserved.
 - Rust 编译缓存和产物必须保留在 `D:\AI\AudioPlayer` 内，包括 `target/`、Cargo home、自定义 `CARGO_TARGET_DIR`，以及 Rust 构建和测试使用的临时目录。不得因磁盘不足将这些目录改到其他盘。
 - Rust 构建和测试需要临时目录时，通过仓库脚本使用进程级路径，不修改全局环境变量。
 - 空间不足时，只核对仓库内有明确归属的可再生产物，并保留其他并行会话的数据。无法在仓库内继续时，说明阻塞，不得迁移 Rust 编译缓存。
+- 为当前任务创建的独立构建目录，应在测试或验收完成后清理，不长期保留。清理前核对目录归属，不删除共享 `target/` 或其他并行会话仍在使用的数据。
 - 同一 Git 仓库的主 checkout 与 linked worktree 共用主 checkout 下的 `target/`，使用 `scripts/cargo.ps1` 执行所有手动 Cargo 命令，避免 Cargo home 路径不同导致依赖源码路径和指纹切换。
 - 项目 Cargo home 和临时目录由仓库脚本设置到主 checkout 的 `.tmp/cargo-home` 和 `.tmp/cargo-temp`，不要直接运行 Cargo 绕过包装脚本。
 - 自定义 target 目录必须位于仓库内。CPU 特定的构建变体继续使用独立子目录，避免复用不兼容的编译产物。

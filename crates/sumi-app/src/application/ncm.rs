@@ -301,10 +301,7 @@ impl NcmService {
         cancel: super::jobs::Cancellation,
     ) -> Result<Ticket<Vec<crate::application::lyrics::LyricLine>>, AppError> {
         self.perform_cancellable(cancel, move |context| async move {
-            Ok(
-                resolution::fetch_online_lyrics_for_metadata(&context, &title, artist.as_deref())
-                    .await,
-            )
+            resolution::fetch_online_lyrics_for_metadata(&context, &title, artist.as_deref()).await
         })
     }
 
@@ -351,7 +348,7 @@ impl NcmService {
         self.perform_with_intent(false, true, move |context| async move {
             let track = resolution::resolve(&context, request, false).await?;
             context.commit(move |state| {
-                super::playback::queue_state::append_queue_entries_with_sources_to_persistent_queue(
+                super::playback::queue_order::append_queue_entries_with_sources_to_persistent_queue(
                     state, &[crate::app_database::QueueEntryInput::public(track.stream_url.clone())],
                 ).map_err(AppError::Failed)?;
                 Ok(track)
@@ -370,7 +367,7 @@ impl NcmService {
                 let path = track.stream_url.clone();
                 let (result, intent) = context
                     .commit(move |state| {
-                        let result = super::playback::queue_state::load_public_path_for_playback(
+                        let result = super::playback::load::load_public_path_for_playback(
                             state,
                             &path,
                             true,

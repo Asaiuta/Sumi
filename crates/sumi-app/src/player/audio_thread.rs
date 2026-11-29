@@ -7,21 +7,24 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod output_watchdog;
+use output_watchdog::OutputWatchdog;
+
 use cpal::traits::StreamTrait;
 use crossbeam::channel::{Receiver, RecvTimeoutError, Sender};
 
-use super::callback::LockfreeDspContext;
 use super::command_handlers::{
     handle_audio_command as handle_shared_audio_command, AudioCommandFlow, CpalCommandBackend,
     SharedAudioCommandContext,
 };
+use super::dsp::{DspContextParameters, LockfreeDspContext};
 use super::output_stream::{
     activate_started_stream, build_fallback_output_stream, build_requested_output_stream,
     detect_output_bits, prepare_playback_output, refresh_cpal_output, BuiltOutputStream,
-    DspParamRefs, OutputStreamContext, ResamplerConfig,
+    OutputStreamContext, ResamplerConfig,
 };
 use super::spectrum::SpectrumBatch;
-use super::state::{AudioCommand, PlayerState, SharedState, OUTCOME_ABANDONED};
+use super::state::{AudioCommand, PlayerState, SharedState, OUTCOME_ABANDONED, OUTCOME_ACTIVATED};
 use super::streaming::producer::{PersistentProducerHandle, ProducerReaper};
 use super::streaming::session::PersistentStreamingSession;
 #[cfg(windows)]
@@ -35,17 +38,6 @@ use crate::processor::{
 
 const PARKED_STREAM_IDLE_RELEASE_INTERVAL: Duration = Duration::from_millis(500);
 const STREAMING_SESSION_STATE_POLL_INTERVAL: Duration = Duration::from_millis(10);
-
-struct AudioThreadDspParams {
-    eq_params: Arc<AtomicIirEqParams>,
-    saturation_params: Arc<AtomicSaturationParams>,
-    crossfeed_params: Arc<AtomicCrossfeedParams>,
-    limiter_params: Arc<AtomicPeakLimiterParams>,
-    volume_params: Arc<AtomicVolumeParams>,
-    noise_shaper_params: Arc<AtomicNoiseShaperParams>,
-    dynamic_loudness_params: Arc<AtomicDynamicLoudnessParams>,
-    dynamic_loudness_telemetry: Arc<AtomicDynamicLoudnessTelemetry>,
-}
 
 pub(super) struct AudioThreadStartup {
     pub streaming_reaper: ProducerReaper,
@@ -68,57 +60,24 @@ pub(super) struct AudioThreadStartup {
     pub replaygain_reference_lufs: f64,
 }
 
-impl AudioThreadDspParams {
-    fn refs(&self) -> DspParamRefs<'_> {
-        DspParamRefs {
-            eq_params: &self.eq_params,
-            saturation_params: &self.saturation_params,
-            crossfeed_params: &self.crossfeed_params,
-            limiter_params: &self.limiter_params,
-            volume_params: &self.volume_params,
-            noise_shaper_params: &self.noise_shaper_params,
-            dynamic_loudness_params: &self.dynamic_loudness_params,
-            dynamic_loudness_telemetry: &self.dynamic_loudness_telemetry,
-        }
-    }
-}
-
 enum ThreadControl {
     Continue,
     Shutdown,
 }
 
-// Control-thread heartbeat covers startup and mid-track endpoint loss.
-struct OutputWatchdog {
-    heartbeat: u64,
-    last_activity: Instant,
-    retries: u8,
+struct DeferredStreamingInstall {
+    generation: u64,
+    settings_revision: u64,
+    autoplay: bool,
+    cached_loudness: Option<super::state::CachedLoudness>,
+    session: PersistentStreamingSession,
 }
-impl OutputWatchdog {
-    fn new() -> Self {
-        Self {
-            heartbeat: 0,
-            last_activity: Instant::now(),
-            retries: 0,
-        }
-    }
-    fn started(&mut self, now: Instant) {
-        self.last_activity = now;
-    }
-    fn stalled(&mut self, active: bool, heartbeat: u64, now: Instant) -> bool {
-        if !active || self.heartbeat != heartbeat {
-            self.heartbeat = heartbeat;
-            self.last_activity = now;
-            self.retries = 0;
-            return false;
-        }
-        if now.duration_since(self.last_activity) < Duration::from_secs(2) {
-            return false;
-        }
-        self.last_activity = now;
-        self.retries = self.retries.saturating_add(1);
-        true
-    }
+
+struct DeferredPendingStreamingInstall {
+    generation: u64,
+    preload_generation: u64,
+    metadata: crate::decoder::TrackMetadata,
+    session: PersistentStreamingSession,
 }
 
 struct AudioThreadRuntime {
@@ -132,7 +91,6 @@ struct AudioThreadRuntime {
     parked_streams: Vec<BuiltOutputStream>,
     shared_state: Arc<SharedState>,
     dsp_ctx: Arc<LockfreeDspContext>,
-    dsp_params: AudioThreadDspParams,
     loudness_state: Arc<AtomicLoudnessState>,
     spectrum_tx: Sender<SpectrumBatch>,
     phase_response: PhaseResponse,
@@ -140,6 +98,10 @@ struct AudioThreadRuntime {
     replaygain_reference_lufs: f64,
     streaming_session: Option<PersistentStreamingSession>,
     pending_streaming_session: Option<PersistentStreamingSession>,
+    deferred_streaming_install: Option<DeferredStreamingInstall>,
+    deferred_pending_streaming_install: Option<DeferredPendingStreamingInstall>,
+    retry_active_streaming_clear: bool,
+    retry_pending_streaming_clear: Option<bool>,
     streaming_reaper: ProducerReaper,
     pending_streaming_retire: Vec<PersistentProducerHandle>,
     streaming_autoplay_pending: bool,
@@ -151,10 +113,15 @@ struct AudioThreadRuntime {
 impl AudioThreadRuntime {
     fn run(&mut self) {
         loop {
+            self.retry_deferred_publications();
             let timeout = if self.eq_transition_pending
+                || self.deferred_streaming_install.is_some()
+                || self.deferred_pending_streaming_install.is_some()
+                || self.retry_active_streaming_clear
+                || self.retry_pending_streaming_clear.is_some()
                 || (self.streaming_session.is_some()
                     && (self.shared_state.state.load() == PlayerState::Playing
-                        || self.shared_state.is_loading.load(Ordering::Acquire)
+                        || self.shared_state.loading.is_loading.load(Ordering::Acquire)
                         || self.streaming_autoplay_pending))
             {
                 STREAMING_SESSION_STATE_POLL_INTERVAL
@@ -164,13 +131,17 @@ impl AudioThreadRuntime {
             match self.cmd_rx.recv_timeout(timeout) {
                 Ok(command) => {
                     self.sync_pending_swap();
+                    self.publish_manual_promote_receipt();
                     self.drain_abandoned_pending_streaming();
-                    if matches!(self.handle_audio_command(command), ThreadControl::Shutdown) {
+                    let control = self.handle_audio_command(command);
+                    self.publish_manual_promote_receipt();
+                    if matches!(control, ThreadControl::Shutdown) {
                         break;
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     self.sync_pending_swap();
+                    self.publish_manual_promote_receipt();
                     self.drain_abandoned_pending_streaming();
                     self.maintain_parked_streams();
                 }
@@ -195,11 +166,20 @@ impl AudioThreadRuntime {
         #[cfg(windows)]
         drop(self.exclusive_player.take());
         drop(self.stream.take());
-        self.shared_state.clear_active_output_stream();
-        self.clear_streaming_sessions();
-        self.retry_streaming_retire();
-        self.shared_state.drain_retired_audio_resources();
         self.release_parked_streams();
+        self.shared_state
+            .drain_retired_audio_resources_after_quiescence();
+        self.shared_state.clear_active_output_stream();
+        self.clear_streaming_sessions(false);
+        while self.retry_active_streaming_clear || self.retry_pending_streaming_clear.is_some() {
+            self.shared_state
+                .drain_retired_audio_resources_after_quiescence();
+            self.retry_deferred_publications();
+        }
+        self.publish_manual_promote_receipt();
+        self.retry_streaming_retire();
+        self.shared_state
+            .drain_retired_audio_resources_after_quiescence();
         self.shared_state.stretch.reap(true);
     }
 
@@ -208,7 +188,7 @@ impl AudioThreadRuntime {
         #[cfg(windows)]
         self.reap_finished_exclusive_output();
         let command = match command {
-            AudioCommand::InstallStreamingV2Session {
+            AudioCommand::InstallWindowedSession {
                 generation,
                 settings_revision,
                 autoplay,
@@ -216,7 +196,18 @@ impl AudioThreadRuntime {
                 session,
             } => {
                 // A fresh active session supersedes any gapless preload target.
-                self.clear_pending_streaming(true);
+                self.discard_deferred_streaming_install();
+                self.discard_deferred_pending_install();
+                if !self.clear_pending_streaming(true) {
+                    self.defer_streaming_install(
+                        generation,
+                        settings_revision,
+                        autoplay,
+                        cached_loudness,
+                        *session,
+                    );
+                    return ThreadControl::Continue;
+                }
                 self.install_streaming_session(
                     generation,
                     settings_revision,
@@ -226,12 +217,13 @@ impl AudioThreadRuntime {
                 );
                 return ThreadControl::Continue;
             }
-            AudioCommand::InstallPendingStreamingV2Session {
+            AudioCommand::InstallPendingWindowedSession {
                 generation,
                 preload_generation,
                 metadata,
                 session,
             } => {
+                self.discard_deferred_pending_install();
                 self.install_pending_streaming_session(
                     generation,
                     preload_generation,
@@ -241,7 +233,8 @@ impl AudioThreadRuntime {
                 self.drain_abandoned_pending_streaming();
                 return ThreadControl::Continue;
             }
-            AudioCommand::CancelPendingStreamingV2Session => {
+            AudioCommand::CancelPendingWindowedSession => {
+                self.discard_deferred_pending_install();
                 self.clear_pending_streaming(true);
                 return ThreadControl::Continue;
             }
@@ -250,7 +243,7 @@ impl AudioThreadRuntime {
                 let shared = Arc::clone(&self.shared_state);
                 if let Some(_publication) = shared.lock_load_publication(command.load_generation) {
                     if let Some(session) = self.streaming_session.as_ref() {
-                        let active = shared.streaming_v2_rt.load_full();
+                        let active = shared.streaming.windowed_session_rt.load_full();
                         if Arc::ptr_eq(&session.rt, &command.rt)
                             && active
                                 .as_ref()
@@ -264,7 +257,7 @@ impl AudioThreadRuntime {
             }
             AudioCommand::Seek(time) => {
                 log::info!(
-                    "v2 src-seek: Seek cmd time={time} v2_session={}",
+                    "windowed src-seek: Seek cmd time={time} windowed_session={}",
                     self.streaming_session.is_some()
                 );
                 if let Some(session) = self.streaming_session.as_ref() {
@@ -299,7 +292,6 @@ impl AudioThreadRuntime {
                 shared_state: &self.shared_state,
                 dsp_ctx: &self.dsp_ctx,
                 loudness_state: &self.loudness_state,
-                dsp_params: self.dsp_params.refs(),
                 target_lufs: &target_lufs,
                 replaygain_reference_lufs: self.replaygain_reference_lufs,
             };
@@ -326,8 +318,8 @@ impl AudioThreadRuntime {
         if replacing_track {
             // Stop keeps the loaded track seekable. A new load must retire its
             // session before publishing a different buffer/rate, including a
-            // full-buffer load that will never install another V2 session.
-            self.clear_streaming_sessions();
+            // full-buffer load that will never install another Windowed session.
+            self.clear_streaming_sessions(true);
         }
 
         match flow {
@@ -346,64 +338,80 @@ impl AudioThreadRuntime {
         session: PersistentStreamingSession,
     ) {
         let shared = Arc::clone(&self.shared_state);
+        let mut incoming = Some(session);
         let Some(_commit) = shared.lock_load_publication(generation) else {
-            self.retire_streaming_session(session);
+            self.retire_streaming_session(incoming.take().expect("incoming session"));
             return;
         };
-        #[cfg(test)]
-        shared.before_publish(super::state::PublishPoint::StreamingInstall);
-        if let Some(previous) = self.streaming_session.replace(session) {
+        let target_rt = Arc::clone(&incoming.as_ref().expect("incoming session").rt);
+        let mut previous = None;
+        let published = shared.publish_windowed_session_rt_with(Some(target_rt), || {
+            #[cfg(test)]
+            shared.before_publish(super::state::PublishPoint::StreamingInstall);
+            previous = self
+                .streaming_session
+                .replace(incoming.take().expect("incoming session"));
+            let active = self
+                .streaming_session
+                .as_ref()
+                .expect("session was just installed");
+            self.shared_state
+                .sample_rate
+                .store(u64::from(active.output_sample_rate), Ordering::Release);
+            self.shared_state
+                .channels
+                .store(active.channels as u64, Ordering::Release);
+            self.shared_state
+                .total_frames
+                .store(active.total_frames, Ordering::Release);
+            *self.shared_state.track_metadata.write() = active.metadata.clone();
+            // Keep this snapshot for later loudness refreshes as well as load-time apply.
+            *self.shared_state.current_cached_loudness.write() = cached_loudness.clone();
+            super::track_loudness::apply_loaded_track_loudness(
+                &self.workers,
+                &self.shared_state,
+                &self.loudness_state,
+                super::track_loudness::LoadedTrackLoudness {
+                    metadata: &active.metadata,
+                    cached_loudness: cached_loudness.as_ref(),
+                    samples: None,
+                    channels: active.channels,
+                    sample_rate: active.output_sample_rate,
+                    target_lufs: self.target_lufs,
+                    replaygain_reference_lufs: self.replaygain_reference_lufs,
+                },
+            );
+            self.streaming_autoplay_pending = autoplay;
+            self.streaming_ready_generation = 0;
+            self.streaming_settings_revision = settings_revision;
+            self.shared_state
+                .streaming
+                .windowed_streaming_enabled
+                .store(true, Ordering::Release);
+            self.shared_state
+                .streaming
+                .streaming_active
+                .store(true, Ordering::Release);
+        });
+        if !published {
+            self.defer_streaming_install(
+                generation,
+                settings_revision,
+                autoplay,
+                cached_loudness,
+                incoming.take().expect("unpublished session remains owned"),
+            );
+            return;
+        }
+        self.retry_active_streaming_clear = false;
+        if let Some(previous) = previous {
             self.retire_streaming_session(previous);
         }
-        let active = self
-            .streaming_session
-            .as_ref()
-            .expect("session was just installed");
-        self.shared_state
-            .sample_rate
-            .store(u64::from(active.output_sample_rate), Ordering::Release);
-        self.shared_state
-            .channels
-            .store(active.channels as u64, Ordering::Release);
-        self.shared_state
-            .total_frames
-            .store(active.total_frames, Ordering::Release);
-        *self.shared_state.track_metadata.write() = active.metadata.clone();
-        // Publish before applying: `refresh_loaded_loudness` re-reads this slot
-        // on every later settings change, and losing it would make the same
-        // track normalize on load but flat after a target-LUFS edit.
-        *self.shared_state.current_cached_loudness.write() = cached_loudness.clone();
-        super::track_loudness::apply_loaded_track_loudness(
-            &self.workers,
-            &self.shared_state,
-            &self.loudness_state,
-            super::track_loudness::LoadedTrackLoudness {
-                metadata: &active.metadata,
-                cached_loudness: cached_loudness.as_ref(),
-                samples: &Arc::new(Vec::new()),
-                channels: active.channels,
-                sample_rate: active.output_sample_rate,
-                target_lufs: self.target_lufs,
-                replaygain_reference_lufs: self.replaygain_reference_lufs,
-            },
-        );
-        self.streaming_autoplay_pending = autoplay;
-        self.streaming_ready_generation = 0;
-        self.streaming_settings_revision = settings_revision;
-        self.shared_state
-            .publish_streaming_v2_rt(Some(Arc::clone(&active.rt)));
-        self.shared_state
-            .streaming_v2_enabled
-            .store(true, Ordering::Release);
-        self.shared_state
-            .streaming_active
-            .store(true, Ordering::Release);
     }
 
-    /// Install a gapless-preloaded v2 streaming session as the pending swap
-    /// target. The callback consumes `streaming_pending_v2_rt` at the current
-    /// track's EOF; until then the session is owned here (producer parks once
-    /// the window is full, session.rs backpressure).
+    /// Install a gapless-preloaded session only after its pending RT slot has
+    /// admitted retirement of any displaced view. Pressure leaves the prior
+    /// owner and slot intact and retains this session for a later retry.
     fn install_pending_streaming_session(
         &mut self,
         generation: u64,
@@ -412,81 +420,153 @@ impl AudioThreadRuntime {
         session: PersistentStreamingSession,
     ) {
         let shared = Arc::clone(&self.shared_state);
+        let mut incoming = Some(session);
+        let mut incoming_metadata = Some(metadata);
         let Some(_publication) = shared.lock_preload_publication(preload_generation) else {
-            self.retire_streaming_session(session);
+            self.retire_streaming_session(incoming.take().expect("pending session"));
             return;
         };
-        if self.shared_state.load_generation.load(Ordering::Acquire) != generation {
+        if self
+            .shared_state
+            .loading
+            .load_generation
+            .load(Ordering::Acquire)
+            != generation
+        {
             log::debug!(
-                "v2 gapless: pending install stale (gen {} vs load {}), retiring",
+                "windowed gapless: pending install stale (gen {} vs load {}), retiring",
                 generation,
-                self.shared_state.load_generation.load(Ordering::Acquire)
+                self.shared_state
+                    .loading
+                    .load_generation
+                    .load(Ordering::Acquire)
             );
-            self.retire_streaming_session(session);
+            self.retire_streaming_session(incoming.take().expect("pending session"));
             return;
         }
-        log::debug!("v2 gapless: pending session installed (gen {})", generation);
-        if let Some(previous) = self.pending_streaming_session.replace(session) {
+
+        let pending_rt = Arc::clone(&incoming.as_ref().expect("pending session").rt);
+        let was_ready = shared
+            .preload
+            .streaming_pending_ready
+            .swap(false, Ordering::AcqRel);
+        let mut previous = None;
+        let published =
+            shared.publish_pending_windowed_session_rt_with(Some(Arc::clone(&pending_rt)), || {
+                pending_rt.publish_pending_preload_identity(
+                    super::streaming::rt_view::PendingPreloadIdentity {
+                        load_generation: generation,
+                        preload_generation,
+                        queue_entry_id: shared.pending_queue_entry_id(),
+                    },
+                );
+                previous = self
+                    .pending_streaming_session
+                    .replace(incoming.take().expect("pending session"));
+                *shared.pending_metadata.write() = incoming_metadata.take();
+                let pending = self
+                    .pending_streaming_session
+                    .as_ref()
+                    .expect("pending session was just installed");
+                shared
+                    .preload
+                    .streaming_pending_total_frames
+                    .store(pending.total_frames, Ordering::Release);
+                shared
+                    .preload
+                    .streaming_pending_generation
+                    .store(generation, Ordering::Release);
+                shared
+                    .preload
+                    .streaming_pending_channels
+                    .store(pending.channels as u64, Ordering::Release);
+                shared
+                    .preload
+                    .streaming_pending_ready
+                    .store(true, Ordering::Release);
+            });
+        if !published {
+            if shared.preload.windowed_pending_rt.load().is_some() {
+                shared
+                    .preload
+                    .streaming_pending_ready
+                    .store(was_ready, Ordering::Release);
+            }
+            self.defer_pending_streaming_install(
+                generation,
+                preload_generation,
+                incoming_metadata
+                    .take()
+                    .expect("unpublished metadata remains owned"),
+                incoming.take().expect("unpublished session remains owned"),
+            );
+            return;
+        }
+        self.retry_pending_streaming_clear = None;
+        if let Some(previous) = previous {
             self.retire_streaming_session(previous);
         }
-        *shared.pending_metadata.write() = Some(metadata);
-        let pending = self
-            .pending_streaming_session
-            .as_ref()
-            .expect("pending session was just installed");
-        pending.rt.publish_pending_preload_identity(
-            super::streaming::rt_view::PendingPreloadIdentity {
-                load_generation: generation,
-                preload_generation,
-                queue_entry_id: shared.pending_queue_entry_id(),
-            },
+        log::debug!(
+            "windowed gapless: pending session installed (gen {})",
+            generation
         );
-        self.shared_state
-            .streaming_pending_total_frames
-            .store(pending.total_frames, Ordering::Release);
-        self.shared_state
-            .streaming_pending_generation
-            .store(generation, Ordering::Release);
-        self.shared_state
-            .streaming_pending_channels
-            .store(pending.channels as u64, Ordering::Release);
-        self.shared_state
-            .streaming_pending_v2_rt
-            .store(Some(Arc::clone(&pending.rt)));
-        self.shared_state
-            .streaming_pending_ready
-            .store(true, Ordering::Release);
     }
 
-    /// Drop the pending gapless-preload session and its publication slot.
-    ///
-    /// If the callback already swapped the pending RT into the active slot
-    /// (`streaming_swap_requested`), the displaced active session is owned by
-    /// the swap-sync path and must NOT be retired here — retrying it would
-    /// kill freshly-swapped playback.
-    fn clear_pending_streaming(&mut self, retire_if_unswapped: bool) {
-        if retire_if_unswapped
-            && self
-                .shared_state
-                .streaming_swap_requested
-                .load(Ordering::Acquire)
+    /// Clear the pending preload only after the shared slot has admitted a
+    /// retirement credit. If the callback wins the slot race or capacity is full,
+    /// retain the owner and retry after the next bounded drain.
+    fn clear_pending_streaming(&mut self, retire_if_unswapped: bool) -> bool {
+        if self
+            .shared_state
+            .preload
+            .streaming_swap_requested
+            .load(Ordering::Acquire)
         {
             self.sync_pending_swap();
-            return;
+            if self.pending_streaming_session.is_none() {
+                self.retry_pending_streaming_clear = None;
+                return true;
+            }
         }
-        let removed = self.shared_state.streaming_pending_v2_rt.swap(None);
-        self.shared_state
-            .streaming_pending_ready
-            .store(false, Ordering::Release);
-        if retire_if_unswapped && removed.is_none() && self.pending_streaming_session.is_some() {
-            // The callback won the publication slot. It will publish the swap
-            // signal next; keep the sole producer owner until synchronization.
-            self.sync_pending_swap();
-            return;
+
+        let shared = Arc::clone(&self.shared_state);
+        if shared.preload.windowed_pending_rt.load().is_none() {
+            shared
+                .preload
+                .streaming_pending_ready
+                .store(false, Ordering::Release);
+            if retire_if_unswapped && self.pending_streaming_session.is_some() {
+                // The callback may have detached the slot but not yet published
+                // its swap receipt. Keep the sole producer owner until sync wins.
+                self.sync_pending_swap();
+                if self.pending_streaming_session.is_some() {
+                    self.retry_pending_streaming_clear = Some(true);
+                    return false;
+                }
+            } else if let Some(session) = self.pending_streaming_session.take() {
+                self.retire_streaming_session(session);
+            }
+            self.retry_pending_streaming_clear = None;
+            return true;
         }
-        if let Some(session) = self.pending_streaming_session.take() {
+
+        let mut removed_session = None;
+        let cleared = shared.publish_pending_windowed_session_rt_with(None, || {
+            shared
+                .preload
+                .streaming_pending_ready
+                .store(false, Ordering::Release);
+            removed_session = self.pending_streaming_session.take();
+        });
+        if !cleared {
+            self.retry_pending_streaming_clear = Some(retire_if_unswapped);
+            return false;
+        }
+        self.retry_pending_streaming_clear = None;
+        if let Some(session) = removed_session {
             self.retire_streaming_session(session);
         }
+        true
     }
 
     /// Consume a callback-requested pending→active swap (one shot per swap).
@@ -494,10 +574,11 @@ impl AudioThreadRuntime {
     /// expensive owning session so seek/maintain/retire keep working, and
     /// retire the displaced one.
     /// Consume the callback's end-of-queue abandon signal and retire any
-    /// staged v2 preload session (ledger hygiene: no dead pending window).
+    /// staged windowed preload session (ledger hygiene: no dead pending window).
     fn drain_abandoned_pending_streaming(&mut self) {
         let generation = self
             .shared_state
+            .preload
             .streaming_pending_abandon_generation
             .load(Ordering::Acquire);
         if generation == 0 {
@@ -520,11 +601,22 @@ impl AudioThreadRuntime {
         match pending_abandon_disposition(
             identity,
             generation,
-            shared.load_generation.load(Ordering::Acquire),
+            shared.loading.load_generation.load(Ordering::Acquire),
         ) {
             PendingAbandonDisposition::WaitForSession => return,
+            PendingAbandonDisposition::RetireStaleSession => {
+                if let Some(session) = self.pending_streaming_session.take() {
+                    self.retire_streaming_session(session);
+                }
+                let _ = shared
+                    .preload
+                    .streaming_pending_abandon_generation
+                    .compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire);
+                return;
+            }
             PendingAbandonDisposition::ClearStaleRequest => {
                 let _ = shared
+                    .preload
                     .streaming_pending_abandon_generation
                     .compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire);
                 return;
@@ -533,12 +625,14 @@ impl AudioThreadRuntime {
         }
         if identity.queue_entry_id != shared.pending_queue_entry_id() {
             let _ = shared
+                .preload
                 .streaming_pending_abandon_generation
                 .compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire);
             return;
         }
         let Some(_publication) = shared.lock_preload_publication(generation) else {
             let _ = shared
+                .preload
                 .streaming_pending_abandon_generation
                 .compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire);
             return;
@@ -546,6 +640,7 @@ impl AudioThreadRuntime {
         if !shared.withdraw_staged_preload() {
             self.sync_pending_swap();
             let _ = shared
+                .preload
                 .streaming_pending_abandon_generation
                 .compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire);
             return;
@@ -559,31 +654,54 @@ impl AudioThreadRuntime {
         }
         self.clear_pending_streaming(false);
         let _ = shared
+            .preload
             .streaming_pending_abandon_generation
             .compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire);
+    }
+
+    fn publish_manual_promote_receipt(&self) {
+        publish_manual_promote_receipt_for_state(&self.shared_state);
     }
 
     fn sync_pending_swap(&mut self) {
         if !self
             .shared_state
+            .preload
             .streaming_swap_requested
             .swap(false, Ordering::AcqRel)
         {
             return;
         }
         let Some(pending) = self.pending_streaming_session.take() else {
+            let (generation, phase) = self.shared_state.preload_claim_snapshot();
+            if matches!(
+                phase,
+                crate::player::PreloadClaimPhase::SwappedNatural
+                    | crate::player::PreloadClaimPhase::SwappedManual
+            ) {
+                self.shared_state.abandon_claimed_preload(generation);
+            }
             return;
         };
         self.shared_state
+            .preload
             .streaming_pending_ready
             .store(false, Ordering::Release);
-        let active = self.shared_state.streaming_v2_rt.load_full();
-        if self.shared_state.load_generation.load(Ordering::Acquire)
+        let active = self.shared_state.streaming.windowed_session_rt.load_full();
+        if self
+            .shared_state
+            .loading
+            .load_generation
+            .load(Ordering::Acquire)
             != pending.producer.generation()
             || active
                 .as_ref()
                 .is_none_or(|rt| !Arc::ptr_eq(rt, &pending.rt))
         {
+            if let Some(identity) = pending.rt.pending_preload_identity() {
+                self.shared_state
+                    .abandon_claimed_preload(identity.preload_generation);
+            }
             self.retire_streaming_session(pending);
             return;
         }
@@ -595,6 +713,11 @@ impl AudioThreadRuntime {
         if let Some(session) = self.streaming_session.as_ref() {
             session
                 .reown_window(crate::player::streaming::memory::DecodedMemoryOwner::ActiveWindow);
+            if let Some(identity) = session.rt.pending_preload_identity() {
+                let _ = self
+                    .shared_state
+                    .mark_preload_installed(identity.preload_generation);
+            }
         }
     }
 
@@ -635,25 +758,156 @@ impl AudioThreadRuntime {
         start_playback
     }
 
-    fn clear_streaming_sessions(&mut self) {
+    fn clear_active_streaming_session(&mut self) -> bool {
+        let mut previous = None;
+        let shared = Arc::clone(&self.shared_state);
+        let cleared = shared.publish_windowed_session_rt_with(None, || {
+            previous = self.streaming_session.take();
+        });
+        if !cleared {
+            return false;
+        }
+        self.retry_active_streaming_clear = false;
+        if let Some(session) = previous {
+            self.retire_streaming_session(session);
+        }
+        true
+    }
+
+    fn clear_streaming_sessions(&mut self, retire_pending_if_unswapped: bool) {
+        self.sync_pending_swap();
+        self.drain_abandoned_pending_streaming();
+        self.discard_deferred_streaming_install();
+        self.discard_deferred_pending_install();
         self.shared_state
-            .streaming_v2_enabled
+            .streaming
+            .windowed_streaming_enabled
             .store(false, Ordering::Release);
-        self.shared_state.publish_streaming_v2_rt(None);
         // A request admitted for the retiring generation must not survive it; the
         // callback would otherwise swap a pending session that no longer matches.
         self.shared_state
+            .preload
             .streaming_promote_requested
             .store(false, Ordering::Release);
         self.shared_state
+            .preload
             .streaming_promote_outcome
             .store(OUTCOME_ABANDONED, Ordering::Release);
-        self.clear_pending_streaming(true);
-        if let Some(session) = self.streaming_session.take() {
-            self.retire_streaming_session(session);
+        if !self.clear_active_streaming_session() {
+            self.retry_active_streaming_clear = true;
+        }
+        if !self.clear_pending_streaming(retire_pending_if_unswapped) {
+            self.retry_pending_streaming_clear = Some(retire_pending_if_unswapped);
         }
         self.streaming_autoplay_pending = false;
         self.streaming_ready_generation = 0;
+    }
+
+    fn defer_streaming_install(
+        &mut self,
+        generation: u64,
+        settings_revision: u64,
+        autoplay: bool,
+        cached_loudness: Option<super::state::CachedLoudness>,
+        session: PersistentStreamingSession,
+    ) {
+        if let Some(previous) = self
+            .deferred_streaming_install
+            .replace(DeferredStreamingInstall {
+                generation,
+                settings_revision,
+                autoplay,
+                cached_loudness,
+                session,
+            })
+        {
+            self.retire_streaming_session(previous.session);
+        }
+    }
+
+    fn defer_pending_streaming_install(
+        &mut self,
+        generation: u64,
+        preload_generation: u64,
+        metadata: crate::decoder::TrackMetadata,
+        session: PersistentStreamingSession,
+    ) {
+        if let Some(previous) =
+            self.deferred_pending_streaming_install
+                .replace(DeferredPendingStreamingInstall {
+                    generation,
+                    preload_generation,
+                    metadata,
+                    session,
+                })
+        {
+            self.retire_streaming_session(previous.session);
+        }
+    }
+
+    fn discard_deferred_streaming_install(&mut self) {
+        if let Some(deferred) = self.deferred_streaming_install.take() {
+            self.retire_streaming_session(deferred.session);
+        }
+    }
+
+    fn discard_deferred_pending_install(&mut self) {
+        if let Some(deferred) = self.deferred_pending_streaming_install.take() {
+            self.retire_streaming_session(deferred.session);
+        }
+    }
+    /// Retry owner-slot admissions after the bounded retirement drain. A
+    /// failed admission returns to the command loop without waiting or retaining
+    /// a publication lock.
+    fn retry_deferred_publications(&mut self) {
+        self.sync_pending_swap();
+        self.drain_abandoned_pending_streaming();
+
+        if let Some(retire_if_unswapped) = self.retry_pending_streaming_clear {
+            let _ = self.clear_pending_streaming(retire_if_unswapped);
+        }
+        if self.retry_active_streaming_clear {
+            let _ = self.clear_active_streaming_session();
+        }
+
+        if let Some(deferred) = self.deferred_pending_streaming_install.take() {
+            self.install_pending_streaming_session(
+                deferred.generation,
+                deferred.preload_generation,
+                deferred.metadata,
+                deferred.session,
+            );
+        }
+
+        if let Some(deferred) = self.deferred_streaming_install.take() {
+            if self.retry_pending_streaming_clear.is_some() {
+                self.defer_streaming_install(
+                    deferred.generation,
+                    deferred.settings_revision,
+                    deferred.autoplay,
+                    deferred.cached_loudness,
+                    deferred.session,
+                );
+                return;
+            }
+            if self
+                .shared_state
+                .loading
+                .load_generation
+                .load(Ordering::Acquire)
+                != deferred.generation
+            {
+                self.retire_streaming_session(deferred.session);
+                return;
+            }
+            self.install_streaming_session(
+                deferred.generation,
+                deferred.settings_revision,
+                deferred.autoplay,
+                deferred.cached_loudness,
+                deferred.session,
+            );
+        }
     }
 
     fn retire_streaming_session(&mut self, session: PersistentStreamingSession) {
@@ -693,7 +947,7 @@ impl AudioThreadRuntime {
         #[cfg(windows)]
         if output_request.exclusive_mode {
             if let Some(stream) = self.stream.take() {
-                let _ = stream.pause();
+                pause_output_before_drop(&stream, "switching output modes");
                 drop(stream);
             }
             self.release_parked_streams();
@@ -742,7 +996,6 @@ impl AudioThreadRuntime {
             loudness_state: &self.loudness_state,
             spectrum_tx: &self.spectrum_tx,
         };
-        let dsp_params = self.dsp_params.refs();
         let actual_output = super::settings_runtime::OutputSettingsRequest {
             device_id: if output_plan.requested_device_selected {
                 output_request.device_id
@@ -764,7 +1017,6 @@ impl AudioThreadRuntime {
         let requested = build_requested_output_stream(
             &output_plan,
             &stream_context,
-            &dsp_params,
             ResamplerConfig {
                 phase_response: self.phase_response,
                 quality: self.shared_state.resample_quality(),
@@ -782,10 +1034,15 @@ impl AudioThreadRuntime {
                 self.shared_state
                     .settings_runtime
                     .acknowledge_output(output_request, output_result);
-                let output_bits = self.shared_state.output_bits.load(Ordering::Relaxed);
+                let output_bits = self
+                    .shared_state
+                    .output_runtime
+                    .output_bits
+                    .load(Ordering::Relaxed);
                 let detected_bits = detect_output_bits(&output_plan.device, output_bits);
 
                 self.shared_state
+                    .output_runtime
                     .output_bits
                     .store(detected_bits, Ordering::Relaxed);
                 log::info!(
@@ -803,7 +1060,6 @@ impl AudioThreadRuntime {
                 let fallback = build_fallback_output_stream(
                     &output_plan,
                     &stream_context,
-                    &dsp_params,
                     ResamplerConfig {
                         phase_response: self.phase_response,
                         quality: self.shared_state.resample_quality(),
@@ -821,9 +1077,14 @@ impl AudioThreadRuntime {
                         self.shared_state
                             .settings_runtime
                             .acknowledge_output(output_request, output_result);
-                        let output_bits = self.shared_state.output_bits.load(Ordering::Relaxed);
+                        let output_bits = self
+                            .shared_state
+                            .output_runtime
+                            .output_bits
+                            .load(Ordering::Relaxed);
                         let detected_bits = detect_output_bits(&output_plan.device, output_bits);
                         self.shared_state
+                            .output_runtime
                             .output_bits
                             .store(detected_bits, Ordering::Relaxed);
 
@@ -866,8 +1127,9 @@ impl AudioThreadRuntime {
         self.reap_finished_exclusive_output();
         let shared = &self.shared_state;
         let active = shared.state.load() == PlayerState::Playing
-            && !shared.is_loading.load(Ordering::Acquire);
+            && !shared.loading.is_loading.load(Ordering::Acquire);
         let heartbeat = shared
+            .realtime_metrics
             .output_callback_activity_count
             .load(Ordering::Acquire);
         if !self
@@ -876,19 +1138,15 @@ impl AudioThreadRuntime {
         {
             return;
         }
-        if self.output_watchdog.retries > 3 {
-            *shared.load_error.write() = Some("Audio output stopped responding".to_string());
-            shared
-                .event_flags
-                .fetch_or(super::state::EVENT_LOAD_ERROR, Ordering::Release);
-            shared.state.store(PlayerState::Stopped);
+        if self.output_watchdog.retries() > 3 {
+            publish_output_stalled(shared);
         } else {
             log::warn!(
                 "Audio output stalled; rebuilding endpoint (attempt {})",
-                self.output_watchdog.retries
+                self.output_watchdog.retries()
             );
             if let Some(stream) = self.stream.take() {
-                let _ = stream.pause();
+                pause_output_before_drop(&stream, "rebuilding a stalled endpoint");
                 drop(stream);
             }
             #[cfg(windows)]
@@ -904,7 +1162,7 @@ impl AudioThreadRuntime {
         }
 
         if self.shared_state.state.load() != PlayerState::Playing
-            && !self.shared_state.is_loading.load(Ordering::Acquire)
+            && !self.shared_state.loading.is_loading.load(Ordering::Acquire)
         {
             self.release_parked_streams();
         }
@@ -918,7 +1176,7 @@ impl AudioThreadRuntime {
 
         let parked_streams = std::mem::take(&mut self.parked_streams);
         for stream in &parked_streams {
-            let _ = stream.pause();
+            pause_output_before_drop(stream, "releasing a parked endpoint");
         }
         drop(parked_streams);
         self.shared_state.mark_parked_output_streams_released(count);
@@ -926,10 +1184,32 @@ impl AudioThreadRuntime {
     }
 }
 
+fn pause_output_before_drop(stream: &BuiltOutputStream, reason: &'static str) {
+    if let Err(error) = stream.pause() {
+        log::warn!(
+            "Failed to pause output stream before {reason}; it will be dropped anyway: {error}"
+        );
+    }
+}
+
+fn publish_output_stalled(shared: &SharedState) {
+    let error = "Audio output stopped responding".to_string();
+    *shared.loading.load_error.write() = Some(error.clone());
+    shared
+        .settings_runtime
+        .acknowledge_output(*shared.settings_runtime.output_requested.read(), Err(error));
+    shared
+        .events
+        .event_flags
+        .fetch_or(super::state::EVENT_LOAD_ERROR, Ordering::Release);
+    shared.state.store(PlayerState::Stopped);
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PendingAbandonDisposition {
     WaitForSession,
     ClearStaleRequest,
+    RetireStaleSession,
     RetireSession,
 }
 
@@ -938,12 +1218,12 @@ fn pending_abandon_disposition(
     requested_generation: u64,
     current_load_generation: u64,
 ) -> PendingAbandonDisposition {
-    if identity.preload_generation < requested_generation {
-        PendingAbandonDisposition::WaitForSession
-    } else if identity.preload_generation > requested_generation
-        || identity.load_generation != current_load_generation
-    {
+    if identity.preload_generation > requested_generation {
         PendingAbandonDisposition::ClearStaleRequest
+    } else if identity.load_generation != current_load_generation {
+        PendingAbandonDisposition::RetireStaleSession
+    } else if identity.preload_generation < requested_generation {
+        PendingAbandonDisposition::WaitForSession
     } else {
         PendingAbandonDisposition::RetireSession
     }
@@ -958,13 +1238,17 @@ pub(crate) fn apply_streaming_session_state(
     let generation = session.producer.generation();
     let producer = session.rt.producer();
     if producer.decode_state == super::streaming::rt_view::StreamingDecodeState::Failed {
-        shared_state.is_loading.store(false, Ordering::Release);
+        shared_state
+            .loading
+            .is_loading
+            .store(false, Ordering::Release);
         shared_state.state.store(PlayerState::Stopped);
         *autoplay_pending = false;
-        if shared_state.load_error.read().is_none() {
-            *shared_state.load_error.write() =
+        if shared_state.loading.load_error.read().is_none() {
+            *shared_state.loading.load_error.write() =
                 Some("Audio decoding failed; see the application log".into());
             shared_state
+                .events
                 .event_flags
                 .fetch_or(super::state::EVENT_LOAD_ERROR, Ordering::Release);
         }
@@ -978,9 +1262,11 @@ pub(crate) fn apply_streaming_session_state(
     let finished =
         producer.decode_state == super::streaming::rt_view::StreamingDecodeState::EndOfStream;
     let was_finished = shared_state
+        .streaming
         .streaming_decode_finished
         .load(Ordering::Acquire);
     shared_state
+        .streaming
         .streaming_decode_finished
         .store(finished, Ordering::Release);
     if finished && !was_finished {
@@ -997,15 +1283,21 @@ pub(crate) fn apply_streaming_session_state(
     // request-returned and seek-returned ready deltas.
     shared_state.mark_streaming_ready();
     shared_state.mark_load_complete_applied();
-    shared_state.load_progress.store(100, Ordering::Relaxed);
+    shared_state
+        .loading
+        .load_progress
+        .store(100, Ordering::Relaxed);
     // The ready notification is dispatched to the application via the event
     // flags immediately below.
     shared_state.mark_streaming_ready_sent();
-    shared_state.event_flags.fetch_or(
+    shared_state.events.event_flags.fetch_or(
         super::state::EVENT_LOAD_COMPLETE | super::state::EVENT_TRACK_CHANGED,
         Ordering::Release,
     );
-    shared_state.is_loading.store(false, Ordering::Release);
+    shared_state
+        .loading
+        .is_loading
+        .store(false, Ordering::Release);
     std::mem::take(autoplay_pending)
 }
 
@@ -1069,7 +1361,7 @@ pub(crate) fn request_persistent_source_seek(
     session: &PersistentStreamingSession,
     time_secs: f64,
 ) -> u64 {
-    log::debug!("v2 src-seek: persistent path time={time_secs}");
+    log::debug!("windowed src-seek: persistent path time={time_secs}");
     // Deactivation and the command are one commit: the worker either activated
     // its applied seek before this, or finds this command and does not.
     let _commit = session.producer.lock_seek_publication();
@@ -1115,7 +1407,7 @@ pub fn audio_thread_main(startup: AudioThreadStartup) {
     } = startup;
 
     log::info!("Audio thread started, initializing cpal host...");
-    let dsp_params = AudioThreadDspParams {
+    let dsp_params = DspContextParameters {
         eq_params,
         saturation_params,
         crossfeed_params,
@@ -1127,21 +1419,18 @@ pub fn audio_thread_main(startup: AudioThreadStartup) {
     };
 
     // Keep a default output bit-depth hint for downstream components.
-    let initial_output_bits = shared_state.output_bits.load(Ordering::Relaxed).max(16);
+    let initial_output_bits = shared_state
+        .output_runtime
+        .output_bits
+        .load(Ordering::Relaxed)
+        .max(16);
     shared_state
+        .output_runtime
         .output_bits
         .store(initial_output_bits, Ordering::Relaxed);
     dsp_params.noise_shaper_params.set_bits(initial_output_bits);
 
-    let mut dsp_ctx = LockfreeDspContext::from_params(
-        Arc::clone(&dsp_params.eq_params),
-        Arc::clone(&dsp_params.saturation_params),
-        Arc::clone(&dsp_params.crossfeed_params),
-        Arc::clone(&dsp_params.limiter_params),
-        Arc::clone(&dsp_params.volume_params),
-        Arc::clone(&dsp_params.noise_shaper_params),
-        Arc::clone(&dsp_params.dynamic_loudness_params),
-    );
+    let mut dsp_ctx = LockfreeDspContext::from_params(dsp_params);
 
     dsp_ctx.eq_preamp_params = eq_preamp_params;
 
@@ -1156,8 +1445,11 @@ pub fn audio_thread_main(startup: AudioThreadStartup) {
         parked_streams: Vec::new(),
         shared_state,
         pending_streaming_session: None,
+        deferred_streaming_install: None,
+        deferred_pending_streaming_install: None,
+        retry_active_streaming_clear: false,
+        retry_pending_streaming_clear: None,
         dsp_ctx: Arc::new(dsp_ctx),
-        dsp_params,
         loudness_state,
         spectrum_tx,
         phase_response,
@@ -1174,9 +1466,87 @@ pub fn audio_thread_main(startup: AudioThreadStartup) {
     runtime.run();
 }
 
+fn publish_manual_promote_receipt_for_state(shared: &SharedState) {
+    let (generation, phase) = shared.preload_claim_snapshot();
+    let promote_generation = shared
+        .preload
+        .streaming_promote_generation
+        .load(Ordering::Acquire);
+    let outcome = if matches!(
+        phase,
+        crate::player::PreloadClaimPhase::InstalledManual
+            | crate::player::PreloadClaimPhase::InstalledNatural
+    ) {
+        OUTCOME_ACTIVATED
+    } else if phase == crate::player::PreloadClaimPhase::Cancelled
+        && promote_generation == generation
+        && shared
+            .preload
+            .streaming_promote_outcome
+            .load(Ordering::Acquire)
+            == OUTCOME_ABANDONED
+    {
+        OUTCOME_ABANDONED
+    } else {
+        return;
+    };
+    shared
+        .preload
+        .streaming_promote_outcome
+        .store(outcome, Ordering::Release);
+    if *shared.preload.manual_promote_receipt.borrow() != (generation, outcome) {
+        shared
+            .preload
+            .manual_promote_receipt
+            .send_replace((generation, outcome));
+    }
+}
+
 #[cfg(test)]
-mod watchdog_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn activated_receipt_waits_for_owner_install() {
+        let shared = SharedState::new();
+        shared.state.store(PlayerState::Playing);
+        let token = shared.begin_preload("next.wav".into(), Some(9)).unwrap();
+        let receipt = shared.preload.manual_promote_receipt.subscribe();
+        assert!(shared.arm_manual_promote(token));
+        assert_eq!(shared.claim_preload_for_activation(token), Some(true));
+        shared
+            .preload
+            .gapless_swap_pending
+            .store(true, Ordering::Release);
+        assert!(shared.mark_preload_swapped(token, true));
+
+        publish_manual_promote_receipt_for_state(&shared);
+        assert_eq!(*receipt.borrow(), (0, super::super::state::OUTCOME_IDLE));
+
+        assert_eq!(shared.mark_preload_installed(token), Some(true));
+        publish_manual_promote_receipt_for_state(&shared);
+        assert_eq!(*receipt.borrow(), (token, OUTCOME_ACTIVATED));
+    }
+
+    #[test]
+    fn terminal_output_stall_replaces_success_with_failure_acknowledgement() {
+        let shared = SharedState::new();
+        let request = *shared.settings_runtime.output_requested.read();
+        shared.settings_runtime.acknowledge_output(request, Ok(()));
+
+        publish_output_stalled(&shared);
+
+        let acknowledgement = shared
+            .settings_runtime
+            .take_output_acknowledgement()
+            .unwrap();
+        assert_eq!(acknowledgement.revision, request.revision);
+        assert_eq!(
+            acknowledgement.result,
+            Err("Audio output stopped responding".to_string())
+        );
+        assert_eq!(shared.state.load(), PlayerState::Stopped);
+    }
 
     #[test]
     fn future_abandon_token_waits_for_its_session_instead_of_being_lost() {
@@ -1197,18 +1567,9 @@ mod watchdog_tests {
             pending_abandon_disposition(identity, 8, 4),
             PendingAbandonDisposition::RetireSession
         );
-    }
-
-    #[test]
-    fn watchdog_covers_midtrack_loss_but_ignores_pause_and_activity() {
-        let mut watchdog = OutputWatchdog::new();
-        let now = Instant::now();
-        assert!(!watchdog.stalled(true, 10, now));
-        assert!(!watchdog.stalled(true, 11, now + Duration::from_secs(3)));
-        assert!(watchdog.stalled(true, 11, now + Duration::from_secs(6)));
-        assert_eq!(watchdog.retries, 1);
-        assert!(!watchdog.stalled(false, 11, now + Duration::from_secs(30)));
-        assert!(!watchdog.stalled(true, 11, now + Duration::from_secs(31)));
-        assert!(watchdog.stalled(true, 11, now + Duration::from_secs(33)));
+        assert_eq!(
+            pending_abandon_disposition(identity, 8, 5),
+            PendingAbandonDisposition::RetireStaleSession
+        );
     }
 }

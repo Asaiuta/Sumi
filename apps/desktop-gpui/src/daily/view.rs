@@ -89,9 +89,7 @@ impl DailyView {
         })
     }
 
-    fn heading(&self, cx: &mut Context<Self>) -> Div {
-        let colors = crate::theme::colors(cx);
-        let count = self.data.as_ref().map_or(0, |d| d.tracks.len());
+    fn heading_calendar(&self, accent: u32, muted: u32) -> Div {
         // Archives roll at 06:00; the "today" calendar still shows the civil date.
         let selected = self.data.as_ref().map(|d| {
             if d.day == d.today {
@@ -104,21 +102,21 @@ impl DailyView {
             .size(px(112.))
             .rounded(px(16.))
             .border_1()
-            .border_color(tint(colors.accent, 0.15))
-            .bg(tint(colors.accent, 0.08))
+            .border_color(tint(accent, 0.15))
+            .bg(tint(accent, 0.08))
             .flex_shrink_0()
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
-            .text_color(rgb(colors.accent));
-        let calendar = if let Some(date) = selected.as_deref() {
+            .text_color(rgb(accent));
+        if let Some(date) = selected.as_deref() {
             calendar
                 .child(
                     div()
                         .text_size(px(12.))
                         .line_height(px(16.))
-                        .text_color(tint(colors.muted, 0.6))
+                        .text_color(tint(muted, 0.6))
                         .child(crate::i18n::month_label(
                             date.get(5..7)
                                 .and_then(|value| value.parse().ok())
@@ -137,7 +135,7 @@ impl DailyView {
                     div()
                         .text_size(px(12.))
                         .line_height(px(16.))
-                        .text_color(tint(colors.muted, 0.6))
+                        .text_color(tint(muted, 0.6))
                         .child({
                             use chrono::Datelike;
                             chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
@@ -157,9 +155,100 @@ impl DailyView {
                         }),
                 )
         } else {
-            calendar.child(icon(Icon::CalendarDays, 32., colors.accent))
-        };
+            calendar.child(icon(Icon::CalendarDays, 32., accent))
+        }
+    }
+
+    fn heading_actions(
+        &self,
+        count: usize,
+        colors: crate::theme::Colors,
+        dates: Option<(String, Vec<String>)>,
+        date_label: String,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let owner = cx.entity().downgrade();
+        div()
+            .mt(px(4.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                ActionButton::labeled("daily-play", crate::tr!("cloud.play_all"), 36.)
+                    .icon(Icon::Play)
+                    .round()
+                    .tonal(colors.accent)
+                    .disabled(count == 0 || self.loading || self.action.is_some())
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.play(QueueAction::Play(0), false, cx)),
+                    ),
+            )
+            .child(
+                ActionButton::new(
+                    "daily-more",
+                    "assets.more",
+                    Icon::MoreHorizontal,
+                    36.,
+                    colors.ink,
+                )
+                .round()
+                .dropdown_menu(move |menu, _, _| {
+                    let reload = owner.clone();
+                    let batch = owner.clone();
+                    menu.item(MenuItem::new(crate::tr!("daily.refresh")).on_click(
+                        move |_, _, cx| {
+                            let _ = reload.update(cx, |this, cx| this.load(None, true, cx));
+                        },
+                    ))
+                    .item(
+                        MenuItem::new(crate::tr!("cloud.batch_manage"))
+                            .disabled(count == 0)
+                            .on_click(move |_, _, cx| {
+                                let _ = batch.update(cx, |this, cx| {
+                                    this.selection.enter();
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                }),
+            )
+            .child(div().flex_1())
+            .child({
+                let owner = cx.entity().downgrade();
+                ActionButton::labeled("daily-date", &date_label, 36.)
+                    .icon(Icon::CalendarDays)
+                    .round()
+                    .trailing_icon(Icon::ChevronDown)
+                    .disabled(dates.is_none())
+                    .dropdown_menu(move |mut menu, _, _| {
+                        if let Some((today, days)) = &dates {
+                            for day in days {
+                                let date = day.clone();
+                                let owner = owner.clone();
+                                menu = menu.item(
+                                    MenuItem::new(if day == today {
+                                        crate::tr!("daily.today").into()
+                                    } else {
+                                        day.clone()
+                                    })
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            let _ = owner.update(cx, |this, cx| {
+                                                this.load(Some(date.clone()), false, cx)
+                                            });
+                                        },
+                                    ),
+                                );
+                            }
+                        }
+                        menu
+                    })
+            })
+    }
+
+    fn heading(&self, cx: &mut Context<Self>) -> Div {
+        let colors = crate::theme::colors(cx);
+        let count = self.data.as_ref().map_or(0, |d| d.tracks.len());
         let dates = self.data.as_ref().map(|d| {
             let mut days = d.days.clone();
             if !days.contains(&d.today) {
@@ -173,6 +262,12 @@ impl DailyView {
             .filter(|d| d.day != d.today)
             .map(|d| crate::i18n::date_label(&d.day, crate::i18n::Locale::current()))
             .unwrap_or_else(|| crate::tr!("daily.today").into());
+        let subtitle = self
+            .data
+            .as_ref()
+            .filter(|d| d.day != d.today)
+            .map(|d| d.day.clone())
+            .unwrap_or_else(|| crate::tr!("daily.based_on_your_music_taste").into());
         div()
             .px(px(20.))
             .pt(px(8.))
@@ -181,7 +276,7 @@ impl DailyView {
             .flex()
             .items_center()
             .gap(px(20.))
-            .child(calendar)
+            .child(self.heading_calendar(colors.accent, colors.muted))
             .child(
                 div()
                     .flex_1()
@@ -217,102 +312,9 @@ impl DailyView {
                             .text_size(px(14.))
                             .line_height(px(20.))
                             .text_color(tint(colors.muted, 0.7))
-                            .child(
-                                self.data
-                                    .as_ref()
-                                    .filter(|d| d.day != d.today)
-                                    .map(|d| d.day.clone())
-                                    .unwrap_or_else(|| {
-                                        crate::tr!("daily.based_on_your_music_taste").into()
-                                    }),
-                            ),
+                            .child(subtitle),
                     )
-                    .child(
-                        div()
-                            .mt(px(4.))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                ActionButton::labeled(
-                                    "daily-play",
-                                    crate::tr!("cloud.play_all"),
-                                    36.,
-                                )
-                                .icon(Icon::Play)
-                                .round()
-                                .tonal(colors.accent)
-                                .disabled(count == 0 || self.loading || self.action.is_some())
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| this.play(QueueAction::Play(0), false, cx),
-                                )),
-                            )
-                            .child(
-                                ActionButton::new(
-                                    "daily-more",
-                                    "assets.more",
-                                    Icon::MoreHorizontal,
-                                    36.,
-                                    colors.ink,
-                                )
-                                .round()
-                                .dropdown_menu(
-                                    move |menu, _, _| {
-                                        let reload = owner.clone();
-                                        let batch = owner.clone();
-                                        menu.item(
-                                            MenuItem::new(crate::tr!("daily.refresh")).on_click(
-                                                move |_, _, cx| {
-                                                    let _ = reload.update(cx, |this, cx| {
-                                                        this.load(None, true, cx)
-                                                    });
-                                                },
-                                            ),
-                                        )
-                                        .item(
-                                            MenuItem::new(crate::tr!("cloud.batch_manage"))
-                                                .disabled(count == 0)
-                                                .on_click(move |_, _, cx| {
-                                                    let _ = batch.update(cx, |this, cx| {
-                                                        this.selection.enter();
-                                                        cx.notify();
-                                                    });
-                                                }),
-                                        )
-                                    },
-                                ),
-                            )
-                            .child(div().flex_1())
-                            .child({
-                                let owner = cx.entity().downgrade();
-                                ActionButton::labeled("daily-date", &date_label, 36.)
-                                    .icon(Icon::CalendarDays)
-                                    .round()
-                                    .trailing_icon(Icon::ChevronDown)
-                                    .disabled(dates.is_none())
-                                    .dropdown_menu(move |mut menu, _, _| {
-                                        if let Some((today, days)) = &dates {
-                                            for day in days {
-                                                let date = day.clone();
-                                                let owner = owner.clone();
-                                                menu = menu.item(
-                                                    MenuItem::new(if day == today {
-                                                        crate::tr!("daily.today").into()
-                                                    } else {
-                                                        day.clone()
-                                                    })
-                                                    .on_click(move |_, _, cx| {
-                                                        let _ = owner.update(cx, |this, cx| {
-                                                            this.load(Some(date.clone()), false, cx)
-                                                        });
-                                                    }),
-                                                );
-                                            }
-                                        }
-                                        menu
-                                    })
-                            }),
-                    ),
+                    .child(self.heading_actions(count, colors, dates, date_label, cx)),
             )
     }
 }
@@ -320,13 +322,7 @@ impl Render for DailyView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.data.as_ref().map_or(0, |d| d.tracks.len());
         let current_song = (count > 0)
-            .then(|| {
-                self.client
-                    .playback
-                    .lock()
-                    .ok()
-                    .and_then(|playback| playback.track_id)
-            })
+            .then(|| self.client.state.snapshot().playback.track_id)
             .flatten();
         self.scroll
             .sync(count, 1, px(crate::track_row::row_height(cx)));
