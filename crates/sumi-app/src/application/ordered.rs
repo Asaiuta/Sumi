@@ -87,12 +87,13 @@ impl OrderedJobs {
         let (reply, result) = oneshot::channel();
         let failure = Arc::clone(&self.failure);
         let work = Box::new(move || {
-            let _permit = permit;
             let outcome = catch_unwind(AssertUnwindSafe(operation)).unwrap_or_else(|_| {
                 let error = AppError::Failed(format!("Ordered operation {id} panicked"));
                 failure.lock().get_or_insert_with(|| error.clone());
                 Err(error)
             });
+            // Completion makes the slot available before waking the caller.
+            drop(permit);
             let _ = reply.send(outcome);
         });
         sender.try_send(work).map_err(|error| match error {

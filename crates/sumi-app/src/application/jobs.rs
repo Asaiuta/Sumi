@@ -157,7 +157,6 @@ impl Jobs {
         let cancel = self.cancel.clone();
         state.tasks.spawn_on(
             async move {
-                let _permit = permit;
                 let outcome = if cancel_on_close {
                     tokio::select! {
                         biased;
@@ -167,6 +166,8 @@ impl Jobs {
                 } else {
                     operation.await
                 };
+                // A caller may submit more work as soon as its ticket resolves.
+                drop(permit);
                 let _ = sender.send(outcome);
             },
             &self.runtime,
@@ -188,10 +189,11 @@ impl Jobs {
         let cancel = self.cancel.clone();
         state.tasks.spawn_blocking_on(
             move || {
-                let _permit = permit;
                 // Accepted persistence work must still execute during drain.
                 // Read-only/decode closures opt into cancellation via the token.
                 let outcome = operation(cancel);
+                // A caller may submit more work as soon as its ticket resolves.
+                drop(permit);
                 let _ = sender.send(outcome);
             },
             &self.runtime,
@@ -262,7 +264,7 @@ mod tests {
             jobs.spawn(async { Ok(()) }),
             Err(AppError::Closing)
         ));
-        assert_eq!(pending.result().await, Err(AppError::Cancelled));
+        assert!(matches!(pending.result().await, Err(AppError::Cancelled)));
         jobs.drain().await.unwrap();
     }
 
@@ -288,7 +290,7 @@ mod tests {
         release.send(()).unwrap();
         jobs.drain().await.unwrap();
         assert!(finished.load(Ordering::Acquire));
-        assert_eq!(ticket.result().await, Ok(42));
+        assert_eq!(ticket.result().await.unwrap(), 42);
     }
 
     #[tokio::test]
@@ -308,7 +310,7 @@ mod tests {
             .unwrap();
         start.await.unwrap();
         jobs.drain().await.unwrap();
-        assert_eq!(ticket.result().await, Err(AppError::Cancelled));
+        assert!(matches!(ticket.result().await, Err(AppError::Cancelled)));
         assert!(!published.load(Ordering::Acquire));
     }
 
@@ -331,7 +333,7 @@ mod tests {
         assert!(matches!(failed.result().await, Err(AppError::Failed(_))));
         // The next admission reaps the failed task, then accepts fresh work.
         let next = jobs.spawn(async { Ok(42) }).unwrap();
-        assert_eq!(next.result().await, Ok(42));
+        assert_eq!(next.result().await.unwrap(), 42);
         assert!(!jobs.cancellation().is_cancelled());
         assert!(matches!(jobs.drain().await, Err(AppError::Failed(_))));
     }
