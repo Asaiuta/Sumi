@@ -2,10 +2,10 @@
 use crate::theme::tokens;
 use crate::{
     assets::{Icon, icon},
-    client::Client,
     controls::tint,
     local_catalog::Collection,
     navigation::{Navigate, Route},
+    service_adapter::Client,
     theme::*,
 };
 use gpui_kit::{prelude::FluentBuilder, *};
@@ -33,7 +33,7 @@ impl Sort {
 pub struct CollectionsView {
     client: Arc<Client>,
     collections: Arc<crate::local_catalog::Collections>,
-    status: crate::client::CatalogStatus,
+    status: crate::service_adapter::CatalogStatus,
     route: Route,
     sort: Sort,
     indices: Vec<usize>,

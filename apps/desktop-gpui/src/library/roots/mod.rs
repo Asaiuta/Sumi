@@ -4,7 +4,7 @@ mod data;
 mod tests;
 mod view;
 
-use crate::client::Client;
+use crate::service_adapter::Client;
 use gpui_kit::*;
 use std::sync::Arc;
 

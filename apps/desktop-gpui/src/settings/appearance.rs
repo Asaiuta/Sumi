@@ -2,6 +2,10 @@ use super::*;
 
 impl SettingsView {
     pub(super) fn appearance(&self, window: &mut Window, cx: &mut App) -> Vec<Section> {
+        let ratio = cx.global::<Preferences>().cover_ratio;
+        slider::sync(&self.ratio.state, ratio, window, cx);
+        self.custom_color
+            .update(cx, |field, cx| field.configure(self.scale, window, cx));
         vec![
             self.appearance_theme(window, cx),
             self.appearance_fonts(window, cx),
@@ -16,28 +20,21 @@ impl SettingsView {
         use preferences::ColorMode;
         let mode = cx.global::<Preferences>().color_mode;
         let modes = [ColorMode::Light, ColorMode::Dark, ColorMode::System];
-        let custom = self
-            .lazy_row(
-                "settings.custom_theme_color",
-                crate::tr!("settings.primary_color_used_by_the_custom_source"),
-                |_, _| self.custom_color.clone(),
-                cx,
-                window,
-            )
-            .child_of(
-                "settings.theme_color_source",
-                SettingVisibility::CustomTheme,
-            );
+        let custom = self.row(
+            settings::CUSTOM_THEME_COLOR,
+            |_, _| self.custom_color.clone(),
+            cx,
+            window,
+        );
         self.section(
             "settings.theme",
             [
-                self.lazy_row(
-                    "settings.theme_mode",
-                    crate::tr!("settings.application_color_theme"),
+                self.row(
+                    settings::THEME_MODE,
                     |_window, _cx| {
                         crate::select_field::SelectField::new(
                             "theme-mode",
-                            crate::tr!("settings.theme_mode"),
+                            crate::i18n::text(settings::THEME_MODE.key),
                             &[
                                 crate::tr!("settings.light"),
                                 crate::tr!("settings.dark"),
@@ -53,13 +50,12 @@ impl SettingsView {
                     cx,
                     window,
                 ),
-                self.lazy_row(
-                    "settings.theme_color_source",
-                    crate::tr!("settings.how_the_theme_color_is_determined"),
+                self.row(
+                    settings::THEME_COLOR_SOURCE,
                     |_window, cx| {
                         crate::select_field::SelectField::new(
                             "theme-source",
-                            crate::tr!("settings.theme_color_source"),
+                            crate::i18n::text(settings::THEME_COLOR_SOURCE.key),
                             &[
                                 crate::tr!("settings.default_color"),
                                 crate::tr!("settings.custom_color"),
@@ -81,10 +77,7 @@ impl SettingsView {
                 custom,
                 self.toggle(
                     "global-tint",
-                    (
-                        "settings.global_tint",
-                        crate::tr!("settings.apply_theme_color_tint_to_the_entire_interface"),
-                    ),
+                    settings::GLOBAL_TINT,
                     |p| p.global_tint,
                     |p, v| p.global_tint = v,
                     window,
@@ -99,11 +92,8 @@ impl SettingsView {
         let fonts = self.fonts.clone();
         self.section(
             "settings.fonts",
-            [self.lazy_row(
-                "settings.font_settings",
-                crate::tr!(
-                    "settings.configure_fonts_for_the_app_lyrics_and_external_lyric_windows"
-                ),
+            [self.row(
+                settings::FONT_SETTINGS,
                 |_window, cx| {
                     crate::controls::ActionButton::labeled(
                         "configure-fonts",
@@ -132,13 +122,12 @@ impl SettingsView {
         self.section(
             "settings.layout",
             [
-                self.lazy_row(
-                    "settings.song_list_style",
-                    crate::tr!("settings.display_density_of_song_lists"),
+                self.row(
+                    settings::SONG_LIST_STYLE,
                     |_window, cx| {
                         crate::select_field::SelectField::new(
                             "track-density",
-                            crate::tr!("settings.song_list_style"),
+                            crate::i18n::text(settings::SONG_LIST_STYLE.key),
                             &[
                                 crate::tr!("settings.comfortable"),
                                 crate::tr!("settings.compact"),
@@ -155,10 +144,7 @@ impl SettingsView {
                 ),
                 self.toggle(
                     "collapsed-sidebar",
-                    (
-                        "settings.collapse_sidebar",
-                        crate::tr!("settings.collapse_the_sidebar_to_icon_only_mode"),
-                    ),
+                    settings::COLLAPSE_SIDEBAR,
                     |p| p.collapsed_sidebar,
                     |p, v| p.collapsed_sidebar = v,
                     window,
@@ -166,12 +152,7 @@ impl SettingsView {
                 ),
                 self.toggle(
                     "sidebar-playlist-cover",
-                    (
-                        "settings.show_playlist_covers",
-                        crate::tr!(
-                            "settings.show_playlist_covers_instead_of_default_icons_in_the_sidebar"
-                        ),
-                    ),
+                    settings::SHOW_PLAYLIST_COVERS,
                     |p| p.sidebar_playlist_cover,
                     |p, v| p.sidebar_playlist_cover = v,
                     window,
@@ -185,23 +166,19 @@ impl SettingsView {
     fn appearance_motion(&self, window: &mut Window, cx: &mut App) -> Section {
         let reduce = self.toggle(
             "reduce-motion",
-            (
-                "settings.reduce_motion",
-                crate::tr!("settings.reduce_interface_motion_and_resource_usage"),
-            ),
+            settings::REDUCE_MOTION,
             |p| p.reduce_motion,
             |p, v| p.reduce_motion = v,
             window,
             cx,
         );
         let fade = cx.global::<Preferences>().route_fade;
-        let route = self.lazy_row(
-            "settings.page_transition",
-            crate::tr!("settings.animation_effect_when_switching_pages"),
+        let route = self.row(
+            settings::PAGE_TRANSITION,
             |_window, _cx| {
                 crate::select_field::SelectField::new(
                     "route-transition",
-                    crate::tr!("settings.page_transition"),
+                    crate::i18n::text(settings::PAGE_TRANSITION.key),
                     &[crate::tr!("settings.none"), crate::tr!("settings.fade")],
                     usize::from(fade),
                 )
@@ -215,13 +192,12 @@ impl SettingsView {
     }
 
     fn appearance_bar(&self, window: &mut Window, cx: &mut App) -> Section {
-        let time = self.lazy_row(
-            "settings.time_display_format",
-            crate::tr!("settings.how_to_display_time_in_the_player_bar_and_full_player_click_to"),
+        let time = self.row(
+            settings::TIME_DISPLAY_FORMAT,
             |_window, cx| {
                 crate::select_field::SelectField::new(
                     "time-format",
-                    crate::tr!("settings.time_display_format"),
+                    crate::i18n::text(settings::TIME_DISPLAY_FORMAT.key),
                     &preferences::TimeFormat::labels(),
                     cx.global::<Preferences>().time_format.index(),
                 )
@@ -233,28 +209,20 @@ impl SettingsView {
             cx,
             window,
         );
-        let progress_lyrics = self
-            .toggle(
-                "progress-lyrics",
-                (
-                    "settings.show_lyric_in_tooltip",
-                    crate::tr!("settings.display_the_current_lyric_line_in_the_progress_tooltip"),
-                ),
-                |p| p.progress_lyrics,
-                |p, v| p.progress_lyrics = v,
-                window,
-                cx,
-            )
-            .child_of(
-                "settings.show_progress_tooltip",
-                SettingVisibility::ProgressTooltip,
-            );
+        let progress_lyrics = self.toggle(
+            "progress-lyrics",
+            settings::SHOW_LYRIC_IN_TOOLTIP,
+            |p| p.progress_lyrics,
+            |p, v| p.progress_lyrics = v,
+            window,
+            cx,
+        );
         self.section(
             "settings.player_bar",
             [
                 self.toggle(
                     "bar-lyrics",
-                    ("settings.show_lyric_while_playing", crate::tr!("settings.replace_artist_name_with_current_lyric_in_the_bottom_player_ba")),
+                    settings::SHOW_LYRIC_WHILE_PLAYING,
                     |p| p.bar_lyrics,
                     |p, v| p.bar_lyrics = v,
                     window,
@@ -262,7 +230,7 @@ impl SettingsView {
                 ),
                 self.toggle(
                     "progress-tooltip",
-                    ("settings.show_progress_tooltip", crate::tr!("settings.show_a_tooltip_when_dragging_the_progress_bar")),
+                    settings::SHOW_PROGRESS_TOOLTIP,
                     |p| p.progress_tooltip,
                     |p, v| p.progress_tooltip = v,
                     window,
@@ -271,7 +239,7 @@ impl SettingsView {
                 progress_lyrics,
                 self.toggle(
                     "snap-to-lyric",
-                    ("settings.snap_to_nearest_lyric", crate::tr!("settings.automatically_snap_to_the_nearest_lyric_line_when_adjusting_pr")),
+                    settings::SNAP_TO_NEAREST_LYRIC,
                     |p| p.snap_to_lyric,
                     |p, v| p.snap_to_lyric = v,
                     window,
@@ -284,13 +252,12 @@ impl SettingsView {
     }
 
     fn appearance_player(&self, window: &mut Window, cx: &mut App) -> Section {
-        let ratio = self.lazy_row(
-            "settings.cover_lyrics_ratio",
-            crate::tr!("settings.width_ratio_of_artwork_and_lyrics_in_the_player"),
+        let ratio = self.row(
+            settings::COVER_LYRICS_RATIO,
             |_window, _cx| {
                 super::slider::SettingSlider::new(
                     &self.ratio.state,
-                    crate::tr!("settings.cover_lyrics_ratio"),
+                    crate::i18n::text(settings::COVER_LYRICS_RATIO.key),
                     &[0.3, 0.45, 0.6],
                 )
                 .percent()
@@ -302,13 +269,12 @@ impl SettingsView {
         self.section(
             "settings.player_view",
             [
-                self.lazy_row(
-                    "settings.player_background",
-                    crate::tr!("settings.background_type_of_the_full_screen_player"),
+                self.row(
+                    settings::PLAYER_BACKGROUND,
                     |_window, cx| {
                         crate::select_field::SelectField::new(
                             "player-background",
-                            crate::tr!("settings.player_background"),
+                            crate::i18n::text(settings::PLAYER_BACKGROUND.key),
                             &preferences::PlayerBackground::labels(),
                             cx.global::<Preferences>().player_background.index(),
                         )
@@ -322,13 +288,12 @@ impl SettingsView {
                     cx,
                     window,
                 ),
-                self.lazy_row(
-                    "settings.artwork_layout",
-                    crate::tr!("settings.how_artwork_appears_in_the_full_player"),
+                self.row(
+                    settings::ARTWORK_LAYOUT,
                     |_window, cx| {
                         crate::select_field::SelectField::new(
                             "cover-layout",
-                            crate::tr!("settings.artwork_layout"),
+                            crate::i18n::text(settings::ARTWORK_LAYOUT.key),
                             &[
                                 crate::tr!("collections.default"),
                                 crate::tr!("settings.fullscreen_cover"),
@@ -346,12 +311,7 @@ impl SettingsView {
                 ratio,
                 self.toggle(
                     "auto-center",
-                    (
-                        "settings.auto_center_cover",
-                        crate::tr!(
-                            "settings.center_cover_and_hide_lyric_area_when_no_lyrics_available"
-                        ),
-                    ),
+                    settings::AUTO_CENTER_COVER,
                     |p| p.auto_center_cover,
                     |p, v| p.auto_center_cover = v,
                     window,
@@ -359,10 +319,7 @@ impl SettingsView {
                 ),
                 self.toggle(
                     "follow-cover-color",
-                    (
-                        "settings.follow_cover_color",
-                        crate::tr!("settings.lyric_color_follows_the_current_cover_art"),
-                    ),
+                    settings::FOLLOW_COVER_COLOR,
                     |p| p.follow_cover_color,
                     |p, v| p.follow_cover_color = v,
                     window,
@@ -370,12 +327,7 @@ impl SettingsView {
                 ),
                 self.toggle(
                     "auto-immersive",
-                    (
-                        "settings.auto_immersive_mode",
-                        crate::tr!(
-                            "settings.hide_top_bottom_bars_and_the_cursor_when_the_mouse_is_idle_or"
-                        ),
-                    ),
+                    settings::AUTO_IMMERSIVE_MODE,
                     |p| p.auto_immersive,
                     |p, v| p.auto_immersive = v,
                     window,
@@ -385,4 +337,112 @@ impl SettingsView {
             cx,
         )
     }
+}
+
+describe_settings! {
+    THEME_MODE = Setting::text(
+        Category::Appearance,
+        "settings.theme_mode",
+        "settings.application_color_theme",
+    );
+    THEME_COLOR_SOURCE = Setting::text(
+        Category::Appearance,
+        "settings.theme_color_source",
+        "settings.how_the_theme_color_is_determined",
+    );
+    CUSTOM_THEME_COLOR = Setting::text(
+        Category::Appearance,
+        "settings.custom_theme_color",
+        "settings.primary_color_used_by_the_custom_source",
+    ).child_of(THEME_COLOR_SOURCE, SettingVisibility::CustomTheme);
+    GLOBAL_TINT = Setting::text(
+        Category::Appearance,
+        "settings.global_tint",
+        "settings.apply_theme_color_tint_to_the_entire_interface",
+    );
+    FONT_SETTINGS = Setting::text(
+        Category::Appearance,
+        "settings.font_settings",
+        "settings.configure_fonts_for_the_app_lyrics_and_external_lyric_windows",
+    );
+    SONG_LIST_STYLE = Setting::text(
+        Category::Appearance,
+        "settings.song_list_style",
+        "settings.display_density_of_song_lists",
+    );
+    COLLAPSE_SIDEBAR = Setting::text(
+        Category::Appearance,
+        "settings.collapse_sidebar",
+        "settings.collapse_the_sidebar_to_icon_only_mode",
+    );
+    SHOW_PLAYLIST_COVERS = Setting::text(
+        Category::Appearance,
+        "settings.show_playlist_covers",
+        "settings.show_playlist_covers_instead_of_default_icons_in_the_sidebar",
+    );
+    REDUCE_MOTION = Setting::text(
+        Category::Appearance,
+        "settings.reduce_motion",
+        "settings.reduce_interface_motion_and_resource_usage",
+    );
+    PAGE_TRANSITION = Setting::text(
+        Category::Appearance,
+        "settings.page_transition",
+        "settings.animation_effect_when_switching_pages",
+    );
+    SHOW_LYRIC_WHILE_PLAYING = Setting::text(
+        Category::Appearance,
+        "settings.show_lyric_while_playing",
+        "settings.replace_artist_name_with_current_lyric_in_the_bottom_player_ba",
+    );
+    SHOW_PROGRESS_TOOLTIP = Setting::text(
+        Category::Appearance,
+        "settings.show_progress_tooltip",
+        "settings.show_a_tooltip_when_dragging_the_progress_bar",
+    );
+    SHOW_LYRIC_IN_TOOLTIP = Setting::text(
+        Category::Appearance,
+        "settings.show_lyric_in_tooltip",
+        "settings.display_the_current_lyric_line_in_the_progress_tooltip",
+    ).child_of(SHOW_PROGRESS_TOOLTIP, SettingVisibility::ProgressTooltip);
+    SNAP_TO_NEAREST_LYRIC = Setting::text(
+        Category::Appearance,
+        "settings.snap_to_nearest_lyric",
+        "settings.automatically_snap_to_the_nearest_lyric_line_when_adjusting_pr",
+    );
+    TIME_DISPLAY_FORMAT = Setting::text(
+        Category::Appearance,
+        "settings.time_display_format",
+        "settings.how_to_display_time_in_the_player_bar_and_full_player_click_to",
+    );
+    PLAYER_BACKGROUND = Setting::text(
+        Category::Appearance,
+        "settings.player_background",
+        "settings.background_type_of_the_full_screen_player",
+    );
+    ARTWORK_LAYOUT = Setting::text(
+        Category::Appearance,
+        "settings.artwork_layout",
+        "settings.how_artwork_appears_in_the_full_player",
+    );
+    COVER_LYRICS_RATIO = Setting::text(
+        Category::Appearance,
+        "settings.cover_lyrics_ratio",
+        "settings.width_ratio_of_artwork_and_lyrics_in_the_player",
+    );
+    AUTO_CENTER_COVER = Setting::text(
+        Category::Appearance,
+        "settings.auto_center_cover",
+        "settings.center_cover_and_hide_lyric_area_when_no_lyrics_available",
+    );
+    FOLLOW_COVER_COLOR = Setting::text(
+        Category::Appearance,
+        "settings.follow_cover_color",
+        "settings.lyric_color_follows_the_current_cover_art",
+    );
+    AUTO_IMMERSIVE_MODE = Setting::text(
+        Category::Appearance,
+        "settings.auto_immersive_mode",
+        "settings.hide_top_bottom_bars_and_the_cursor_when_the_mouse_is_idle_or",
+    );
 }

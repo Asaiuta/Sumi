@@ -4,7 +4,7 @@ use super::{
 };
 use crate::lyric_timing::Wake;
 use crate::theme::tokens;
-use crate::{client::Lyrics, model::LyricLine};
+use crate::{model::LyricLine, service_adapter::Lyrics};
 
 type RowSample = (usize, f32, f32, f32, f32);
 

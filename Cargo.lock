@@ -2935,8 +2935,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre-apple"
 version = "0.3.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a460605ec4e8cbcc9b213462a84b1d6cc3efe4ed8f0e18669659f07b2d5c6aec"
 dependencies = [
  "anyhow",
  "async-task",
@@ -3037,8 +3035,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre-linux"
 version = "0.3.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54bab418d0b7c027af9495f278619b46887362b3bd6446e246c87c5b0fa167df"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -7500,7 +7496,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
-name = "sumi-app"
+name = "sumi-api-server"
+version = "0.1.0"
+dependencies = [
+ "actix-cors",
+ "actix-rt",
+ "actix-web",
+ "actix-ws",
+ "audio-runtime-paths",
+ "dotenv",
+ "log",
+ "ncm-api-rs",
+ "parking_lot",
+ "percent-encoding",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sumi-application",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "sumi-application"
 version = "2.0.0"
 dependencies = [
  "arc-swap",
@@ -7512,8 +7531,6 @@ dependencies = [
  "cpal",
  "crc32fast",
  "crossbeam",
- "dotenv",
- "ebur128",
  "encoding_rs",
  "env_logger",
  "futures-util",
@@ -7532,7 +7549,6 @@ dependencies = [
  "rand 0.8.8",
  "reqwest",
  "rusqlite",
- "rustfft",
  "serde",
  "serde_json",
  "sha1",
@@ -7547,25 +7563,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "sumi-audio-server"
+name = "sumi-bench"
 version = "0.1.0"
 dependencies = [
- "actix-cors",
- "actix-rt",
- "actix-web",
- "actix-ws",
- "audio-runtime-paths",
- "log",
- "ncm-api-rs",
- "parking_lot",
- "percent-encoding",
+ "cpal",
+ "crossbeam",
+ "ebur128",
+ "hex",
+ "image",
+ "jwalk",
  "rand 0.8.8",
+ "rusqlite",
+ "rustfft",
  "serde",
  "serde_json",
- "serde_urlencoded",
- "sumi-app",
+ "sha2 0.10.9",
+ "sumi-application",
  "tokio",
- "url",
 ]
 
 [[package]]
@@ -7593,7 +7607,7 @@ dependencies = [
  "rust-i18n",
  "serde",
  "serde_json",
- "sumi-app",
+ "sumi-application",
  "sumi-mcp",
  "tokio",
  "tokio-util",
@@ -7618,7 +7632,7 @@ dependencies = [
  "serde",
  "serde_json",
  "subtle",
- "sumi-app",
+ "sumi-application",
  "tokio",
  "tokio-util",
 ]

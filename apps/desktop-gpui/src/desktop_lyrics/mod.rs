@@ -9,9 +9,9 @@ use crate::lyric_timing as timing;
 mod toolbar;
 
 use crate::{
-    client::{Client, Lyrics},
     model::Playback,
     preferences::{self, Preferences},
+    service_adapter::{Client, Lyrics},
 };
 use gpui_kit::{base::motion, prelude::FluentBuilder, *};
 use std::{

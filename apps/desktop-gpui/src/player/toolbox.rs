@@ -1,9 +1,9 @@
 //! Owns mutually exclusive player tools and their synchronous focus handoff.
 use super::{ab_loop, equalizer, fm, output_info, sleep_timer, speed};
-use crate::client::Client;
+use crate::service_adapter::Client;
 use gpui_kit::*;
 use std::sync::Arc;
-use sumi_app::application::ncm::radio::FmOptions;
+use sumi_application::application::ncm::radio::FmOptions;
 
 pub(super) enum Tool {
     Output,

@@ -1,0 +1,167 @@
+{
+  "crate": "gpui-pre-linux-0.3.12",
+  "archive_sha256": "54bab418d0b7c027af9495f278619b46887362b3bd6446e246c87c5b0fa167df",
+  "zed_revision": "d2a4fb6ded7c470be25d1541281da3882495b65b",
+  "files": [
+    {
+      "path": "Cargo.lock",
+      "size": 166545,
+      "sha256": "ee231c769f3a37c62a1b7618ca987a3cb9ae4992f3b1d721961af9a6550a48d3"
+    },
+    {
+      "path": "Cargo.toml",
+      "size": 7423,
+      "sha256": "4d7f4ced0337111de27421f163469dcdcd3a4f71831dec6757fbe3798e5fe622"
+    },
+    {
+      "path": "Cargo.toml.orig",
+      "size": 3337,
+      "sha256": "6b0a0ae800613e42eda50d290f74619ac96e6d380deb7cda996b3962865e3751"
+    },
+    {
+      "path": "LICENSE-APACHE",
+      "size": 10768,
+      "sha256": "752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a"
+    },
+    {
+      "path": "src/gpui_linux.rs",
+      "size": 120,
+      "sha256": "f250608a03f8465a0479c5a78800ed28c43c5354f909d5e25f427f588fe14507"
+    },
+    {
+      "path": "src/linux/dispatcher.rs",
+      "size": 12274,
+      "sha256": "ad54b0169239a2e8fef273a2eff73b50fe565b954fc423b8a1b430b302822363"
+    },
+    {
+      "path": "src/linux/display_connection.rs",
+      "size": 8392,
+      "sha256": "f42775d55eb9410f9e9d8ba0285fca4e7c4ea6669c7949910fb768b1d19ad189"
+    },
+    {
+      "path": "src/linux/headless/window.rs",
+      "size": 5941,
+      "sha256": "b2c15ac54c42a8943a20be86df26e508411f2690aeb3a36f4a88506163dd1503"
+    },
+    {
+      "path": "src/linux/headless.rs",
+      "size": 1181,
+      "sha256": "eff630b013ffbf984f050970dc3c6c686bb2d85680bc364934be750a46b15666"
+    },
+    {
+      "path": "src/linux/keyboard.rs",
+      "size": 408,
+      "sha256": "9d25b21ec5530c3e66e40196a924f12aa89cfe6075b5a769feff65dfcfde0a88"
+    },
+    {
+      "path": "src/linux/platform.rs",
+      "size": 83417,
+      "sha256": "ed51476a3dbf0842a27f6a0f3a0aac3d28d646b7e887cc201c0ee66b603bac13"
+    },
+    {
+      "path": "src/linux/power.rs",
+      "size": 9592,
+      "sha256": "47259f7055c348b44267c8d3912759b6ff85bb3f256b17ec95f806f2cd6bb062"
+    },
+    {
+      "path": "src/linux/system_notifications.rs",
+      "size": 5869,
+      "sha256": "49030ee41edb842c996d32870c4d9846f12bd8a50f4a6db0bea9dc658329f1b5"
+    },
+    {
+      "path": "src/linux/text_system.rs",
+      "size": 44,
+      "sha256": "afc6712696eed6749cc277b800cfb62690af9cbfe275961ad1df1c8d190d4028"
+    },
+    {
+      "path": "src/linux/wayland/client.rs",
+      "size": 131925,
+      "sha256": "7629fdc041d402eef6461f2b25b30188e85eb2d7784ac9350ec8f1021dac873b"
+    },
+    {
+      "path": "src/linux/wayland/clipboard.rs",
+      "size": 8241,
+      "sha256": "7dab6bf97638ed62a6f6ebb7d6f435c6663631ee759a48b69ca4037cbda54df1"
+    },
+    {
+      "path": "src/linux/wayland/cursor.rs",
+      "size": 4600,
+      "sha256": "1645dc1e70fe9bb766ee65ab78fa6590538a7a52125de4d86dde18a26004c821"
+    },
+    {
+      "path": "src/linux/wayland/display.rs",
+      "size": 2108,
+      "sha256": "79253d4d1860ea5e36e733e35f820600e51a288c7504c2e731d4b86866dc1113"
+    },
+    {
+      "path": "src/linux/wayland/layer_shell.rs",
+      "size": 1080,
+      "sha256": "d3b341e348e5f871e6ec0bdb03ea69601f9755a1843cadf46bc07426aee0f9cc"
+    },
+    {
+      "path": "src/linux/wayland/popup.rs",
+      "size": 1773,
+      "sha256": "d8afee747e08fb9166923d996597627a1d1fe3b502656f7dbd4453d7572f1011"
+    },
+    {
+      "path": "src/linux/wayland/serial.rs",
+      "size": 5019,
+      "sha256": "fc066f931a7dd7ce91acedbed0756161f7a9917b9c67c2f4e722fb9f9551331c"
+    },
+    {
+      "path": "src/linux/wayland/window.rs",
+      "size": 91517,
+      "sha256": "ca85aacd35b79e4d390711d6b770c426f1fd821ab12ed57bbe4bfe42217f6b02"
+    },
+    {
+      "path": "src/linux/wayland.rs",
+      "size": 1518,
+      "sha256": "d8b52fcd37912d441ad1c9be3687422ccda2765e41ddc942b25400c89fd3cfe7"
+    },
+    {
+      "path": "src/linux/x11/client.rs",
+      "size": 125144,
+      "sha256": "9312432f6a5cea2e816dea192395faf92fe8e88bc52d35e0eb13d090283fc6b4"
+    },
+    {
+      "path": "src/linux/x11/clipboard.rs",
+      "size": 47604,
+      "sha256": "580eb2519d8c38422b3e5baba24a11e6fa5e942392c9a9e74abedfa3fa84c0f3"
+    },
+    {
+      "path": "src/linux/x11/display.rs",
+      "size": 1475,
+      "sha256": "d625c6aa288b8d302cd86f704a507c947d4b09d3d746d3004ea917fd6dbaaa35"
+    },
+    {
+      "path": "src/linux/x11/event.rs",
+      "size": 5485,
+      "sha256": "6303b0fd823f7fd7bcdab70ec085b31705f1e82fc254c385a523df309462e5b5"
+    },
+    {
+      "path": "src/linux/x11/window.rs",
+      "size": 71019,
+      "sha256": "87b737ecda518123196c3f60369120c6a8fb8021b43a4830cc21bf7834eda438"
+    },
+    {
+      "path": "src/linux/x11/xim_handler.rs",
+      "size": 4125,
+      "sha256": "5a1f5b1a6a436a82c6bbbf9222a7470d537c5fac6b06da4e898aca497ee2adf2"
+    },
+    {
+      "path": "src/linux/x11.rs",
+      "size": 272,
+      "sha256": "df1e4f889ecaccf9ea9d7cc9f539fa4cdaac463998bbbd8367ff919f49e4ddf3"
+    },
+    {
+      "path": "src/linux/xdg_desktop_portal.rs",
+      "size": 5819,
+      "sha256": "2e3a8eb44718dbd31b21fc368ad2f5c2105b340ef04f7e002ee0029adb9f3cc1"
+    },
+    {
+      "path": "src/linux.rs",
+      "size": 1714,
+      "sha256": "3c4b0d62f5252bea02ea070cb71b81cc6dd790902b59d9f57850231dd2d5a88c"
+    }
+  ]
+}

@@ -209,7 +209,7 @@ impl RecentView {
                         .filter(|track| track.id == track_id)?;
                     let (source_path, is_cue_track) = track
                         .source_path
-                        .split_once(sumi_app::cue_sheet::VIRTUAL_SOURCE_MARKER)
+                        .split_once(sumi_application::cue_sheet::VIRTUAL_SOURCE_MARKER)
                         .map_or((track.source_path.as_str(), false), |(path, _)| {
                             (path, true)
                         });
@@ -240,25 +240,26 @@ impl RecentView {
                             .then(|| source_path.to_owned()),
                         playlist: None,
                         online: track.track_id.map(|id| {
-                            sumi_app::application::ncm::browse::Entry {
-                                id: crate::ncm::Id::Track(id),
-                                kind: crate::ncm::Kind::Song,
-                                name: track.title().into(),
-                                artist: track.artist.clone().unwrap_or_default(),
-                                album: track.album.clone().unwrap_or_default(),
-                                duration: track.duration_secs.unwrap_or_default(),
-                                cover: track.external_artwork_url.clone(),
-                                quality: None,
-                                download_max_level: None,
-                                provider_metadata:
-                                    sumi_app::application::catalog::ProviderTrackMetadata::Ncm,
-                                vip: false,
-                                cloud: false,
-                                alias: String::new(),
-                                artists: vec![],
-                                album_id: None,
-                                track_count: None,
-                            }
+                            use sumi_application::application::catalog::{
+                                CatalogTrack, CollectionReference,
+                            };
+                            let mut online = CatalogTrack::unresolved(id);
+                            online.title = track.title().into();
+                            online.artists = track
+                                .artist
+                                .iter()
+                                .map(|name| CollectionReference {
+                                    id: None,
+                                    name: name.clone(),
+                                })
+                                .collect();
+                            online.album = track.album.as_ref().map(|name| CollectionReference {
+                                id: None,
+                                name: name.clone(),
+                            });
+                            online.duration_secs = track.duration_secs;
+                            online.artwork_url = track.external_artwork_url.clone();
+                            online
                         }),
                         can_edit_metadata: crate::metadata_editor::supports_file(
                             &track.source_path,

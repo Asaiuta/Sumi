@@ -2,9 +2,9 @@ mod data;
 mod view;
 
 use crate::{
-    client::{Client, Command, state::Snapshot},
     model::TrackPresentation as _,
     paged_list::PagedList,
+    service_adapter::{Client, Command, state::Snapshot},
 };
 use data::Track;
 use gpui_kit::{

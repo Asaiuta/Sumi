@@ -1,111 +1,120 @@
-use crate::menu::{ContextMenuExt, MenuItem};
-use crate::theme::tokens;
+//! Route composition for local collections, folders and playlists.
+use crate::menu::MenuItem;
 use crate::{
     assets::{Icon, icon},
-    client::{Client, Command, state::Snapshot},
     controls::{standard, tint},
     local_catalog::TrackFilter,
     model::timestamp,
     navigation::{Navigate, Route},
+    service_adapter::{Client, Command, state::Snapshot},
     theme::*,
 };
-use gpui_kit::{
-    component::input::{InputEvent, InputState},
-    prelude::FluentBuilder,
-    *,
-};
+use gpui_kit::{prelude::FluentBuilder, *};
 use std::sync::Arc;
-mod batch;
 mod detail;
-mod drag;
 mod folders;
 mod playlist;
+mod refresh;
 mod roots;
+mod tracks;
+
 pub struct LibraryView {
-    row_actions: Entity<crate::list_actions::ListActions>,
     client: Arc<Client>,
     snapshot: Arc<Snapshot>,
-    visible: Arc<Vec<usize>>,
-    active: bool,
-    playlist_duration: f64,
-    track_index: Arc<crate::track_filter::SearchIndex>,
-    track_filter: Entity<crate::track_filter::TrackFilter>,
-    album_layout: Arc<crate::track_filter::album::Layout>,
-    _track_filter: Subscription,
-    scroll: crate::paged_list::PagedList,
-    selection: crate::selection::Selection<i64>,
-    picker: Entity<crate::playlist_picker::PlaylistPicker>,
-    mutation: Option<Task<()>>,
-    confirm: Option<batch::PendingConfirmation>,
-    confirm_focus: FocusHandle,
-    restore_focus: Option<FocusHandle>,
-    refresh: Option<Task<()>>,
-    drag: drag::State,
-    cover_revision: u64,
-    likes_revision: u64,
-    current_row: Option<usize>,
-    search: Entity<InputState>,
     route: Route,
+    active: bool,
+    tracks: Entity<tracks::Tracks>,
+    folders: Entity<folders::FolderBrowser>,
     albums: Entity<crate::collections::CollectionsView>,
-    folder_path: Option<String>,
-    folder_tree: crate::folders::TreeState,
-    folder_focus: FocusHandle,
-    folder_scroll: UniformListScrollHandle,
-    detail_collapsed: bool,
-    playlist: Arc<playlist::source::Snapshot>,
     playlist_source: Entity<playlist::source::Source>,
-    _playlist_source: Subscription,
     playlist_editor: Entity<crate::playlists::editor::PlaylistEditor>,
     roots: Entity<roots::RootManager>,
-    _playlist_navigation: Subscription,
-    _playlist_updates: Task<()>,
-    _navigate: Subscription,
-    _search: Subscription,
+    detail_collapsed: bool,
+    refresh: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
     _updates: Task<()>,
+    _playlist_updates: Task<()>,
 }
 impl EventEmitter<Navigate> for LibraryView {}
-probe_content!(LibraryView, |view| {
-    let playlist = matches!(view.route, Route::Playlist(_));
-    (
-        view.loading(),
-        view.error().is_some(),
-        if playlist {
-            view.playlist
+probe_content!(LibraryView, |view, cx| {
+    if matches!(view.route, Route::Playlist(_)) {
+        let snapshot = view.playlist_source.read(cx).snapshot();
+        (
+            snapshot.loading,
+            snapshot.error.is_some(),
+            snapshot
                 .detail
                 .as_ref()
-                .is_some_and(|playlist| !playlist.ids.is_empty())
-        } else {
-            !view.snapshot.catalog.library.tracks.is_empty()
-        },
-    )
+                .is_some_and(|detail| !detail.ids.is_empty()),
+        )
+    } else {
+        (
+            view.snapshot.catalog.status.loading(),
+            view.snapshot.catalog.status.error.is_some(),
+            !view.snapshot.catalog.library.tracks.is_empty(),
+        )
+    }
 });
 impl LibraryView {
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let track_filter = cx.new(|_| crate::track_filter::TrackFilter::default());
-        let track_filter_sub = cx.subscribe(
-            &track_filter,
-            |this, filter, _: &crate::track_filter::Changed, cx| {
-                if this.active {
-                    this.visible = filter.read(cx).visible.clone();
-                    this.album_layout = filter.read(cx).album.clone();
-                    this.summarize_selection();
-                    this.current_row = this.snapshot.playback.media_id.as_ref().and_then(|id| {
-                        this.visible
-                            .iter()
-                            .position(|&i| &this.snapshot.catalog.library.tracks[i].media_id == id)
-                    });
-                    cx.notify();
-                }
-            },
-        );
-        let search = cx.new(|cx| crate::text_input::localized_state("assets.search", window, cx));
-        let search_subscription = cx.subscribe(&search, |this, _, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.filter_tracks(cx);
-                this.scroll.reset();
-                cx.notify();
-            }
-        });
+        let tracks = cx.new(|cx| tracks::Tracks::new(client.clone(), window, cx));
+        let folders = cx.new(folders::FolderBrowser::new);
+        let albums = cx.new(|cx| crate::collections::CollectionsView::new(client.clone(), cx));
+        let playlist_source = cx.new(|_| playlist::source::Source::new(client.services.clone()));
+        let playlist_editor =
+            cx.new(|cx| crate::playlists::editor::PlaylistEditor::new(client.clone(), window, cx));
+        let roots = cx.new(|cx| roots::RootManager::new(client.clone(), cx));
+        let subscriptions = vec![
+            cx.subscribe(&tracks, |_, _, event: &Navigate, cx| {
+                cx.emit(Navigate(event.0.clone()))
+            }),
+            cx.observe(&tracks, |_, _, cx| cx.notify()),
+            cx.subscribe_in(
+                &tracks,
+                window,
+                |this, _, event: &tracks::Event, window, cx| match event {
+                    tracks::Event::ReloadPlaylist => this.load_playlist(cx),
+                    tracks::Event::ManageRoots => this.manage_roots(window, cx),
+                    tracks::Event::CollapseDetail(collapsed) => {
+                        if this.detail_collapsed != *collapsed {
+                            this.detail_collapsed = *collapsed;
+                            cx.notify();
+                        }
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &folders,
+                window,
+                |this, _, _: &folders::Selected, window, cx| {
+                    if this.active && this.route == Route::Folders {
+                        this.tracks.update(cx, |tracks, cx| {
+                            tracks.configure(Route::Folders, window, cx)
+                        });
+                        this.project_tracks(cx);
+                        cx.notify();
+                    }
+                },
+            ),
+            cx.subscribe(&albums, |_, _, event: &Navigate, cx| {
+                cx.emit(Navigate(event.0.clone()))
+            }),
+            cx.subscribe(&playlist_editor, |_, _, event: &Navigate, cx| {
+                cx.emit(Navigate(event.0.clone()))
+            }),
+            cx.subscribe(
+                &playlist_source,
+                |this, source, changed: &playlist::source::Changed, cx| {
+                    if this.active
+                        && matches!(this.route, Route::Playlist(_))
+                        && Arc::ptr_eq(&changed.0, source.read(cx).snapshot())
+                    {
+                        this.project_tracks(cx);
+                        cx.notify();
+                    }
+                },
+            ),
+        ];
         let updates = client.updates.subscribe(
             crate::updates::CATALOG
                 | crate::updates::TRACK
@@ -117,184 +126,103 @@ impl LibraryView {
                 this.sync_catalog(cx);
             }
         });
-        let albums = cx.new(|cx| crate::collections::CollectionsView::new(client.clone(), cx));
-        let playlist_editor =
-            cx.new(|cx| crate::playlists::editor::PlaylistEditor::new(client.clone(), window, cx));
-        let roots = cx.new(|cx| roots::RootManager::new(client.clone(), cx));
-        let playlist_navigation = cx.subscribe(&playlist_editor, |_, _, event: &Navigate, cx| {
-            cx.emit(Navigate(event.0.clone()))
-        });
         let playlist_updates = client.updates.subscribe(crate::updates::PLAYLISTS);
         let playlist_updates_task =
             crate::updates::observe(playlist_updates, cx, Self::load_playlist);
-        let navigate = cx.subscribe(&albums, |_, _, event: &Navigate, cx| {
-            cx.emit(Navigate(event.0.clone()))
-        });
-        let playlist_source = cx.new(|_| playlist::source::Source::new(client.services.clone()));
-        let playlist_source_subscription = cx.subscribe(
-            &playlist_source,
-            |this, source, changed: &playlist::source::Changed, cx| {
-                if this.active
-                    && matches!(this.route, Route::Playlist(_))
-                    && Arc::ptr_eq(&changed.0, source.read(cx).snapshot())
-                {
-                    this.playlist_changed(&changed.0, cx);
-                }
-            },
-        );
         let mut this = Self {
-            row_actions: cx
-                .new(|cx| crate::list_actions::ListActions::new(client.clone(), window, cx)),
-            client: client.clone(),
             snapshot: client.state.snapshot(),
-            visible: Arc::default(),
-            active: true,
-            playlist_duration: 0.,
-            track_index: Arc::default(),
-            track_filter,
-            album_layout: Arc::default(),
-            _track_filter: track_filter_sub,
-            scroll: crate::paged_list::PagedList::default(),
-            selection: Default::default(),
-            picker: cx
-                .new(|cx| crate::playlist_picker::PlaylistPicker::new(client.clone(), window, cx)),
-            mutation: None,
-            confirm: None,
-            confirm_focus: cx.focus_handle(),
-            restore_focus: None,
-            refresh: None,
-            drag: Default::default(),
-            cover_revision: 0,
-            likes_revision: 0,
-            current_row: None,
-            search,
+            client,
             route: Route::Library,
+            active: true,
+            tracks,
+            folders,
             albums,
-            folder_path: None,
-            folder_tree: crate::folders::TreeState::default(),
-            folder_focus: cx.focus_handle(),
-            folder_scroll: UniformListScrollHandle::new(),
-            detail_collapsed: false,
-            playlist: Arc::default(),
             playlist_source,
-            _playlist_source: playlist_source_subscription,
             playlist_editor,
             roots,
-            _playlist_navigation: playlist_navigation,
-            _playlist_updates: playlist_updates_task,
-            _navigate: navigate,
-            _search: search_subscription,
+            detail_collapsed: false,
+            refresh: None,
+            _subscriptions: subscriptions,
             _updates: updates_task,
+            _playlist_updates: playlist_updates_task,
         };
-        this.sync_catalog(cx);
+        this.project_tracks(cx);
         this
     }
+
     fn sync_catalog(&mut self, cx: &mut Context<Self>) {
-        let likes_revision = self.client.likes.snapshot().revision;
-        if likes_revision != self.likes_revision {
-            self.likes_revision = likes_revision;
-            cx.notify();
-        }
-        let cover_revision = self.client.covers.revision();
-        if cover_revision != self.cover_revision {
-            self.cover_revision = cover_revision;
-            cx.notify();
-        }
         let next = self.client.state.snapshot();
-        let mut current_row_changed = next.playback.media_id != self.snapshot.playback.media_id;
-        if current_row_changed {
-            cx.notify();
-        }
-        if next.catalog.revision != self.snapshot.catalog.revision {
-            let mut folders_changed = !Arc::ptr_eq(
+        let changed = !Arc::ptr_eq(&self.snapshot.catalog.library, &next.catalog.library)
+            || !Arc::ptr_eq(
                 &self.snapshot.catalog.collections,
                 &next.catalog.collections,
             );
-            if self.route == Route::Folders {
-                let folders = &next.catalog.collections.folders;
-                if self
-                    .folder_path
-                    .as_ref()
-                    .is_none_or(|path| folders.get(path).is_none())
-                {
-                    let first = folders.nodes.first().map(|folder| folder.path.clone());
-                    let changed = first != self.folder_path;
-                    folders_changed |= changed;
-                    self.folder_path = first;
-                    self.folder_tree.reset(folders);
-                    if changed {
-                        self.track_index = Arc::default();
-                    }
-                }
-            }
-            let library_changed =
-                !Arc::ptr_eq(&self.snapshot.catalog.library, &next.catalog.library);
-            current_row_changed |= library_changed;
-            self.retain_selection(&next.catalog);
-            self.snapshot = next.clone();
-            if library_changed {
-                self.visible = Arc::default();
-            }
-            if library_changed || folders_changed {
-                self.rebuild_index(cx);
-                self.filter_tracks(cx);
-            }
-            if folders_changed {
-                self.folder_tree
-                    .refresh(&self.snapshot.catalog.collections.folders);
-            }
-            cx.notify();
-        }
         self.snapshot = next;
-        if current_row_changed {
-            self.current_row = self.snapshot.playback.media_id.as_ref().and_then(|id| {
-                self.visible
-                    .iter()
-                    .position(|&i| &self.snapshot.catalog.library.tracks[i].media_id == id)
+        if changed {
+            if self.route == Route::Folders {
+                self.folders.update(cx, |folders, cx| {
+                    folders.synchronize(self.snapshot.catalog.collections.clone(), false, cx)
+                });
+            }
+            self.project_tracks(cx);
+        } else {
+            self.tracks.update(cx, |tracks, cx| {
+                tracks.sync_snapshot(self.snapshot.clone(), cx)
             });
         }
+        cx.notify();
     }
-    fn reset_tracks(&mut self, cx: &mut Context<Self>) {
-        self.playlist_source.update(cx, |source, _| source.reset());
-        self.playlist = Arc::default();
-        self.track_index = Arc::default();
-        self.track_filter
-            .update(cx, |filter, cx| filter.configure(Arc::default(), "", cx));
-        self.playlist_duration = 0.;
-        self.selection.exit();
-        self.drag.auto.stop();
-        self.drag.gap = None;
-        self.confirm = None;
-        self.visible = Arc::default();
-        self.current_row = None;
+
+    fn project_tracks(&mut self, cx: &mut Context<Self>) {
+        let (index, playlist) = if matches!(self.route, Route::Playlist(_)) {
+            self.playlist_source.update(cx, |source, _| {
+                source.set_catalog(self.snapshot.catalog.clone())
+            });
+            let playlist = self.playlist_source.read(cx).snapshot().clone();
+            (playlist.index.clone(), playlist)
+        } else {
+            let filter = TrackFilter {
+                route: self.route.clone(),
+                query: String::new(),
+                folder_path: if self.route == Route::Folders {
+                    self.folders.read(cx).path()
+                } else {
+                    None
+                },
+            };
+            let index = Arc::new(
+                self.snapshot
+                    .catalog
+                    .collections
+                    .search
+                    .scoped(self.snapshot.catalog.library.clone(), filter),
+            );
+            (index, Arc::default())
+        };
+        self.tracks.update(cx, |tracks, cx| {
+            tracks.accept(self.snapshot.clone(), index, playlist, cx)
+        });
     }
+
     pub fn deactivate(&mut self, cx: &mut Context<Self>) {
         if !self.active {
             return;
         }
         self.active = false;
         self.roots.update(cx, |roots, cx| roots.dismiss(cx));
-        self.reset_tracks(cx);
-        self.snapshot = Arc::new(Snapshot::default());
-        self.folder_tree = Default::default();
+        self.tracks.update(cx, |tracks, cx| tracks.deactivate(cx));
+        self.playlist_source.update(cx, |source, _| source.reset());
+        self.folders.update(cx, |folders, _| folders.deactivate());
+        self.snapshot = Arc::default();
     }
+
     pub fn configure(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         if self.route == route {
             if !self.active {
-                self.active = true;
-                self.sync_catalog(cx);
-                if matches!(route, Route::Playlist(_)) {
-                    self.load_playlist(cx);
-                } else {
-                    self.rebuild_index(cx);
-                    self.filter_tracks(cx);
-                }
-                cx.notify();
+                self.activate(cx);
             }
             return;
         }
-        self.active = true;
-        self.roots.update(cx, |roots, cx| roots.dismiss(cx));
         let same_artist = match (&self.route, &route) {
             (
                 Route::Artist(a) | Route::ArtistAlbums(a),
@@ -309,112 +237,40 @@ impl LibraryView {
             self.detail_collapsed = true;
         }
         self.route = route.clone();
-        self.reset_tracks(cx);
-        self.scroll.reset();
-        self.search
-            .update(cx, |search, cx| search.set_value("", window, cx));
+        self.roots.update(cx, |roots, cx| roots.dismiss(cx));
+        self.playlist_source.update(cx, |source, _| source.reset());
+        self.tracks
+            .update(cx, |tracks, cx| tracks.configure(route.clone(), window, cx));
         self.albums
             .update(cx, |view, cx| view.configure(route.clone(), cx));
-        if matches!(route, Route::Playlist(_)) {
-            self.snapshot = self.client.state.snapshot();
+        if route != Route::Folders {
+            self.folders.update(cx, |folders, _| folders.deactivate());
+        }
+        self.activate(cx);
+    }
+
+    /// Reacquire released data while retaining this route's query and scroll.
+    fn activate(&mut self, cx: &mut Context<Self>) {
+        self.active = true;
+        self.snapshot = self.client.state.snapshot();
+        self.tracks.update(cx, |tracks, _| tracks.activate());
+        if self.route == Route::Folders {
+            self.folders.update(cx, |folders, cx| {
+                folders.synchronize(self.snapshot.catalog.collections.clone(), true, cx)
+            });
+        }
+        self.project_tracks(cx);
+        if matches!(self.route, Route::Playlist(_)) {
             self.load_playlist(cx);
-        } else {
-            self.sync_catalog(cx);
-            // Changing between library routes can reuse the same catalog Arc,
-            // so sync_catalog need not rebuild the folder projection on entry.
-            if route == Route::Folders {
-                let folders = &self.snapshot.catalog.collections.folders;
-                if self
-                    .folder_path
-                    .as_ref()
-                    .is_none_or(|path| folders.get(path).is_none())
-                {
-                    self.folder_path = folders.nodes.first().map(|folder| folder.path.clone());
-                }
-                self.folder_tree.reset(folders);
-            }
-            self.rebuild_index(cx);
-            self.filter_tracks(cx);
         }
         cx.notify();
     }
-    fn loading(&self) -> bool {
-        if matches!(self.route, Route::Playlist(_)) {
-            self.playlist.loading
-        } else {
-            self.snapshot.catalog.status.loading()
-        }
-    }
 
-    fn error(&self) -> Option<&crate::i18n::Message> {
-        if matches!(self.route, Route::Playlist(_)) {
-            self.playlist.error.as_ref()
-        } else {
-            self.snapshot.catalog.status.error.as_ref()
-        }
-    }
-
-    fn filter(&self, _cx: &App) -> TrackFilter {
-        TrackFilter {
-            route: self.route.clone(),
-            query: String::new(),
-            folder_path: if self.route == Route::Folders {
-                self.folder_path.clone()
-            } else {
-                None
-            },
-        }
-    }
     fn show_albums(&self) -> bool {
         matches!(self.route, Route::ArtistAlbums(_))
     }
     fn manage_roots(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.roots.update(cx, |roots, cx| roots.open(window, cx));
-    }
-    fn play(&self, index: usize) {
-        if let Some(track) = self.snapshot.catalog.library.tracks.get(index) {
-            self.client.send(Command::PlayLibrary {
-                ids: self
-                    .visible
-                    .iter()
-                    .filter_map(|i| self.snapshot.catalog.library.tracks.get(*i))
-                    .map(|t| t.media_id.clone())
-                    .collect::<Vec<_>>(),
-                start: track.media_id.clone(),
-            });
-        }
-    }
-    fn enqueue_visible(&self) {
-        let ids = self
-            .visible
-            .iter()
-            .filter_map(|&i| self.snapshot.catalog.library.tracks.get(i))
-            .map(|track| track.media_id.clone())
-            .collect();
-        self.client.send(Command::EnqueueMedia(ids));
-    }
-}
-
-impl LibraryView {
-    fn metadata_link(
-        &self,
-        id: impl Into<ElementId>,
-        text: String,
-        route: Route,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        div()
-            .id(id)
-            .truncate()
-            .cursor_pointer()
-            .hover(|el| el.opacity(0.7))
-            .child(crate::typography::label(text))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.selection.active {
-                    cx.stop_propagation();
-                    cx.emit(Navigate(route.clone()));
-                }
-            }))
     }
     fn heading(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let count = self.snapshot.catalog.library.stats.total_count;
@@ -480,8 +336,7 @@ impl LibraryView {
     }
 
     fn actions(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let count = self.visible.len();
-        let disabled = count == 0 || self.show_albums();
+        let disabled = self.tracks.read(cx).is_empty() || self.show_albums();
         let view = cx.entity().downgrade();
         let is_library = self.route == Route::Library;
         let is_playlist = matches!(self.route, Route::Playlist(_));
@@ -501,10 +356,8 @@ impl LibraryView {
                 .round()
                 .glyph(18.)
                 .disabled(disabled)
-                .on_click(cx.listener(|this, _, _, _| {
-                    if let Some(index) = this.visible.first() {
-                        this.play(*index);
-                    }
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.tracks.read(cx).play_all();
                 })),
             )
             .when(self.refresh.is_some(), |el| {
@@ -551,7 +404,8 @@ impl LibraryView {
                             .disabled(disabled)
                             .on_click(move |_, _, cx| {
                                 let _ = batch.update(cx, |this, cx| {
-                                    this.selection.enter();
+                                    this.tracks
+                                        .update(cx, |tracks, cx| tracks.enter_selection(cx));
                                     cx.notify();
                                 });
                             }),
@@ -561,8 +415,8 @@ impl LibraryView {
                             .icon(Icon::ListEnd)
                             .disabled(disabled)
                             .on_click(move |_, _, cx| {
-                                let _ = enqueue.update(cx, |this, _| {
-                                    this.enqueue_visible();
+                                let _ = enqueue.update(cx, |this, cx| {
+                                    this.tracks.read(cx).enqueue_visible();
                                 });
                             }),
                     );
@@ -612,334 +466,13 @@ impl LibraryView {
             .child(div().flex_1())
             .child(crate::filter_input::filter_input(
                 "library-filter",
-                &self.search,
+                &self.tracks.read(cx).search(),
                 self.show_albums(),
                 window,
                 cx,
             ))
     }
-
-    fn row(&self, row: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let index = *self.visible.get(row)?;
-        let track = self.snapshot.catalog.library.tracks.get(index)?;
-        let current = self.snapshot.playback.media_id.as_ref() == Some(&track.media_id);
-        let client = self.client.clone();
-        let menu_catalog = self.snapshot.catalog.library.clone();
-        let playlist = match &self.route {
-            Route::Playlist(id) => Some(id.clone()),
-            _ => None,
-        };
-        let actions = self.row_actions.downgrade();
-        let artist = self
-            .metadata_link(
-                (
-                    "track-artist",
-                    crate::local_track::element_key(track.track_key),
-                ),
-                crate::local_catalog::artist(track).into(),
-                Route::Artist(crate::local_catalog::artist(track).into()),
-                cx,
-            )
-            .into_any_element();
-        let album = (!matches!(self.route, Route::Album(_))).then(|| {
-            self.metadata_link(
-                (
-                    "track-album",
-                    crate::local_track::element_key(track.track_key),
-                ),
-                track
-                    .album
-                    .clone()
-                    .unwrap_or_else(|| crate::tr!("library.unknown_album").into()),
-                Route::Album(crate::local_catalog::album(track).into()),
-                cx,
-            )
-            .into_any_element()
-        });
-        let key = track.track_key;
-        let play = cx.listener(move |this, _, _, cx| {
-            if this.selection.active {
-                this.selection.toggle_visible(key);
-                cx.notify();
-            } else {
-                this.play(index);
-            }
-        });
-        Some(
-            self.drag_row(
-                crate::local_track::presentation(
-                    track,
-                    &self.client,
-                    crate::local_track::Options {
-                        id: ("track", crate::local_track::element_key(track.track_key)).into(),
-                        number: self
-                            .album_layout
-                            .numbers
-                            .get(row)
-                            .copied()
-                            .unwrap_or(row + 1),
-                        current,
-                        size: self.route != Route::Folders,
-                    },
-                    artist,
-                    album,
-                    window,
-                    cx,
-                )
-                .render_selection(
-                    self.selection.active.then(|| self.selection.contains(key)),
-                    window,
-                    cx,
-                    play,
-                )
-                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                    if this.selection.active {
-                        this.selection.toggle_visible(key);
-                    } else if event.click_count() == 2 {
-                        this.play(index);
-                    }
-                    cx.notify();
-                })),
-                index,
-                cx,
-            )
-            .context_menu(move |menu, _, cx| {
-                let mut target = crate::list_actions::Target::local(&menu_catalog.tracks[index]);
-                target.playlist = playlist.clone();
-                crate::list_actions::menu(menu, target, client.clone(), actions.clone(), cx)
-            })
-            .into_any_element(),
-        )
-    }
 }
-
-impl LibraryView {
-    fn track_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        if !cx.has_active_drag() {
-            self.drag.gap = None;
-            self.drag.auto.stop();
-        }
-        let drop_top = self.drag.gap.map(|gap| {
-            px(gap as f32 * crate::track_row::row_height(cx)) + self.scroll.handle.offset().y
-        });
-        let empty = self.snapshot.catalog.library.tracks.is_empty();
-        let count = self.visible.len();
-        if matches!(self.route, Route::Playlist(_)) && count == 0 {
-            if let Some(error) = self.error().cloned() {
-                return crate::surface::state(
-                    None,
-                    div().child(crate::typography::label(error)).child(
-                        crate::controls::ActionButton::labeled(
-                            "playlist-detail-retry",
-                            crate::tr!("cloud.retry"),
-                            32.,
-                        )
-                        .icon(Icon::Refresh)
-                        .on_click(cx.listener(|this, _, _, cx| this.load_playlist(cx))),
-                    ),
-                    true,
-                    cx,
-                );
-            }
-            return if self.search.read(cx).value().is_empty() {
-                crate::surface::no_songs(self.loading(), cx)
-            } else {
-                crate::surface::no_matching_songs(cx)
-            };
-        }
-        let full_empty = empty && !self.show_albums();
-        let failed = full_empty && self.error().is_some();
-        let empty_surface = if full_empty {
-            let colors = crate::theme::colors(cx);
-            let content = div()
-                .when_some(self.error().cloned(), |el, error| {
-                    el.child(crate::typography::label(error))
-                })
-                .when(!failed, |el| {
-                    el.child(div().child(if self.loading() {
-                        crate::tr!("collections.reading_your_music_library")
-                    } else {
-                        crate::tr!("library.library_is_empty")
-                    }))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .opacity(0.7)
-                            .child(crate::tr!("library.add_a_music_folder_to_get_started")),
-                    )
-                })
-                .child(
-                    gpui_kit::base::Button::new("scan")
-                        .h(px(36.))
-                        .px(px(14.))
-                        .rounded(px(6.))
-                        .bg(tint(colors.accent, 0.16))
-                        .text_color(rgb(colors.accent))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .cursor_pointer()
-                        .child(icon(Icon::FolderPlus, 18., colors.accent))
-                        .child(crate::tr!("library.add_folder"))
-                        .on_click(cx.listener(|this, _, window, cx| this.manage_roots(window, cx))),
-                );
-            Some(crate::surface::state(
-                Some(Icon::Music),
-                content,
-                failed,
-                cx,
-            ))
-        } else {
-            None
-        };
-        self.scroll.sync_sections(
-            count,
-            px(crate::track_row::row_height(cx)),
-            &self.album_layout.headers,
-        );
-        let observer = self.scroll.observe(cx, |this, y, cx| {
-            if matches!(
-                this.route,
-                Route::Artist(_) | Route::Album(_) | Route::Playlist(_)
-            ) {
-                let collapsed = y > px(10.);
-                if this.detail_collapsed != collapsed {
-                    this.detail_collapsed = collapsed;
-                    cx.notify();
-                }
-            }
-        });
-        div()
-            .relative()
-            .child(observer)
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .when_some(self.error(), |el, error| {
-                if full_empty {
-                    el
-                } else {
-                    el.child(
-                        div()
-                            .p_3()
-                            .text_color(rgb(tokens::ERROR))
-                            .child(error.clone()),
-                    )
-                }
-            })
-            .when_some(empty_surface, |el, state| el.child(state))
-            .when(!empty && !self.show_albums(), |el| {
-                el.child(if self.selection.active {
-                    self.batch_toolbar(window, cx)
-                } else {
-                    crate::track_row::heading_with(
-                        !matches!(self.route, Route::Album(_)),
-                        self.route != Route::Folders,
-                        crate::track_sort::trigger(
-                            self.sort_scope(),
-                            false,
-                            Self::sort_changed,
-                            cx,
-                        ),
-                        cx,
-                    )
-                })
-                .child(
-                    div()
-                        .id("playlist-drop-surface")
-                        .on_drag_move(cx.listener(
-                            |this, event: &DragMoveEvent<drag::Drag>, _, cx| {
-                                this.drag_move(event, cx)
-                            },
-                        ))
-                        .on_drop(
-                            cx.listener(|this, event: &drag::Drag, _, cx| {
-                                this.drop_track(event, cx)
-                            }),
-                        )
-                        .capture_any_mouse_up(cx.listener(|this, _, _, _| this.drag.auto.stop()))
-                        .flex_1()
-                        .min_h_0()
-                        .relative()
-                        .pr(px(6.))
-                        .child(
-                            self.scroll
-                                .render("library-list", cx, move |this, row, window, cx| {
-                                    if row == count {
-                                        crate::paged_list::footer(crate::tr!("cloud.no_more"), cx)
-                                            .into_any_element()
-                                    } else {
-                                        let track = this
-                                            .row(row, window, cx)
-                                            .unwrap_or_else(|| div().into_any_element());
-                                        this.album_layout.wrap(row, track, cx)
-                                    }
-                                })
-                                .h_full()
-                                .min_h_0(),
-                        )
-                        .when_some(drop_top, |el, top| {
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .top(top)
-                                    .left(px(14.))
-                                    .right(px(14.))
-                                    .h(px(2.))
-                                    .bg(rgb(crate::theme::colors(cx).accent)),
-                            )
-                        })
-                        .child(crate::controls::scrollbar(
-                            "library-scrollbar",
-                            &self.scroll.handle,
-                            crate::theme::colors(cx).ink,
-                        ))
-                        .when(self.visible.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_color(tint(crate::theme::colors(cx).muted, 0.5))
-                                    .child(crate::tr!("library.no_data")),
-                            )
-                        })
-                        .when(self.current_row.is_some() && !self.selection.active, |el| {
-                            el.child(
-                                div().absolute().right(px(26.)).bottom(px(20.)).child(
-                                    circle(
-                                        "library-locate",
-                                        "assets.locate_current_track",
-                                        Icon::Locate,
-                                        40.,
-                                        crate::theme::colors(cx).accent,
-                                    )
-                                    .glyph(20.)
-                                    .bg(rgb(crate::theme::colors(cx).panel))
-                                    .border_1()
-                                    .border_color(tint(crate::theme::colors(cx).accent, 0.3))
-                                    .shadow_lg()
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            if let Some(index) = this.current_row {
-                                                this.scroll
-                                                    .handle
-                                                    .scroll_to_item(index, ScrollStrategy::Center);
-                                                cx.notify();
-                                            }
-                                        },
-                                    )),
-                                ),
-                            )
-                        }),
-                )
-            })
-    }
-}
-
 impl Render for LibraryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::render_probe::record(crate::render_probe::LIBRARY);
@@ -950,7 +483,7 @@ impl Render for LibraryView {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(self.folder_tree(window, cx))
+                    .child(self.folders.clone())
                     .child(
                         div()
                             .flex_1()
@@ -958,7 +491,7 @@ impl Render for LibraryView {
                             .flex()
                             .flex_col()
                             .child(self.folder_toolbar(cx))
-                            .child(self.track_list(window, cx)),
+                            .child(self.tracks.clone()),
                     ),
             );
         } else {
@@ -972,12 +505,10 @@ impl Render for LibraryView {
             page = if self.show_albums() {
                 page.child(self.albums.clone())
             } else {
-                page.child(self.track_list(window, cx))
+                page.child(self.tracks.clone())
             };
         }
-        page.child(self.row_actions.clone())
-            .child(self.picker.clone())
-            .child(self.deletion_dialog(cx))
+        page.children(self.tracks.update(cx, |tracks, cx| tracks.overlays(cx)))
             .child(self.playlist_editor.clone())
             .child(self.roots.clone())
     }

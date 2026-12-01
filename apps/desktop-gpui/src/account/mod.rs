@@ -4,7 +4,7 @@ mod popup;
 mod tests;
 mod trigger;
 mod view;
-use crate::{client::Client, latest_request::LatestRequest};
+use crate::{latest_request::LatestRequest, service_adapter::Client};
 use gpui_kit::{
     component::input::{InputEvent, TextareaState},
     *,
@@ -29,7 +29,7 @@ pub struct AccountView {
     accounts_dirty: bool,
     status: &'static str,
     error: Option<crate::i18n::Message>,
-    key: Option<sumi_app::application::accounts::login::QrLoginChallenge>,
+    key: Option<sumi_application::application::accounts::login::QrLoginChallenge>,
     image: Option<Arc<RenderImage>>,
     input: Entity<TextareaState>,
     window: AnyWindowHandle,
@@ -37,7 +37,7 @@ pub struct AccountView {
     manual_focus: FocusHandle,
     restore_focus: Option<FocusHandle>,
     lane: LatestRequest<data::Job>,
-    cancelled: sumi_app::application::jobs::Cancellation,
+    cancelled: sumi_application::application::jobs::Cancellation,
     work: Option<Task<()>>,
     timer: Option<Task<()>>,
     _input: Subscription,

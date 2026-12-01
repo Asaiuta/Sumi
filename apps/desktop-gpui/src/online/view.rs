@@ -55,7 +55,8 @@ impl OnlineView {
                         if self
                             .detail
                             .as_ref()
-                            .is_some_and(|d| d.subscribed == Some(true))
+                            .and_then(|detail| detail.ncm.as_ref())
+                            .is_some_and(|ncm| ncm.subscribed == Some(true))
                         {
                             crate::tr!("online.unsubscribe")
                         } else {
@@ -192,8 +193,11 @@ impl OnlineView {
             let album_count = self.route.as_ref().and_then(|route| {
                 if route.is_catalog() {
                     detail.collection.album_count.or_else(|| {
-                        (route.albums() && !detail.more_albums)
-                            .then_some(detail.albums.len() as u64)
+                        (route.albums()
+                            && !detail.has_more(
+                                sumi_application::application::catalog::CollectionSection::Albums,
+                            ))
+                        .then_some(detail.albums.len() as u64)
                     })
                 } else {
                     Some(detail.albums.len() as u64)
@@ -206,7 +210,7 @@ impl OnlineView {
         let duration = detail
             .tracks
             .iter()
-            .map(|track| track.duration)
+            .map(|track| track.duration_secs.unwrap_or_default())
             .sum::<f64>();
         if duration > 0. {
             fields.push((

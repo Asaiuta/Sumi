@@ -25,71 +25,17 @@ impl Range {
         Self::Stiffness,
         Self::FadeWidth,
     ];
-    fn spec(self) -> (&'static str, &'static str, f32, f32, f32) {
+    fn spec(self) -> (Setting, f32, f32, f32) {
         match self {
-            Self::Size => (
-                "settings.font_size_924",
-                "settings.main_lyric_text_size",
-                12.,
-                80.,
-                1.,
-            ),
-            Self::Secondary => (
-                "settings.translation_font_size",
-                "settings.used_when_following_main_size_is_off",
-                12.,
-                48.,
-                1.,
-            ),
-            Self::Weight => (
-                "settings.font_weight_928",
-                "settings.lyric_text_weight",
-                100.,
-                900.,
-                100.,
-            ),
-            Self::Position => (
-                "settings.align_position",
-                "settings.vertical_position_of_active_line_0_top_1_bottom",
-                0.1,
-                0.9,
-                0.01,
-            ),
-            Self::Opacity => (
-                "settings.inactive_opacity",
-                "settings.base_opacity_for_non_active_lines_also_applied_to_translations",
-                0.,
-                1.,
-                0.01,
-            ),
-            Self::Mass => (
-                "settings.mass",
-                "settings.higher_values_make_motion_sluggish_with_more_inertia",
-                0.1,
-                5.,
-                0.1,
-            ),
-            Self::Damping => (
-                "settings.damping",
-                "settings.higher_values_decay_oscillation_faster_smoother_motion",
-                1.,
-                50.,
-                0.5,
-            ),
-            Self::FadeWidth => (
-                "settings.fade_width",
-                "settings.gradient_width_ratio_for_word_highlight_mask",
-                0.1,
-                1.,
-                0.1,
-            ),
-            Self::Stiffness => (
-                "settings.stiffness",
-                "settings.higher_values_make_spring_snap_back_faster",
-                10.,
-                300.,
-                5.,
-            ),
+            Self::Size => (settings::FONT_SIZE, 12., 80., 1.),
+            Self::Secondary => (settings::TRANSLATION_FONT_SIZE, 12., 48., 1.),
+            Self::Weight => (settings::FONT_WEIGHT, 100., 900., 100.),
+            Self::Position => (settings::ALIGN_POSITION, 0.1, 0.9, 0.01),
+            Self::Opacity => (settings::INACTIVE_OPACITY, 0., 1., 0.01),
+            Self::Mass => (settings::MASS, 0.1, 5., 0.1),
+            Self::Damping => (settings::DAMPING, 1., 50., 0.5),
+            Self::FadeWidth => (settings::FADE_WIDTH, 0.1, 1., 0.1),
+            Self::Stiffness => (settings::STIFFNESS, 10., 300., 5.),
         }
     }
     fn value(self, p: &LyricStyle) -> f32 {
@@ -137,7 +83,7 @@ impl Ranges {
     pub fn new(cx: &mut Context<SettingsView>) -> Self {
         let mut sliders = Vec::new();
         for field in Range::ALL {
-            let (_, _, min, max, step) = field.spec();
+            let (_, min, max, step) = field.spec();
             let spring = matches!(field, Range::Mass | Range::Damping | Range::Stiffness);
             sliders.push(super::slider::PreferenceSlider::new(
                 cx,
@@ -163,7 +109,7 @@ impl Ranges {
 }
 impl SettingsView {
     fn lyric_range(&self, field: Range, window: &mut Window, cx: &mut App) -> SettingRow {
-        let (label, description, _, _, _) = field.spec();
+        let (setting, _, _, _) = field.spec();
         let state = &self.lyric_ranges.sliders[field as usize].state;
         let marks: &[f32] = match field {
             Range::Size => &[12., 48., 80.],
@@ -182,11 +128,10 @@ impl SettingsView {
             && style.spring_preset != crate::preferences::LyricStyle::CUSTOM_SPRING;
         let disabled =
             preset_disabled || (matches!(field, Range::Secondary) && style.secondary_follows);
-        self.lazy_row(
-            label,
-            crate::i18n::text(description),
+        self.row(
+            setting,
             |_window, _cx| {
-                super::slider::SettingSlider::new(state, crate::i18n::text(label), marks)
+                super::slider::SettingSlider::new(state, crate::i18n::text(setting.key), marks)
                     .scaled(self.scale)
                     .disabled(disabled)
                     .disabled_opacity(if preset_parameter { 1. } else { 0.4 })
@@ -197,15 +142,13 @@ impl SettingsView {
         .dimmed(preset_disabled)
     }
     pub(super) fn lyrics(&self, window: &mut Window, cx: &mut App) -> Vec<Section> {
+        self.lyric_ranges.sync(window, cx);
         let content = self.section(
             "settings.content_style",
             [
                 self.toggle(
                     "lyric-adaptive",
-                    (
-                        "settings.adaptive_font_size",
-                        crate::tr!("settings.adjust_lyric_size_with_window_height"),
-                    ),
+                    settings::ADAPTIVE_FONT_SIZE,
                     |p| p.lyrics.adaptive_size,
                     |p, v| p.lyrics.adaptive_size = v,
                     window,
@@ -214,10 +157,7 @@ impl SettingsView {
                 self.lyric_range(Range::Size, window, cx),
                 self.toggle(
                     "lyric-follow",
-                    (
-                        "settings.follow_main_lyric_font_size",
-                        crate::tr!("settings.use_half_the_main_lyric_font_size"),
-                    ),
+                    settings::FOLLOW_MAIN_LYRIC_FONT_SIZE,
                     |p| p.lyrics.secondary_follows,
                     |p, v| p.lyrics.secondary_follows = v,
                     window,
@@ -227,10 +167,7 @@ impl SettingsView {
                 self.lyric_range(Range::Weight, window, cx),
                 self.toggle(
                     "lyric-translation",
-                    (
-                        "settings.show_translation",
-                        crate::tr!("settings.display_translated_lyrics"),
-                    ),
+                    settings::SHOW_TRANSLATION,
                     |p| p.lyrics.translation,
                     |p, v| p.lyrics.translation = v,
                     window,
@@ -238,10 +175,7 @@ impl SettingsView {
                 ),
                 self.toggle(
                     "lyric-romanization",
-                    (
-                        "settings.show_line_romanization",
-                        crate::tr!("settings.display_romanized_lyrics_for_each_line"),
-                    ),
+                    settings::SHOW_LINE_ROMANIZATION,
                     |p| p.lyrics.romanization,
                     |p, v| p.lyrics.romanization = v,
                     window,
@@ -250,13 +184,12 @@ impl SettingsView {
             ],
             cx,
         );
-        let alignment = self.lazy_row(
-            "settings.lyric_alignment",
-            crate::tr!("settings.horizontal_alignment_for_fullscreen_lyrics"),
+        let alignment = self.row(
+            settings::LYRIC_ALIGNMENT,
             |_window, cx| {
                 crate::select_field::SelectField::new(
                     "lyric-align",
-                    crate::tr!("settings.lyric_alignment"),
+                    crate::i18n::text(settings::LYRIC_ALIGNMENT.key),
                     &[
                         crate::tr!("settings.left_aligned"),
                         crate::tr!("settings.center"),
@@ -280,12 +213,7 @@ impl SettingsView {
                 alignment,
                 self.toggle(
                     "lyric-scale",
-                    (
-                        "settings.lyric_scale",
-                        crate::tr!(
-                            "settings.scale_down_inactive_lines_slightly_to_highlight_current_line"
-                        ),
-                    ),
+                    settings::LYRIC_SCALE,
                     |p| p.lyrics.scale,
                     |p, v| p.lyrics.scale = v,
                     window,
@@ -293,10 +221,7 @@ impl SettingsView {
                 ),
                 self.toggle(
                     "lyric-word",
-                    (
-                        "settings.word_highlight",
-                        crate::tr!("settings.show_word_by_word_lyric_highlight_progress"),
-                    ),
+                    settings::WORD_HIGHLIGHT,
                     |p| p.lyrics.word_highlight,
                     |p, v| p.lyrics.word_highlight = v,
                     window,
@@ -304,10 +229,7 @@ impl SettingsView {
                 ),
                 self.toggle(
                     "lyric-hide",
-                    (
-                        "settings.hide_passed_lines",
-                        crate::tr!("settings.auto_hide_lyrics_lines_that_have_been_played"),
-                    ),
+                    settings::HIDE_PASSED_LINES,
                     |p| p.lyrics.hide_played,
                     |p, v| p.lyrics.hide_played = v,
                     window,
@@ -319,13 +241,12 @@ impl SettingsView {
         let spring = self.section(
             "settings.spring_animation",
             [
-                self.lazy_row(
-                    "settings.spring_preset",
-                    crate::tr!("settings.physics_preset_for_lyric_scroll_spring_animation"),
+                self.row(
+                    settings::SPRING_PRESET,
                     |_window, cx| {
                         crate::select_field::SelectField::new(
                             "lyric-spring",
-                            crate::tr!("settings.spring_preset"),
+                            crate::i18n::text(settings::SPRING_PRESET.key),
                             &[
                                 crate::tr!("collections.default"),
                                 crate::tr!("settings.smoother"),
@@ -368,4 +289,97 @@ impl SettingsView {
             layout,
         ]
     }
+}
+
+describe_settings! {
+    ADAPTIVE_FONT_SIZE = Setting::text(
+        Category::Lyrics,
+        "settings.adaptive_font_size",
+        "settings.adjust_lyric_size_with_window_height",
+    );
+    FONT_SIZE = Setting::text(
+        Category::Lyrics,
+        "settings.font_size_924",
+        "settings.main_lyric_text_size",
+    );
+    FOLLOW_MAIN_LYRIC_FONT_SIZE = Setting::text(
+        Category::Lyrics,
+        "settings.follow_main_lyric_font_size",
+        "settings.use_half_the_main_lyric_font_size",
+    );
+    TRANSLATION_FONT_SIZE = Setting::text(
+        Category::Lyrics,
+        "settings.translation_font_size",
+        "settings.used_when_following_main_size_is_off",
+    );
+    FONT_WEIGHT = Setting::text(
+        Category::Lyrics,
+        "settings.font_weight_928",
+        "settings.lyric_text_weight",
+    );
+    SHOW_TRANSLATION = Setting::text(
+        Category::Lyrics,
+        "settings.show_translation",
+        "settings.display_translated_lyrics",
+    );
+    SHOW_LINE_ROMANIZATION = Setting::text(
+        Category::Lyrics,
+        "settings.show_line_romanization",
+        "settings.display_romanized_lyrics_for_each_line",
+    );
+    LYRIC_ALIGNMENT = Setting::text(
+        Category::Lyrics,
+        "settings.lyric_alignment",
+        "settings.horizontal_alignment_for_fullscreen_lyrics",
+    );
+    LYRIC_SCALE = Setting::text(
+        Category::Lyrics,
+        "settings.lyric_scale",
+        "settings.scale_down_inactive_lines_slightly_to_highlight_current_line",
+    );
+    WORD_HIGHLIGHT = Setting::text(
+        Category::Lyrics,
+        "settings.word_highlight",
+        "settings.show_word_by_word_lyric_highlight_progress",
+    );
+    HIDE_PASSED_LINES = Setting::text(
+        Category::Lyrics,
+        "settings.hide_passed_lines",
+        "settings.auto_hide_lyrics_lines_that_have_been_played",
+    );
+    SPRING_PRESET = Setting::text(
+        Category::Lyrics,
+        "settings.spring_preset",
+        "settings.physics_preset_for_lyric_scroll_spring_animation",
+    );
+    MASS = Setting::text(
+        Category::Lyrics,
+        "settings.mass",
+        "settings.higher_values_make_motion_sluggish_with_more_inertia",
+    );
+    DAMPING = Setting::text(
+        Category::Lyrics,
+        "settings.damping",
+        "settings.higher_values_decay_oscillation_faster_smoother_motion",
+    );
+    STIFFNESS = Setting::text(
+        Category::Lyrics,
+        "settings.stiffness",
+        "settings.higher_values_make_spring_snap_back_faster",
+    );
+    ALIGN_POSITION = Setting::text(
+        Category::Lyrics,
+        "settings.align_position",
+        "settings.vertical_position_of_active_line_0_top_1_bottom",
+    );
+    FADE_WIDTH = Setting::text(
+        Category::Lyrics,
+        "settings.fade_width",
+        "settings.gradient_width_ratio_for_word_highlight_mask",
+    );
+    INACTIVE_OPACITY = Setting::text(
+        Category::Lyrics,
+        "settings.inactive_opacity",
+        "settings.base_opacity_for_non_active_lines_also_applied_to_translations",
+    );
 }

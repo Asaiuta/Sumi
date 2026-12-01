@@ -1,15 +1,15 @@
 //! Read-only negotiated output; the request/subscription owner exists only while open.
 use crate::{
-    client::Client,
     controls::{ActionButton, tint},
     modal::{FocusRestore, Presentation},
-    remote::{Configuration, Remote},
+    service_adapter::Client,
+    service_config::{Configuration, ServiceConfig},
     typography::label,
 };
 use anyhow::Result;
 use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
 use std::{convert::Infallible, sync::Arc};
-use sumi_app::application::{AppServices, playback::PlaybackSnapshot};
+use sumi_application::application::{AppServices, playback::PlaybackSnapshot};
 
 #[derive(Clone)]
 struct OutputData(PlaybackSnapshot);
@@ -30,7 +30,7 @@ pub(super) struct OutputDialog {
     dismissed: bool,
     focus: FocusHandle,
     restore: FocusRestore,
-    remote: Option<Entity<Remote<OutputData>>>,
+    service_config: Option<Entity<ServiceConfig<OutputData>>>,
     observation: Option<Subscription>,
     value: Option<OutputData>,
     error: Option<crate::i18n::Message>,
@@ -52,7 +52,7 @@ impl OutputDialog {
             dismissed: false,
             focus: cx.focus_handle(),
             restore: FocusRestore::default(),
-            remote: None,
+            service_config: None,
             observation: None,
             value: None,
             error: None,
@@ -73,18 +73,18 @@ impl OutputDialog {
         cx.notify();
     }
     fn subscribe(&mut self, cx: &mut Context<Self>) {
-        let remote = cx.new(|_| Remote::<OutputData>::new(self.client.clone()));
-        self.observation = Some(cx.observe(&remote, |this, remote, cx| {
-            this.value = remote.read(cx).value.clone();
-            this.error = remote.read(cx).error.clone();
+        let service_config = cx.new(|_| ServiceConfig::<OutputData>::new(self.client.clone()));
+        self.observation = Some(cx.observe(&service_config, |this, service_config, cx| {
+            this.value = service_config.read(cx).value.clone();
+            this.error = service_config.read(cx).error.clone();
             cx.notify();
         }));
-        remote.update(cx, |remote, cx| remote.refresh(cx));
-        self.remote = Some(remote);
+        service_config.update(cx, |service_config, cx| service_config.refresh(cx));
+        self.service_config = Some(service_config);
     }
     fn stop_reading(&mut self) {
         self.observation = None;
-        self.remote = None;
+        self.service_config = None;
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
@@ -357,8 +357,9 @@ impl Render for OutputDialog {
                     ActionButton::labeled("output-info-retry", crate::tr!("cloud.retry"), 36.)
                         .scaled(p.scale)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(remote) = &this.remote {
-                                remote.update(cx, |remote, cx| remote.refresh(cx));
+                            if let Some(service_config) = &this.service_config {
+                                service_config
+                                    .update(cx, |service_config, cx| service_config.refresh(cx));
                             }
                         })),
                 )

@@ -3,10 +3,10 @@ mod data;
 mod view;
 use crate::{
     account::AccountView,
-    client::{Catalog, Client, Command, state::Snapshot},
     latest_request::LatestRequest,
     navigation::Navigate,
     paged_list::PagedList,
+    service_adapter::{Catalog, Client, Command, state::Snapshot},
 };
 use gpui_kit::{
     component::input::{InputEvent, InputState},
@@ -27,7 +27,7 @@ pub struct LikedView {
     likes: Arc<crate::likes::Snapshot>,
     online_likes: Arc<crate::online_likes::Snapshot>,
     local: Vec<usize>,
-    remote: Arc<Vec<Arc<crate::ncm::Entry>>>,
+    remote: Arc<Vec<Arc<sumi_application::application::catalog::CatalogTrack>>>,
     visible: Arc<Vec<usize>>,
     filter: Entity<crate::track_filter::TrackFilter>,
     local_index: Arc<crate::track_filter::SearchIndex>,
@@ -309,8 +309,15 @@ impl LikedView {
                 .map(|rows| {
                     rows.map(|rows| {
                         let index = crate::track_filter::SearchIndex::build(
-                            rows.iter().enumerate().map(|(i, t)| {
-                                (i, [t.name.as_str(), t.artist.as_str(), t.album.as_str()])
+                            rows.iter().enumerate().map(|(i, track)| {
+                                (
+                                    i,
+                                    [
+                                        track.title.clone(),
+                                        track.artist_names(),
+                                        track.album_name().to_owned(),
+                                    ],
+                                )
                             }),
                         )
                         .with_values(|i| rows[i].as_ref().into());

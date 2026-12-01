@@ -45,8 +45,8 @@ Tauri/SolidJS 旧应用已于 2026-11-09 移除。当前只维护 GPUI 桌面端
 Sumi/
 ├── Cargo.toml / Cargo.lock / rust-toolchain.toml  # 统一工作区与 Rust 1.99.1
 ├── apps/desktop-gpui/        # GPUI 窗口、展示状态和应用生命周期
-├── apps/audio-server/       # 可选 HTTP/WebSocket 适配器
-├── crates/sumi-app/          # 应用服务，直接使用 Core/AutoMix
+├── apps/api-server/       # 独立 HTTP/WebSocket 控制 API 宿主
+├── crates/sumi-application/ # 桌面与 API 共用的应用服务、持久化和播放运行时
 │   ├── src/application/     # 类型化操作、订阅、任务与退出回收
 │   ├── src/player/          # 音频线程、输出和实时回调
 │   ├── src/app_database/    # SQLite 数据访问
@@ -81,7 +81,7 @@ pwsh -NoProfile -File scripts/cargo.ps1 test --workspace --locked
 pwsh -NoProfile -File apps/desktop-gpui/scripts/run.ps1
 ```
 
-默认产物为 target/release/sumi-desktop-gpui.exe。脚本支持仓库内的 CARGO_TARGET_DIR；启动脚本支持 -Binary、-DataDir 显式路径。可选服务使用 `pwsh -NoProfile -File scripts/cargo.ps1 build --release --locked -p sumi-audio-server` 单独构建，产物名为 audio_server.exe。当前提供原生可执行文件和启动脚本，安装器尚未完成。
+默认产物为 target/release/sumi-desktop-gpui.exe。脚本支持仓库内的 CARGO_TARGET_DIR；启动脚本支持 -Binary、-DataDir 显式路径。可选服务使用 `pwsh -NoProfile -File scripts/cargo.ps1 build --release --locked -p sumi-api-server` 单独构建，产物名为 audio_server.exe。当前提供原生可执行文件和启动脚本，安装器尚未完成。
 
 默认数据目录为 `%LOCALAPPDATA%/Sumi/GPUI`。`SUMI_DATA_DIR` 可以覆盖该路径。更详细的运行与功能边界见 [原生桌面说明](apps/desktop-gpui/README.md)。
 
@@ -97,11 +97,11 @@ pwsh -NoProfile -File scripts/cargo.ps1 test --workspace --locked
 # 独立临时数据与静音音频的嵌入式集成测试（需要实际输出设备）
 cmd /c apps\desktop-gpui\scripts\build.cmd integration
 
-# 可选性能工具单元测试，只需要 Node 24/npm 11
-npm --prefix tools/performance test
+# 可选性能工具验证，先按工具说明安装 Python 依赖
+pwsh -NoProfile -File tools/performance/run.ps1 validate
 ```
 
-性能对照工具的安装与执行见 [性能工具说明](tools/performance/README.md)。Electron 只用于可选对照基准。
+性能工具验证依赖 Python 3.11+、Node 24 和 Ruff 0.14.4。工具的职责边界、依赖安装和采集命令见 [性能工具说明](tools/performance/README.md)。Electron 只用于可选对照基准。
 普通测试、Loom、外部夹具、设备与性能验收的分类入口见 [测试运行说明](docs/testing.md)。
 
 ## 架构特点
@@ -134,7 +134,7 @@ npm --prefix tools/performance test
 - 音频参数更新尽量使用 atomic/lock-free 模式
 - 音频回调路径避免阻塞操作和不必要分配
 - 本地扫描使用批量写入、文件封面引用和受控内存批次
-- 关键路径通过 `crates/sumi-app/benches/` 下的基准测试持续约束
+- 关键路径通过 `crates/sumi-bench/benches/` 下的基准测试持续约束
 
 ### 当前原生基线（2026-11-12）
 

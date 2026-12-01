@@ -18,7 +18,9 @@ impl Projection {
             && let Some((written, selected)) = self.confirmed
             && written.same_collection(route)
         {
-            detail.subscribed = Some(selected);
+            if let Some(ncm) = &mut detail.ncm {
+                ncm.subscribed = Some(selected);
+            }
         }
     }
 }
@@ -26,14 +28,14 @@ impl Projection {
 mod tests {
     use super::*;
     use crate::online::data::CollectionKind;
-    use sumi_app::application::catalog::{CatalogCollection, CollectionId, Provider};
+    use sumi_application::application::catalog::{CatalogCollection, CollectionId, Provider};
 
     fn detail(id: u64) -> Detail {
         Detail {
             collection: CatalogCollection {
                 id: CollectionId::new(
                     Provider::Ncm,
-                    sumi_app::application::catalog::CollectionKind::Playlist,
+                    sumi_application::application::catalog::CollectionKind::Playlist,
                     id.to_string(),
                 )
                 .unwrap(),
@@ -45,21 +47,16 @@ mod tests {
             },
             description: String::new(),
             tracks: Vec::new(),
-            discs: Default::default(),
-            creator_id: None,
-            favorite: false,
-            account: None,
+            ncm: Some(super::super::data::NcmDetailState {
+                discs: Default::default(),
+                creator_id: None,
+                favorite: false,
+                account: None,
+                subscribed: None,
+            }),
             albums: Vec::new(),
-            missing: Vec::new(),
-            next_offset: 0,
-            more: false,
-            albums_offset: 0,
-            more_albums: false,
-            subscribed: None,
-            track_query: None,
-            track_continuation: None,
-            albums_query: None,
-            albums_continuation: None,
+            track_pages: super::super::data::Pager::Complete,
+            album_pages: super::super::data::Pager::Complete,
         }
     }
 
@@ -75,17 +72,17 @@ mod tests {
         let mut detail = detail(7);
         state.confirm(route, true);
         state.merge(read, route, &mut detail);
-        assert_eq!(detail.subscribed, Some(true));
+        assert_eq!(detail.ncm.as_ref().unwrap().subscribed, Some(true));
         let read = state.revision();
         state.confirm(route, false);
         state.merge(read, route, &mut detail);
-        assert_eq!(detail.subscribed, Some(false));
+        assert_eq!(detail.ncm.as_ref().unwrap().subscribed, Some(false));
         // Fresh reads retain their result; unrelated collection writes cannot leak.
-        detail.subscribed = Some(true);
+        detail.ncm.as_mut().unwrap().subscribed = Some(true);
         state.merge(state.revision(), route, &mut detail);
-        assert_eq!(detail.subscribed, Some(true));
+        assert_eq!(detail.ncm.as_ref().unwrap().subscribed, Some(true));
         state.confirm(DetailRoute { id: 8, ..route }, false);
         state.merge(read, route, &mut detail);
-        assert_eq!(detail.subscribed, Some(true));
+        assert_eq!(detail.ncm.as_ref().unwrap().subscribed, Some(true));
     }
 }

@@ -699,15 +699,9 @@ impl Platform for WindowsPlatform {
 
     fn hide(&self) {}
 
-    // todo(windows)
-    fn hide_other_apps(&self) {
-        unimplemented!()
-    }
+    fn hide_other_apps(&self) {}
 
-    // todo(windows)
-    fn unhide_other_apps(&self) {
-        unimplemented!()
-    }
+    fn unhide_other_apps(&self) {}
 
     fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {
         WindowsDisplay::displays()
@@ -985,9 +979,8 @@ impl Platform for WindowsPlatform {
         Ok(std::env::current_exe()?)
     }
 
-    // todo(windows)
-    fn path_for_auxiliary_executable(&self, _name: &str) -> Result<PathBuf> {
-        anyhow::bail!("not yet implemented");
+    fn path_for_auxiliary_executable(&self, name: &str) -> Result<PathBuf> {
+        anyhow::bail!("auxiliary executable lookup is not supported on Windows: {name}");
     }
 
     fn set_cursor_style(&self, style: CursorStyle) {

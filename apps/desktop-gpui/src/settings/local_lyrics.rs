@@ -1,6 +1,6 @@
 use super::*;
 use crate::assets::Icon;
-use crate::{client::Client, controls::ActionButton, modal::Presentation};
+use crate::{controls::ActionButton, modal::Presentation, service_adapter::Client};
 use std::sync::Arc;
 
 pub(super) struct RepositoryDialog {
@@ -111,7 +111,8 @@ impl Render for RepositoryDialog {
         }
         let colors = crate::theme::colors(cx);
         let directories = &cx.global::<Preferences>().local_lyrics.directories;
-        let full = directories.len() >= sumi_app::application::assets::MAX_LOCAL_LYRIC_DIRECTORIES;
+        let full =
+            directories.len() >= sumi_application::application::assets::MAX_LOCAL_LYRIC_DIRECTORIES;
         let empty = directories.is_empty();
         let mut list = div()
             .id("lyric-repository-list")
@@ -273,18 +274,14 @@ impl SettingsView {
             [
                 self.toggle(
                     "local-lyric-library",
-                    (
-                        "settings.lyric_repository_enabled",
-                        crate::tr!("settings.lyric_repository_priority"),
-                    ),
+                    settings::LYRIC_REPOSITORY_ENABLED,
                     |p| p.local_lyrics.enabled,
                     |p, enabled| p.local_lyrics.enabled = enabled,
                     window,
                     cx,
                 ),
-                self.lazy_row(
-                    "settings.lyric_repository_directories",
-                    crate::tr!("settings.lyric_repository_description"),
+                self.row(
+                    settings::LYRIC_REPOSITORY_DIRECTORIES,
                     |_window, cx| {
                         ActionButton::labeled(
                             "configure-lyric-repository",
@@ -309,4 +306,17 @@ impl SettingsView {
             cx,
         )
     }
+}
+
+describe_settings! {
+    LYRIC_REPOSITORY_ENABLED = Setting::text(
+        Category::Lyrics,
+        "settings.lyric_repository_enabled",
+        "settings.lyric_repository_priority",
+    );
+    LYRIC_REPOSITORY_DIRECTORIES = Setting::text(
+        Category::Lyrics,
+        "settings.lyric_repository_directories",
+        "settings.lyric_repository_description",
+    );
 }

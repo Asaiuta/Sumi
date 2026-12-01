@@ -748,12 +748,10 @@ impl WindowsWindowInner {
                 let comp_string = parse_ime_composition_string(ctx, GCS_COMPSTR)?;
                 let caret_pos =
                     (!comp_string.is_empty() && lparam & GCS_CURSORPOS.0 > 0).then(|| {
-                        let cursor_pos = retrieve_composition_cursor_position(ctx);
-                        let pos = if should_use_ime_cursor_position(ctx, cursor_pos) {
-                            cursor_pos
-                        } else {
-                            comp_string.len()
-                        };
+                        let pos = retrieve_composition_cursor_position(ctx)
+                            .filter(|&pos| pos <= comp_string.len())
+                            .filter(|&pos| should_use_ime_cursor_position(ctx, pos))
+                            .unwrap_or(comp_string.len());
                         pos..pos
                     });
                 self.with_input_handler(|input_handler| {
@@ -1692,8 +1690,6 @@ fn process_key(vkey: VIRTUAL_KEY, scan_code: u16) -> (Option<String>, bool) {
         return (None, false);
     }
 
-    // Workaround for some bug that makes the compiler think keyboard_state is still zeroed out
-    let keyboard_state = std::hint::black_box(keyboard_state);
     let ctrl_down = (keyboard_state[VK_CONTROL.0 as usize] & 0x80) != 0;
     let alt_down = (keyboard_state[VK_MENU.0 as usize] & 0x80) != 0;
     let win_down = (keyboard_state[VK_LWIN.0 as usize] & 0x80) != 0
@@ -1735,37 +1731,84 @@ fn process_key(vkey: VIRTUAL_KEY, scan_code: u16) -> (Option<String>, bool) {
 fn parse_ime_composition_string(ctx: HIMC, comp_type: IME_COMPOSITION_STRING) -> Option<Vec<u16>> {
     unsafe {
         let string_len = ImmGetCompositionStringW(ctx, comp_type, None, 0);
-        if string_len >= 0 {
-            let mut buffer = vec![0u8; string_len as usize + 2];
-            ImmGetCompositionStringW(
-                ctx,
-                comp_type,
-                Some(buffer.as_mut_ptr() as _),
-                string_len as _,
-            );
-            let wstring = std::slice::from_raw_parts::<u16>(
-                buffer.as_mut_ptr().cast::<u16>(),
-                string_len as usize / 2,
-            );
-            Some(wstring.to_vec())
-        } else {
-            None
+        if string_len < 0 || string_len % std::mem::size_of::<u16>() as i32 != 0 {
+            return None;
+        }
+        if string_len == 0 {
+            return Some(Vec::new());
+        }
+
+        let byte_len = usize::try_from(string_len).ok()?;
+        let mut buffer = vec![0u16; byte_len / std::mem::size_of::<u16>()];
+        let copied_bytes = ImmGetCompositionStringW(
+            ctx,
+            comp_type,
+            Some(buffer.as_mut_ptr().cast()),
+            string_len as _,
+        );
+        if !truncate_ime_utf16_buffer(&mut buffer, byte_len, copied_bytes) {
+            return None;
+        }
+        Some(buffer)
+    }
+}
+
+fn truncate_ime_utf16_buffer(
+    buffer: &mut Vec<u16>,
+    requested_bytes: usize,
+    copied_bytes: i32,
+) -> bool {
+    let Ok(copied_bytes) = usize::try_from(copied_bytes) else {
+        return false;
+    };
+    let unit_bytes = std::mem::size_of::<u16>();
+    if copied_bytes > requested_bytes || copied_bytes % unit_bytes != 0 {
+        return false;
+    }
+    buffer.truncate(copied_bytes / unit_bytes);
+    true
+}
+
+#[cfg(test)]
+mod ime_composition_buffer_tests {
+    use super::truncate_ime_utf16_buffer;
+
+    #[test]
+    fn copies_exact_bmp_and_surrogate_units_without_zero_padding() {
+        let mut buffer = vec![0x0041, 0xD83D, 0xDE00, 0];
+        assert!(truncate_ime_utf16_buffer(&mut buffer, 8, 6));
+        assert_eq!(buffer, [0x0041, 0xD83D, 0xDE00]);
+    }
+
+    #[test]
+    fn accepts_empty_result() {
+        let mut buffer = Vec::new();
+        assert!(truncate_ime_utf16_buffer(&mut buffer, 0, 0));
+        assert!(buffer.is_empty());
+    }
+
+    #[test]
+    fn rejects_failed_odd_or_oversized_copy() {
+        for copied_bytes in [-1, 3, 6] {
+            let mut buffer = vec![0x0041, 0];
+            assert!(!truncate_ime_utf16_buffer(&mut buffer, 4, copied_bytes));
+            assert_eq!(buffer, [0x0041, 0]);
         }
     }
 }
 
 #[inline]
-fn retrieve_composition_cursor_position(ctx: HIMC) -> usize {
-    unsafe { ImmGetCompositionStringW(ctx, GCS_CURSORPOS, None, 0) as usize }
+fn retrieve_composition_cursor_position(ctx: HIMC) -> Option<usize> {
+    usize::try_from(unsafe { ImmGetCompositionStringW(ctx, GCS_CURSORPOS, None, 0) }).ok()
 }
 
 fn should_use_ime_cursor_position(ctx: HIMC, cursor_pos: usize) -> bool {
-    let attrs_size = unsafe { ImmGetCompositionStringW(ctx, GCS_COMPATTR, None, 0) } as usize;
-    if attrs_size == 0 {
+    let attrs_size = unsafe { ImmGetCompositionStringW(ctx, GCS_COMPATTR, None, 0) };
+    if attrs_size <= 0 {
         return false;
     }
 
-    let mut attrs = vec![0u8; attrs_size];
+    let mut attrs = vec![0u8; attrs_size as usize];
     let result = unsafe {
         ImmGetCompositionStringW(
             ctx,
@@ -1774,9 +1817,10 @@ fn should_use_ime_cursor_position(ctx: HIMC, cursor_pos: usize) -> bool {
             attrs_size as u32,
         )
     };
-    if result <= 0 {
+    if result <= 0 || result > attrs_size {
         return false;
     }
+    let attrs = &attrs[..result as usize];
 
     // Keep the cursor adjacent to the inserted text by only using the suggested position
     // if it's adjacent to unconverted text.

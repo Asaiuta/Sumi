@@ -1,14 +1,15 @@
-use anyhow::{Context, Result, ensure};
-use sumi_app::{
+use anyhow::{Context, Result};
+use std::sync::Arc;
+use sumi_application::{
     TrackId,
     application::{
         AppServices,
         catalog::{
-            CatalogCollection, CatalogEntry, CollectionContinuation, CollectionId,
+            CatalogCollection, CatalogEntry, CatalogTrack, CollectionContinuation,
             CollectionKind as CatalogCollectionKind, CollectionQuery, CollectionSection, Provider,
         },
         jobs::Cancellation,
-        ncm::{browse, collection},
+        ncm::collection,
     },
 };
 
@@ -59,6 +60,14 @@ impl CollectionRoute {
         }
     }
 
+    pub fn section(&self) -> CollectionSection {
+        if self.albums() {
+            CollectionSection::Albums
+        } else {
+            CollectionSection::Tracks
+        }
+    }
+
     pub fn is_catalog(&self) -> bool {
         matches!(self, Self::Catalog { .. })
     }
@@ -105,53 +114,287 @@ impl CollectionRoute {
 pub struct Detail {
     pub collection: CatalogCollection,
     pub description: String,
-    pub tracks: Vec<browse::Entry>,
-    pub discs: std::collections::HashMap<TrackId, u32>,
-    pub creator_id: Option<u64>,
-    pub favorite: bool,
-    pub account: Option<(u64, u64)>,
+    pub tracks: Vec<CatalogTrack>,
+    pub ncm: Option<NcmDetailState>,
     pub albums: Vec<CatalogCollection>,
-    pub missing: Vec<TrackId>,
-    pub next_offset: usize,
-    pub more: bool,
-    pub albums_offset: usize,
-    pub more_albums: bool,
-    pub subscribed: Option<bool>,
-    pub track_query: Option<CollectionQuery>,
-    pub track_continuation: Option<CollectionContinuation>,
-    pub albums_query: Option<CollectionQuery>,
-    pub albums_continuation: Option<CollectionContinuation>,
+    pub(super) track_pages: Pager,
+    pub(super) album_pages: Pager,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NcmAccountIdentity {
+    pub user_id: u64,
+    pub revision: u64,
 }
 
 #[derive(Clone, Debug)]
+pub struct NcmDetailState {
+    pub discs: std::collections::HashMap<TrackId, u32>,
+    pub creator_id: Option<u64>,
+    pub favorite: bool,
+    pub account: Option<NcmAccountIdentity>,
+    pub subscribed: Option<bool>,
+}
+
+impl Detail {
+    fn pager(&self, section: CollectionSection) -> &Pager {
+        match section {
+            CollectionSection::Tracks => &self.track_pages,
+            CollectionSection::Albums => &self.album_pages,
+        }
+    }
+
+    pub fn section_loaded(&self, section: CollectionSection) -> bool {
+        !matches!(self.pager(section), Pager::Unloaded)
+    }
+
+    pub fn has_more(&self, section: CollectionSection) -> bool {
+        matches!(self.pager(section), Pager::Next(_))
+    }
+
+    pub fn next_request(&self, section: CollectionSection) -> Option<PageRequest> {
+        match self.pager(section) {
+            Pager::Next(request) => Some(request.clone()),
+            Pager::Unloaded | Pager::Complete => None,
+        }
+    }
+
+    /// Accept only after the view's request generation passes its publication guard.
+    /// The returned index bounds the new track rows that need search indexing.
+    pub fn accept_page(&mut self, page: Page) -> usize {
+        let first_new = self.tracks.len();
+        match page.items {
+            PageItems::Tracks(items) => {
+                let mut have = self
+                    .tracks
+                    .iter()
+                    .map(|entry| entry.id)
+                    .collect::<std::collections::HashSet<_>>();
+                self.tracks
+                    .extend(items.into_iter().filter(|entry| have.insert(entry.id)));
+                self.track_pages = page.next;
+            }
+            PageItems::Albums(items) => {
+                let mut have = self
+                    .albums
+                    .iter()
+                    .map(|album| album.id.clone())
+                    .collect::<std::collections::HashSet<_>>();
+                self.albums.extend(
+                    items
+                        .into_iter()
+                        .filter(|album| have.insert(album.id.clone())),
+                );
+                self.collection.album_count = page
+                    .total_count
+                    .or_else(|| {
+                        matches!(page.next, Pager::Complete).then_some(self.albums.len() as u64)
+                    })
+                    .or(self.collection.album_count);
+                self.album_pages = page.next;
+            }
+        }
+        first_new
+    }
+}
+
+/// A loaded section is either complete or carries its one valid next request.
+#[derive(Clone, Debug)]
+pub(super) enum Pager {
+    Unloaded,
+    Complete,
+    Next(PageRequest),
+}
+
+impl Pager {
+    fn catalog(query: CollectionQuery, continuation: Option<CollectionContinuation>) -> Self {
+        continuation.map_or(Self::Complete, |continuation| {
+            Self::Next(PageRequest::Catalog {
+                query,
+                continuation,
+            })
+        })
+    }
+}
+
+const NCM_TRACK_BATCH_SIZE: usize = 200;
+
+#[derive(Clone, Debug)]
 pub enum PageRequest {
-    Ncm(collection::PageRequest),
+    NcmIds {
+        route: DetailRoute,
+        ids: Arc<[TrackId]>,
+        consumed: usize,
+        offset: usize,
+    },
+    NcmOffset {
+        route: DetailRoute,
+        offset: usize,
+    },
     Catalog {
         query: CollectionQuery,
         continuation: CollectionContinuation,
     },
 }
 
+impl PageRequest {
+    pub async fn load(self, app: &AppServices) -> Result<Page> {
+        let (route, request) = match &self {
+            Self::NcmIds {
+                route,
+                ids,
+                consumed,
+                offset,
+            } => (
+                *route,
+                collection::PageRequest::Tracks {
+                    offset: *offset,
+                    ids: ids
+                        .iter()
+                        .skip(*consumed)
+                        .take(NCM_TRACK_BATCH_SIZE)
+                        .copied()
+                        .collect(),
+                },
+            ),
+            Self::NcmOffset { route, offset } => (
+                *route,
+                if route.albums {
+                    collection::PageRequest::Albums { offset: *offset }
+                } else {
+                    collection::PageRequest::Tracks {
+                        offset: *offset,
+                        ids: Vec::new(),
+                    }
+                },
+            ),
+            Self::Catalog {
+                query,
+                continuation,
+            } => {
+                let response = app
+                    .catalog()
+                    .collection_page(
+                        query.clone(),
+                        Some(continuation.clone()),
+                        Cancellation::default(),
+                    )?
+                    .result()
+                    .await?;
+                return Page::catalog(query.clone(), response);
+            }
+        };
+        let response = app
+            .ncm_catalog()
+            .collection_page(route, request)?
+            .result()
+            .await?;
+        self.accept_ncm_page(response)
+    }
+
+    fn accept_ncm_page(self, response: collection::Page) -> Result<Page> {
+        let (route, next) = match self {
+            Self::NcmIds {
+                route,
+                ids,
+                consumed,
+                ..
+            } => {
+                // Advance by requested identities even when some provider rows were unavailable.
+                let consumed = (consumed + NCM_TRACK_BATCH_SIZE).min(ids.len());
+                let next = if consumed < ids.len() {
+                    Pager::Next(Self::NcmIds {
+                        route,
+                        ids,
+                        consumed,
+                        offset: response.next_offset,
+                    })
+                } else {
+                    Pager::Complete
+                };
+                (route, next)
+            }
+            Self::NcmOffset { route, .. } => {
+                let next = if response.more {
+                    Pager::Next(Self::NcmOffset {
+                        route,
+                        offset: response.next_offset,
+                    })
+                } else {
+                    Pager::Complete
+                };
+                (route, next)
+            }
+            Self::Catalog { .. } => anyhow::bail!("NCM page cannot advance a catalog cursor"),
+        };
+        let items = match response.items {
+            collection::PageItems::Albums(albums) if route.albums => PageItems::Albums(albums),
+            collection::PageItems::Tracks(tracks) if !route.albums => PageItems::Tracks(tracks),
+            _ => anyhow::bail!("Collection page section differs from its request"),
+        };
+        Ok(Page {
+            items,
+            next,
+            total_count: None,
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
-pub enum PageItems {
-    Tracks(Vec<browse::Entry>),
+enum PageItems {
+    Tracks(Vec<CatalogTrack>),
     Albums(Vec<CatalogCollection>),
 }
 
 #[derive(Clone, Debug)]
 pub struct Page {
-    pub items: PageItems,
-    pub next_offset: usize,
-    pub more: bool,
-    pub total_count: Option<u64>,
-    pub continuation: Option<CollectionContinuation>,
+    items: PageItems,
+    next: Pager,
+    total_count: Option<u64>,
+}
+
+impl Page {
+    fn catalog(
+        query: CollectionQuery,
+        page: sumi_application::application::catalog::CatalogCollectionPage,
+    ) -> Result<Self> {
+        let items = match query.section() {
+            CollectionSection::Tracks => PageItems::Tracks(
+                page.entries
+                    .into_iter()
+                    .map(|entry| match entry {
+                        CatalogEntry::Track(track) => Ok(track),
+                        CatalogEntry::Collection(_) => {
+                            anyhow::bail!("Collection response included a non-track item")
+                        }
+                    })
+                    .collect::<Result<Vec<_>>>()?,
+            ),
+            CollectionSection::Albums => PageItems::Albums(
+                page.entries
+                    .into_iter()
+                    .map(|entry| match entry {
+                        CatalogEntry::Collection(collection) => Ok(collection),
+                        CatalogEntry::Track(_) => {
+                            anyhow::bail!("Collection response included a non-album item")
+                        }
+                    })
+                    .collect::<Result<Vec<_>>>()?,
+            ),
+        };
+        Ok(Self {
+            items,
+            next: Pager::catalog(query, page.continuation),
+            total_count: page.total_count,
+        })
+    }
 }
 
 pub async fn load(app: &AppServices, route: CollectionRoute, generation: u64) -> Result<Detail> {
     match route {
         CollectionRoute::Ncm(route) => {
-            let detail = app.ncm().collection(route)?.result().await?;
-            ncm_detail(detail, route.kind)
+            let detail = app.ncm_catalog().collection(route)?.result().await?;
+            ncm_detail(detail, route)
         }
         CollectionRoute::Catalog { collection, albums } => {
             let section = if albums {
@@ -165,7 +408,7 @@ pub async fn load(app: &AppServices, route: CollectionRoute, generation: u64) ->
                 .collection_page(query.clone(), None, Cancellation::default())?
                 .result()
                 .await?;
-            catalog_detail(collection, query, page, albums)
+            catalog_detail(collection, query, page)
         }
     }
 }
@@ -179,137 +422,71 @@ pub async fn toggle_subscription(app: &AppServices, route: DetailRoute) -> Resul
         .active_user_id
         .context("No active NCM account")?;
     Ok(app
-        .ncm()
+        .ncm_catalog()
         .toggle_collection_subscription(user as u64, route)?
         .result()
         .await?)
 }
 
-pub async fn page(
-    app: &AppServices,
-    route: CollectionRoute,
-    request: &PageRequest,
-) -> Result<Page> {
-    match (route, request) {
-        (CollectionRoute::Ncm(route), PageRequest::Ncm(request)) => {
-            let page = app
-                .ncm()
-                .collection_page(route, request.clone())?
-                .result()
-                .await?;
-            let items = if route.albums {
-                PageItems::Albums(
-                    page.items
-                        .iter()
-                        .map(|entry| ncm_collection(entry, CollectionKind::Album))
-                        .collect::<Result<Vec<_>>>()?,
-                )
-            } else {
-                PageItems::Tracks(page.items)
-            };
-            Ok(Page {
-                items,
-                next_offset: page.next_offset,
-                more: page.more,
-                total_count: None,
-                continuation: None,
-            })
-        }
-        (
-            CollectionRoute::Catalog { collection, albums },
-            PageRequest::Catalog {
-                query,
-                continuation,
+fn ncm_detail(detail: collection::Detail, route: DetailRoute) -> Result<Detail> {
+    let collection = detail.entry;
+    let tracks_route = DetailRoute {
+        albums: false,
+        ..route
+    };
+    let track_pages = if route.kind == CollectionKind::Playlist && !detail.missing.is_empty() {
+        Pager::Next(PageRequest::NcmIds {
+            route: tracks_route,
+            ids: detail.missing.into(),
+            consumed: 0,
+            offset: detail.next_offset,
+        })
+    } else if detail.more {
+        Pager::Next(PageRequest::NcmOffset {
+            route: tracks_route,
+            offset: detail.next_offset,
+        })
+    } else {
+        Pager::Complete
+    };
+    let album_pages = if detail.more_albums {
+        Pager::Next(PageRequest::NcmOffset {
+            route: DetailRoute {
+                albums: true,
+                ..route
             },
-        ) => {
-            ensure!(
-                query.collection() == &collection.id
-                    && (query.section() == CollectionSection::Albums) == albums,
-                "Collection page request no longer matches the visible route"
-            );
-            let page = app
-                .catalog()
-                .collection_page(
-                    query.clone(),
-                    Some(continuation.clone()),
-                    Cancellation::default(),
-                )?
-                .result()
-                .await?;
-            let items = match query.section() {
-                CollectionSection::Tracks => PageItems::Tracks(
-                    page.entries
-                        .into_iter()
-                        .map(|entry| match entry {
-                            CatalogEntry::Track(track) => Ok(catalog_track_entry(&track)),
-                            CatalogEntry::Collection(_) => {
-                                anyhow::bail!("Collection response included a non-track item")
-                            }
-                        })
-                        .collect::<Result<Vec<_>>>()?,
-                ),
-                CollectionSection::Albums => PageItems::Albums(
-                    page.entries
-                        .into_iter()
-                        .map(|entry| match entry {
-                            CatalogEntry::Collection(collection) => Ok(collection),
-                            CatalogEntry::Track(_) => {
-                                anyhow::bail!("Collection response included a non-album item")
-                            }
-                        })
-                        .collect::<Result<Vec<_>>>()?,
-                ),
-            };
-            let next_offset = next_collection_offset(&page.continuation, query.page_size());
-            Ok(Page {
-                items,
-                next_offset,
-                more: page.continuation.is_some(),
-                total_count: page.total_count,
-                continuation: page.continuation,
-            })
-        }
-        _ => anyhow::bail!("Collection page request does not match the visible route"),
-    }
-}
-
-fn ncm_detail(detail: collection::Detail, kind: CollectionKind) -> Result<Detail> {
-    let collection = ncm_collection(&detail.entry, kind)?;
-    let albums = detail
-        .albums
-        .iter()
-        .map(|entry| ncm_collection(entry, CollectionKind::Album))
-        .collect::<Result<Vec<_>>>()?;
+            offset: detail.albums_offset,
+        })
+    } else {
+        Pager::Complete
+    };
+    let albums = detail.albums;
     Ok(Detail {
         collection,
         description: detail.description,
         tracks: detail.tracks,
-        discs: detail.discs,
-        creator_id: detail.creator_id,
-        favorite: detail.favorite,
-        account: detail.account,
+        ncm: Some(NcmDetailState {
+            discs: detail.discs,
+            creator_id: detail.creator_id,
+            favorite: detail.favorite,
+            account: detail
+                .account
+                .map(|(user_id, revision)| NcmAccountIdentity { user_id, revision }),
+            subscribed: detail.subscribed,
+        }),
         albums,
-        missing: detail.missing,
-        next_offset: detail.next_offset,
-        more: detail.more,
-        albums_offset: detail.albums_offset,
-        more_albums: detail.more_albums,
-        subscribed: detail.subscribed,
-        track_query: None,
-        track_continuation: None,
-        albums_query: None,
-        albums_continuation: None,
+        track_pages,
+        album_pages,
     })
 }
 
 fn catalog_detail(
     selected: CatalogCollection,
     query: CollectionQuery,
-    page: sumi_app::application::catalog::CatalogCollectionPage,
-    albums: bool,
+    page: sumi_application::application::catalog::CatalogCollectionPage,
 ) -> Result<Detail> {
-    let total_count = page.total_count;
-    let collection = match page.collection {
+    let mut page = page;
+    let collection = match page.collection.take() {
         Some(mut collection) => {
             if collection.artwork_url.is_none() {
                 collection.artwork_url = selected.artwork_url;
@@ -327,167 +504,19 @@ fn catalog_detail(
         }
         None => selected,
     };
-    let items = match query.section() {
-        CollectionSection::Tracks => PageItems::Tracks(
-            page.entries
-                .into_iter()
-                .map(|entry| match entry {
-                    CatalogEntry::Track(track) => Ok(catalog_track_entry(&track)),
-                    CatalogEntry::Collection(_) => {
-                        anyhow::bail!("Collection response included a non-track item")
-                    }
-                })
-                .collect::<Result<Vec<_>>>()?,
-        ),
-        CollectionSection::Albums => PageItems::Albums(
-            page.entries
-                .into_iter()
-                .map(|entry| match entry {
-                    CatalogEntry::Collection(collection) => Ok(collection),
-                    CatalogEntry::Track(_) => {
-                        anyhow::bail!("Collection response included a non-album item")
-                    }
-                })
-                .collect::<Result<Vec<_>>>()?,
-        ),
-    };
-    let (tracks, catalog_albums) = match items {
-        PageItems::Tracks(tracks) => (tracks, Vec::new()),
-        PageItems::Albums(albums) => (Vec::new(), albums),
-    };
-    let continuation = page.continuation;
-    let mut collection = collection;
-    if albums {
-        collection.album_count = total_count
-            .or_else(|| {
-                continuation
-                    .is_none()
-                    .then_some(catalog_albums.len() as u64)
-            })
-            .or(collection.album_count);
-    }
-    Ok(Detail {
+    let description = page.description.take().unwrap_or_default();
+    let page = Page::catalog(query, page)?;
+    let mut detail = Detail {
         collection,
-        description: page.description.unwrap_or_default(),
-        tracks,
-        discs: Default::default(),
-        creator_id: None,
-        favorite: false,
-        account: None,
-        albums: catalog_albums,
-        missing: Vec::new(),
-        next_offset: next_collection_offset(&continuation, query.page_size()),
-        more: !albums && continuation.is_some(),
-        albums_offset: next_collection_offset(&continuation, query.page_size()),
-        more_albums: albums && continuation.is_some(),
-        subscribed: None,
-        track_query: (query.section() == CollectionSection::Tracks).then_some(query.clone()),
-        track_continuation: (!albums).then_some(continuation.clone()).flatten(),
-        albums_query: (query.section() == CollectionSection::Albums).then_some(query),
-        albums_continuation: albums.then_some(continuation).flatten(),
-    })
-}
-
-fn ncm_collection(entry: &browse::Entry, kind: CollectionKind) -> Result<CatalogCollection> {
-    let id = entry
-        .id
-        .collection()
-        .context("NCM collection response has no collection identity")?;
-    let catalog_kind = match kind {
-        CollectionKind::Album => CatalogCollectionKind::Album,
-        CollectionKind::Artist => CatalogCollectionKind::Artist,
-        CollectionKind::Playlist => CatalogCollectionKind::Playlist,
+        description,
+        tracks: Vec::new(),
+        ncm: None,
+        albums: Vec::new(),
+        track_pages: Pager::Unloaded,
+        album_pages: Pager::Unloaded,
     };
-    let id = CollectionId::new(Provider::Ncm, catalog_kind, id.to_string())?;
-    let related_artists = if entry.artists.is_empty() {
-        (!entry.artist.trim().is_empty())
-            .then(|| sumi_app::application::catalog::CollectionReference {
-                id: None,
-                name: entry.artist.clone(),
-            })
-            .into_iter()
-            .collect()
-    } else {
-        entry
-            .artists
-            .iter()
-            .map(|(artist_id, name)| {
-                Ok(sumi_app::application::catalog::CollectionReference {
-                    id: Some(CollectionId::new(
-                        Provider::Ncm,
-                        CatalogCollectionKind::Artist,
-                        artist_id.to_string(),
-                    )?),
-                    name: name.clone(),
-                })
-            })
-            .collect::<Result<Vec<_>>>()?
-    };
-    Ok(CatalogCollection {
-        id,
-        title: entry.name.clone(),
-        related_artists,
-        artwork_url: entry.cover.clone(),
-        track_count: entry.track_count,
-        album_count: None,
-    })
-}
-
-pub fn catalog_track_entry(track: &sumi_app::application::catalog::CatalogTrack) -> browse::Entry {
-    let mut entry = browse::Entry::unresolved(track.id);
-    entry.name.clone_from(&track.title);
-    entry.artist = track
-        .artists
-        .iter()
-        .map(|artist| artist.name.as_str())
-        .collect::<Vec<_>>()
-        .join(" / ");
-    entry.artists = track
-        .artists
-        .iter()
-        .filter_map(|artist| ncm_collection_id(artist, CatalogCollectionKind::Artist))
-        .collect();
-    entry.album = track
-        .album
-        .as_ref()
-        .map_or_else(String::new, |album| album.name.clone());
-    entry.album_id = track
-        .album
-        .as_ref()
-        .and_then(|album| ncm_collection_id(album, CatalogCollectionKind::Album).map(|(id, _)| id));
-    entry.cover.clone_from(&track.artwork_url);
-    entry.duration = track.duration_secs.unwrap_or_default();
-    entry.quality.clone_from(&track.quality_label);
-    entry.provider_metadata.clone_from(&track.provider_metadata);
-    entry
-}
-
-fn ncm_collection_id(
-    reference: &sumi_app::application::catalog::CollectionReference,
-    kind: CatalogCollectionKind,
-) -> Option<(u64, String)> {
-    let id = reference.id.as_ref()?;
-    if id.provider() == Provider::Ncm && id.kind() == kind {
-        id.native_id()
-            .parse()
-            .ok()
-            .map(|id| (id, reference.name.clone()))
-    } else {
-        None
-    }
-}
-
-fn continuation_page(continuation: &Option<CollectionContinuation>) -> u32 {
-    continuation
-        .as_ref()
-        .map_or(0, |continuation| continuation.next_page())
-}
-
-fn next_collection_offset(
-    continuation: &Option<CollectionContinuation>,
-    page_size: usize,
-) -> usize {
-    continuation_page(continuation).saturating_sub(1) as usize * page_size
+    detail.accept_page(page);
+    Ok(detail)
 }
 
 pub fn collection_url(route: &CollectionRoute) -> Option<String> {
@@ -540,7 +569,7 @@ pub fn navigation_route(route: CollectionRoute) -> crate::navigation::Route {
 #[cfg(test)]
 mod collection_route_tests {
     use super::*;
-    use sumi_app::application::catalog::CatalogCollectionPage;
+    use sumi_application::application::catalog::{CatalogCollectionPage, CollectionId};
 
     fn collection(provider: Provider, kind: CatalogCollectionKind, id: &str) -> CatalogCollection {
         CatalogCollection {
@@ -603,10 +632,12 @@ mod collection_route_tests {
         let selected = CatalogCollection {
             id: CollectionId::new(Provider::Qq, CatalogCollectionKind::Album, "001QqMid").unwrap(),
             title: "Search title".into(),
-            related_artists: vec![sumi_app::application::catalog::CollectionReference {
-                id: None,
-                name: "Artist from search".into(),
-            }],
+            related_artists: vec![
+                sumi_application::application::catalog::CollectionReference {
+                    id: None,
+                    name: "Artist from search".into(),
+                },
+            ],
             artwork_url: Some("https://img.example.test/album.jpg".into()),
             track_count: Some(12),
             album_count: Some(4),
@@ -631,7 +662,7 @@ mod collection_route_tests {
             continuation: None,
         };
 
-        let detail = catalog_detail(selected, query, page, false).unwrap();
+        let detail = catalog_detail(selected, query, page).unwrap();
 
         assert_eq!(detail.collection.title, "Provider detail title");
         assert_eq!(
@@ -662,9 +693,120 @@ mod collection_route_tests {
             continuation: None,
         };
 
-        let detail = catalog_detail(selected, query, page, true).unwrap();
+        let detail = catalog_detail(selected, query, page).unwrap();
 
+        assert!(detail.ncm.is_none());
         assert_eq!(detail.collection.album_count, Some(1));
         assert_eq!(detail.albums.len(), 1);
+        assert!(detail.section_loaded(CollectionSection::Albums));
+        assert!(!detail.has_more(CollectionSection::Albums));
+        assert!(!detail.section_loaded(CollectionSection::Tracks));
+        assert!(detail.next_request(CollectionSection::Albums).is_none());
+    }
+}
+
+#[cfg(test)]
+mod pagination_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn playlist_batches_consume_requested_ids_including_unavailable_rows() {
+        let route = DetailRoute::new(CollectionKind::Playlist, 7);
+        let ids: Vec<_> = (1..=205).map(|id| json!({"id": id})).collect();
+        let raw = collection::parse(
+            route,
+            &json!({"code": 200, "playlist": {
+                "id": 7, "name": "Playlist",
+                "tracks": [{"id": 1, "name": "First"}], "trackIds": ids
+            }}),
+        )
+        .unwrap();
+        let mut detail = ncm_detail(raw, route).unwrap();
+        assert!(detail.ncm.is_some());
+        let request = detail.next_request(CollectionSection::Tracks).unwrap();
+        let page = request
+            .accept_ncm_page(collection::Page {
+                items: collection::PageItems::Tracks(vec![
+                    CatalogTrack::unresolved(TrackId::Ncm(2)),
+                    CatalogTrack::unresolved(TrackId::Ncm(2)),
+                    CatalogTrack::unresolved(TrackId::Ncm(201)),
+                ]),
+                next_offset: 201,
+                more: false,
+            })
+            .unwrap();
+        assert_eq!(detail.accept_page(page), 1);
+        assert_eq!(detail.tracks.len(), 3);
+        let request = detail.next_request(CollectionSection::Tracks).unwrap();
+        let PageRequest::NcmIds {
+            ids,
+            consumed,
+            offset,
+            ..
+        } = &request
+        else {
+            panic!("playlist must keep its pending identity cursor");
+        };
+        assert_eq!(*offset, 201);
+        assert_eq!(
+            &ids[*consumed..],
+            &[
+                TrackId::Ncm(202),
+                TrackId::Ncm(203),
+                TrackId::Ncm(204),
+                TrackId::Ncm(205)
+            ]
+        );
+
+        let page = request
+            .accept_ncm_page(collection::Page {
+                items: collection::PageItems::Tracks(Vec::new()),
+                next_offset: 205,
+                more: false,
+            })
+            .unwrap();
+        detail.accept_page(page);
+        assert_eq!(detail.tracks.len(), 3);
+        assert!(!detail.has_more(CollectionSection::Tracks));
+        assert!(detail.next_request(CollectionSection::Tracks).is_none());
+    }
+
+    #[test]
+    fn artist_offsets_follow_consumed_provider_rows_after_deduplication() {
+        let route = DetailRoute::new(CollectionKind::Artist, 9);
+        let raw = collection::parse(
+            route,
+            &json!({"code": 200, "artist": {"id": 9, "name": "Artist", "musicSize": 8},
+                "hotSongs": [{"id": 1, "name": "First"}, {"id": 0, "name": "Invalid"}]}),
+        )
+        .unwrap();
+        let mut detail = ncm_detail(raw, route).unwrap();
+        let request = detail.next_request(CollectionSection::Tracks).unwrap();
+        assert!(matches!(&request, PageRequest::NcmOffset { offset: 2, .. }));
+        let page = request
+            .accept_ncm_page(collection::Page {
+                items: collection::PageItems::Tracks(vec![
+                    CatalogTrack::unresolved(TrackId::Ncm(1)),
+                    CatalogTrack::unresolved(TrackId::Ncm(2)),
+                ]),
+                next_offset: 5,
+                more: true,
+            })
+            .unwrap();
+        detail.accept_page(page);
+        assert_eq!(detail.tracks.len(), 2);
+        let request = detail.next_request(CollectionSection::Tracks).unwrap();
+        assert!(matches!(&request, PageRequest::NcmOffset { offset: 5, .. }));
+        let page = request
+            .accept_ncm_page(collection::Page {
+                items: collection::PageItems::Tracks(Vec::new()),
+                next_offset: 5,
+                more: false,
+            })
+            .unwrap();
+        detail.accept_page(page);
+        assert!(detail.section_loaded(CollectionSection::Tracks));
+        assert!(!detail.has_more(CollectionSection::Tracks));
     }
 }

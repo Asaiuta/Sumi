@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 pub async fn serve(
     listener: TcpListener,
-    services: sumi_app::application::AppServices,
+    services: sumi_application::application::AppServices,
     key: String,
     stop: CancellationToken,
 ) -> anyhow::Result<()> {

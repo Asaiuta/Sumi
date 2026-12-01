@@ -1,11 +1,11 @@
 //! Timer drafts are local; one typed commit arms the application-owned deadline.
 use crate::theme::tokens;
 use crate::{
-    client::Client,
     controls::{ActionButton, tint, toggle_scaled},
     modal::{FocusRestore, Presentation},
     preferences::{self, Preferences},
-    remote::{Configuration, Remote},
+    service_adapter::Client,
+    service_config::{Configuration, ServiceConfig},
     typography::label,
     value_slider::{NumericSlider, NumericSliderEvent, SliderFill, SliderStyle},
 };
@@ -15,7 +15,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use sumi_app::application::{
+use sumi_application::application::{
     AppServices,
     playback::{PlaybackSnapshot, SleepTimerSnapshot},
 };
@@ -69,7 +69,7 @@ pub(super) struct SleepTimerDialog {
     applying: bool,
     focus: FocusHandle,
     restore: FocusRestore,
-    remote: Entity<Remote<TimerData>>,
+    service_config: Entity<ServiceConfig<TimerData>>,
     slider: Entity<NumericSlider>,
     minutes: u16,
     wait: bool,
@@ -80,7 +80,7 @@ pub(super) struct SleepTimerDialog {
 }
 impl SleepTimerDialog {
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let remote = cx.new(|_| Remote::<TimerData>::new(client));
+        let service_config = cx.new(|_| ServiceConfig::<TimerData>::new(client));
         let slider = cx.new(|cx| {
             let mut slider =
                 NumericSlider::new(1. / 179., crate::tr!("player.sleep_timer_duration"), cx);
@@ -93,27 +93,36 @@ impl SleepTimerDialog {
                 cx.notify();
             }
         });
-        let observation = cx.observe_in(&remote, window, |this, remote, window, cx| {
-            let remote = remote.read(cx);
-            if remote.value.as_ref().is_some_and(|value| value.ab_enabled) {
-                this.wait = false;
-            }
-            let completed = this.applying && !remote.busy();
-            let success = completed && remote.error.is_none();
-            if completed {
-                this.applying = false;
-            }
-            if success && this.open {
-                this.close(window, cx);
-            } else if this.open && this.visible {
-                this.schedule(cx);
-                cx.notify();
-            }
-        });
+        let observation = cx.observe_in(
+            &service_config,
+            window,
+            |this, service_config, window, cx| {
+                let service_config = service_config.read(cx);
+                if service_config
+                    .value
+                    .as_ref()
+                    .is_some_and(|value| value.ab_enabled)
+                {
+                    this.wait = false;
+                }
+                let completed = this.applying && !service_config.busy();
+                let success = completed && service_config.error.is_none();
+                if completed {
+                    this.applying = false;
+                }
+                if success && this.open {
+                    this.close(window, cx);
+                } else if this.open && this.visible {
+                    this.schedule(cx);
+                    cx.notify();
+                }
+            },
+        );
         let visibility = crate::visibility::observe(window, cx, |this, visible, cx| {
             this.visible = visible;
             if this.open && visible {
-                this.remote.update(cx, |remote, cx| remote.refresh(cx));
+                this.service_config
+                    .update(cx, |service_config, cx| service_config.refresh(cx));
                 this.schedule(cx);
             } else {
                 this.suspend(cx);
@@ -126,7 +135,7 @@ impl SleepTimerDialog {
             applying: false,
             focus: cx.focus_handle(),
             restore: FocusRestore::default(),
-            remote,
+            service_config,
             slider,
             minutes: 30,
             wait: false,
@@ -151,13 +160,15 @@ impl SleepTimerDialog {
         self.focus.focus(window, cx);
         self.slider
             .update(cx, |slider, cx| slider.set_active(true, cx));
-        self.remote.update(cx, |remote, cx| remote.refresh(cx));
+        self.service_config
+            .update(cx, |service_config, cx| service_config.refresh(cx));
         self.schedule(cx);
         cx.notify();
     }
     fn suspend(&mut self, cx: &mut Context<Self>) {
         self.countdown = None;
-        self.remote.update(cx, |remote, _| remote.suspend());
+        self.service_config
+            .update(cx, |service_config, _| service_config.suspend());
         self.slider
             .update(cx, |slider, cx| slider.set_active(false, cx));
     }
@@ -179,7 +190,7 @@ impl SleepTimerDialog {
         let active = self.open
             && self.visible
             && self
-                .remote
+                .service_config
                 .read(cx)
                 .value
                 .as_ref()
@@ -201,7 +212,7 @@ impl SleepTimerDialog {
         }));
     }
     fn submit(&mut self, start: bool, cx: &mut Context<Self>) {
-        if self.remote.read(cx).disabled() || self.applying {
+        if self.service_config.read(cx).disabled() || self.applying {
             return;
         }
         let edit = if start {
@@ -215,7 +226,8 @@ impl SleepTimerDialog {
         } else {
             Edit::Cancel
         };
-        self.remote.update(cx, |remote, cx| remote.change(edit, cx));
+        self.service_config
+            .update(cx, |service_config, cx| service_config.change(edit, cx));
         cx.notify();
     }
     fn body(
@@ -225,10 +237,10 @@ impl SleepTimerDialog {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = crate::theme::colors(cx);
-        let remote = self.remote.read(cx);
-        let value = remote.value.clone();
-        let disabled = remote.disabled() || self.applying;
-        let error = remote.error.clone().or_else(|| {
+        let service_config = self.service_config.read(cx);
+        let value = service_config.value.clone();
+        let disabled = service_config.disabled() || self.applying;
+        let error = service_config.error.clone().or_else(|| {
             value
                 .as_ref()
                 .and_then(|value| value.timer.error.as_ref().map(crate::i18n::error))
@@ -426,17 +438,17 @@ impl Render for SleepTimerDialog {
         if !p.visible || self.dismissed {
             return div().absolute();
         }
-        let remote = self.remote.read(cx);
-        let enabled = remote
+        let service_config = self.service_config.read(cx);
+        let enabled = service_config
             .value
             .as_ref()
             .is_some_and(|value| value.timer.enabled);
-        let blocked = remote
+        let blocked = service_config
             .value
             .as_ref()
             .is_some_and(|value| value.ab_enabled && self.wait);
-        let disabled = remote.disabled() || self.applying;
-        let failed = remote.error.is_some();
+        let disabled = service_config.disabled() || self.applying;
+        let failed = service_config.error.is_some();
         let body = self.body(&p, window, cx);
         let footer = p
             .footer()
@@ -445,7 +457,8 @@ impl Render for SleepTimerDialog {
                     ActionButton::labeled("timer-retry", crate::tr!("cloud.retry"), 36.)
                         .scaled(p.scale)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.remote.update(cx, |remote, cx| remote.refresh(cx))
+                            this.service_config
+                                .update(cx, |service_config, cx| service_config.refresh(cx))
                         })),
                 )
             })

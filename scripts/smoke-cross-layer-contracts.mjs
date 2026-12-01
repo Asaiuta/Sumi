@@ -85,7 +85,7 @@ try {
   });
   const initial = await snapshotEvent(() => true, "initial settings snapshot");
   const preview = await request("/audio_settings/preview", {
-    session_id: "smoke-expiry", seq: 1, settings: { volume: 0.2 }
+    session_id: "smoke-expiry", seq: 1, settings: { kind: "volume", value: 0.2 }
   });
   await snapshotEvent((snapshot) => snapshot.state_revision === preview.snapshot.state_revision, "preview event");
   const expired = await snapshotEvent((snapshot) =>

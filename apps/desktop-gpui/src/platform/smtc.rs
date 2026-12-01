@@ -24,15 +24,15 @@ use windows::{
 
 use super::{Message, native::Event};
 use crate::{
-    client::Artwork,
     model::{Playback, RepeatMode, ShuffleMode},
+    service_adapter::Artwork,
 };
 
 #[derive(PartialEq)]
 struct RefreshKey {
     path: Option<String>,
     media: Option<String>,
-    track: Option<sumi_app::TrackId>,
+    track: Option<sumi_application::TrackId>,
     title: String,
     artist: String,
     album: String,

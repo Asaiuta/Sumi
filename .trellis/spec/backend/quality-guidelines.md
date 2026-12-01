@@ -8,13 +8,14 @@
 
 ### Project filesystem boundary
 
-Follow the repository-root `AGENTS.md` filesystem rule: do not operate on other
-drives. Keep build targets, caches, temporary files, test profiles and evidence
-under `D:\AI\AudioPlayer`. Scope `TEMP`, `TMP` and any target-directory overrides
-to the child process and this workspace; do not change global environment values.
-Disk exhaustion does not authorize copying or relocating artifacts to another
-drive. Only consider known, reproducible outputs owned by this task for local
-cleanup; preserve parallel work and report a blocker if the boundary prevents
+Follow the repository-root `AGENTS.md` filesystem rule. Development tools,
+language toolchains and assistant memory may live on other drives; Rust build
+outputs and caches may not. Keep Cargo home, `target/`, custom target directories,
+and Rust build/test temporary files under `D:\AI\AudioPlayer`. Use repository
+scripts for process-scoped Cargo paths and do not change global environment
+values. Disk exhaustion does not authorize relocating Rust build data. Only
+consider known, reproducible outputs owned by this task for local cleanup;
+preserve parallel work and report a blocker if the repository boundary prevents
 further progress.
 
 This is a real-time audio engine where the audio callback runs on a dedicated thread with strict timing constraints. Code quality directly affects audio stability — a single allocation or lock in the wrong place causes audible glitches.
@@ -93,15 +94,18 @@ See `src/processor/lockfree_params.rs` for the pattern.
 
 ### Implementation ownership and performance evidence
 
-Before implementing behavior, identify its existing owner and normal entry
-points. Refactor that owner so there is one authoritative algorithm. Delete
-obsolete paths and update active in-repository callers directly when changing
-an internal contract; do not retain compatibility layers or transitional
-implementations. Avoid additive fixes that leave the original path in place.
+Before implementing a refactor, trace the existing entry points and invariants.
+Choose one owner and the simplest representation that enforces those invariants.
+Before editing, describe each responsibility and its data flow; prefer the design
+a maintainer can read directly, rather than moving the same coupling into more files.
+The integrating agent owns architectural decisions and reviews the combined
+result; delegation does not transfer that responsibility.
 
-AudioPlayer has not been released, so compatibility with prior software
-releases is not required. Update active in-repository callers directly when
-changing an internal contract.
+AudioPlayer is unreleased. Replace obsolete internal contracts outright and
+migrate active callers in the same change. Do not leave compatibility shims or
+parallel implementations. A derived cache is justified only when it has one
+authoritative version, complete invalidation across every writer, and tests for
+stale-data races; otherwise do not duplicate existing state.
 
 ### Proportionate validation (owner clarification, 2026-11-29)
 
@@ -130,6 +134,12 @@ Review names, nesting, magic values, dead paths and comment accuracy alongside
 ownership; prefer direct control flow over defensive layers or failures that
 only stay hidden because of timing. Keep dependencies and docs aligned with the
 current implementation.
+
+Owner clarification (2026-12-01): existing documentation is subject to the same
+design review as code. Discard an unsuitable documented rule when a clearer
+responsibility boundary warrants it; do not preserve coupling merely because a
+spec requires it. Update the owning document with the implementation, and keep
+proposed changes distinct from behavior already implemented.
 
 Review complexity, data movement, and resource bounds alongside correctness:
 check nested scans, repeated sorting/serialization, avoidable allocations and copies,
@@ -352,7 +362,9 @@ The frontend must call the authenticated sidecar API by `media_id`. Do not expos
 - Unit-test canonical root containment for allowed files and outside-root files.
 - Unit-test rejection of directories, remote URLs, and non-local roots.
 - Test symlink rejection where the platform can create symlinks without elevated privileges.
-- Run `cargo test server::playback::library_domain_handlers` after changing this path.
+- Run the affected application library deletion tests and the HTTP route
+  registration tests through `scripts/cargo.ps1`; HTTP catalog handlers live in
+  `server::library`, and their application service owns deletion policy.
 
 #### 7. Wrong vs Correct
 
@@ -393,9 +405,11 @@ Do not call helpers that acquire `data.player.lock()` from inside an existing pl
 
 #### windowed to full-buffer load ownership
 
-`AudioThreadRuntime::clear_streaming_sessions()` retires active and pending windowed
-producers, unpublishes their RT views, disables windowed dispatch and clears autoplay
-readiness. Call it after `StopForLoad` has stopped output and at thread shutdown.
+`StreamingSessions` owns active/pending sessions, delayed publication and producer
+retirement. Its `retire_for_new_load()` unpublishes RT views, disables windowed
+dispatch and clears autoplay readiness after `StopForLoad` has stopped output.
+At thread shutdown, `OutputController::quiesce()` first joins output callbacks;
+then `shutdown_after_output_stopped()` clears publications and retires producers.
 An ordinary `Stop` retains the loaded session for stopped seeks/resume.
 
 `reset_streaming_state()` only resets progress flags; it does not retire session
@@ -607,7 +621,7 @@ pub struct SharedState {
   heartbeat/silence counters.
 - Real-file stress should cover repeated load/resume/seek with
   `AUDIO_STREAMING_FIRST_BUFFER=true` and memory-mode streaming.
-- `cargo check -p sumi-audio-server --bin audio_server`, `cargo test --lib`, and a release real-file
+- `cargo check -p sumi-api-server --bin audio_server`, `cargo test --lib`, and a release real-file
   benchmark must pass after changing this path.
 
 #### 7. Wrong vs Correct
@@ -778,7 +792,7 @@ storage and must advance from the returned `ProcessProgress`.
 
 ### 2. Signatures
 
-All resampling goes through `crates/sumi-app/src/player/resample_stream.rs`:
+All resampling goes through `crates/sumi-application/src/player/resample_stream.rs`:
 
 ```rust
 pub(crate) fn max_output_samples_for_input(
@@ -953,7 +967,7 @@ mod tests {
 
 Canonical real benches (`audio_callback_chain_perf`, `audio_callback_output_path_perf`,
 `audio_resampler_streaming_perf`, `audio_spectrum_handoff_perf`, `source_seek_perf`)
-follow the shared gate contract in `src/bench_gate.rs` (PERF-001 remediation):
+follow the shared gate contract in `crates/sumi-bench/src/bench_gate.rs` (PERF-001 remediation):
 
 For Windows release benches, use `scripts/run-release-bench.ps1`. Cargo forces
 bench dependencies to unwind; the wrapper temporarily aligns the selected
@@ -973,7 +987,7 @@ preserve that empty value and Cargo rejects it).
 - **Report** (no flag): complete measurements, no verdict, never fails on timing.
 - **`--check`**: deterministic integrity (finite/positive/non-empty); failure = exit 3.
   `bench_gate` accepts only `--check` for deterministic integrity or `--gate` for timing budgets. Rejecting `--enforce` prevents a removed alias from silently falling back to Report. Standalone benches may define unrelated measurement-specific flags.
-- **`--gate`**: budget gate against `benches/gate-specs/<bench>.gate.json`
+- **`--gate`**: budget gate against `crates/sumi-bench/benches/gate-specs/<bench>.gate.json`
   (override with `--gate-spec <path>`). Exit 0 passed, 1 budget failed,
   2 unsupported env / misconfigured spec, 3 integrity failed.
 - Budget verdicts are host-sensitive: the spec's `environment.class` must match
@@ -1002,8 +1016,8 @@ an approved-env gate spec.
 Every machine-readable performance artifact (Rust bench JSON, Electron/Sumi
 report JSON, native launch metadata) carries a versioned provenance block:
 
-- **Location**: Rust `src/bench_provenance.rs` · Node
-  `tools/performance/scripts/provenance-utils.cjs` — implementations MUST stay field-
+- **Location**: Rust `crates/sumi-bench/src/bench_provenance.rs` · Node
+  `tools/performance/scripts/shared/provenance-utils.cjs` — implementations MUST stay field-
   and semantics-identical; cross-family fingerprints are computed over the
   same normalized `git status --porcelain` lines (CRLF-stripped, sorted).
 - **Schema**: `schemaVersion: 1` with `source {gitHead, dirty, dirtyFingerprint,
@@ -1038,8 +1052,8 @@ For release DSP qualification, install a benchmark/test-only allocator observer
 and verify its positive control (one allocation and one free) in that build.
 Compare both allocation and deallocation counters across startup, processing,
 parameter changes and restart. Production allocation policy stays unchanged.
-See `crates/sumi-app/benches/stretch_candidate/allocations.rs` and
-`cargo test -p sumi-app --test stretch_candidate --release --locked`.
+See `crates/sumi-application/tests/support/stretch_candidate/allocations.rs` and
+`cargo test -p sumi-application --test stretch_candidate --release --locked`.
 
 Keep a candidate DSP dependency in dev-dependencies while it is used only by
 isolated screens. If a reusable kernel moves into shared worker code, expose it
@@ -1090,7 +1104,9 @@ stop/drop the stream before reading final counters, then join its worker.
 
 ## Refactor Defaults
 
-Refactor along business ownership and actual caller boundaries, not file size alone. Prefer the smallest direct design that makes state ownership, validation, and side effects explicit. Extract shared logic only when its behavior and invariants are genuinely the same; do not add generic layers or wrappers for hypothetical reuse. For this unreleased product, update active in-repository callers and delete superseded code rather than preserving old-version shims.
+Refactor along business ownership and actual caller boundaries, not file size alone. Prefer the smallest direct design that makes state ownership, validation, and side effects explicit. Extract shared logic only when its behavior and invariants are genuinely the same; do not add generic layers or wrappers for hypothetical reuse. For this unreleased product, update active in-repository callers and delete superseded code rather than preserving old-version shims. A file split counts as a refactor only when it clarifies or changes responsibility ownership, not when it merely relocates code.
+
+When reviewing or refactoring, distinguish maintainability issues from hypothetical failures. Do not add defenses for states no real producer or caller can reach, especially when those branches change supported behavior or prevent a valid workflow.
 
 Validate external input once at the boundary and convert it into typed domain values. Keep state transitions testable apart from I/O. Use guard clauses, named constants, enums, bounded workers, and event-driven waits where they clarify the contract; do not replace an unnecessary wait with a polling loop or introduce locks in the real-time callback. Log errors once at the owning boundary with enough operation context to trace them; never swallow failures or recover panics into apparently valid state.
 

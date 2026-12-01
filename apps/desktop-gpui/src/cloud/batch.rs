@@ -16,23 +16,19 @@ impl CloudView {
         };
         self.selection.summarize(selected);
     }
-    pub(super) fn selected(&self, track: &Entry) -> bool {
-        track
-            .id
-            .track()
-            .is_some_and(|id| self.selection.contains(id))
+    pub(super) fn selected(&self, track: &CatalogTrack) -> bool {
+        self.selection.contains(track.id)
     }
-    fn selected_ids(&self) -> Vec<sumi_app::TrackId> {
+    fn selected_ids(&self) -> Vec<sumi_application::TrackId> {
         self.visible
             .iter()
-            .filter_map(|i| self.tracks[*i].id.track())
+            .map(|i| self.tracks[*i].id)
             .filter(|id| self.selection.contains(*id))
             .collect()
     }
     pub(super) fn toggle_row(&mut self, row: usize, cx: &mut Context<Self>) {
-        if let Some(id) = self.tracks[self.visible[row]].id.track() {
-            self.selection.toggle_visible(id);
-        }
+        self.selection
+            .toggle_visible(self.tracks[self.visible[row]].id);
         cx.notify();
     }
     pub(super) fn batch_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -56,15 +52,12 @@ impl CloudView {
                     .iter()
                     .map(|&i| &self.tracks[i])
                     .filter(|entry| self.selected(entry))
-                    .filter_map(crate::downloads::track)
+                    .map(crate::downloads::track)
                     .collect();
                 crate::downloads::enqueue(tracks, None, cx);
             }
             Action::SelectAll | Action::Invert => {
-                let keys = self
-                    .visible
-                    .iter()
-                    .filter_map(|&i| self.tracks[i].id.track());
+                let keys = self.visible.iter().map(|&i| self.tracks[i].id);
                 if action == Action::SelectAll {
                     self.selection.toggle_all(keys);
                 } else {
@@ -85,7 +78,7 @@ impl CloudView {
                 let targets = self
                     .visible
                     .iter()
-                    .filter_map(|i| Some((self.tracks[*i].id.track()?, &self.tracks[*i].name)))
+                    .map(|i| (self.tracks[*i].id, &self.tracks[*i].title))
                     .filter(|(id, _)| self.selection.contains(*id))
                     .map(|(id, name)| (id, name.clone()))
                     .collect();
@@ -110,7 +103,7 @@ impl CloudView {
             .visible
             .iter()
             .map(|&i| &self.tracks[i])
-            .filter(|track| track.id.track().is_some_and(|id| ids.contains(&id)))
+            .filter(|track| ids.contains(&track.id))
             .cloned()
             .collect();
         self.prepare = crate::online_playback::queue_task(
@@ -173,7 +166,7 @@ impl CloudView {
     }
     fn delete(
         &mut self,
-        targets: Vec<(sumi_app::TrackId, String)>,
+        targets: Vec<(sumi_application::TrackId, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

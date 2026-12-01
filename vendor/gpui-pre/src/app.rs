@@ -2,6 +2,7 @@ use scheduler::Instant;
 use std::{
     any::{TypeId, type_name},
     cell::{Cell, Ref, RefCell, RefMut},
+    collections::BTreeMap,
     ffi::OsString,
     marker::PhantomData,
     mem,
@@ -574,7 +575,8 @@ impl SystemWindowTab {
 #[derive(Default)]
 pub struct SystemWindowTabController {
     visible: Option<bool>,
-    tab_groups: FxHashMap<usize, Vec<SystemWindowTab>>,
+    // Group ID is the navigation and merge order; each group owns its tab order.
+    tab_groups: BTreeMap<usize, Vec<SystemWindowTab>>,
 }
 
 impl Global for SystemWindowTabController {}
@@ -582,10 +584,13 @@ impl Global for SystemWindowTabController {}
 impl SystemWindowTabController {
     /// Create a new instance of the window tab controller.
     pub fn new() -> Self {
-        Self {
-            visible: None,
-            tab_groups: FxHashMap::default(),
-        }
+        Self::default()
+    }
+
+    fn next_group_id(&self) -> usize {
+        self.tab_groups
+            .last_key_value()
+            .map_or(0, |(&id, _)| id + 1)
     }
 
     /// Initialize the global window tab controller.
@@ -594,62 +599,44 @@ impl SystemWindowTabController {
     }
 
     /// Get all tab groups.
-    pub fn tab_groups(&self) -> &FxHashMap<usize, Vec<SystemWindowTab>> {
+    pub fn tab_groups(&self) -> &BTreeMap<usize, Vec<SystemWindowTab>> {
         &self.tab_groups
     }
 
-    /// Get the next tab group window handle.
-    pub fn get_next_tab_group_window(cx: &mut App, id: WindowId) -> Option<&AnyWindowHandle> {
-        let controller = cx.global::<SystemWindowTabController>();
-        let current_group = controller
-            .tab_groups
+    fn group_for_window(&self, id: WindowId) -> Option<usize> {
+        self.tab_groups
             .iter()
-            .find_map(|(group, tabs)| tabs.iter().find(|tab| tab.id == id).map(|_| group));
-
-        let current_group = current_group?;
-        // TODO: `.keys()` returns arbitrary order, what does "next" mean?
-        let group_ids: Vec<_> = controller.tab_groups.keys().collect();
-        let idx = group_ids.iter().position(|g| *g == current_group)?;
-        let next_idx = (idx + 1) % group_ids.len();
-
-        controller
-            .tab_groups
-            .get(group_ids[next_idx])
-            .and_then(|tabs| {
-                tabs.iter()
-                    .max_by_key(|tab| tab.last_active_at)
-                    .or_else(|| tabs.first())
-                    .map(|tab| &tab.handle)
-            })
+            .find_map(|(&group, tabs)| tabs.iter().any(|tab| tab.id == id).then_some(group))
     }
 
-    /// Get the previous tab group window handle.
+    /// Get the most recent window in the next group by ID, wrapping at the end.
+    pub fn get_next_tab_group_window(cx: &mut App, id: WindowId) -> Option<&AnyWindowHandle> {
+        use std::ops::Bound::{Excluded, Unbounded};
+
+        let controller = cx.global::<SystemWindowTabController>();
+        let current = controller.group_for_window(id)?;
+        let (_, tabs) = controller
+            .tab_groups
+            .range((Excluded(current), Unbounded))
+            .next()
+            .or_else(|| controller.tab_groups.first_key_value())?;
+        tabs.iter()
+            .max_by_key(|tab| tab.last_active_at)
+            .map(|tab| &tab.handle)
+    }
+
+    /// Get the most recent window in the previous group by ID, wrapping at the start.
     pub fn get_prev_tab_group_window(cx: &mut App, id: WindowId) -> Option<&AnyWindowHandle> {
         let controller = cx.global::<SystemWindowTabController>();
-        let current_group = controller
+        let current = controller.group_for_window(id)?;
+        let (_, tabs) = controller
             .tab_groups
-            .iter()
-            .find_map(|(group, tabs)| tabs.iter().find(|tab| tab.id == id).map(|_| group));
-
-        let current_group = current_group?;
-        // TODO: `.keys()` returns arbitrary order, what does "previous" mean?
-        let group_ids: Vec<_> = controller.tab_groups.keys().collect();
-        let idx = group_ids.iter().position(|g| *g == current_group)?;
-        let prev_idx = if idx == 0 {
-            group_ids.len() - 1
-        } else {
-            idx - 1
-        };
-
-        controller
-            .tab_groups
-            .get(group_ids[prev_idx])
-            .and_then(|tabs| {
-                tabs.iter()
-                    .max_by_key(|tab| tab.last_active_at)
-                    .or_else(|| tabs.first())
-                    .map(|tab| &tab.handle)
-            })
+            .range(..current)
+            .next_back()
+            .or_else(|| controller.tab_groups.last_key_value())?;
+        tabs.iter()
+            .max_by_key(|tab| tab.last_active_at)
+            .map(|tab| &tab.handle)
     }
 
     /// Get all tabs in the same window.
@@ -756,7 +743,7 @@ impl SystemWindowTabController {
                 tabs.push(tab);
             }
         } else {
-            let new_group_id = controller.tab_groups.len();
+            let new_group_id = controller.next_group_id();
             controller.tab_groups.insert(new_group_id, tabs);
         }
     }
@@ -782,7 +769,7 @@ impl SystemWindowTabController {
         let controller = cx.global_mut::<SystemWindowTabController>();
 
         if let Some(tab) = removed_tab {
-            let new_group_id = controller.tab_groups.keys().max().map_or(0, |k| k + 1);
+            let new_group_id = controller.next_group_id();
             controller.tab_groups.insert(new_group_id, vec![tab]);
         }
     }
@@ -790,14 +777,12 @@ impl SystemWindowTabController {
     /// Merge all tab groups into a single group.
     pub fn merge_all_windows(cx: &mut App, id: WindowId) {
         let controller = cx.global_mut::<SystemWindowTabController>();
-        let Some(initial_tabs) = controller.tabs(id) else {
+        let Some(target_group) = controller.group_for_window(id) else {
             return;
         };
-
-        let initial_tabs_len = initial_tabs.len();
-        let mut all_tabs = initial_tabs.clone();
-
-        for (_, mut tabs) in controller.tab_groups.drain() {
+        let mut all_tabs = controller.tab_groups.remove(&target_group).unwrap();
+        let initial_tabs_len = all_tabs.len();
+        for mut tabs in mem::take(&mut controller.tab_groups).into_values() {
             tabs.retain(|tab| !all_tabs[..initial_tabs_len].contains(tab));
             all_tabs.extend(tabs);
         }
@@ -3692,10 +3677,56 @@ mod test {
     #[cfg(unix)]
     use std::os::unix::ffi::OsStringExt;
 
+    use super::{SystemWindowTab, SystemWindowTabController};
     use crate::{
         AppContext, Context, Empty, FallbackFontClass, IntoElement, MissingGlyph, Render,
         TestAppContext, Window,
     };
+
+    #[gpui::test]
+    fn tab_group_navigation_and_merge_follow_id_order(cx: &mut TestAppContext) {
+        let target: crate::AnyWindowHandle = cx.add_window(|_, _| Empty).into();
+        let second: crate::AnyWindowHandle = cx.add_window(|_, _| Empty).into();
+        let third: crate::AnyWindowHandle = cx.add_window(|_, _| Empty).into();
+        let target_id = target.window_id();
+        let second_id = second.window_id();
+        let third_id = third.window_id();
+
+        cx.update(|app| {
+            let controller = app.global_mut::<SystemWindowTabController>();
+            controller
+                .tab_groups
+                .insert(8, vec![SystemWindowTab::new("target".into(), target)]);
+            controller
+                .tab_groups
+                .insert(2, vec![SystemWindowTab::new("second".into(), second)]);
+            controller
+                .tab_groups
+                .insert(5, vec![SystemWindowTab::new("third".into(), third)]);
+
+            assert_eq!(
+                SystemWindowTabController::get_next_tab_group_window(app, target_id),
+                Some(&second)
+            );
+            assert_eq!(
+                SystemWindowTabController::get_prev_tab_group_window(app, second_id),
+                Some(&target)
+            );
+            assert_eq!(
+                SystemWindowTabController::get_next_tab_group_window(app, second_id),
+                Some(&third)
+            );
+            assert_eq!(app.global::<SystemWindowTabController>().next_group_id(), 9);
+
+            SystemWindowTabController::merge_all_windows(app, target_id);
+
+            let tabs = &app.global::<SystemWindowTabController>().tab_groups[&0];
+            assert_eq!(
+                tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(),
+                [target_id, second_id, third_id]
+            );
+        });
+    }
 
     #[gpui::test]
     fn app_borrow_diagnostics(cx: &mut TestAppContext) {

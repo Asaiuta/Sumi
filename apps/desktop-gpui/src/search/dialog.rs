@@ -347,7 +347,7 @@ impl SearchView {
                 .suggestions
                 .iter()
                 .enumerate()
-                .filter(|(_, e)| e.kind == kind)
+                .filter(|(_, e)| e.kind() == super::catalog_kind(kind))
                 .map(|(i, e)| (i, e.clone()))
                 .collect();
             if entries.is_empty() {
@@ -359,7 +359,15 @@ impl SearchView {
                 cx,
             ));
             for (i, entry) in entries {
-                let subtitle = crate::ncm::entry_subtitle(&entry);
+                let subtitle = match &entry {
+                    CatalogEntry::Track(track) => crate::online_track::subtitle(track),
+                    CatalogEntry::Collection(collection) => collection
+                        .related_artists
+                        .iter()
+                        .map(|artist| artist.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" / "),
+                };
                 group = group.child(
                     self.option(("suggestion", i).into(), i + 1, (0., 0.05), window, cx)
                         .child(
@@ -368,11 +376,14 @@ impl SearchView {
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .child(crate::typography::label(entry.name.clone())),
-                                )
+                                .child(div().truncate().child(crate::typography::label(
+                                    match &entry {
+                                        CatalogEntry::Track(track) => track.title.clone(),
+                                        CatalogEntry::Collection(collection) => {
+                                            collection.title.clone()
+                                        }
+                                    },
+                                )))
                                 .when(!subtitle.is_empty(), |el| {
                                     el.child(
                                         div()
@@ -385,7 +396,7 @@ impl SearchView {
                                 }),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.pick(entry.clone(), window, cx)
+                            this.pick_catalog(entry.clone(), window, cx)
                         })),
                 );
             }

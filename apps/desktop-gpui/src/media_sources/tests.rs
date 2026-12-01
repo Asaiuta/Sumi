@@ -1,6 +1,6 @@
 use super::{Change, update};
-use sumi_app::application::webdav::SaveSource;
-use sumi_app::application::{AppOptions, AppRuntime};
+use sumi_application::application::webdav::SaveSource;
+use sumi_application::application::{AppOptions, AppRuntime};
 #[test]
 fn saved_source_projection_retains_identity_and_selected_default() {
     let root = std::env::temp_dir().join(format!("sumi-native-source-{}", rand::random::<u64>()));

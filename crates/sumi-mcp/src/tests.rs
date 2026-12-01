@@ -8,7 +8,7 @@ use std::{
     thread,
     time::Duration,
 };
-use sumi_app::application::{AppOptions, AppRuntime};
+use sumi_application::application::{AppOptions, AppRuntime};
 use tokio_util::sync::CancellationToken;
 
 struct TestDirectory(PathBuf);

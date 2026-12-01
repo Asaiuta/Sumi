@@ -129,19 +129,16 @@ impl SearchView {
     }
     fn result_row(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match &self.items[index] {
-            CatalogEntry::Track(track) if track.id.provider() == "ncm" => {
-                let entry = super::catalog_track_entry(track);
-                crate::online_track::row(
-                    &entry,
-                    index,
-                    true,
-                    self.current_song,
-                    &self.client,
-                    window,
-                    cx,
-                )
-                .into_any_element()
-            }
+            CatalogEntry::Track(track) if track.id.provider() == "ncm" => crate::online_track::row(
+                track,
+                index,
+                true,
+                self.current_song,
+                &self.client,
+                window,
+                cx,
+            )
+            .into_any_element(),
             CatalogEntry::Track(track) => {
                 let entry = CatalogEntry::Track(track.clone());
                 let play = cx.listener(move |this, _, window, cx| {
@@ -465,7 +462,7 @@ fn provider_tabs(selected: Provider, cx: &mut Context<SearchView>) -> Tabs {
         )
 }
 
-fn collection_key(collection: &sumi_app::application::catalog::CatalogCollection) -> u64 {
+fn collection_key(collection: &sumi_application::application::catalog::CatalogCollection) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hasher = DefaultHasher::new();
     collection.id.hash(&mut hasher);

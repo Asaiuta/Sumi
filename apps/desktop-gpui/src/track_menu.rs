@@ -2,7 +2,7 @@ use crate::assets::Icon;
 use crate::menu::{Menu, MenuItem};
 use gpui_kit::*;
 use std::rc::Rc;
-use sumi_app::TrackId;
+use sumi_application::TrackId;
 
 type ActionHandler = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 
@@ -188,7 +188,7 @@ pub(crate) fn copy_file_to_clipboard(path: &std::path::Path) -> std::io::Result<
 #[cfg(test)]
 mod tests {
     use super::{Action, Context, available_actions};
-    use sumi_app::TrackId;
+    use sumi_application::TrackId;
 
     #[test]
     fn local_and_online_tracks_expose_only_supported_actions() {

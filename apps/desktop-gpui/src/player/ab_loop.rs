@@ -1,15 +1,15 @@
 //! Track-bound AB editing. The service owns looping; this view only reads receipts.
 use crate::theme::tokens;
 use crate::{
-    client::{Client, Command},
     controls::{ActionButton, tint, toggle_scaled_with_off_track_opacity},
     latest_request::LatestRequest,
     modal::{FocusRestore, Presentation},
+    service_adapter::{Client, Command},
     typography::label,
 };
 use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
 use std::sync::Arc;
-use sumi_app::application::playback::{AbLoopAction, AbLoopMode, PlaybackSnapshot};
+use sumi_application::application::playback::{AbLoopAction, AbLoopMode, PlaybackSnapshot};
 
 enum Request {
     Refresh,

@@ -4,9 +4,10 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 rust-version = "1.99"
+description = "Native GPUI desktop application for Sumi"
 
 [dependencies]
-sumi-app = { path = "../../crates/sumi-app" }
+sumi-application = { path = "../../crates/sumi-application" }
 sumi-mcp = { path = "../../crates/sumi-mcp" }
 futures-lite = "2"
 futures-util = "0.3"

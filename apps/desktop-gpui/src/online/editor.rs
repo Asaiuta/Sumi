@@ -1,15 +1,15 @@
-use crate::{client::Client, i18n::Message, modal::FocusRestore};
+use crate::{i18n::Message, modal::FocusRestore, service_adapter::Client};
 use gpui_kit::{
     component::input::{InputEvent, InputState},
     *,
 };
 use std::sync::Arc;
-use sumi_app::application::ncm::native_operations::PlaylistEdit;
+use sumi_application::application::ncm::native_operations::PlaylistEdit;
 
 #[derive(Clone, Copy)]
 pub(super) struct Target {
     pub id: u64,
-    pub account: (u64, u64),
+    pub account: super::data::NcmAccountIdentity,
     pub generation: u64,
     pub selection_epoch: u64,
 }
@@ -17,7 +17,7 @@ pub(super) struct Target {
 pub(super) enum Intent {
     Rename,
     Delete,
-    Remove(Vec<sumi_app::TrackId>),
+    Remove(Vec<sumi_application::TrackId>),
 }
 
 pub(super) struct Finished {
@@ -126,8 +126,12 @@ impl Editor {
         let deleted = matches!(edit, PlaylistEdit::Delete);
         let app = self.client.services.clone();
         let work = cx.background_executor().spawn(async move {
-            app.ncm()
-                .edit_online_playlist(target.account, target.id, edit)?
+            app.ncm_playlists()
+                .edit_online_playlist(
+                    (target.account.user_id, target.account.revision),
+                    target.id,
+                    edit,
+                )?
                 .result()
                 .await
         });

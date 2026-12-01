@@ -2,17 +2,19 @@
 use crate::assets::Icon;
 use crate::theme::tokens;
 use crate::{
-    client::Client,
     controls::tint,
     navigation::{Navigate, Route},
-    ncm::Entry,
-    online::data::{CollectionKind, DetailRoute},
+    online::data::DetailRoute,
+    service_adapter::Client,
     theme::*,
     track_row::{TrackRow, quality_tag as tag},
 };
 use gpui_kit::{prelude::FluentBuilder, *};
 use std::sync::Arc;
-use sumi_app::TrackId;
+use sumi_application::{
+    TrackId,
+    application::catalog::{CatalogCollection, CatalogTrack, CollectionReference, Provider},
+};
 pub struct PresentationOptions {
     pub show_album: bool,
     pub metadata_links: bool,
@@ -47,7 +49,7 @@ pub fn on_double_click<T: 'static>(
 }
 
 pub fn row<T: EventEmitter<Navigate> + 'static>(
-    entry: &Entry,
+    entry: &CatalogTrack,
     index: usize,
     show_album: bool,
     current_song: Option<TrackId>,
@@ -55,9 +57,7 @@ pub fn row<T: EventEmitter<Navigate> + 'static>(
     window: &mut Window,
     cx: &mut Context<T>,
 ) -> Stateful<Div> {
-    let Some(id) = entry.id.track() else {
-        return div().id(("online-song", crate::ncm::entry_key(entry)));
-    };
+    let id = entry.id;
     let play_client = client.clone();
     let double_client = client.clone();
     on_double_click(
@@ -80,7 +80,7 @@ pub fn row<T: EventEmitter<Navigate> + 'static>(
 }
 
 pub fn presentation<T: EventEmitter<Navigate> + 'static>(
-    entry: &Entry,
+    entry: &CatalogTrack,
     index: usize,
     current_song: Option<TrackId>,
     client: &Arc<Client>,
@@ -92,9 +92,9 @@ pub fn presentation<T: EventEmitter<Navigate> + 'static>(
         show_album,
         metadata_links,
     } = options;
-    let key = crate::ncm::entry_key(entry);
+    let key = crate::ncm::track_key(entry.id);
     let artwork = entry
-        .cover
+        .artwork_url
         .as_ref()
         .and_then(|url| {
             client
@@ -109,24 +109,18 @@ pub fn presentation<T: EventEmitter<Navigate> + 'static>(
         })
         .unwrap_or_else(|| cover(crate::track_row::cover_edge(cx), 8.).into_any_element());
     TrackRow {
-        like: entry
-            .id
-            .track()
-            .map(|id| {
-                crate::online_likes::button(
-                    ("online-like", key),
-                    client,
-                    id,
-                    28.,
-                    20.,
-                    crate::theme::colors(cx).accent,
-                )
-                .into_any_element()
-            })
-            .unwrap_or_else(|| div().into_any_element()),
+        like: crate::online_likes::button(
+            ("online-like", key),
+            client,
+            entry.id,
+            28.,
+            20.,
+            crate::theme::colors(cx).accent,
+        )
+        .into_any_element(),
         id: ElementId::from(("online-song", key)),
         number: index + 1,
-        current: current_song.is_some() && current_song == entry.id.track(),
+        current: current_song.is_some() && current_song == Some(entry.id),
         title: div()
             .flex()
             .items_baseline()
@@ -135,9 +129,9 @@ pub fn presentation<T: EventEmitter<Navigate> + 'static>(
             .child(
                 div()
                     .truncate()
-                    .child(crate::typography::label(entry.name.clone())),
+                    .child(crate::typography::label(entry.title.clone())),
             )
-            .when(entry.cloud, |el| {
+            .when(entry.ncm.as_ref().is_some_and(|facts| facts.cloud), |el| {
                 el.child(
                     crate::assets::icon(Icon::Cloud, 14., crate::theme::colors(cx).muted)
                         .opacity(0.6)
@@ -145,24 +139,33 @@ pub fn presentation<T: EventEmitter<Navigate> + 'static>(
                         .self_center(),
                 )
             })
-            .when(!entry.alias.is_empty(), |el| {
-                el.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(16.))
-                        .text_color(tint(crate::theme::colors(cx).muted, 0.6))
-                        .child(crate::typography::label(format!("({})", entry.alias))),
-                )
-            })
+            .when(
+                entry
+                    .ncm
+                    .as_ref()
+                    .is_some_and(|facts| !facts.alias.is_empty()),
+                |el| {
+                    el.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(16.))
+                            .text_color(tint(crate::theme::colors(cx).muted, 0.6))
+                            .child(crate::typography::label(format!(
+                                "({})",
+                                entry.ncm.as_ref().map_or("", |facts| facts.alias.as_str())
+                            ))),
+                    )
+                },
+            )
             .into_any_element(),
         subtitle: div()
             .flex()
             .items_center()
             .min_w_0()
             .gap(px(4.))
-            .when_some(entry.quality.as_deref(), |el, quality| {
+            .when_some(entry.quality_label.as_deref(), |el, quality| {
                 el.child(tag(
                     quality.to_owned(),
                     if quality == "HQ" {
@@ -172,37 +175,25 @@ pub fn presentation<T: EventEmitter<Navigate> + 'static>(
                     },
                 ))
             })
-            .when(entry.vip, |el| el.child(tag("VIP", tokens::ERROR)))
-            .when(
-                entry
-                    .id
-                    .track()
-                    .is_some_and(|id| crate::downloads::downloaded(id, cx)),
-                |el| {
-                    el.child(tag(
-                        crate::tr!("online_track.downloaded"),
-                        crate::theme::colors(cx).muted,
-                    ))
-                },
-            )
-            .when(entry.artists.is_empty(), |el| {
-                el.child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .child(crate::typography::label(entry.artist.clone())),
-                )
+            .when(entry.ncm.as_ref().is_some_and(|facts| facts.vip), |el| {
+                el.child(tag("VIP", tokens::ERROR))
             })
-            .children(entry.artists.iter().enumerate().map(|(i, (id, name))| {
+            .when(crate::downloads::downloaded(entry.id, cx), |el| {
+                el.child(tag(
+                    crate::tr!("online_track.downloaded"),
+                    crate::theme::colors(cx).muted,
+                ))
+            })
+            .children(entry.artists.iter().enumerate().map(|(i, artist)| {
                 div()
                     .min_w_0()
                     .flex()
                     .items_center()
                     .when(i > 0, |el| el.child(" / "))
                     .child(link(
-                        ("track-artist", *id).into(),
-                        name.clone(),
-                        metadata_links.then(|| DetailRoute::new(CollectionKind::Artist, *id)),
+                        ("track-artist", i).into(),
+                        artist.name.clone(),
+                        metadata_links.then(|| reference_route(artist)).flatten(),
                         cx,
                     ))
             }))
@@ -210,17 +201,18 @@ pub fn presentation<T: EventEmitter<Navigate> + 'static>(
         album: show_album.then(|| {
             link(
                 ("track-album", key).into(),
-                entry.album.clone(),
+                entry.album_name().to_owned(),
                 entry
-                    .album_id
+                    .album
+                    .as_ref()
                     .filter(|_| metadata_links)
-                    .map(|id| DetailRoute::new(CollectionKind::Album, id)),
+                    .and_then(reference_route),
                 cx,
             )
             .into_any_element()
         }),
         artwork,
-        duration: crate::model::timestamp(entry.duration),
+        duration: crate::model::timestamp(entry.duration_secs.unwrap_or_default()),
         size: None,
     }
 }
@@ -228,7 +220,7 @@ pub fn presentation<T: EventEmitter<Navigate> + 'static>(
 fn link<T: EventEmitter<Navigate> + 'static>(
     id: ElementId,
     text: String,
-    route: Option<DetailRoute>,
+    route: Option<Route>,
     cx: &mut Context<T>,
 ) -> Stateful<Div> {
     div()
@@ -241,7 +233,31 @@ fn link<T: EventEmitter<Navigate> + 'static>(
                 .hover(|s| s.opacity(0.7))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.stop_propagation();
-                    cx.emit(Navigate(Route::Online(route)));
+                    cx.emit(Navigate(route.clone()));
                 }))
         })
+}
+
+pub(crate) fn subtitle(track: &CatalogTrack) -> String {
+    [track.artist_names(), track.album_name().to_owned()]
+        .into_iter()
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn reference_route(reference: &CollectionReference) -> Option<Route> {
+    let id = reference.id.as_ref()?;
+    let collection = CatalogCollection {
+        id: id.clone(),
+        title: reference.name.clone(),
+        related_artists: vec![],
+        artwork_url: None,
+        track_count: None,
+        album_count: None,
+    };
+    if id.provider() == Provider::Ncm {
+        return DetailRoute::from_collection(&collection).map(Route::Online);
+    }
+    Some(Route::CatalogCollection(collection, false))
 }

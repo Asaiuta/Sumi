@@ -222,7 +222,8 @@ impl QueueView {
                             .on_click(move |_, _, cx| {
                                 item_client.send(Command::MoveQueue {
                                     entry_id: id,
-                                    placement: sumi_app::app_database::QueueMovePlacement::Next,
+                                    placement:
+                                        sumi_application::app_database::QueueMovePlacement::Next,
                                 });
                                 cx.stop_propagation();
                             }),

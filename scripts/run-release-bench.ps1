@@ -46,7 +46,8 @@ $profileDir = Join-Path $TargetDir $Profile
 $depsDir = Join-Path $profileDir "deps"
 
 if (-not $SkipBuild) {
-    & cargo build -p sumi-app --locked --target-dir $TargetDir --profile $Profile --bench $Bench
+    $cargoWrapper = Join-Path $PSScriptRoot "cargo.ps1"
+    & $cargoWrapper build -p sumi-bench --locked --target-dir $TargetDir --profile $Profile --bench $Bench
     if ($LASTEXITCODE -ne 0) {
         throw "Benchmark build failed for '$Bench' (exit $LASTEXITCODE)"
     }

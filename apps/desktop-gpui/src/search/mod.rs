@@ -4,20 +4,19 @@ mod dialog;
 pub(crate) mod history;
 mod results;
 use crate::{
-    client::Client,
     latest_request::LatestRequest,
     navigation::{Navigate, Route},
+    service_adapter::Client,
 };
-use data::{Entry, HotWord, Kind};
+use data::{HotWord, Kind};
 use gpui_kit::{
     component::input::{InputEvent, InputState},
     prelude::FluentBuilder,
     *,
 };
 use std::{collections::HashSet, sync::Arc, time::Duration};
-use sumi_app::application::catalog::{
-    CatalogEntry, CatalogId, CatalogKind, CatalogQuery, CollectionKind, CollectionReference,
-    Continuation, Provider,
+use sumi_application::application::catalog::{
+    CatalogEntry, CatalogId, CatalogKind, CatalogQuery, Continuation, Provider,
 };
 #[cfg(all(windows, feature = "native-probe"))]
 mod native_probe;
@@ -30,7 +29,7 @@ pub struct SearchView {
     restore_focus: Option<FocusHandle>,
     open: bool,
     hot: Option<Vec<HotWord>>,
-    suggestions: Vec<Entry>,
+    suggestions: Vec<CatalogEntry>,
     selected: Option<usize>,
     keyword: String,
     kind: Kind,
@@ -57,7 +56,7 @@ pub struct SearchView {
     _input: Subscription,
     cover_revision: u64,
     likes_revision: u64,
-    current_song: Option<sumi_app::TrackId>,
+    current_song: Option<sumi_application::TrackId>,
     _updates: Task<()>,
     _history_errors: Task<()>,
 }
@@ -249,7 +248,7 @@ impl SearchView {
         if self.hot.is_some() || self.hot_fetch.is_some() {
             return;
         }
-        let ncm = self.client.services.ncm();
+        let ncm = self.client.services.ncm_catalog();
         let work = cx
             .background_executor()
             .spawn(async move { ncm.hot_search()?.result().await });
@@ -282,7 +281,7 @@ impl SearchView {
         let Some((generation, query)) = self.suggestion_requests.start() else {
             return;
         };
-        let ncm = self.client.services.ncm();
+        let ncm = self.client.services.ncm_catalog();
         let work = cx
             .background_executor()
             .spawn(async move { ncm.search_suggestions(query)?.result().await });
@@ -370,22 +369,17 @@ impl SearchView {
     fn pick_catalog(&mut self, entry: CatalogEntry, window: &mut Window, cx: &mut Context<Self>) {
         match entry {
             CatalogEntry::Track(track) => {
-                let entry = catalog_track_entry(&track);
-                if track.id.provider() == "ncm" {
-                    self.pick(entry, window, cx);
-                    return;
-                }
                 if self.prepare.is_some() {
                     return;
                 }
                 self.close(window, cx);
                 self.prepare = crate::online_playback::queue_task(
                     self.client.clone(),
-                    vec![entry],
+                    vec![track],
                     None,
                     crate::online_playback::QueueAction::Play(0),
                     cx,
-                    move |this, result, cx| {
+                    |this, result, cx| {
                         this.prepare = None;
                         if let Err(error) = result {
                             crate::feedback::show(crate::i18n::error(&error), true, cx);
@@ -395,63 +389,8 @@ impl SearchView {
                 );
             }
             CatalogEntry::Collection(collection) => {
-                if collection.id.provider() != Provider::Ncm {
-                    self.close(window, cx);
-                    cx.emit(Navigate(Route::CatalogCollection(collection, false)));
-                    return;
-                }
-                let Ok(id) = collection.id.native_id().parse::<u64>() else {
-                    crate::feedback::show(crate::tr!("search.invalid_catalog_entry"), true, cx);
-                    return;
-                };
-                let kind = match collection.id.kind() {
-                    sumi_app::application::catalog::CollectionKind::Album => Kind::Album,
-                    sumi_app::application::catalog::CollectionKind::Artist => Kind::Artist,
-                    sumi_app::application::catalog::CollectionKind::Playlist => Kind::Playlist,
-                };
-                let entry = Entry {
-                    id: data::Id::Collection(id),
-                    kind,
-                    name: collection.title,
-                    artist: collection
-                        .related_artists
-                        .iter()
-                        .map(|artist| artist.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" / "),
-                    album: String::new(),
-                    cover: collection.artwork_url,
-                    duration: 0.0,
-                    quality: None,
-                    download_max_level: None,
-                    provider_metadata: sumi_app::application::catalog::ProviderTrackMetadata::Ncm,
-                    vip: false,
-                    cloud: false,
-                    alias: String::new(),
-                    artists: collection
-                        .related_artists
-                        .iter()
-                        .filter_map(|artist| {
-                            ncm_collection_id(artist, CollectionKind::Artist)
-                                .map(|id| (id, artist.name.clone()))
-                        })
-                        .collect(),
-                    album_id: None,
-                    track_count: collection.track_count,
-                };
-                self.pick(entry, window, cx);
-            }
-        }
-    }
-
-    fn pick(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = entry.id.track() {
-            self.client.play_online(id);
-            self.close(window, cx);
-        } else {
-            self.close(window, cx);
-            if let Some(route) = crate::online::data::DetailRoute::from_entry(&entry) {
-                cx.emit(Navigate(Route::Online(route)));
+                self.close(window, cx);
+                cx.emit(Navigate(Route::CatalogCollection(collection, false)));
             }
         }
     }
@@ -475,7 +414,7 @@ impl SearchView {
             }
         } else if let Some(index) = self.selected.filter(|i| *i > 0) {
             if let Some(entry) = self.suggestions.get(index - 1) {
-                self.pick(entry.clone(), window, cx);
+                self.pick_catalog(entry.clone(), window, cx);
             }
         } else {
             self.submit(query, Kind::Song, window, cx);
@@ -489,97 +428,11 @@ impl SearchView {
     }
 }
 
-fn ncm_collection_id(reference: &CollectionReference, kind: CollectionKind) -> Option<u64> {
-    let id = reference.id.as_ref()?;
-    if id.provider() == Provider::Ncm && id.kind() == kind {
-        id.native_id().parse().ok()
-    } else {
-        None
-    }
-}
-
-pub(super) fn catalog_track_entry(track: &sumi_app::application::catalog::CatalogTrack) -> Entry {
-    let mut entry = Entry::unresolved(track.id);
-    entry.name.clone_from(&track.title);
-    entry.artist = track
-        .artists
-        .iter()
-        .map(|artist| artist.name.as_str())
-        .collect::<Vec<_>>()
-        .join(" / ");
-    entry.artists = track
-        .artists
-        .iter()
-        .filter_map(|artist| {
-            ncm_collection_id(artist, CollectionKind::Artist).map(|id| (id, artist.name.clone()))
-        })
-        .collect();
-    entry.album = track
-        .album
-        .as_ref()
-        .map_or_else(String::new, |album| album.name.clone());
-    entry.album_id = track
-        .album
-        .as_ref()
-        .and_then(|album| ncm_collection_id(album, CollectionKind::Album));
-    entry.cover.clone_from(&track.artwork_url);
-    entry.duration = track.duration_secs.unwrap_or_default();
-    entry.quality.clone_from(&track.quality_label);
-    entry.provider_metadata.clone_from(&track.provider_metadata);
-    entry
-}
-
 pub(super) fn catalog_kind(kind: Kind) -> CatalogKind {
     match kind {
         Kind::Song => CatalogKind::Track,
         Kind::Album => CatalogKind::Album,
         Kind::Artist => CatalogKind::Artist,
         Kind::Playlist => CatalogKind::Playlist,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{CollectionKind, CollectionReference, Provider, catalog_track_entry};
-    use sumi_app::application::catalog::{CatalogTrack, CollectionId, ProviderTrackMetadata};
-    #[test]
-    fn catalog_track_entry_preserves_ncm_relationship_ids() {
-        let artist_id = CollectionId::new(Provider::Ncm, CollectionKind::Artist, "77").unwrap();
-        let foreign_artist_id =
-            CollectionId::new(Provider::Qq, CollectionKind::Artist, "001qvvgF38HVc4").unwrap();
-        let album_id = CollectionId::new(Provider::Ncm, CollectionKind::Album, "91").unwrap();
-        let track = CatalogTrack {
-            id: sumi_app::TrackId::Ncm(42),
-            title: "Track".into(),
-            artists: vec![
-                CollectionReference {
-                    id: Some(artist_id),
-                    name: "Artist".into(),
-                },
-                CollectionReference {
-                    id: Some(foreign_artist_id),
-                    name: "Guest".into(),
-                },
-            ],
-            album: Some(CollectionReference {
-                id: Some(album_id),
-                name: "Album".into(),
-            }),
-            artwork_url: Some("https://example.test/cover.jpg".into()),
-            duration_secs: Some(123.0),
-            quality_label: Some("HQ".into()),
-            provider_metadata: ProviderTrackMetadata::Ncm,
-        };
-
-        let entry = catalog_track_entry(&track);
-
-        assert_eq!(entry.artists, vec![(77, "Artist".into())]);
-        assert_eq!(entry.album_id, Some(91));
-        assert_eq!(entry.artist, "Artist / Guest");
-        assert_eq!(
-            entry.cover.as_deref(),
-            Some("https://example.test/cover.jpg")
-        );
-        assert_eq!(entry.quality.as_deref(), Some("HQ"));
     }
 }

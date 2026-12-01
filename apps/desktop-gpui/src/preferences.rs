@@ -65,7 +65,7 @@ pub struct Preferences {
     pub taskbar_cover_preview: bool,
     pub sleep_timer_minutes: u16,
     pub sleep_timer_wait_track_end: bool,
-    pub fm_options: sumi_app::application::ncm::radio::FmOptions,
+    pub fm_options: sumi_application::application::ncm::radio::FmOptions,
 }
 impl Default for Preferences {
     fn default() -> Self {

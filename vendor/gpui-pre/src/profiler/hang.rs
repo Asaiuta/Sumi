@@ -1823,13 +1823,13 @@ mod tests {
     }
 
     /// The deterministic test scheduler does not bracket runnables with the
-    /// profiler hooks, so drive the same public hooks the platform
-    /// dispatchers call around a poll that blocks the foreground.
+    /// profiler hooks, so use the same task-poll scope as the platform
+    /// dispatchers around a poll that blocks the foreground.
     fn simulate_blocked_foreground_poll(duration: Duration) {
         let location = std::panic::Location::caller();
-        crate::profiler::update_running_task(SpawnTime(scheduler::Instant::now()), location);
+        let _task_poll =
+            crate::profiler::task_poll_guard(SpawnTime(scheduler::Instant::now()), location);
         thread::sleep(duration);
-        crate::profiler::save_task_timing();
     }
 
     fn task_poll_event(start: scheduler::Instant, end: scheduler::Instant) -> ForegroundEvent {

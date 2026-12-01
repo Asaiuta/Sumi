@@ -28,7 +28,7 @@ $copiedBuild = Join-Path $scripts 'build_all.ps1'
 function Assert-True([bool]$Value, [string]$Message) {
     if (-not $Value) { throw $Message }
 }
-function cargo {
+function cargo.exe {
     $arguments = @($args)
     $state = $global:BuildAllTest
     $state.Calls += ,$arguments

@@ -1,13 +1,13 @@
 use super::*;
 use crate::assets::Icon;
-use crate::remote::{Configuration, Remote};
+use crate::service_config::{Configuration, ServiceConfig};
 use crate::{controls::ActionButton, select_field::SelectField};
-use sumi_app::application::{
+use sumi_application::application::{
     AppServices,
     downloads::{DownloadSettings, FileName, FolderScheme, LyricFormat, Overwrite, SettingsChange},
 };
 
-pub(super) type Download = Remote<DownloadSettings>;
+pub(super) type Download = ServiceConfig<DownloadSettings>;
 
 impl Configuration for DownloadSettings {
     type Change = SettingsChange;
@@ -73,11 +73,10 @@ impl SettingsView {
             values: model.value.clone().unwrap_or_default(),
             disabled: model.disabled() || self.download_picker.is_some(),
         };
-        let error = model.error.clone();
         let busy = model.busy();
         let mut sections = Vec::with_capacity(4);
-        if let Some(error) = error {
-            sections.push(page.error(error, busy, window, cx));
+        if settings::DOWNLOAD_SETTINGS_COULD_NOT_BE_UPDATED.is_available(self, cx) {
+            sections.push(page.error(busy, window, cx));
         }
         sections.push(page.directory(window, cx));
         sections.push(page.options(window, cx));
@@ -93,19 +92,12 @@ struct DownloadPage<'a> {
 }
 
 impl DownloadPage<'_> {
-    fn error(
-        &self,
-        error: crate::i18n::Message,
-        busy: bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Section {
+    fn error(&self, busy: bool, window: &mut Window, cx: &mut App) -> Section {
         let retry = self.view.download.clone();
         self.view.section(
             "settings.downloads",
-            [self.view.lazy_row(
-                "settings.download_settings_could_not_be_updated",
-                error,
+            [self.view.row(
+                settings::DOWNLOAD_SETTINGS_COULD_NOT_BE_UPDATED,
                 |_window, _cx| {
                     ActionButton::labeled("download-settings-retry", crate::tr!("cloud.retry"), 32.)
                         .scaled(self.view.scale)
@@ -121,21 +113,20 @@ impl DownloadPage<'_> {
 
     fn toggle(
         &self,
-        text: (&'static str, &'static str, &'static str),
+        text: (&'static str, Setting),
         value: bool,
         change: fn(bool) -> SettingsChange,
         window: &mut Window,
         cx: &mut App,
     ) -> SettingRow {
-        let (id, label_key, description) = text;
+        let (id, setting) = text;
         let model = self.view.download.clone();
-        self.view.lazy_row(
-            label_key,
-            description,
+        self.view.row(
+            setting,
             |window, cx| {
                 crate::controls::toggle_scaled(
                     id,
-                    crate::i18n::text(label_key),
+                    crate::i18n::text(setting.key),
                     value,
                     self.view.scale,
                     window,
@@ -161,23 +152,18 @@ impl DownloadPage<'_> {
             .resolved_dir
             .clone()
             .or_else(|| self.values.dir.clone());
-        let directory = open_directory.as_ref().map_or_else(
-            || crate::tr!("settings.system_music_folder_sumi").to_string(),
-            |p| p.display().to_string(),
-        );
         self.view.section(
             "settings.downloads",
             [
                 self.toggle(
-                    ("download-enabled", "settings.enable_downloads", ""),
+                    ("download-enabled", settings::ENABLE_DOWNLOADS),
                     self.values.enabled,
                     SettingsChange::Enabled,
                     window,
                     cx,
                 ),
-                self.view.lazy_row(
-                    "settings.download_folder",
-                    directory,
+                self.view.row(
+                    settings::DOWNLOAD_FOLDER,
                     move |_window, _cx| {
                         div()
                             .flex()
@@ -236,10 +222,7 @@ impl DownloadPage<'_> {
             self.toggle(
                 (
                     "download-playback-url",
-                    "settings.simulate_playback_for_download",
-                    crate::tr!(
-                        "settings.use_the_playback_link_as_the_audio_source_when_downloading"
-                    ),
+                    settings::SIMULATE_PLAYBACK_FOR_DOWNLOAD,
                 ),
                 self.values.use_playback_url,
                 SettingsChange::UsePlaybackUrl,
@@ -257,33 +240,32 @@ impl DownloadPage<'_> {
     fn quality(&self, window: &mut Window, cx: &mut App) -> SettingRow {
         let quality = self.view.download.clone();
         let mut labels: Vec<String> = online::labels().iter().map(|v| (*v).into()).collect();
-        let selected = online::LEVELS
+        let selected = sumi_application::stream_quality::QualityPreference::COMMON
             .iter()
             .position(|v| *v == self.values.quality)
             .unwrap_or_else(|| {
                 labels.push(crate::tf!(
                     "settings.current_quality",
-                    a0 = self.values.quality
+                    a0 = crate::downloads::preference_label(self.values.quality)
                 ));
                 labels.len() - 1
             });
-        self.view.lazy_row(
-            "settings.download_quality",
-            crate::tr!("settings.preferred_quality_for_downloads_actual_availability_depends_on"),
+        self.view.row(
+            settings::DOWNLOAD_QUALITY,
             |_window, _cx| {
                 SelectField::new(
                     "download-quality",
-                    crate::tr!("settings.download_quality"),
+                    crate::i18n::text(settings::DOWNLOAD_QUALITY.key),
                     &labels,
                     selected,
                 )
                 .scaled(self.view.scale)
                 .disabled(self.disabled)
                 .on_change(move |index, _, cx| {
-                    if let Some(level) = online::LEVELS.get(index) {
-                        quality.update(cx, |m, cx| {
-                            m.change(SettingsChange::Quality((*level).into()), cx)
-                        });
+                    if let Some(level) =
+                        sumi_application::stream_quality::QualityPreference::COMMON.get(index)
+                    {
+                        quality.update(cx, |m, cx| m.change(SettingsChange::Quality(*level), cx));
                     }
                 })
             },
@@ -294,13 +276,12 @@ impl DownloadPage<'_> {
 
     fn filename(&self, window: &mut Window, cx: &mut App) -> SettingRow {
         let name = self.view.download.clone();
-        self.view.lazy_row(
-            "settings.filename_format",
-            crate::tr!("settings.how_downloaded_files_are_named"),
+        self.view.row(
+            settings::FILENAME_FORMAT,
             |_window, _cx| {
                 SelectField::new(
                     "download-filename",
-                    crate::tr!("settings.filename_format"),
+                    crate::i18n::text(settings::FILENAME_FORMAT.key),
                     &[
                         crate::tr!("settings.song_name"),
                         crate::tr!("settings.artist_title"),
@@ -329,13 +310,12 @@ impl DownloadPage<'_> {
 
     fn folders(&self, window: &mut Window, cx: &mut App) -> SettingRow {
         let folder = self.view.download.clone();
-        self.view.lazy_row(
-            "settings.smart_foldering",
-            crate::tr!("settings.organize_downloads_into_subfolders_by_rule"),
+        self.view.row(
+            settings::SMART_FOLDERING,
             |_window, _cx| {
                 SelectField::new(
                     "download-folders",
-                    crate::tr!("settings.smart_foldering"),
+                    crate::i18n::text(settings::SMART_FOLDERING.key),
                     &[
                         crate::tr!("settings.no_subfolders"),
                         crate::tr!("settings.by_artist"),
@@ -366,13 +346,12 @@ impl DownloadPage<'_> {
 
     fn overwrite(&self, window: &mut Window, cx: &mut App) -> SettingRow {
         let overwrite = self.view.download.clone();
-        self.view.lazy_row(
-            "settings.duplicate_handling",
-            crate::tr!("settings.what_to_do_when_the_target_file_already_exists"),
+        self.view.row(
+            settings::DUPLICATE_HANDLING,
             |_window, _cx| {
                 SelectField::new(
                     "download-overwrite",
-                    crate::tr!("settings.duplicate_handling"),
+                    crate::i18n::text(settings::DUPLICATE_HANDLING.key),
                     &[
                         crate::tr!("settings.keep_both_add_number"),
                         crate::tr!("settings.overwrite"),
@@ -398,13 +377,12 @@ impl DownloadPage<'_> {
 
     fn lyric_format(&self, window: &mut Window, cx: &mut App) -> SettingRow {
         let lyric = self.view.download.clone();
-        self.view.lazy_row(
-            "settings.lyric_file_format",
-            crate::tr!("settings.format_for_saved_and_embedded_lyrics"),
+        self.view.row(
+            settings::LYRIC_FILE_FORMAT,
             |_window, _cx| {
                 SelectField::new(
                     "download-lyric-format",
-                    crate::tr!("settings.lyric_file_format"),
+                    crate::i18n::text(settings::LYRIC_FILE_FORMAT.key),
                     &[
                         crate::tr!("settings.lrc_line"),
                         crate::tr!("settings.enhanced_lrc_word"),
@@ -430,47 +408,135 @@ impl DownloadPage<'_> {
         let rows = [
             (
                 "download-cover",
-                "settings.embed_cover",
-                crate::tr!("settings.write_the_cover_into_the_downloaded_audio_file"),
+                settings::EMBED_COVER,
                 self.values.embed_cover,
                 SettingsChange::EmbedCover as fn(bool) -> SettingsChange,
             ),
             (
                 "download-meta",
-                "settings.embed_metadata",
-                crate::tr!("settings.write_title_artist_and_album_into_file_tags"),
+                settings::EMBED_METADATA,
                 self.values.embed_meta,
                 SettingsChange::EmbedMeta,
             ),
             (
                 "download-lyric",
-                "settings.embed_lyrics",
-                crate::tr!("settings.write_lyrics_into_file_tags"),
+                settings::EMBED_LYRICS,
                 self.values.embed_lyric,
                 SettingsChange::EmbedLyric,
             ),
             (
                 "download-lrc",
-                "settings.save_lyric_file",
-                crate::tr!("settings.save_an_additional_lyric_file_in_the_same_folder"),
+                settings::SAVE_LYRIC_FILE,
                 self.values.write_lrc,
                 SettingsChange::WriteLrc,
             ),
             (
                 "download-ttml",
-                "settings.also_save_as_ttml",
-                crate::tr!(
-                    "settings.include_original_lyrics_translation_and_transliteration_in_one"
-                ),
+                settings::ALSO_SAVE_AS_TTML,
                 self.values.save_ttml,
                 SettingsChange::SaveTtml,
             ),
         ]
         .into_iter()
-        .map(|(id, label, description, value, change)| {
-            self.toggle((id, label, description), value, change, window, cx)
-        })
+        .map(|(id, setting, value, change)| self.toggle((id, setting), value, change, window, cx))
         .collect::<Vec<_>>();
         self.view.section("settings.file_tags_and_lyrics", rows, cx)
     }
+}
+
+describe_settings! {
+    DOWNLOAD_SETTINGS_COULD_NOT_BE_UPDATED = Setting::dynamic(
+        Category::Downloads,
+        "settings.download_settings_could_not_be_updated",
+        download_error,
+    ).when(download_failed);
+    ENABLE_DOWNLOADS = Setting::text(
+        Category::Downloads,
+        "settings.enable_downloads",
+        "",
+    );
+    DOWNLOAD_FOLDER = Setting::dynamic(
+        Category::Downloads,
+        "settings.download_folder",
+        download_directory,
+    );
+    DOWNLOAD_QUALITY = Setting::text(
+        Category::Downloads,
+        "settings.download_quality",
+        "settings.preferred_quality_for_downloads_actual_availability_depends_on",
+    );
+    SIMULATE_PLAYBACK_FOR_DOWNLOAD = Setting::text(
+        Category::Downloads,
+        "settings.simulate_playback_for_download",
+        "settings.use_the_playback_link_as_the_audio_source_when_downloading",
+    );
+    FILENAME_FORMAT = Setting::text(
+        Category::Downloads,
+        "settings.filename_format",
+        "settings.how_downloaded_files_are_named",
+    );
+    SMART_FOLDERING = Setting::text(
+        Category::Downloads,
+        "settings.smart_foldering",
+        "settings.organize_downloads_into_subfolders_by_rule",
+    );
+    DUPLICATE_HANDLING = Setting::text(
+        Category::Downloads,
+        "settings.duplicate_handling",
+        "settings.what_to_do_when_the_target_file_already_exists",
+    );
+    LYRIC_FILE_FORMAT = Setting::text(
+        Category::Downloads,
+        "settings.lyric_file_format",
+        "settings.format_for_saved_and_embedded_lyrics",
+    );
+    EMBED_COVER = Setting::text(
+        Category::Downloads,
+        "settings.embed_cover",
+        "settings.write_the_cover_into_the_downloaded_audio_file",
+    );
+    EMBED_METADATA = Setting::text(
+        Category::Downloads,
+        "settings.embed_metadata",
+        "settings.write_title_artist_and_album_into_file_tags",
+    );
+    EMBED_LYRICS = Setting::text(
+        Category::Downloads,
+        "settings.embed_lyrics",
+        "settings.write_lyrics_into_file_tags",
+    );
+    SAVE_LYRIC_FILE = Setting::text(
+        Category::Downloads,
+        "settings.save_lyric_file",
+        "settings.save_an_additional_lyric_file_in_the_same_folder",
+    );
+    ALSO_SAVE_AS_TTML = Setting::text(
+        Category::Downloads,
+        "settings.also_save_as_ttml",
+        "settings.include_original_lyrics_translation_and_transliteration_in_one",
+    );
+}
+
+fn download_failed(view: &SettingsView, cx: &App) -> bool {
+    view.download.read(cx).error.is_some()
+}
+fn download_error(view: &SettingsView, cx: &App) -> SharedString {
+    view.download
+        .read(cx)
+        .error
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_default()
+        .into()
+}
+fn download_directory(view: &SettingsView, cx: &App) -> SharedString {
+    let model = view.download.read(cx);
+    model
+        .value
+        .as_ref()
+        .and_then(|value| value.resolved_dir.as_ref().or(value.dir.as_ref()))
+        .map_or_else(
+            || crate::tr!("settings.system_music_folder_sumi").into(),
+            |path| path.display().to_string().into(),
+        )
 }

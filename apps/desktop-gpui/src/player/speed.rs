@@ -1,14 +1,14 @@
 use crate::{
-    client::Client,
     controls::{ActionButton, tint, toggle_scaled},
     modal::{FocusRestore, Presentation},
-    remote::{Configuration, Remote},
+    service_adapter::Client,
+    service_config::{Configuration, ServiceConfig},
     typography::label,
     value_slider::{NumericSlider, NumericSliderEvent, SliderFill, SliderStyle},
 };
 use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
 use std::sync::Arc;
-use sumi_app::application::{
+use sumi_application::application::{
     AppServices,
     playback::{PlaybackSpeed, SpeedSnapshot},
 };
@@ -32,7 +32,7 @@ pub(super) struct SpeedDialog {
     dismissed: bool,
     focus: FocusHandle,
     restore: FocusRestore,
-    remote: Entity<Remote<Data>>,
+    service_config: Entity<ServiceConfig<Data>>,
     sliders: [Entity<NumericSlider>; 2],
     draft: PlaybackSpeed,
     dragging: bool,
@@ -43,7 +43,7 @@ pub(super) struct SpeedDialog {
 }
 impl SpeedDialog {
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let remote = cx.new(|_| Remote::new(client));
+        let service_config = cx.new(|_| ServiceConfig::new(client));
         let sliders = [
             cx.new(|cx| {
                 let mut slider = NumericSlider::new(1. / 30., crate::tr!("speed.speed"), cx);
@@ -78,11 +78,11 @@ impl SpeedDialog {
                 })
             })
             .collect();
-        let observation = cx.observe(&remote, |this: &mut Self, _, cx| {
-            if !this.remote.read(cx).busy() {
+        let observation = cx.observe(&service_config, |this: &mut Self, _, cx| {
+            if !this.service_config.read(cx).busy() {
                 if let Some(controls) = this.pending.take() {
-                    this.remote
-                        .update(cx, |remote, cx| remote.change(controls, cx));
+                    this.service_config
+                        .update(cx, |service_config, cx| service_config.change(controls, cx));
                 } else if !this.dragging {
                     this.restore_draft(cx);
                 }
@@ -94,7 +94,8 @@ impl SpeedDialog {
         let visibility = crate::visibility::observe(window, cx, |this: &mut Self, visible, cx| {
             this.visible = visible;
             if this.open && visible {
-                this.remote.update(cx, |remote, cx| remote.refresh(cx));
+                this.service_config
+                    .update(cx, |service_config, cx| service_config.refresh(cx));
             } else {
                 this.suspend(cx);
             }
@@ -105,7 +106,7 @@ impl SpeedDialog {
             dismissed: false,
             focus: cx.focus_handle(),
             restore: FocusRestore::default(),
-            remote,
+            service_config,
             sliders,
             draft: PlaybackSpeed::default(),
             dragging: false,
@@ -116,18 +117,18 @@ impl SpeedDialog {
         }
     }
     fn restore_draft(&mut self, cx: &mut Context<Self>) {
-        if let Some(value) = &self.remote.read(cx).value {
+        if let Some(value) = &self.service_config.read(cx).value {
             self.draft = value.0.desired;
         }
     }
     fn commit(&mut self, cx: &mut Context<Self>) {
         if self.open && self.visible {
             let draft = self.draft;
-            if self.remote.read(cx).busy() {
+            if self.service_config.read(cx).busy() {
                 self.pending = Some(draft);
             } else {
-                self.remote
-                    .update(cx, |remote, cx| remote.change(draft, cx));
+                self.service_config
+                    .update(cx, |service_config, cx| service_config.change(draft, cx));
             }
         }
     }
@@ -137,13 +138,15 @@ impl SpeedDialog {
         self.visible = crate::visibility::is_visible(window, cx);
         self.restore.capture(window, cx);
         self.focus.focus(window, cx);
-        self.remote.update(cx, |remote, cx| remote.refresh(cx));
+        self.service_config
+            .update(cx, |service_config, cx| service_config.refresh(cx));
         cx.notify();
     }
     fn suspend(&mut self, cx: &mut Context<Self>) {
         self.dragging = false;
         self.pending = None;
-        self.remote.update(cx, |remote, _| remote.suspend());
+        self.service_config
+            .update(cx, |service_config, _| service_config.suspend());
         for slider in &self.sliders {
             slider.update(cx, |slider, cx| slider.set_active(false, cx));
         }
@@ -168,10 +171,10 @@ impl SpeedDialog {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = crate::theme::colors(cx);
-        let remote = self.remote.read(cx);
-        let disabled = remote.disabled();
-        let error = remote.error.clone();
-        let value = remote.value.clone();
+        let service_config = self.service_config.read(cx);
+        let disabled = service_config.disabled();
+        let error = service_config.error.clone();
+        let value = service_config.value.clone();
         let mut body = div().px(p.unit(20.)).flex().flex_col().gap(p.unit(16.));
         if let Some(error) = error {
             body = body.child(label(error));
@@ -320,7 +323,7 @@ impl Render for SpeedDialog {
             return div().absolute();
         }
         let body = self.body(&p, window, cx);
-        let disabled = self.remote.read(cx).disabled();
+        let disabled = self.service_config.read(cx).disabled();
         let footer = p.footer().child(
             ActionButton::labeled("speed-reset", crate::tr!("speed.reset"), 36.)
                 .scaled(p.scale)

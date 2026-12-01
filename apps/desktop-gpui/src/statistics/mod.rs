@@ -7,10 +7,10 @@ mod rankings;
 mod view;
 
 use crate::{
-    client::{Client, Command},
     latest_request::LatestRequest,
     model::Library,
     navigation::{Navigate, Route},
+    service_adapter::{Client, Command},
 };
 use gpui_kit::*;
 use std::sync::Arc;

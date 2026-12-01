@@ -155,7 +155,7 @@ impl ThreadTaskTimings {
                 vec.extend_from_slice(s1);
                 vec.extend_from_slice(s2);
                 if let TasksIncluded::CompletedAndRunning = included
-                    && let Some(running) = timings.running
+                    && let Some(running) = timings.running.last()
                 {
                     vec.push(TaskTiming {
                         location: running.location,
@@ -202,7 +202,7 @@ impl ThreadTaskStatistics {
                         location,
                         spawned,
                         start,
-                    }) = timings.running
+                    }) = timings.running.last().copied()
                 {
                     let end = YieldTime(Instant::now());
                     let timing = TaskTiming {
@@ -559,7 +559,8 @@ pub struct ThreadTimings {
     pub thread_name: Option<String>,
     pub thread_id: ThreadId,
     pub timings: TaskTimings,
-    pub running: Option<ActiveTiming>,
+    // A runnable can synchronously drain another dispatcher turn on this thread.
+    running: Vec<ActiveTiming>,
     pub stats: TaskStatistics,
     pub total_pushed: u64,
 }
@@ -572,7 +573,7 @@ impl ThreadTimings {
             timings: TaskTimings::new(),
             stats: TaskStatistics::default(),
             total_pushed: 0,
-            running: None,
+            running: Vec::new(),
         }
     }
 
@@ -583,7 +584,7 @@ impl ThreadTimings {
         location: &'static std::panic::Location<'_>,
     ) {
         let start = Instant::now();
-        self.running = Some(ActiveTiming {
+        self.running.push(ActiveTiming {
             spawned,
             location,
             start,
@@ -598,10 +599,7 @@ impl ThreadTimings {
             location,
             start,
             spawned,
-        } = self
-            .running
-            .take()
-            .expect("this function is only ever called after register_task_start");
+        } = self.running.pop().expect("task poll was not started");
 
         let timing = TaskTiming {
             location,
@@ -637,6 +635,7 @@ impl ThreadTimings {
                 .cloned()
                 .chain(
                     self.running
+                        .last()
                         .filter(|_| matches!(includes, TasksIncluded::CompletedAndRunning))
                         .map(|running| TaskTiming {
                             spawned: running.spawned,
@@ -688,6 +687,32 @@ pub fn save_task_timing() {
     THREAD_TIMINGS.with(|timings| {
         timings.lock().save_task_timing(yielded_at);
     });
+}
+
+/// Owns task-poll timing until the poll returns or unwinds.
+#[doc(hidden)]
+#[must_use = "task poll timing is finalized when this guard is dropped"]
+pub struct TaskPollGuard {
+    _not_send: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl Drop for TaskPollGuard {
+    fn drop(&mut self) {
+        save_task_timing();
+    }
+}
+
+/// Starts a profiled task poll whose timing and runnable accounting are
+/// finalized by the returned guard, including during panic unwinding.
+#[doc(hidden)]
+pub fn task_poll_guard(
+    spawned: SpawnTime,
+    location: &'static std::panic::Location<'_>,
+) -> TaskPollGuard {
+    update_running_task(spawned, location);
+    TaskPollGuard {
+        _not_send: std::marker::PhantomData,
+    }
 }
 
 #[doc(hidden)]
@@ -1261,7 +1286,6 @@ impl WindowProfiler {
     /// Records the beginning of an input dispatch. `kind` names the platform
     /// input variant being dispatched (see [`crate::PlatformInput::kind_name`]).
     pub fn begin_input(&mut self, kind: &'static str) {
-        journal::begin_foreground_turn();
         self.active_activities.push(WindowActivity::Input {
             started_at: Instant::now(),
             kind,
@@ -1272,7 +1296,6 @@ impl WindowProfiler {
     pub fn end_input(&mut self, caused_invalidation: bool) {
         let Some(WindowActivity::Input { started_at, kind }) = self.active_activities.pop() else {
             debug_assert!(false, "input activity must be the current window activity");
-            journal::end_foreground_turn();
             return;
         };
 
@@ -1284,7 +1307,6 @@ impl WindowProfiler {
                 caused_invalidation,
             });
         }
-        journal::end_foreground_turn();
 
         if !caused_invalidation || !journal::frame_sample_is_valid(self.window_id, started_at) {
             return;
@@ -1311,7 +1333,6 @@ impl WindowProfiler {
 
     /// Records the beginning of an action handler.
     pub fn begin_action_handler(&mut self, action: &(dyn Action + 'static), cx: &mut App) {
-        journal::begin_foreground_turn();
         let name = actions::update_running_action(action, cx);
         self.active_actions.push((name, Instant::now()));
     }
@@ -1324,7 +1345,6 @@ impl WindowProfiler {
         actions::save_action_timing();
         let Some((name, start)) = self.active_actions.pop() else {
             debug_assert!(false, "action handler must be begun before it ends");
-            journal::end_foreground_turn();
             return;
         };
         if !journal::power_interrupted_since(start) {
@@ -1334,7 +1354,6 @@ impl WindowProfiler {
                 end: Instant::now(),
             });
         }
-        journal::end_foreground_turn();
     }
 
     /// Records when the frame signal for the frame the next draw will produce
@@ -1351,7 +1370,6 @@ impl WindowProfiler {
 
     /// Records the beginning of a window draw.
     pub fn begin_draw(&mut self) {
-        journal::begin_foreground_turn();
         let started_at = Instant::now();
         journal::record_frame_pending(self.window_id, started_at);
         self.active_activities
@@ -1398,7 +1416,6 @@ impl WindowProfiler {
         }) = self.active_activities.pop()
         else {
             debug_assert!(false, "draw activity must be the current window activity");
-            journal::end_foreground_turn();
             return Duration::ZERO;
         };
 
@@ -1420,7 +1437,6 @@ impl WindowProfiler {
         if !journal::power_interrupted_since(draw_start) {
             self.record_draw_timing(frame_timing);
         }
-        journal::end_foreground_turn();
         draw_duration
     }
 

@@ -26,7 +26,7 @@ mock pages. Their navigation and related controls remain inactive.
 ## Build and run on Windows
 
 Requires the root workspace's pinned Rust 1.99.1 toolchain, Visual Studio C++
-tools and PowerShell 7.4+. The desktop links `sumi-app` directly; it neither
+tools and PowerShell 7.4+. The desktop links `sumi-application` directly; it neither
 builds nor launches `audio_server.exe`.
 
 ```powershell

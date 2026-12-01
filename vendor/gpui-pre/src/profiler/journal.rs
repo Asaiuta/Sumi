@@ -986,14 +986,11 @@ pub(crate) fn frame_sample_is_valid(id: WindowId, start: Instant) -> bool {
     valid
 }
 
-// TODO(gpui-profiler): the turn brackets in the dispatchers and
-// WindowProfiler are bare begin/end call pairs rather than uses of this
-// guard. A caught unwind between a pair leaves `turn_depth` (and potentially
-// the runnable counter) permanently unbalanced, which silently disables
-// idle boundaries for the rest of the process. Zed aborts on panics so
-// this is latent today, but gpui-as-a-library callers may catch unwinds;
-// route all bracketing through this guard.
-pub(crate) struct ForegroundTurnGuard;
+/// Owns one increment of the calling thread's foreground turn depth.
+#[must_use = "foreground turn ends when this guard is dropped"]
+pub(crate) struct ForegroundTurnGuard {
+    _not_send: std::marker::PhantomData<std::rc::Rc<()>>,
+}
 
 impl Drop for ForegroundTurnGuard {
     fn drop(&mut self) {
@@ -1003,7 +1000,9 @@ impl Drop for ForegroundTurnGuard {
 
 pub(crate) fn foreground_turn() -> ForegroundTurnGuard {
     begin_foreground_turn();
-    ForegroundTurnGuard
+    ForegroundTurnGuard {
+        _not_send: std::marker::PhantomData,
+    }
 }
 
 pub(crate) fn begin_foreground_turn() {
@@ -1516,6 +1515,72 @@ mod tests {
 
     use super::*;
     use crate::{WindowId, profiler::YieldTime};
+
+    #[test]
+    fn foreground_turn_guard_closes_the_turn_when_unwinding() {
+        let (journal, _install_guard) = install_test_foreground_journal(32, 4);
+        let mut collector = journal.collector();
+        let at = Instant::now();
+
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _turn = foreground_turn();
+            with_journal(|writer| {
+                writer.record_event(ForegroundEvent::Action(ActionTiming {
+                    name: "panic",
+                    start: at,
+                    end: at,
+                }));
+            });
+            panic!("simulated callback panic");
+        }));
+
+        assert!(panic.is_err());
+        with_journal(|writer| assert_eq!(writer.turn_depth, 0));
+        assert!(collector.collect_unseen().entries.iter().any(|entry| {
+            matches!(
+                entry,
+                ForegroundJournalEntry::Boundary(IntervalBoundary::Idle { .. })
+            )
+        }));
+    }
+
+    #[test]
+    fn task_poll_guard_finishes_timing_and_runnable_accounting_when_unwinding() {
+        let (_journal, _install_guard) = install_test_foreground_journal(32, 4);
+        let runnables = foreground_runnable_counter();
+        runnables.queued();
+
+        let outer_location = std::panic::Location::caller();
+        let outer = crate::profiler::task_poll_guard(SpawnTime(Instant::now()), outer_location);
+        runnables.queued();
+        let panic = std::panic::catch_unwind(|| {
+            let _inner = crate::profiler::task_poll_guard(
+                SpawnTime(Instant::now()),
+                std::panic::Location::caller(),
+            );
+            panic!("simulated nested task panic");
+        });
+
+        assert!(panic.is_err());
+        with_journal(|writer| {
+            assert_eq!(writer.turn_depth, 1);
+            assert!(writer.foreground_runnables.has_runnables());
+        });
+        crate::profiler::THREAD_TIMINGS.with(|timings| {
+            assert_eq!(
+                timings.lock().running.last().unwrap().location,
+                outer_location
+            );
+        });
+        drop(outer);
+        with_journal(|writer| {
+            assert_eq!(writer.turn_depth, 0);
+            assert!(!writer.foreground_runnables.has_runnables());
+        });
+        crate::profiler::THREAD_TIMINGS.with(|timings| {
+            assert!(timings.lock().running.is_empty());
+        });
+    }
 
     #[test]
     fn platform_signals_are_journaled_without_sealing_or_occupying_time() {

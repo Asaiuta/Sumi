@@ -17,3 +17,18 @@ Windows implements this operation in the separately vendored gpui-pre-windows
 atlas. Other backends report unsupported effects; Sumi uses its existing CPU
 path on those platforms. The scene and sprite layouts remain unchanged.
 Image-effect statistics distinguish CPU submission time from GPU execution.
+
+The local test-support patch keeps `VisualTestContext` values owned by their
+`TestAppContext`; helper borrows no longer rely on raw pointers or a forged
+static lifetime. System-window tab groups use ordered IDs for next/previous
+navigation and merge order.
+
+The in-tree threaded, Windows, Apple and Linux dispatchers finalize task
+polls with an unwind-safe guard. Nested task polls restore the enclosing task
+when they return or unwind. The Apple and Linux crate snapshots are vendored
+in this tree so all supported native dispatchers share the same task poll
+accounting.
+
+These guards restore turn depth and task accounting; they do not roll back
+`WindowProfiler` activity stacks or a partially mutated `Window` after a caught
+panic.

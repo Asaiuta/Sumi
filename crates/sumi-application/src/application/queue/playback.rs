@@ -1,0 +1,379 @@
+//! Queue playback, preloading, and next-track promotion.
+use super::{AppError, AppServices, QueueService, QueueSource, QueueStart};
+use crate::app_database::{QueueEntryRecord, QueueEntryStatus};
+use crate::application::{
+    jobs::Ticket,
+    playback::{lifecycle, load, queue_order, source_access, PlaybackSnapshot},
+    state::AppState,
+};
+use std::sync::{atomic::Ordering, Arc};
+struct NextPreparation {
+    entry: QueueEntryRecord,
+    playback_intent: u64,
+    load_generation: u64,
+}
+
+impl QueueService {
+    pub fn replace_and_play(
+        &self,
+        sources: Vec<QueueSource>,
+        start_index: usize,
+    ) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        if sources.is_empty() {
+            return Err(AppError::InvalidInput(
+                "queue entries cannot be empty".into(),
+            ));
+        }
+        if start_index >= sources.len() {
+            return Err(AppError::InvalidInput(
+                "queue start index is out of range".into(),
+            ));
+        }
+        self.submit(move |state| {
+            let entries = super::resolve_inputs(state, &sources)?;
+            super::cancel_pending_entry_before_queue_mutation(state, None)?;
+            let entry_ids = state
+                .app_db
+                .replace_online_queue("active", &entries, None)
+                .map_err(AppError::Failed)?;
+            queue_order::queue_order_changed(state);
+            let entry_id = entry_ids.get(start_index).copied().ok_or_else(|| {
+                AppError::Failed("Queue replacement omitted its start entry".into())
+            })?;
+            let entry = state
+                .app_db
+                .queue_entry_by_id("active", entry_id)?
+                .ok_or_else(|| AppError::NotFound("Queue start track not found".into()))?;
+            load::load_queue_entry_for_playback(state, entry, true)
+                .map(|(snapshot, _)| snapshot)
+                .map_err(AppError::Failed)
+        })
+    }
+
+    pub fn play(
+        &self,
+        entry_id: Option<i64>,
+        source_path: Option<String>,
+    ) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        self.start_entry(move |state| {
+            let entry = match (entry_id, source_path.as_deref()) {
+                (Some(id), path) => state
+                    .app_db
+                    .queue_entry_by_id("active", id)?
+                    .filter(|entry| {
+                        path.is_none_or(|path| {
+                            entry.source.path().is_some_and(|source_path| {
+                                source_access::same_media_identity(source_path, path)
+                            })
+                        })
+                    }),
+                (None, Some(path)) => state
+                    .app_db
+                    .first_queue_entry_for_path("active", path)
+                    .map_err(AppError::Database)?,
+                (None, None) => state
+                    .app_db
+                    .peek_next_queue_entry("active", None)
+                    .map_err(AppError::Database)?,
+            };
+            entry.ok_or_else(|| AppError::NotFound("Queue entry not found".into()))
+        })
+    }
+
+    pub fn previous(&self) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        self.start_entry(|state| {
+            if state.online.radio.active() {
+                return Err(AppError::Conflict("私人 FM 不支持上一首".into()));
+            }
+            let cursor = queue_order::current_queue_cursor_entry_id(state)
+                .ok_or_else(|| AppError::NotFound("Previous queue entry not found".into()))?;
+            let entry = state
+                .app_db
+                .peek_previous_queue_entry("active", Some(cursor))
+                .map_err(AppError::Database)?
+                .ok_or_else(|| AppError::NotFound("Previous queue entry not found".into()))?;
+            Ok(entry)
+        })
+    }
+
+    pub fn next(&self) -> Result<Ticket<QueueStart>, AppError> {
+        let state = self.0.state()?;
+        if state.online.radio.active() {
+            return self.0.ncm().next_fm(false);
+        }
+        let owned = state.clone();
+        let (start, prepared) =
+            tokio::sync::oneshot::channel::<Result<Ticket<NextPreparation>, AppError>>();
+        let ticket = state
+            .playback
+            .jobs
+            .spawn_drain(async move { run_next(owned, prepared).await })?;
+
+        // Enqueue preparation before returning, preserving caller order relative
+        // to subsequent pause/seek/settings commands, without awaiting capacity.
+        let prepare = state.clone();
+        let preparation = state.control.submit(move || admit_next(&prepare));
+        let _ = start.send(preparation);
+        Ok(ticket)
+    }
+
+    pub fn cancel_preload(&self) -> Result<Ticket<()>, AppError> {
+        self.submit(|state| {
+            if !state.player.lock().cancel_preload() {
+                return Err(AppError::Conflict(
+                    "Gapless transition is already claimed".into(),
+                ));
+            }
+            state.playback.intent.fetch_add(1, Ordering::AcqRel);
+            Ok(())
+        })
+    }
+
+    pub fn preload(
+        &self,
+        source: QueueSource,
+        entry_id: Option<i64>,
+    ) -> Result<Ticket<()>, AppError> {
+        self.submit(move |state| {
+            if state.online.radio.active() { return Ok(()); }
+            let candidate = if let Some(entry_id) = entry_id {
+                state.app_db.queue_entry_by_id("active", entry_id)?
+            } else {
+                state.app_db.peek_next_queue_entry("active", queue_order::current_queue_cursor_entry_id(state)).map_err(AppError::Database)?
+            };
+            let candidate = candidate.filter(|entry| entry.source.path().is_some_and(|path| source_access::same_media_identity(path, &source.path))
+                && source.source_key.as_deref().is_none_or(|key| entry.source.source_key() == Some(key)));
+            let resolved = match candidate.as_ref() {
+                Some(entry) => source_access::resolve_queue_media_source(&state.app_db, entry),
+                None => source_access::resolve_media_source(&state.app_db, &source.path, source.source_key.as_deref()),
+            }.map_err(AppError::InvalidInput)?;
+            let pending_id = candidate.as_ref().map(|entry| entry.entry_id);
+            if let Some(id) = pending_id { state.app_db.mark_queue_entry_status("active", id, QueueEntryStatus::Preloading).map_err(AppError::Database)?; }
+            let (result, shared, path, position) = {
+                let player = state.player.lock();
+                let result = player.queue_next_with_source_access(&resolved.path, &resolved.access, pending_id);
+                let shared = player.shared_state();
+                let path = shared.file_path.read().clone();
+                let position = shared.current_time_secs();
+                (result, shared, path, position)
+            };
+            if let Err(error) = result {
+                if let Some(id) = pending_id {
+                    if let Err(persist_error) =
+                        state.app_db.mark_queue_entry_status("active", id, QueueEntryStatus::Queued)
+                    {
+                        log::warn!(
+                            "Failed to restore queue entry {id} after next-track preload failed ({error}): {persist_error}"
+                        );
+                    }
+                }
+                return Err(AppError::Failed(error));
+            }
+            let session = *state.playback.active_session_id.lock();
+            if let Some(session) = session {
+                let payload = serde_json::json!({"queued_path": resolved.path, "source_key": resolved.source_key, "entry_id": pending_id});
+                let history_path = path.as_deref().unwrap_or(&resolved.path);
+                if let Err(error) = lifecycle::append_playback_history_and_emit(
+                    state,
+                    &shared,
+                    Some(session),
+                    history_path,
+                    "queue_next",
+                    Some(position),
+                    Some(&payload),
+                ) {
+                    log::warn!(
+                        "Failed to append queue_next history for session {session} at '{history_path}': {error}"
+                    );
+                }
+            }
+            queue_order::sync_queue_snapshot_from_shared(state, &shared);
+            queue_order::emit_queue_updated_from_shared(&shared);
+            Ok(())
+        })
+    }
+
+    fn start_entry(
+        &self,
+        select: impl FnOnce(&Arc<AppState>) -> Result<QueueEntryRecord, AppError> + Send + 'static,
+    ) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        let state = self.0.state()?;
+        let owned = state.clone();
+        let (send, receive) =
+            tokio::sync::oneshot::channel::<Result<Ticket<(QueueEntryRecord, u64)>, AppError>>();
+        let ticket = state.playback.jobs.spawn_drain(async move {
+            let (entry, intent) = receive
+                .await
+                .map_err(|_| AppError::Cancelled)??
+                .result()
+                .await?;
+            let entry = if entry.source.is_pending() {
+                QueueService::new(AppServices::from_state(&owned))
+                    .prepare_queue_entry(entry, intent)
+                    .await?
+            } else {
+                entry
+            };
+            let commit = owned.clone();
+            owned
+                .control
+                .submit_wait(move || {
+                    if commit.playback.intent.load(Ordering::Acquire) != intent {
+                        return Err(AppError::Conflict(
+                            "Playback changed while preparing queue entry".into(),
+                        ));
+                    }
+                    load::load_queue_entry_for_playback(&commit, entry, true)
+                        .map(|(snapshot, _)| snapshot)
+                        .map_err(AppError::Failed)
+                })
+                .await?
+                .result()
+                .await
+        })?;
+        let prepare = state.clone();
+        let preparation = state.control.submit(move || {
+            let entry = select(&prepare)?;
+            let intent = prepare.playback.intent.fetch_add(1, Ordering::AcqRel) + 1;
+            Ok((entry, intent))
+        });
+        let _ = send.send(preparation);
+        Ok(ticket)
+    }
+}
+fn admit_next(state: &Arc<AppState>) -> Result<NextPreparation, AppError> {
+    if state.online.radio.active() {
+        return Err(AppError::Conflict("播放模式已变更，请重试".into()));
+    }
+    let cursor = queue_order::current_queue_cursor_entry_id(state)
+        .ok_or_else(|| AppError::NotFound("Next queue entry not found".into()))?;
+    let entry = state
+        .app_db
+        .peek_next_queue_entry("active", Some(cursor))?
+        .ok_or_else(|| AppError::NotFound("Next queue entry not found".into()))?;
+    let shared = &state.player_shared;
+    load::release_armed_manual_promote(shared);
+    let intent = state.playback.intent.fetch_add(1, Ordering::AcqRel) + 1;
+    Ok(NextPreparation {
+        entry,
+        playback_intent: intent,
+        load_generation: shared.loading.load_generation.load(Ordering::Acquire),
+    })
+}
+
+async fn run_next(
+    owned: Arc<AppState>,
+    prepared: tokio::sync::oneshot::Receiver<Result<Ticket<NextPreparation>, AppError>>,
+) -> Result<QueueStart, AppError> {
+    let prepared = prepared
+        .await
+        .map_err(|_| AppError::WorkerTerminated("Next-track admission"))?;
+    let NextPreparation {
+        entry,
+        playback_intent: intent,
+        load_generation: generation,
+    } = prepared?.result().await?;
+    let entry = prepare_next_entry(&owned, entry, intent).await?;
+    let promote_outcome = request_next_promotion(&owned, &entry, intent, generation).await?;
+    commit_next_entry(&owned, entry, intent, generation, promote_outcome).await
+}
+
+async fn prepare_next_entry(
+    owned: &Arc<AppState>,
+    entry: QueueEntryRecord,
+    intent: u64,
+) -> Result<QueueEntryRecord, AppError> {
+    let entry = if entry.source.is_pending() {
+        QueueService::new(AppServices::from_state(owned))
+            .prepare_queue_entry(entry, intent)
+            .await?
+    } else {
+        entry
+    };
+
+    // Never hold the control lane while the decoder prepares a pending buffer.
+    let _ready = tokio::select! {
+        biased;
+        _ = owned.closing.cancelled() => return Err(AppError::Cancelled),
+        ready = load::wait_for_pending_promotion_ready(
+            &owned.player_shared,
+            entry.source.require_path().map_err(AppError::Failed)?,
+            entry.entry_id,
+        ) => ready,
+    };
+    Ok(entry)
+}
+
+async fn request_next_promotion(
+    owned: &Arc<AppState>,
+    entry: &QueueEntryRecord,
+    intent: u64,
+    generation: u64,
+) -> Result<load::ManualPromoteOutcome, AppError> {
+    let prepare = owned.clone();
+    let entry_id = entry.entry_id;
+    let path = entry
+        .source
+        .require_path()
+        .map_err(AppError::Failed)?
+        .to_owned();
+    let request = owned
+        .control
+        .submit_wait(move || {
+            load::request_manual_promote_for_playback(&prepare, entry_id, &path, intent, generation)
+        })
+        .await?
+        .result()
+        .await?;
+
+    match request {
+        Some(request) => tokio::select! {
+            biased;
+            _ = owned.closing.cancelled() => {
+                owned.player_shared.disarm_manual_promote();
+                Err(AppError::Cancelled)
+            }
+            outcome = load::wait_for_manual_promote(
+                owned,
+                &owned.player_shared,
+                intent,
+                request,
+            ) => outcome,
+        },
+        None => Ok(load::ManualPromoteOutcome::Unavailable),
+    }
+}
+
+async fn commit_next_entry(
+    owned: &Arc<AppState>,
+    entry: QueueEntryRecord,
+    intent: u64,
+    generation: u64,
+    promote_outcome: load::ManualPromoteOutcome,
+) -> Result<QueueStart, AppError> {
+    let commit = owned.clone();
+    owned
+        .control
+        .submit_wait(move || {
+            let result = load::commit_manual_next_for_playback(
+                &commit,
+                entry,
+                intent,
+                generation,
+                promote_outcome,
+            )?;
+            Ok(match result {
+                load::ManualNextCommit::Preloaded(snapshot) => QueueStart {
+                    snapshot,
+                    from_preload: true,
+                },
+                load::ManualNextCommit::ColdLoaded(snapshot) => QueueStart {
+                    snapshot,
+                    from_preload: false,
+                },
+            })
+        })
+        .await?
+        .result()
+        .await
+}

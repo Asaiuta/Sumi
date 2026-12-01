@@ -1,5 +1,5 @@
 //! Local destructive actions keep removal and disk deletion explicitly separate.
-use sumi_app::application::AppServices;
+use sumi_application::application::AppServices;
 
 #[derive(Clone)]
 pub enum Operation {
@@ -13,12 +13,12 @@ pub struct Outcome {
 }
 
 pub async fn execute_and_refresh(
-    client: &crate::client::Client,
+    client: &crate::service_adapter::Client,
     operation: Operation,
     targets: Vec<(String, String)>,
 ) -> Outcome {
     let outcome = execute(&client.services, operation, targets).await;
-    client.send(crate::client::Command::Library);
+    client.send(crate::service_adapter::Command::Library);
     client.likes.refresh();
     outcome
 }
@@ -79,8 +79,8 @@ pub async fn execute(
 #[cfg(test)]
 mod tests {
     use super::{Operation, execute};
-    use sumi_app::{
-        app_database::AppDatabase,
+    use sumi_application::{
+        app_database::{AppDatabase, LibraryRootScanStatus, LibraryRootSourceKind},
         application::{AppOptions, AppRuntime},
     };
     #[test]
@@ -107,9 +107,9 @@ mod tests {
             .upsert_library_root(
                 None,
                 &music.to_string_lossy(),
-                "local",
+                LibraryRootSourceKind::Local,
                 "fixture",
-                "completed",
+                LibraryRootScanStatus::Completed,
             )
             .unwrap();
         let ids: Vec<_> = files

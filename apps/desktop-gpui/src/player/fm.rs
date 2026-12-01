@@ -9,7 +9,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
-use sumi_app::application::ncm::radio::{FmMode, FmOptions, SCENES};
+use sumi_application::application::ncm::radio::{FmMode, FmOptions, SCENES};
 
 pub(super) struct FmDialog {
     open: bool,

@@ -57,7 +57,7 @@ is not a verified source match. See the active task's PRD and coverage matrix.
   `completed` status is a different contract.
 - Playback, virtual library and virtual queue have separate invalidation.
   Share large snapshots with `Arc`; avoid rendering whole lists on playback ticks.
-- `client::state::State` owns the immutable root projection for playback, catalog,
+- `service_adapter::state::State` owns the immutable root projection for playback, catalog,
   lyrics and artwork. Producers publish a new root through one lock; views retain
   that root instead of keeping separate playback/catalog/lyrics/artwork handles.
   Artwork bytes remain shared as `Arc<[u8]>` and only the guarded metadata
@@ -78,10 +78,18 @@ is not a verified source match. See the active task's PRD and coverage matrix.
   the latest-page request lane. It calls `AppServices::ncm().favorites_page`
   directly; provider-owned `favorites_page::KINDS` also defines tab order, so no
   desktop paging shim or mirrored category list is needed.
-- `library::playlist::source::Source` owns playlist reads and immutable detail,
-  loading and error snapshots. Route reset invalidates publication but retains
-  the running waiter. LibraryView accepts only the source's current snapshot on
-  an active playlist route, then reconciles selection and the track projection.
+- `library::LibraryView` composes routes, headings and child entities.
+  `tracks::Tracks` owns filtering, selection, virtual rows, dragging and batch
+  mutations; `folders::FolderBrowser` owns folder identity, tree expansion,
+  keyboard focus and scroll. Children emit named navigation/action intents.
+  `playlist::source::Source` owns reads and immutable detail/loading/error plus
+  ordered-index/duration projections; catalog changes rebuild that projection
+  against the same library snapshot. Route reset invalidates publication while
+  retaining the running waiter. Native probes read actual entities through
+  `&App`, without maintaining a second content-status cache.
+  Configuring a new route resets its search and scroll; reactivating the same
+  route reacquires data while preserving them. Tracks owns list dialogs, while
+  LibraryView mounts their overlays at page level, including album-only routes.
 - `online::editor::Editor` owns playlist edit intent, input, focus and the accepted
   mutation waiter. Route/account invalidation hides the editor without abandoning
   that waiter. Completion is bound to collection generation and selection epoch;
@@ -105,6 +113,17 @@ is not a verified source match. See the active task's PRD and coverage matrix.
   HTTP operation was cancelled. Hot words are an unparameterized one-shot read
   owned by one task and cached after success. Page offsets advance by raw
   provider rows, while normalized items are deduplicated by provider identity.
+- Search, collection detail and song actions consume `CatalogTrack` directly;
+  collections use `CatalogCollection`. Relation IDs retain their provider. The
+  old `track_projection::catalog_track_entry` and mixed NCM `Entry` are removed.
+  Keep selection and rendering in their views; queue projection is one-way.
+- `online::data::Detail` owns one `Pager` per section: unloaded, complete or a
+  next `PageRequest`. `next_request` and `accept_page` own protocol transitions;
+  views own request lifetime, generation checks, selection and rendering. NCM ID
+  batches advance by requested identities even when responses omit rows. Offset
+  pages advance by the raw provider cursor; catalog pages retain their query-bound
+  continuation. Deduplication does not control pagination. Accept a page only
+  after the existing `LatestRequest` publication guard passes.
 - High-frequency window-placement updates go through `JsonStore`'s background
   writer. It coalesces updates until the 250 ms quiet period and flushes the
   latest pending value when the store shuts down.
@@ -429,9 +448,10 @@ crate::surface::state(
 - `Playback::track_id: Option<TrackId>` replaced `ncm_song_id` and clears on new
   local/incomplete track metadata, just like title/album/cover. Views observe
   identity changes, not every position tick.
-- A queued online row stores `entry_id` plus a resolved `source_path`; identity is
-  the `TrackId` joined from the source table. Never parse a track identity back
-  out of a URL: signed URLs expire and one song has many.
+- A queued online row retains its occurrence `entry_id` and typed
+  `QueueEntrySource`: `OnlinePending` or a resolved `Path`, both carrying the
+  provider-qualified online identity. Read `track_id()` and `source.path()`;
+  never infer pending state from an empty string or parse identity from a URL.
 - A user-triggered filter clear calls `InputState::replace_all`, which emits
   `InputEvent::Change` and preserves Undo. `set_value` is a silent model reset;
   using it for a clear button leaves the query and visible rows stale.
@@ -460,7 +480,7 @@ crate::surface::state(
   subscriber. Publications coalesce; subscribe before the initial snapshot read.
   Views retain the receiving `Task` and use revision checks. Do not add perpetual
   per-view snapshot timers. Slow/disposed subscribers cannot block a publisher.
-- Playback mutations submit directly to sumi-app's ordered control service.
+- Playback mutations submit directly to sumi-application's ordered control service.
   A bounded FIFO reply worker applies terminal tickets to the UI playback
   projection. The preload-waiting `Queue.next` ticket has a separate waiter so
   it cannot stall other playback replies. Auxiliary catalog/state/queue reads
@@ -894,7 +914,7 @@ background projections on query change.
 
 ## Playback snapshot ownership and cancellation
 
-Applies to `actions.rs`, `client::state`, `client::reads`, `model` and playback
+Applies to `actions.rs`, `service_adapter::state`, `service_adapter::reads`, `model` and playback
 views. `Client::state` is the one owner of the published playback, catalog, lyric
 and artwork projections. The read service is the only playback snapshot writer.
 Playback events and successful command completions invalidate its read, and
@@ -930,7 +950,7 @@ Playback events and successful command completions invalidate its read, and
 - Subscriber registry poison is visible; recovery is limited to its independent
   sender/mask entries. Do not extend this policy to partially mutated playback
   or runtime ownership state.
-- `PlaybackSnapshot` carries `sumi_app::player::RepeatMode` and `ShuffleMode`
+- `PlaybackSnapshot` carries `sumi_application::player::RepeatMode` and `ShuffleMode`
   directly. Their serialized values remain `off/all/one` and `off/on`; heartbeat
   is the separate `heartbeat` boolean and never a shuffle mode. GPUI presentation
   exhaustively maps the service enums without an unreachable Unknown state. Bar/full
@@ -1057,6 +1077,8 @@ Verify toggle and flip with real-window input where a scenario covers them.
   GPUI keyed elements preserve those 64-bit identities at the widget boundary.
   Queue display order is derived from `shuffle_index.unwrap_or(position_index)`,
   while provider track identity remains the provider-qualified `TrackId`.
+  `QueueEntryRecord.source` already contains decoded access identity and provider
+  metadata; native projections do not interpret storage strings or parse JSON.
 - The read service owns the initial catalog loading transition. Publish loading
   before the first projection, then clear it on success, unchanged snapshots,
   or failure. Refreshes after an accepted snapshot retain the current view
@@ -1105,7 +1127,12 @@ revision; only Desktop binds it to `Client::configure_lyrics`. It does not rebui
 the theme or recreate player views. The existing worker owns one shared result
 for both lyric surfaces. Explicit refresh cancels only lyrics, including stale
 errors, and retains artwork generation/Arc. Do not route repository edits through
-`tags_changed` or `account_changed`.
+`tags_changed`. Account notifications invalidate only lyrics whose retained
+`LyricsRequestControl` captured an obsolete NCM account. Local/embedded/cache and
+QQ/Kugou lyrics, artwork bytes and track generation remain valid.
+Comment pages use `AppServices::comments()`; closing/changing source/replacing
+a pending page cancels the old read, with generation checks retained. An accepted
+like mutation continues even if its dialog closes.
 
 The 480 px repository modal uses shared Presentation/ActionButton/theme colors,
 16 px folder glyphs, 14/12 px name/path text, bounded scroll and an owned folder
@@ -1125,10 +1152,13 @@ compatibility branches, or wrappers. Keep the refactor bounded by the verified
 responsibility, preserve existing caller behavior unless the requested outcome
 changes it, and update this contract when a confirmed fix changes an invariant.
 
-Settings search indexes the same row definitions used by the content pane.
-Build category controls, custom row content and UI synchronization only for the
-selected page; project other categories through row metadata during index
-refreshes.
+Each settings category owns its `Setting` descriptors: stable key, description,
+parent/visibility and availability. UI rows refer to those descriptors; search
+reads them directly without calling page builders. Dynamic descriptions are
+read-only functions owned by the relevant category. There is no metadata-only
+render mode or hidden `Rc<Cell<bool>>` context. Build controls and synchronize
+their state only for the selected page. The search index owns normalization and
+locale refresh; live description/availability changes invalidate its rows.
 
 Appearance and download pages compose private section builders. DownloadPage is
 an ephemeral build context, not another retained settings owner. Lyrics similarly
@@ -1149,9 +1179,12 @@ See the [cache lifecycle evidence](../../research/11-24-gpui-structural-audit/va
 
 ## Shared ownership after the structural audit (2026-11-25)
 
-`remote.rs` owns confirmed service-setting lanes for Settings and Player;
+`service_config.rs` owns confirmed service-setting lanes for Settings and Player;
 `track_menu.rs` owns immutable menu contexts, action sections and clipboard
-values. `recognition.rs` is an independent feature. `lyric_timing.rs` and
+values. `recognition.rs` uses `AppServices::recognition().begin_capture` and
+`recognize`; it owns dialog generation, focus and progress presentation, while
+the [recognition service](../backend/application-services.md#recognition-lifecycle)
+owns capture, fingerprinting, matching and cancellation. `lyric_timing.rs` and
 `lyric_content::word_spans` share normalized timing and UTF-8 ranges between
 lyric surfaces; each surface still owns its layout and paint geometry.
 

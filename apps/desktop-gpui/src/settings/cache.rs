@@ -2,9 +2,9 @@ use super::*;
 use crate::assets::Icon;
 use crate::model::format_bytes;
 use crate::theme::tokens;
-use sumi_app::application::{
+use sumi_application::application::{
     AppServices,
-    cache_usage::{CacheUsage, ClearCache},
+    cache::{CacheUsage, ClearCache},
 };
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -54,10 +54,10 @@ impl Usage {
             return;
         }
         self.error = None;
-        let service = self.services.diagnostics();
+        let service = self.services.cache();
         let ticket = match clear {
-            Some(category) => service.clear_cache(category),
-            None => service.cache_usage(),
+            Some(category) => service.clear(category),
+            None => service.usage(),
         };
         self.request = Some(cx.spawn(async move |this, cx| {
             let result = match ticket {
@@ -129,7 +129,7 @@ impl Usage {
     }
 
     fn card(&self, scale: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let title = crate::tr!("settings.usage");
+        let title = crate::i18n::text(settings::USAGE.key);
         let unit = |value| px(value * scale);
         let colors = crate::theme::colors(cx);
         let table = self.snapshot.as_ref();
@@ -349,8 +349,7 @@ impl SettingsView {
         let disabled = model.disabled();
         let enabled = model.value.as_ref().is_some_and(|v| v.cache_enabled);
         let bytes = model.value.as_ref().map_or(4 * GIB, |v| v.cache_max_bytes);
-        let error = model.error.clone();
-        if !self.search_metadata_only.get() && !self.cache_dragging && !model.busy() {
+        if !self.cache_dragging && !model.busy() {
             let value = ((bytes as f64 / GIB as f64) as f32).clamp(1., 50.);
             slider::sync(&self.cache_size, value, window, cx);
         }
@@ -358,13 +357,12 @@ impl SettingsView {
         let songs = self.section(
             "settings.song_cache",
             [
-                self.lazy_row(
-                    "settings.song_cache",
-                    crate::tr!("settings.cache_online_tracks_locally_to_improve_loading_speed"),
+                self.row(
+                    settings::SONG_CACHE,
                     |window, cx| {
                         crate::controls::toggle_scaled(
                             "song-cache",
-                            crate::tr!("settings.song_cache"),
+                            crate::i18n::text(settings::SONG_CACHE.key),
                             enabled,
                             self.scale,
                             window,
@@ -378,16 +376,12 @@ impl SettingsView {
                     cx,
                     window,
                 ),
-                self.lazy_row(
-                    "settings.size_limit",
-                    crate::tf!(
-                        "settings.current_gib_older_cached_tracks_are_removed_when_the_limit_is",
-                        a0 = format!("{:.1}", bytes as f64 / GIB as f64)
-                    ),
+                self.row(
+                    settings::SIZE_LIMIT,
                     |_window, _cx| {
                         slider::SettingSlider::new(
                             &self.cache_size,
-                            crate::tr!("settings.size_limit"),
+                            crate::i18n::text(settings::SIZE_LIMIT.key),
                             &[1., 10., 20., 50.],
                         )
                         .gigabytes()
@@ -405,10 +399,6 @@ impl SettingsView {
             .read(cx)
             .cache_directory()
             .map(std::path::Path::to_owned);
-        let directory_label: SharedString = path
-            .as_deref()
-            .map_or_else(|| "—".into(), |path| path.display().to_string().into());
-        let directory_detail = directory_label.clone();
         let default = crate::runtime::data_directory()
             .ok()
             .map(|data| data.join("cache"));
@@ -417,15 +407,9 @@ impl SettingsView {
         let reset = change.clone();
         let scale = self.scale;
         let clear_disabled = self.usage.read(cx).clear_disabled(ClearCache::All);
-        let directory = self.lazy_row_with_detail(
-            "settings.cache_directory",
-            directory_label,
-            move || {
-                div()
-                    .truncate()
-                    .font_family("Consolas")
-                    .child(directory_detail)
-            },
+        let directory = self.row_with_detail(
+            settings::CACHE_DIRECTORY,
+            move |description| div().truncate().font_family("Consolas").child(description),
             move |_window, cx| {
                 let open_path = path.clone();
                 div()
@@ -483,15 +467,14 @@ impl SettingsView {
         };
         let mut management = vec![
             directory,
-            self.block("settings.usage", || {
+            self.block(settings::USAGE, || {
                 div().w_full().child(UsageCard {
                     usage: self.usage.clone(),
                     scale,
                 })
             }),
-            self.lazy_row(
-                "settings.clear_file_caches",
-                crate::tr!("settings.clear_all_caches_this_cannot_be_undone"),
+            self.row(
+                settings::CLEAR_FILE_CACHES,
                 move |_window, _cx| {
                     crate::controls::ActionButton::labeled(
                         "cache-clear-all",
@@ -507,11 +490,10 @@ impl SettingsView {
                 window,
             ),
         ];
-        if error.is_some() {
+        if settings::SETTINGS_COULD_NOT_BE_UPDATED.is_available(self, cx) {
             let model = self.online.clone();
-            management.push(self.lazy_row(
-                "settings.settings_could_not_be_updated",
-                crate::tr!("settings.your_last_confirmed_settings_have_been_kept_try_again"),
+            management.push(self.row(
+                settings::SETTINGS_COULD_NOT_BE_UPDATED,
                 |_window, _cx| {
                     crate::controls::ActionButton::labeled(
                         "cache-retry",
@@ -530,4 +512,60 @@ impl SettingsView {
             self.section("settings.cache_management", management, cx),
         ]
     }
+}
+
+describe_settings! {
+    SONG_CACHE = Setting::text(
+        Category::LocalCache,
+        "settings.song_cache",
+        "settings.cache_online_tracks_locally_to_improve_loading_speed",
+    );
+    SIZE_LIMIT = Setting::dynamic(
+        Category::LocalCache,
+        "settings.size_limit",
+        cache_limit,
+    );
+    CACHE_DIRECTORY = Setting::dynamic(
+        Category::LocalCache,
+        "settings.cache_directory",
+        cache_directory,
+    );
+    USAGE = Setting::text(
+        Category::LocalCache,
+        "settings.usage",
+        "settings.usage",
+    );
+    CLEAR_FILE_CACHES = Setting::text(
+        Category::LocalCache,
+        "settings.clear_file_caches",
+        "settings.clear_all_caches_this_cannot_be_undone",
+    );
+    SETTINGS_COULD_NOT_BE_UPDATED = Setting::text(
+        Category::LocalCache,
+        "settings.settings_could_not_be_updated",
+        "settings.your_last_confirmed_settings_have_been_kept_try_again",
+    ).when(online_failed);
+}
+
+fn online_failed(view: &SettingsView, cx: &App) -> bool {
+    view.online.read(cx).error.is_some()
+}
+fn cache_directory(view: &SettingsView, cx: &App) -> SharedString {
+    view.usage
+        .read(cx)
+        .cache_directory()
+        .map_or_else(|| "—".into(), |path| path.display().to_string().into())
+}
+fn cache_limit(view: &SettingsView, cx: &App) -> SharedString {
+    let bytes = view
+        .online
+        .read(cx)
+        .value
+        .as_ref()
+        .map_or(4 * GIB, |v| v.cache_max_bytes);
+    crate::tf!(
+        "settings.current_gib_older_cached_tracks_are_removed_when_the_limit_is",
+        a0 = format!("{:.1}", bytes as f64 / GIB as f64)
+    )
+    .into()
 }

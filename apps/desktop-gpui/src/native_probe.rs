@@ -14,7 +14,7 @@ use std::{
     sync::{Arc, Mutex, mpsc::Sender},
     time::Duration,
 };
-use sumi_app::application::{AppServices, analysis::LibraryScanRequest};
+use sumi_application::application::{AppServices, analysis::LibraryScanRequest};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
     System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects},
@@ -67,7 +67,7 @@ impl From<ProbeRoute> for crate::navigation::Route {
             ProbeRoute::Search => Self::Search(
                 "林雨声".into(),
                 crate::ncm::Kind::Song,
-                sumi_app::application::catalog::Provider::Ncm,
+                sumi_application::application::catalog::Provider::Ncm,
             ),
             ProbeRoute::OnlineArtist => Self::Online(crate::online::data::DetailRoute::new(
                 crate::online::data::CollectionKind::Artist,
@@ -141,36 +141,36 @@ enum Command {
         scale: f32,
     },
     AudioSettings {
-        settings: Box<sumi_app::settings::PersistentSettingsUpdate>,
+        settings: Box<sumi_application::config::EngineSettingsUpdate>,
     },
     DownloadSettings {
-        change: sumi_app::application::downloads::SettingsChange,
+        change: sumi_application::application::downloads::SettingsChange,
     },
     DownloadEnqueue {
-        tracks: Vec<sumi_app::application::downloads::DownloadTrack>,
-        quality: Option<String>,
+        tracks: Vec<sumi_application::application::downloads::DownloadTrack>,
+        quality: Option<sumi_application::stream_quality::QualityPreference>,
     },
     DownloadPage {
-        filter: sumi_app::application::downloads::Filter,
+        filter: sumi_application::application::downloads::Filter,
         offset: usize,
         limit: usize,
     },
     DownloadAction {
         id: i64,
-        action: sumi_app::application::downloads::Action,
+        action: sumi_application::application::downloads::Action,
     },
     DownloadClear,
     DownloadProgress,
     Diagnostics,
     Catalog,
     CatalogResolveStream {
-        track_id: sumi_app::TrackId,
-        provider_metadata: sumi_app::application::catalog::ProviderTrackMetadata,
-        requested_level: Option<String>,
+        track_id: sumi_application::TrackId,
+        provider_metadata: sumi_application::track_metadata::ProviderTrackMetadata,
+        requested_level: Option<sumi_application::stream_quality::QualityPreference>,
     },
     CatalogLyrics {
-        track_id: sumi_app::TrackId,
-        provider_metadata: sumi_app::application::catalog::ProviderTrackMetadata,
+        track_id: sumi_application::TrackId,
+        provider_metadata: sumi_application::track_metadata::ProviderTrackMetadata,
         title: String,
         artist: Option<String>,
         duration_secs: Option<f64>,
@@ -185,7 +185,7 @@ enum Command {
     },
     Rescan {
         root_id: i64,
-        mode: sumi_app::application::analysis::library::LibraryScanMode,
+        mode: sumi_application::application::analysis::library::LibraryScanMode,
     },
     CancelScan {
         task_id: u64,
@@ -222,7 +222,7 @@ enum Command {
         position: f64,
     },
     Speed {
-        controls: sumi_app::application::playback::PlaybackSpeed,
+        controls: sumi_application::application::playback::PlaybackSpeed,
     },
     AbLoop {
         a: f64,
@@ -334,11 +334,11 @@ const PLAYLIST_NAME: &str = "本地探针歌单";
 /// Views implement it through `probe_content!`.
 pub(crate) trait Content {
     /// `(loading, failed, populated)`
-    fn content(&self) -> (bool, bool, bool);
+    fn content(&self, cx: &App) -> (bool, bool, bool);
 }
 
-pub(crate) fn content_state(view: &impl Content) -> &'static str {
-    match view.content() {
+pub(crate) fn content_state(view: &impl Content, cx: &App) -> &'static str {
+    match view.content(cx) {
         (true, ..) => "loading",
         (_, true, _) => "error",
         (.., true) => "populated",
@@ -455,9 +455,9 @@ fn visual(
             kind,
         } => {
             let provider = match provider.as_deref().unwrap_or("ncm") {
-                "ncm" => sumi_app::application::catalog::Provider::Ncm,
-                "qq" => sumi_app::application::catalog::Provider::Qq,
-                "kugou" => sumi_app::application::catalog::Provider::Kugou,
+                "ncm" => sumi_application::application::catalog::Provider::Ncm,
+                "qq" => sumi_application::application::catalog::Provider::Qq,
+                "kugou" => sumi_application::application::catalog::Provider::Kugou,
                 _ => bail!("Unknown probe search provider"),
             };
             let kind = match kind.as_deref().unwrap_or("song") {
@@ -485,7 +485,7 @@ fn visual(
             album_count,
             albums,
         } => {
-            use sumi_app::application::catalog::{
+            use sumi_application::application::catalog::{
                 CatalogCollection, CollectionId, CollectionKind, Provider,
             };
             let provider = match provider.as_str() {
@@ -580,7 +580,7 @@ fn visual(
 }
 
 pub struct Metadata {
-    pub state: crate::client::state::State,
+    pub state: crate::service_adapter::state::State,
 }
 
 pub fn directory_argument() -> Result<Option<PathBuf>> {

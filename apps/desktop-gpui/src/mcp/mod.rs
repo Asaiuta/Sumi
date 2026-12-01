@@ -13,7 +13,7 @@ use std::{
     sync::Mutex,
     thread::JoinHandle,
 };
-use sumi_app::application::AppServices;
+use sumi_application::application::AppServices;
 use tokio_util::sync::CancellationToken;
 
 pub const DEFAULT_PORT: u16 = 14559;

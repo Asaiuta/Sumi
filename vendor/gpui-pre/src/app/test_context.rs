@@ -17,7 +17,6 @@ use std::{
 
 /// A TestAppContext is provided to tests created with `#[gpui::test]`, it provides
 /// an implementation of `Context` with additional methods that are useful in tests.
-#[derive(Clone)]
 pub struct TestAppContext {
     #[doc(hidden)]
     pub background_executor: BackgroundExecutor,
@@ -31,6 +30,24 @@ pub struct TestAppContext {
     on_quit: Rc<RefCell<Vec<Box<dyn FnOnce() + 'static>>>>,
     #[doc(hidden)]
     pub app: Rc<AppCell>,
+    // Borrowed by the helper callers and released when this context drops. Clones do not share this storage.
+    visual_contexts: Vec<VisualTestContext>,
+}
+
+impl Clone for TestAppContext {
+    fn clone(&self) -> Self {
+        Self {
+            background_executor: self.background_executor.clone(),
+            foreground_executor: self.foreground_executor.clone(),
+            dispatcher: self.dispatcher.clone(),
+            test_platform: self.test_platform.clone(),
+            text_system: self.text_system.clone(),
+            fn_name: self.fn_name,
+            on_quit: self.on_quit.clone(),
+            app: self.app.clone(),
+            visual_contexts: Vec::new(),
+        }
+    }
 }
 
 impl AppContext for TestAppContext {
@@ -189,6 +206,7 @@ impl TestAppContext {
             text_system,
             fn_name,
             on_quit: Rc::new(RefCell::new(Vec::default())),
+            visual_contexts: Vec::new(),
         }
     }
 
@@ -248,6 +266,11 @@ impl TestAppContext {
     /// Register cleanup to run when the test ends.
     pub fn on_quit(&mut self, f: impl FnOnce() + 'static) {
         self.on_quit.borrow_mut().push(Box::new(f));
+    }
+
+    fn retain_visual_context(&mut self, context: VisualTestContext) -> &mut VisualTestContext {
+        self.visual_contexts.push(context);
+        self.visual_contexts.last_mut().unwrap()
     }
 
     /// Schedules all windows to be redrawn on the next effect cycle.
@@ -341,7 +364,8 @@ impl TestAppContext {
             )
             .unwrap();
         drop(cx);
-        let cx = VisualTestContext::from_window(*window.deref(), self).into_mut();
+        let context = VisualTestContext::from_window(*window.deref(), self);
+        let cx = self.retain_visual_context(context);
         cx.run_until_parked();
         cx
     }
@@ -370,10 +394,9 @@ impl TestAppContext {
             .unwrap();
         drop(cx);
         let view = window.root(self).unwrap();
-        let cx = VisualTestContext::from_window(*window.deref(), self).into_mut();
+        let context = VisualTestContext::from_window(*window.deref(), self);
+        let cx = self.retain_visual_context(context);
         cx.run_until_parked();
-
-        // it might be nice to try and cleanup these at the end of each test.
         (view, cx)
     }
 
@@ -1107,22 +1130,6 @@ impl VisualTestContext {
             false
         }
     }
-
-    /// Get an &mut VisualTestContext (which is mostly what you need to pass to other methods).
-    /// This method internally retains the VisualTestContext until the end of the test.
-    pub fn into_mut(self) -> &'static mut Self {
-        let ptr = Box::into_raw(Box::new(self));
-        // safety: on_quit will be called after the test has finished.
-        // the executor will ensure that all tasks related to the test have stopped.
-        // so there is no way for cx to be accessed after on_quit is called.
-        // todo: This is unsound under stacked borrows (also tree borrows probably?)
-        // the mutable reference invalidates `ptr` which is later used in the closure
-        let cx = unsafe { &mut *ptr };
-        cx.on_quit(move || unsafe {
-            drop(Box::from_raw(ptr));
-        });
-        cx
-    }
 }
 
 impl AppContext for VisualTestContext {
@@ -1544,5 +1551,15 @@ mod tests {
 
         let response = receiver.await.unwrap().unwrap();
         assert_eq!(response, None);
+    }
+
+    #[gpui::test]
+    fn visual_context_remains_owned_after_quit(cx: &mut TestAppContext) {
+        let visual = cx.add_empty_window();
+        let test_name = visual.test_function_name();
+
+        visual.quit();
+
+        assert_eq!(visual.test_function_name(), test_name);
     }
 }

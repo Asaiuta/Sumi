@@ -4,6 +4,7 @@ use crate::{
     navigation::Route,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use sumi_application::app_database::LibraryRootSourceKind;
 
 #[derive(Clone, Debug)]
 pub struct Collection {
@@ -120,7 +121,7 @@ impl TrackFilter {
         let roots: Vec<_> = library
             .roots
             .iter()
-            .filter(|root| root.source_kind == "local")
+            .filter(|root| root.source_kind == LibraryRootSourceKind::Local)
             .map(|root| crate::folders::normalize(&root.source_path))
             .collect();
         let folder_keys: BTreeSet<_> = library

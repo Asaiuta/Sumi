@@ -20,7 +20,7 @@ try {
         }
     }
 
-    & cargo @cargoArguments
+    & cargo.exe @cargoArguments
     $exitCode = $LASTEXITCODE
 } catch {
     Write-Error -Message $_.Exception.Message -ErrorAction Continue

@@ -1,15 +1,15 @@
-//! EQ presentation values and bounded service operations; persistence stays in sumi-app.
-use crate::remote::Configuration;
+//! EQ presentation values and bounded service operations; persistence stays in sumi-application.
+use crate::service_config::Configuration;
 use anyhow::Result;
 use std::{
     convert::Infallible,
     sync::atomic::{AtomicU64, Ordering},
 };
-use sumi_app::{
+use sumi_application::{
     application::{AppServices, settings::PreviewPatch},
     audio_settings::AudioSettingsSnapshot,
+    config::EngineSettingsUpdate,
     config::{EQ_BAND_KEYS, EQ_PRESETS},
-    settings::PersistentSettingsUpdate,
 };
 
 #[derive(Clone)]
@@ -45,8 +45,8 @@ impl Curve {
             preamp: snapshot.desired.eq_preamp_db,
         }
     }
-    pub fn patch(self) -> PersistentSettingsUpdate {
-        PersistentSettingsUpdate {
+    pub fn patch(self) -> EngineSettingsUpdate {
+        EngineSettingsUpdate {
             eq_bands: Some(
                 EQ_BAND_KEYS
                     .into_iter()
@@ -125,7 +125,7 @@ pub(super) enum Edit {
     Commit {
         revision: u64,
         session: Option<String>,
-        patch: Box<PersistentSettingsUpdate>,
+        patch: Box<EngineSettingsUpdate>,
     },
     Cancel(String),
 }

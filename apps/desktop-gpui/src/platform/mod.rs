@@ -18,7 +18,7 @@ mod tray;
 #[cfg(windows)]
 pub(crate) use native::configure_borderless_popup;
 
-use crate::{actions, client::Client};
+use crate::{actions, service_adapter::Client};
 use gpui_kit::*;
 use std::sync::Arc;
 #[cfg(windows)]

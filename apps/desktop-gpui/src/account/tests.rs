@@ -1,5 +1,5 @@
 use super::data::{Accounts, active, active_user_id};
-use sumi_app::application::accounts::{AccountSnapshot, AccountSummary};
+use sumi_application::application::accounts::{AccountSnapshot, AccountSummary};
 #[test]
 fn active_account_requires_saved_credentials_and_converts_service_identity() {
     let mut accounts: Accounts = AccountSnapshot {

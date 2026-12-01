@@ -1,12 +1,12 @@
 use anyhow::Result;
-use sumi_app::application::{
+use sumi_application::application::{
     AppServices,
     accounts::{AccountSnapshot, AccountSummary, login::LoginResult},
     jobs::Cancellation,
     ncm::native_operations::SubscriptionCounts,
 };
 
-pub use sumi_app::application::{
+pub use sumi_application::application::{
     accounts::AccountSnapshot as Accounts, ncm::native_operations::SubscriptionCounts as Counts,
 };
 
@@ -14,7 +14,7 @@ pub enum Job {
     Accounts,
     Summary(u64),
     Create,
-    Poll(sumi_app::application::accounts::login::QrLoginChallenge),
+    Poll(sumi_application::application::accounts::login::QrLoginChallenge),
     Login(String),
     Logout,
 }
@@ -26,7 +26,7 @@ pub enum Outcome {
         counts: Counts,
     },
     Created {
-        key: sumi_app::application::accounts::login::QrLoginChallenge,
+        key: sumi_application::application::accounts::login::QrLoginChallenge,
         image: image::RgbaImage,
     },
     Waiting,
@@ -58,7 +58,11 @@ pub async fn run(app: &AppServices, job: Job, cancelled: &Cancellation) -> Resul
             ));
         }
         Job::Summary(user) => {
-            let counts: SubscriptionCounts = app.ncm().subscription_counts(user)?.result().await?;
+            let counts: SubscriptionCounts = app
+                .ncm_catalog()
+                .subscription_counts(user)?
+                .result()
+                .await?;
             return Ok(Outcome::Summary { user, counts });
         }
         Job::Logout => {

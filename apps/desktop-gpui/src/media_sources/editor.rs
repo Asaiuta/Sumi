@@ -12,7 +12,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
-use sumi_app::application::webdav::{SaveSource, WebDavSourceRecord};
+use sumi_application::application::webdav::{SaveSource, WebDavSourceRecord};
 
 pub struct SourceEditor {
     model: Entity<Sources>,

@@ -6,7 +6,7 @@ use crate::{
     typography::label,
 };
 use gpui_kit::prelude::FluentBuilder;
-use sumi_app::application::ncm::queue::QueueAction;
+use sumi_application::application::queue::QueueAction;
 
 impl DailyView {
     fn row_menu(
@@ -15,7 +15,7 @@ impl DailyView {
         snapshot: DailySnapshot,
         row: usize,
         title: String,
-        track_id: Option<sumi_app::TrackId>,
+        track_id: sumi_application::TrackId,
     ) -> crate::menu::Menu {
         for (label, action) in [
             (crate::tr!("daily.play_now"), QueueAction::Play(row)),
@@ -48,7 +48,7 @@ impl DailyView {
 
         let context = crate::track_menu::Context {
             title: title.clone(),
-            track_id,
+            track_id: Some(track_id),
             can_add: true,
             player_actions: false,
             local_actions: false,
@@ -63,22 +63,20 @@ impl DailyView {
                 }
                 match action {
                     crate::track_menu::Action::AddToPlaylist => {
-                        if let Some(id) = track_id {
-                            this.picker.update(cx, |picker, cx| {
-                                picker.open(
-                                    vec![TrackRef::Online(id)],
-                                    snapshot.identity.user_id,
-                                    window,
-                                    cx,
-                                )
-                            });
-                        }
+                        this.picker.update(cx, |picker, cx| {
+                            picker.open(
+                                vec![TrackRef::Online(track_id)],
+                                snapshot.identity.user_id,
+                                window,
+                                cx,
+                            )
+                        });
                     }
                     crate::track_menu::Action::CopyTitle
                     | crate::track_menu::Action::CopyId
                     | crate::track_menu::Action::Share => {
                         if let Some(value) =
-                            crate::track_menu::clipboard_value(action, &title, track_id)
+                            crate::track_menu::clipboard_value(action, &title, Some(track_id))
                         {
                             cx.write_to_clipboard(ClipboardItem::new_string(value));
                         }
@@ -410,9 +408,7 @@ impl Render for DailyView {
                             cx,
                         );
                         if this.selection.active {
-                            let Some(id) = entry.id.track() else {
-                                return div().into_any_element();
-                            };
+                            let id = entry.id;
                             let selected = this.selection.contains(id);
                             let toggle = cx.listener(move |this, _, _, cx| {
                                 this.selection.toggle_visible(id);
@@ -430,8 +426,8 @@ impl Render for DailyView {
                             let Some(snapshot) = this.snapshot() else {
                                 return div().into_any_element();
                             };
-                            let title = entry.name.clone();
-                            let track_id = entry.id.track();
+                            let title = entry.title.clone();
+                            let track_id = entry.id;
                             let play = cx.listener(move |this, _, _, cx| {
                                 this.play(QueueAction::Play(row), false, cx)
                             });

@@ -1,0 +1,680 @@
+//! Typed playback commands. Admission is bounded and mutations share the
+//! settings control lane. Decoder opening remains in the owned player workers.
+
+use super::{jobs::Ticket, state::AppState, state_view, AppError, AppServices};
+use crate::player::{RepeatMode, ShuffleMode};
+pub(crate) mod ab_loop;
+pub(crate) mod lifecycle;
+pub(crate) mod listening;
+pub(crate) mod load;
+pub mod monitor;
+pub(crate) mod ncm_scrobble;
+pub(crate) mod queue_order;
+pub(crate) mod queue_preload;
+pub(crate) mod queue_source;
+pub(crate) mod sleep_timer;
+pub(crate) mod source_access;
+pub(crate) mod tag_edit;
+
+use crate::player::SharedState;
+use std::sync::{atomic::Ordering, Arc};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub use super::state_view::PlaybackSnapshot;
+pub use crate::player::OutputInfo;
+pub use crate::player::PlaybackSpeed;
+pub use ab_loop::{AbLoopAction, AbLoopMode, AbLoopSnapshot};
+pub use sleep_timer::SleepTimerSnapshot;
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct SpeedSnapshot {
+    pub desired: PlaybackSpeed,
+    pub effective: PlaybackSpeed,
+    pub effective_rate: f64,
+    pub failed: bool,
+}
+impl Default for SpeedSnapshot {
+    fn default() -> Self {
+        Self {
+            desired: PlaybackSpeed::default(),
+            effective: PlaybackSpeed::default(),
+            effective_rate: 1.0,
+            failed: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct LoadTrack {
+    pub path: String,
+    pub source_key: Option<String>,
+    pub autoplay: bool,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct QueueStatus {
+    pub current_track_path: Option<String>,
+    pub pending_track_path: Option<String>,
+    pub needs_preload: bool,
+    pub pending_ready: bool,
+    pub is_preload_canceling: bool,
+}
+
+#[derive(Clone)]
+pub struct PlaybackService(AppServices);
+
+#[derive(Clone, Copy)]
+enum Transport {
+    Play,
+    Pause,
+    Stop,
+    Seek(f64),
+}
+
+impl PlaybackService {
+    pub(crate) fn new(services: AppServices) -> Self {
+        Self(services)
+    }
+
+    /// Register before the initial snapshot. A lagged consumer must refresh.
+    pub fn events(
+        &self,
+    ) -> Result<tokio::sync::broadcast::Receiver<super::messages::Event>, AppError> {
+        Ok(self.0.state()?.playback.events.subscribe())
+    }
+
+    pub fn snapshot(&self) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        self.submit(|state| {
+            let snapshot = {
+                let mut player = state.player.lock();
+                state.audio_settings.reconcile_runtime(&player);
+                state.audio_settings.expire_previews(&mut player);
+                state_view::capture_player_state(&player)
+            };
+            Ok(state_view::enrich_player_state(state, snapshot))
+        })
+    }
+
+    pub fn load(&self, request: LoadTrack) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        self.submit(move |state| {
+            load::load_validated_path_for_playback(
+                state,
+                &request.path,
+                request.source_key.as_deref(),
+                request.autoplay,
+                if request.autoplay { "autoplay" } else { "load" },
+            )
+            .map(|(snapshot, _)| snapshot)
+            .map_err(AppError::Failed)
+        })
+    }
+
+    pub fn play(&self) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        self.transport(Transport::Play)
+    }
+
+    pub fn pause(&self) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        self.transport(Transport::Pause)
+    }
+
+    /// Resolve relative input on the ordered control lane, never from a UI snapshot.
+    pub fn toggle_play(&self) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        self.submit(|state| {
+            let playing = state.player_shared.state.load() == crate::player::PlayerState::Playing;
+            apply_transport(
+                state,
+                if playing {
+                    Transport::Pause
+                } else {
+                    Transport::Play
+                },
+            )
+        })
+    }
+
+    pub fn stop(&self) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        self.transport(Transport::Stop)
+    }
+
+    pub fn seek(&self, position: f64) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        if !position.is_finite() || position < 0.0 {
+            return Err(AppError::InvalidInput(
+                "Seek position must be finite and nonnegative".into(),
+            ));
+        }
+        self.transport(Transport::Seek(position))
+    }
+
+    pub fn repeat(&self, mode: RepeatMode) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        self.submit(move |state| apply_repeat(state, mode))
+    }
+
+    pub fn speed(&self, controls: PlaybackSpeed) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        controls
+            .validate()
+            .map_err(|error| AppError::InvalidInput(error.to_string()))?;
+        self.submit(move |state| {
+            let snapshot = {
+                let player = state.player.lock();
+                player
+                    .set_playback_speed(controls)
+                    .map_err(AppError::InvalidInput)?;
+                state_view::capture_player_state(&player)
+            };
+            state.changes.publish(&[super::changes::Domain::Transport]);
+            Ok(state_view::enrich_player_state(state, snapshot))
+        })
+    }
+
+    pub fn cycle_repeat(&self) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        self.submit(|state| {
+            let mode = match state.player_shared.repeat_mode() {
+                RepeatMode::Off => RepeatMode::All,
+                RepeatMode::All => RepeatMode::One,
+                RepeatMode::One => RepeatMode::Off,
+            };
+            apply_repeat(state, mode)
+        })
+    }
+
+    pub fn shuffle(&self, mode: ShuffleMode) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        self.submit(move |state| apply_shuffle(state, mode))
+    }
+
+    pub fn toggle_shuffle(&self) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        self.submit(|state| {
+            let mode = match state.player_shared.shuffle_mode() {
+                ShuffleMode::Off => ShuffleMode::On,
+                ShuffleMode::On => ShuffleMode::Off,
+            };
+            apply_shuffle(state, mode)
+        })
+    }
+
+    pub fn queue_status(&self) -> Result<Ticket<QueueStatus>, AppError> {
+        self.submit(|state| {
+            let shared = &state.player_shared;
+            let status = QueueStatus {
+                current_track_path: shared.current_track_path.read().clone(),
+                pending_track_path: shared.preload.pending_file_path.read().clone(),
+                needs_preload: shared.preload.needs_preload.load(Ordering::Acquire),
+                pending_ready: crate::player::current_preload_readiness(shared)
+                    == crate::player::PendingPromotionReadiness::Ready,
+                is_preload_canceling: shared.preload_cancelled(shared.preload_generation()),
+            };
+            Ok(status)
+        })
+    }
+
+    fn transport(&self, command: Transport) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        self.submit(move |state| apply_transport(state, command))
+    }
+
+    fn submit<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&Arc<AppState>) -> Result<T, AppError> + Send + 'static,
+    ) -> Result<Ticket<T>, AppError> {
+        let state = self.0.state()?;
+        let owned = state.clone();
+        state.control.submit(move || operation(&owned))
+    }
+}
+
+fn apply_repeat(state: &Arc<AppState>, mode: RepeatMode) -> Result<PlaybackSnapshot, AppError> {
+    if state.online.radio.active() {
+        let snapshot = {
+            let player = state.player.lock();
+            state_view::capture_player_state(&player)
+        };
+        return Ok(state_view::enrich_player_state(state, snapshot));
+    }
+    let changed = state.player_shared.repeat_mode() != mode;
+    state.player_shared.set_repeat_mode(mode);
+    if changed {
+        state.changes.publish(&[super::changes::Domain::Transport]);
+    }
+    let snapshot = {
+        let player = state.player.lock();
+        state_view::capture_player_state(&player)
+    };
+    Ok(state_view::enrich_player_state(state, snapshot))
+}
+
+fn apply_shuffle(state: &Arc<AppState>, mode: ShuffleMode) -> Result<PlaybackSnapshot, AppError> {
+    if state.playback.heartbeat_user.load(Ordering::Acquire) != 0 || state.online.radio.active() {
+        let snapshot = {
+            let player = state.player.lock();
+            state_view::capture_player_state(&player)
+        };
+        return Ok(state_view::enrich_player_state(state, snapshot));
+    }
+    match mode {
+        ShuffleMode::Off => state.app_db.unshuffle_entries("active"),
+        ShuffleMode::On => state.app_db.shuffle_entries_with_current(
+            "active",
+            queue_order::current_queue_cursor_entry_id(state),
+        ),
+    }
+    .map_err(AppError::Failed)?;
+    queue_order::queue_order_changed(state);
+    state.player_shared.set_shuffle_mode(mode);
+    let snapshot = {
+        let player = state.player.lock();
+        state_view::capture_player_state(&player)
+    };
+    state.changes.publish(&[
+        super::changes::Domain::Transport,
+        super::changes::Domain::Queue,
+    ]);
+    Ok(state_view::enrich_player_state(state, snapshot))
+}
+
+fn apply_transport(
+    state: &Arc<AppState>,
+    command: Transport,
+) -> Result<PlaybackSnapshot, AppError> {
+    let shared = Arc::clone(&state.player_shared);
+    load::release_armed_manual_promote(&shared);
+    state.playback.intent.fetch_add(1, Ordering::AcqRel);
+    let (runtime, path, snapshot) = {
+        let mut player = state.player.lock();
+        let before_stop = state_view::build_runtime_snapshot(&player);
+        match command {
+            Transport::Play => player.play(),
+            Transport::Pause => player.pause(),
+            Transport::Stop => {
+                player.stop();
+                Ok(())
+            }
+            Transport::Seek(position) => player.seek(position),
+        }
+        .map_err(AppError::Failed)?;
+        let path = shared.file_path.read().clone();
+        let runtime = if matches!(command, Transport::Stop) {
+            before_stop
+        } else {
+            state_view::build_runtime_snapshot(&player)
+        };
+        (runtime, path, state_view::capture_player_state(&player))
+    };
+    let snapshot = state_view::enrich_player_state(state, snapshot);
+    let session = if matches!(command, Transport::Stop) {
+        state.playback.active_session_id.lock().take()
+    } else {
+        *state.playback.active_session_id.lock()
+    };
+    if let Some(session_id) = session {
+        let (status, kind, position, payload) = match command {
+            Transport::Play | Transport::Pause => {
+                ncm_scrobble::sync_ncm_scrobble_segment_from_shared(state, &shared);
+                listening::sync_from_shared(state, &shared);
+                let (status, kind) = if matches!(command, Transport::Play) {
+                    ("playing", "play")
+                } else {
+                    ("paused", "pause")
+                };
+                (status, kind, runtime.position_secs, None)
+            }
+            Transport::Stop => {
+                listening::finish(state).map_err(AppError::Failed)?;
+                ncm_scrobble::finish_ncm_scrobble_session(state, session_id, "stopped");
+                ("stopped", "stop", runtime.position_secs, None)
+            }
+            Transport::Seek(position) => (
+                "seeking",
+                "seek",
+                Some(position),
+                Some(serde_json::json!({"target_position": position})),
+            ),
+        };
+        let persisted = if matches!(command, Transport::Stop) {
+            state
+                .app_db
+                .finish_playback_session(session_id, status, &runtime)
+        } else {
+            state
+                .app_db
+                .update_playback_session(session_id, status, &runtime)
+        };
+        if let Err(error) = persisted {
+            log::warn!("Failed to update playback session {session_id}: {error}");
+        }
+        if let Some(path) = path {
+            if let Err(error) = lifecycle::append_playback_history_and_emit(
+                state,
+                &shared,
+                Some(session_id),
+                &path,
+                kind,
+                position,
+                payload.as_ref(),
+            ) {
+                log::warn!(
+                    "Failed to append {kind} playback history for session {session_id} at '{path}': {error}"
+                );
+            }
+        }
+    }
+    if matches!(command, Transport::Stop) {
+        queue_order::sync_queue_snapshot_from_shared(state, &shared);
+    }
+    ab_loop::reconcile(state);
+    Ok(snapshot)
+}
+
+pub(super) fn stop_after_queue_removal(state: &Arc<AppState>) -> Result<(), AppError> {
+    apply_transport(state, Transport::Stop).map(|_| ())
+}
+
+pub(crate) fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn emit_playback_event_from_shared(shared: &Arc<SharedState>, event: u32) {
+    shared.events.event_flags.fetch_or(event, Ordering::Release);
+}
+
+pub(crate) fn spawn_playback_supervisor(state: &Arc<AppState>) -> tokio::task::JoinHandle<()> {
+    let weak_state = Arc::downgrade(state);
+    let cancel = state.closing.clone();
+    let shared_state = Arc::clone(&state.player_shared);
+    tokio::spawn(async move {
+        let mut last_end_count: Option<u64> = None;
+        let mut listening_sample = (None, false);
+        let mut listening_checkpoint = std::time::Instant::now();
+        let mut timer = tokio::time::interval(Duration::from_millis(100));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break,
+                _ = timer.tick() => {}
+            }
+            let Some(state) = weak_state.upgrade() else {
+                break;
+            };
+            let data = state;
+            let can_preload = shared_state.preload.needs_preload.load(Ordering::Acquire)
+                && data.player.lock().can_preload_next_track();
+            let last_count = last_end_count.get_or_insert_with(|| {
+                shared_state
+                    .events
+                    .playback_end_count
+                    .load(Ordering::Acquire)
+            });
+
+            let needs_preload = shared_state.preload.needs_preload.load(Ordering::Acquire);
+            let preload_installed = shared_state.pending_preload_is_installed();
+            let preload = can_preload
+                && needs_preload
+                && !preload_installed
+                && !shared_state.preload_failed_for_load(
+                    shared_state.loading.load_generation.load(Ordering::Acquire),
+                );
+            let sample = (
+                *data.playback.active_session_id.lock(),
+                shared_state.state.load() == crate::player::PlayerState::Playing
+                    && !shared_state.loading.is_loading.load(Ordering::Acquire),
+            );
+            let checkpoint = sample != listening_sample
+                || (sample.1 && listening_checkpoint.elapsed() >= Duration::from_secs(5));
+            let end_count = shared_state
+                .events
+                .playback_end_count
+                .load(Ordering::Acquire);
+            if !preload && !checkpoint && *last_count >= end_count {
+                continue;
+            }
+            let owned = data.clone();
+            let previous_end = *last_count;
+            let work = data
+                .control
+                .submit_wait(move || {
+                    let (shared, can_preload) = {
+                        let player = owned.player.lock();
+                        (player.shared_state(), player.can_preload_next_track())
+                    };
+                    if preload
+                        && can_preload
+                        && shared.preload.needs_preload.load(Ordering::Acquire)
+                        && !shared.pending_preload_is_installed()
+                        && !shared.preload_failed_for_load(
+                            shared.loading.load_generation.load(Ordering::Acquire),
+                        )
+                    {
+                        if let Err(error) = queue_preload::queue_next_from_persistent_queue(&owned)
+                        {
+                            log::warn!("Supervisor failed to preload next queue entry: {error}");
+                        }
+                    }
+                    ncm_scrobble::sync_ncm_scrobble_segment_from_shared(&owned, &shared);
+                    if checkpoint {
+                        listening::sync_from_shared(&owned, &shared);
+                    }
+                    for _ in previous_end..end_count {
+                        lifecycle::handle_natural_playback_end(&owned);
+                    }
+                    Ok(())
+                })
+                .await;
+            let result = match work {
+                Ok(ticket) => ticket.result().await,
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(()) => {
+                    *last_count = end_count;
+                    listening_sample = sample;
+                    if checkpoint {
+                        listening_checkpoint = std::time::Instant::now();
+                    }
+                }
+                Err(AppError::Closing) => break,
+                Err(error) => log::error!("Playback supervision failed: {error}"),
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::{AppOptions, AppRuntime};
+
+    #[test]
+    fn seek_identity_is_durable_and_invalid_seeks_do_not_mutate_it() {
+        let dir =
+            std::env::temp_dir().join(format!("sumi-seek-identity-{}", rand::random::<u64>()));
+        let (owner, services) = AppRuntime::start(AppOptions::in_directory(&dir)).unwrap();
+        let playback = services.playback();
+        let before = playback
+            .snapshot()
+            .unwrap()
+            .blocking_result()
+            .unwrap()
+            .seek_revision;
+        playback.seek(0.0).unwrap().blocking_result().unwrap();
+        playback.seek(0.01).unwrap().blocking_result().unwrap();
+        for invalid in [f64::NAN, f64::INFINITY, -1.0] {
+            assert!(matches!(
+                playback.seek(invalid),
+                Err(AppError::InvalidInput(_))
+            ));
+        }
+        playback.stop().unwrap().blocking_result().unwrap();
+        assert_eq!(
+            playback
+                .snapshot()
+                .unwrap()
+                .blocking_result()
+                .unwrap()
+                .seek_revision,
+            before + 2
+        );
+        owner.shutdown().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ordered_controls_and_settings_are_visible_to_the_following_snapshot() {
+        let directory =
+            std::env::temp_dir().join(format!("sumi-playback-api-{}", rand::random::<u64>()));
+        let (owner, services) = AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
+        let playback = services.playback();
+        let settings = services
+            .settings()
+            .commit(
+                crate::config::EngineSettingsUpdate {
+                    volume: Some(0.4),
+                    ..Default::default()
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let repeat = playback.repeat(RepeatMode::All).unwrap();
+        let shuffle = playback.shuffle(ShuffleMode::On).unwrap();
+        let pause = playback.pause().unwrap();
+        let snapshot = playback.snapshot().unwrap().blocking_result().unwrap();
+        settings.blocking_result().unwrap().unwrap();
+        assert_eq!(
+            repeat.blocking_result().unwrap().repeat_mode,
+            RepeatMode::All
+        );
+        assert_eq!(
+            shuffle.blocking_result().unwrap().shuffle_mode,
+            ShuffleMode::On
+        );
+        assert!(pause.blocking_result().unwrap().is_paused);
+        assert_eq!(snapshot.volume, 0.4);
+        assert!(snapshot.is_paused);
+        assert_eq!(snapshot.repeat_mode, RepeatMode::All);
+        assert_eq!(snapshot.shuffle_mode, ShuffleMode::On);
+        playback.stop().unwrap().blocking_result().unwrap();
+        owner.shutdown().unwrap();
+        assert!(matches!(playback.snapshot(), Err(AppError::Closing)));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod revision_tests {
+    use super::*;
+    use crate::application::test_support::test_app_state_for_analysis;
+
+    #[test]
+    fn relative_controls_resolve_after_prior_queued_mutations() {
+        let dir =
+            std::env::temp_dir().join(format!("sumi-relative-controls-{}", rand::random::<u64>()));
+        let state = test_app_state_for_analysis(&dir, 30, 1);
+        state
+            .player_shared
+            .state
+            .store(crate::player::PlayerState::Playing);
+        let services = AppServices::from_state(&state);
+        let playback = services.playback();
+        let stale = playback.snapshot().unwrap().blocking_result().unwrap();
+        assert!(stale.is_playing);
+        assert_eq!(stale.repeat_mode, RepeatMode::Off);
+        assert_eq!(stale.shuffle_mode, ShuffleMode::Off);
+
+        // Every activation is admitted while execution is held. The mode setters
+        // represent another consumer; relative commands must observe those too.
+        let (release, wait) = std::sync::mpsc::channel();
+        let held = state
+            .control
+            .submit(move || {
+                wait.recv().unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let repeat = playback.repeat(RepeatMode::All).unwrap();
+        let repeat_one = playback.cycle_repeat().unwrap();
+        let repeat_off = playback.cycle_repeat().unwrap();
+        let repeat_all = playback.cycle_repeat().unwrap();
+        let shuffled = playback.shuffle(ShuffleMode::On).unwrap();
+        let shuffle_off = playback.toggle_shuffle().unwrap();
+        let shuffle_on = playback.toggle_shuffle().unwrap();
+        let pause = playback.toggle_play().unwrap();
+        let play = playback.toggle_play().unwrap();
+        release.send(()).unwrap();
+        held.blocking_result().unwrap();
+        assert_eq!(
+            repeat.blocking_result().unwrap().repeat_mode,
+            RepeatMode::All
+        );
+        assert_eq!(
+            repeat_one.blocking_result().unwrap().repeat_mode,
+            RepeatMode::One
+        );
+        assert_eq!(
+            repeat_off.blocking_result().unwrap().repeat_mode,
+            RepeatMode::Off
+        );
+        assert_eq!(
+            repeat_all.blocking_result().unwrap().repeat_mode,
+            RepeatMode::All
+        );
+        assert_eq!(
+            shuffled.blocking_result().unwrap().shuffle_mode,
+            ShuffleMode::On
+        );
+        assert_eq!(
+            shuffle_off.blocking_result().unwrap().shuffle_mode,
+            ShuffleMode::Off
+        );
+        assert_eq!(
+            shuffle_on.blocking_result().unwrap().shuffle_mode,
+            ShuffleMode::On
+        );
+        assert!(pause.blocking_result().unwrap().is_paused);
+        assert!(play.blocking_result().unwrap().is_playing);
+        let final_state = playback.snapshot().unwrap().blocking_result().unwrap();
+        assert!(final_state.is_playing);
+        assert_eq!(final_state.repeat_mode, RepeatMode::All);
+        assert_eq!(final_state.shuffle_mode, ShuffleMode::On);
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn mode_changes_publish_without_engine_events_and_repeat_noop_is_quiet() {
+        let dir =
+            std::env::temp_dir().join(format!("sumi-mode-revisions-{}", rand::random::<u64>()));
+        let state = test_app_state_for_analysis(&dir, 30, 1);
+        let services = AppServices::from_state(&state);
+        let before = services.subscribe().unwrap().initial;
+        services
+            .playback()
+            .repeat(RepeatMode::One)
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        let repeated = services.subscribe().unwrap().initial;
+        assert!(repeated.transport > before.transport);
+        services
+            .playback()
+            .repeat(RepeatMode::One)
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        assert_eq!(
+            services.subscribe().unwrap().initial.transport,
+            repeated.transport
+        );
+        services
+            .playback()
+            .shuffle(ShuffleMode::On)
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        let shuffled = services.subscribe().unwrap().initial;
+        assert!(shuffled.transport > repeated.transport && shuffled.queue > repeated.queue);
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

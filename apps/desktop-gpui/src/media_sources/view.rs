@@ -5,7 +5,7 @@ use crate::{
     typography::label,
 };
 use gpui_kit::prelude::FluentBuilder;
-use sumi_app::webdav::DavEntry;
+use sumi_application::webdav::DavEntry;
 
 pub struct OpenSettings;
 
@@ -129,7 +129,7 @@ impl MediaSourcesView {
             self.model
                 .read(cx)
                 .client
-                .send(crate::client::Command::Load {
+                .send(crate::service_adapter::Command::Load {
                     path: entry.url,
                     source_key: self.source.clone(),
                 });
@@ -148,12 +148,14 @@ impl MediaSourcesView {
         let app = self.model.read(cx).client.services.clone();
         let work = cx.background_executor().spawn(async move {
             app.analysis()
-                .scan_library(sumi_app::application::analysis::LibraryScanRequest {
-                    path,
-                    source_key: Some(source_key),
-                    display_name: None,
-                    mode: Default::default(),
-                })?
+                .scan_library(
+                    sumi_application::application::analysis::LibraryScanRequest {
+                        path,
+                        source_key: Some(source_key),
+                        display_name: None,
+                        mode: Default::default(),
+                    },
+                )?
                 .result()
                 .await
         });

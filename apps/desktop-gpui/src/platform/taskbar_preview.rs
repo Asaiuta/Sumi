@@ -32,7 +32,7 @@ pub(crate) struct Key {
 impl Key {
     pub fn current(
         playback: &crate::model::Playback,
-        artwork: &crate::client::Artwork,
+        artwork: &crate::service_adapter::Artwork,
     ) -> Option<Self> {
         let media_id = playback.media_id.as_ref()?;
         (artwork.media_id.as_ref() == Some(media_id) && !artwork.bytes.is_empty()).then(|| Self {
@@ -254,18 +254,18 @@ mod tests {
             media_id: Some("track-a".into()),
             ..Default::default()
         };
-        let artwork = crate::client::Artwork {
+        let artwork = crate::service_adapter::Artwork {
             media_id: Some("track-a".into()),
             bytes: Arc::from([1]),
             revision: 7,
         };
         assert_eq!(Key::current(&playback, &artwork).unwrap().revision, 7);
-        let stale = crate::client::Artwork {
+        let stale = crate::service_adapter::Artwork {
             media_id: Some("track-b".into()),
             ..artwork.clone()
         };
         assert!(Key::current(&playback, &stale).is_none());
-        let empty = crate::client::Artwork {
+        let empty = crate::service_adapter::Artwork {
             bytes: Arc::from([]),
             ..artwork
         };

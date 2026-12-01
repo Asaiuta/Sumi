@@ -1,7 +1,7 @@
 //! Real embedded application tests using isolated local PCM, lyrics and SQLite.
 mod equalizer;
-use crate::client::{Client, Command};
 use crate::model::QueueEntryPresentation as _;
+use crate::service_adapter::{Client, Command};
 use anyhow::{Context, Result, anyhow};
 use std::{
     fs,
@@ -105,8 +105,8 @@ impl Drop for TestDirectory {
 #[test]
 #[ignore = "requires a real output device; isolated embedded audio runtime"]
 fn cache_clear_preserves_playback_preload_seek_and_replay() -> Result<()> {
-    use sumi_app::application::{
-        AppOptions, AppRuntime, cache_usage::ClearCache, queue::QueueSource,
+    use sumi_application::application::{
+        AppOptions, AppRuntime, cache::ClearCache, queue::QueueSource,
     };
     let directory = TestDirectory::create("sumi-clear-playback")?;
     let options = AppOptions::in_directory(directory.path());
@@ -162,10 +162,7 @@ fn cache_clear_preserves_playback_preload_seek_and_replay() -> Result<()> {
         },
         "next cache ready",
     )?;
-    let remaining = services
-        .diagnostics()
-        .clear_cache(ClearCache::All)?
-        .blocking_result()?;
+    let remaining = services.cache().clear(ClearCache::All)?.blocking_result()?;
     assert_eq!(
         remaining.song_bytes,
         2 * fs::metadata(&sources[0].path)?.len()
@@ -201,8 +198,8 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() -> Result<()> {
 struct EmbeddedPlaybackScenario {
     audio: PathBuf,
     child: PathBuf,
-    runtime: sumi_app::application::AppRuntime,
-    services: sumi_app::application::AppServices,
+    runtime: sumi_application::application::AppRuntime,
+    services: sumi_application::application::AppServices,
     client: Client,
     directory: TestDirectory,
 }
@@ -219,8 +216,8 @@ impl EmbeddedPlaybackScenario {
             "[00:00.00]开始\n[00:04.00]继续\n",
         )
         .context("write lyrics fixture")?;
-        let (mut runtime, services) = sumi_app::application::AppRuntime::start(
-            sumi_app::application::AppOptions::in_directory(directory.path().join("data")),
+        let (mut runtime, services) = sumi_application::application::AppRuntime::start(
+            sumi_application::application::AppOptions::in_directory(directory.path().join("data")),
         )?;
         let client = match Client::new(services.clone()) {
             Ok(client) => client,
@@ -232,12 +229,14 @@ impl EmbeddedPlaybackScenario {
         };
         services
             .analysis()
-            .scan_library(sumi_app::application::analysis::LibraryScanRequest {
-                path: music.to_string_lossy().into_owned(),
-                display_name: None,
-                source_key: None,
-                mode: Default::default(),
-            })?
+            .scan_library(
+                sumi_application::application::analysis::LibraryScanRequest {
+                    path: music.to_string_lossy().into_owned(),
+                    display_name: None,
+                    source_key: None,
+                    mode: Default::default(),
+                },
+            )?
             .blocking_result()?;
         eventually(
             || Ok(client.state.snapshot().catalog.clone().library.tracks.len() == 1),
@@ -364,7 +363,7 @@ impl EmbeddedPlaybackScenario {
         Ok(())
     }
 
-    fn verify_device_output(&self) -> Result<sumi_app::player::OutputInfo> {
+    fn verify_device_output(&self) -> Result<sumi_application::player::OutputInfo> {
         let mut events = self.services.playback().events()?;
         let output_deadline = Instant::now() + Duration::from_secs(20);
         let audio_before = loop {
@@ -389,7 +388,7 @@ impl EmbeddedPlaybackScenario {
         };
         eventually(
             || match events.try_recv() {
-                Ok(sumi_app::application::messages::Event::Position { .. }) => Ok(true),
+                Ok(sumi_application::application::messages::Event::Position { .. }) => Ok(true),
                 Ok(_)
                 | Err(tokio::sync::broadcast::error::TryRecvError::Empty)
                 | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => Ok(false),
@@ -488,7 +487,10 @@ impl EmbeddedPlaybackScenario {
         Ok(confirmed_output)
     }
 
-    fn verify_transport(&self, confirmed_output: sumi_app::player::OutputInfo) -> Result<()> {
+    fn verify_transport(
+        &self,
+        confirmed_output: sumi_application::player::OutputInfo,
+    ) -> Result<()> {
         self.client.send(Command::Seek(5.));
         eventually(
             || {
@@ -574,7 +576,7 @@ impl EmbeddedPlaybackScenario {
         )?;
         self.services
             .playback()
-            .repeat(sumi_app::player::RepeatMode::Off)?
+            .repeat(sumi_application::player::RepeatMode::Off)?
             .blocking_result()?;
         thread::sleep(Duration::from_millis(150));
         assert!(!self.client.state.snapshot().playback.clone().playing);
@@ -653,17 +655,19 @@ impl EmbeddedPlaybackScenario {
             .context("copy nested silent fixture")?;
         self.services
             .analysis()
-            .scan_library(sumi_app::application::analysis::LibraryScanRequest {
-                path: self
-                    .directory
-                    .path()
-                    .join("music")
-                    .to_string_lossy()
-                    .into_owned(),
-                display_name: None,
-                source_key: None,
-                mode: Default::default(),
-            })?
+            .scan_library(
+                sumi_application::application::analysis::LibraryScanRequest {
+                    path: self
+                        .directory
+                        .path()
+                        .join("music")
+                        .to_string_lossy()
+                        .into_owned(),
+                    display_name: None,
+                    source_key: None,
+                    mode: Default::default(),
+                },
+            )?
             .blocking_result()?;
         eventually(
             || {
@@ -867,8 +871,8 @@ impl EmbeddedPlaybackScenario {
         client.shutdown()?;
         runtime.shutdown()?;
         assert!(close.elapsed() < Duration::from_secs(15));
-        let (runtime, services) = sumi_app::application::AppRuntime::start(
-            sumi_app::application::AppOptions::in_directory(directory.path().join("data")),
+        let (runtime, services) = sumi_application::application::AppRuntime::start(
+            sumi_application::application::AppOptions::in_directory(directory.path().join("data")),
         )?;
         assert_eq!(
             services

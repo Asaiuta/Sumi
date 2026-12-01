@@ -22,7 +22,11 @@ that list's read lock while sending UI messages.
 
 Both app-driven Drop and native WM_DESTROY retire the window. Native list removal
 remains asynchronous; retired entries cannot request another background redraw.
-No errors are filtered or suppressed by this patch.
+The lifecycle changes do not filter or suppress errors.
+
+Activation relies on `SetForegroundWindow` and respects the OS foreground policy. If
+activation is denied, GPUI flashes the requested window instead of synthesizing a
+global Alt-key event.
 
 The image atlas also realizes bounded blur and alpha-mask RenderImage descriptors using the
 existing D3D11 device. A deferred command context performs source crop, two

@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{io::Read, path::Path};
-use sumi_app::{
+use sumi_application::{
     application::online::OnlineSettings, config::EngineSettings, runtime::RuntimePaths,
 };
 const LIMIT: u64 = 512 * 1024;
@@ -144,18 +144,17 @@ impl Backup {
             .domains
             .get("search_history")
             .context(crate::tm!("preferences.search_history_is_missing"))?;
-        let current = EngineSettings::load_with_defaults(
+        let current = sumi_application::settings::load_or_create(
             &paths.settings_path,
             EngineSettings::application_defaults(),
         )
         .map_err(anyhow::Error::msg)?;
-        self.audio(current)?
-            .save(&paths.settings_path)
+        sumi_application::settings::save(&paths.settings_path, &self.audio(current)?)
             .map_err(anyhow::Error::msg)?;
         crate::json_store::write(
             &paths
                 .app_data_dir
-                .join(sumi_app::runtime::FILE_ONLINE_SETTINGS),
+                .join(sumi_application::runtime::FILE_ONLINE_SETTINGS),
             online,
         )?;
         crate::json_store::write(&paths.app_data_dir.join("search-history.json"), history)?;

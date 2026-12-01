@@ -2,15 +2,15 @@
 mod view;
 use crate::{
     account::AccountView,
-    client::Client,
     latest_request::LatestRequest,
     navigation::Navigate,
     paged_list::PagedList,
     selection::{Selection, TrackRef},
+    service_adapter::Client,
 };
 use gpui_kit::*;
 use std::sync::Arc;
-use sumi_app::application::ncm::daily::{DailyRecommendations, DailyRequest};
+use sumi_application::application::ncm::daily::{DailyRecommendations, DailyRequest};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DailyIdentity {
@@ -47,7 +47,7 @@ pub struct DailyView {
     lane: LatestRequest<DailyRequest>,
     request: Option<Task<()>>,
     action: Option<Task<()>>,
-    selection: Selection<sumi_app::TrackId>,
+    selection: Selection<sumi_application::TrackId>,
     scroll: PagedList,
     picker: Entity<crate::playlist_picker::PlaylistPicker>,
     _account: Subscription,
@@ -192,7 +192,7 @@ impl DailyView {
         self.data
             .iter()
             .flat_map(|d| &d.tracks)
-            .filter_map(|entry| entry.id.track())
+            .map(|entry| entry.id)
             .filter(|id| !selected || self.selection.contains(*id))
             .map(TrackRef::Online)
             .collect()
@@ -205,7 +205,7 @@ impl DailyView {
     }
     fn play(
         &mut self,
-        action: sumi_app::application::ncm::queue::QueueAction,
+        action: sumi_application::application::queue::QueueAction,
         selected: bool,
         cx: &mut Context<Self>,
     ) {
@@ -216,15 +216,15 @@ impl DailyView {
             .data
             .iter()
             .flat_map(|d| &d.tracks)
-            .filter(|e| !selected || e.id.track().is_some_and(|id| self.selection.contains(id)))
+            .filter(|track| !selected || self.selection.contains(track.id))
             .cloned()
             .collect();
         self.submit(tracks, action, cx);
     }
     fn submit(
         &mut self,
-        tracks: Vec<sumi_app::application::ncm::browse::Entry>,
-        action: sumi_app::application::ncm::queue::QueueAction,
+        tracks: Vec<sumi_application::application::catalog::CatalogTrack>,
+        action: sumi_application::application::queue::QueueAction,
         cx: &mut Context<Self>,
     ) {
         if self.action.is_some() {
@@ -267,14 +267,14 @@ impl DailyView {
         cx: &mut Context<Self>,
     ) {
         use crate::batch_toolbar::Action;
-        use sumi_app::application::ncm::queue::QueueAction;
+        use sumi_application::application::queue::QueueAction;
         match action {
             Action::SelectAll | Action::Invert => {
                 let keys = self
                     .data
                     .iter()
                     .flat_map(|d| &d.tracks)
-                    .filter_map(|e| e.id.track());
+                    .map(|track| track.id);
                 if action == Action::SelectAll {
                     self.selection.toggle_all(keys);
                 } else {
@@ -294,13 +294,8 @@ impl DailyView {
                     .data
                     .iter()
                     .flat_map(|d| &d.tracks)
-                    .filter(|entry| {
-                        entry
-                            .id
-                            .track()
-                            .is_some_and(|id| self.selection.contains(id))
-                    })
-                    .filter_map(crate::downloads::track)
+                    .filter(|track| self.selection.contains(track.id))
+                    .map(crate::downloads::track)
                     .collect();
                 crate::downloads::enqueue(tracks, None, cx);
             }
@@ -315,7 +310,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::{DailyIdentity, DailySnapshot};
-    use sumi_app::application::ncm::daily::DailyRecommendations;
+    use sumi_application::application::ncm::daily::DailyRecommendations;
 
     #[test]
     fn daily_snapshot_requires_the_same_account_revision_and_day() {

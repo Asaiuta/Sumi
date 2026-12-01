@@ -1,7 +1,7 @@
 //! Homepage service loading and presentation data.
 use anyhow::Result;
-use sumi_app::app_database::{ListeningSummary, ListeningTopTrack};
-use sumi_app::application::AppServices;
+use sumi_application::app_database::{ListeningSummary, ListeningTopTrack};
+use sumi_application::application::AppServices;
 
 pub struct Card {
     pub id: u64,
@@ -33,14 +33,14 @@ pub async fn listening(app: &AppServices) -> Result<(ListeningSummary, Vec<Liste
 pub async fn feed(app: &AppServices) -> Result<Feed> {
     let account = app.accounts().snapshot()?.result().await?;
     let value = app
-        .ncm()
-        .home_feed(sumi_app::application::ncm::types::HomeFeedRequest {
+        .ncm_catalog()
+        .home_feed(sumi_application::application::ncm::types::HomeFeedRequest {
             user_id: account.active_user_id,
             account_revision: account.revision,
         })?
         .result()
         .await?;
-    let cards = |items: Vec<sumi_app::application::ncm::types::NcmHomeFeedCard>| {
+    let cards = |items: Vec<sumi_application::application::ncm::types::NcmHomeFeedCard>| {
         items
             .into_iter()
             .map(|c| Card {

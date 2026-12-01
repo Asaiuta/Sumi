@@ -1,10 +1,10 @@
 //! EQ control-plane to live callback coverage using the parent's silent fixture.
 use anyhow::{Result, anyhow};
-use sumi_app::{
+use sumi_application::{
     application::{AppServices, settings::PreviewPatch},
     audio_settings::AudioSettingsApplyState,
     config::EQ_BAND_KEYS,
-    settings::PersistentSettingsUpdate,
+    config::EngineSettingsUpdate,
 };
 
 pub(super) fn verify_live_equalizer(services: &AppServices) -> Result<()> {
@@ -16,7 +16,7 @@ pub(super) fn verify_live_equalizer(services: &AppServices) -> Result<()> {
         .collect();
     settings
         .commit(
-            PersistentSettingsUpdate {
+            EngineSettingsUpdate {
                 eq_enabled: Some(true),
                 eq_type: Some("FIR".into()),
                 eq_preamp_db: Some(-6.),
@@ -87,7 +87,7 @@ pub(super) fn verify_live_equalizer(services: &AppServices) -> Result<()> {
 
     settings
         .commit(
-            PersistentSettingsUpdate {
+            EngineSettingsUpdate {
                 eq_type: Some("IIR".into()),
                 eq_preamp_db: Some(-9.),
                 ..Default::default()
@@ -103,7 +103,7 @@ pub(super) fn verify_live_equalizer(services: &AppServices) -> Result<()> {
     let revision = updates.borrow().revision;
     settings
         .commit(
-            PersistentSettingsUpdate {
+            EngineSettingsUpdate {
                 eq_enabled: Some(false),
                 eq_type: Some("FIR".into()),
                 eq_preamp_db: Some(-2.),

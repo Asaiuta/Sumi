@@ -5,14 +5,15 @@ mod matching;
 mod upload;
 mod view;
 use crate::{
-    account::AccountView, client::Client, latest_request::LatestRequest, navigation::Navigate,
-    ncm::Entry, paged_list::PagedList,
+    account::AccountView, latest_request::LatestRequest, navigation::Navigate,
+    paged_list::PagedList, service_adapter::Client,
 };
 use gpui_kit::{
     component::input::{InputEvent, InputState},
     *,
 };
 use std::{collections::HashSet, sync::Arc};
+use sumi_application::application::catalog::CatalogTrack;
 type AccountIdentity = (u64, u64);
 
 fn account_matches(current: Option<AccountIdentity>, expected: AccountIdentity) -> bool {
@@ -60,7 +61,7 @@ struct MatchState {
 }
 
 struct DeleteConfirmation {
-    targets: Vec<(sumi_app::TrackId, String)>,
+    targets: Vec<(sumi_application::TrackId, String)>,
     focus: FocusHandle,
     restore: Option<FocusHandle>,
     pending_restore: Option<FocusHandle>,
@@ -77,7 +78,7 @@ impl DeleteConfirmation {
 
     fn open(
         &mut self,
-        targets: Vec<(sumi_app::TrackId, String)>,
+        targets: Vec<(sumi_application::TrackId, String)>,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -128,8 +129,8 @@ pub struct CloudView {
     active: bool,
     user: Option<u64>,
     account_revision: u64,
-    tracks: Vec<Entry>,
-    identities: HashSet<crate::ncm::Id>,
+    tracks: Vec<CatalogTrack>,
+    identities: HashSet<sumi_application::TrackId>,
     visible: Arc<Vec<usize>>,
     index: Arc<crate::track_filter::SearchIndex>,
     filter: Entity<crate::track_filter::TrackFilter>,
@@ -147,7 +148,7 @@ pub struct CloudView {
     lane: LatestRequest<(u64, usize)>,
     task: Option<Task<()>>,
     prepare: Option<Task<()>>,
-    selection: crate::selection::Selection<sumi_app::TrackId>,
+    selection: crate::selection::Selection<sumi_application::TrackId>,
     picker: Entity<crate::playlist_picker::PlaylistPicker>,
     deletion: DeleteConfirmation,
     mutation: Option<Task<()>>,
@@ -294,9 +295,10 @@ impl CloudView {
             self.user = user;
             self.account_revision = revision;
             self.dismiss_match(cx);
-            let account = self
-                .user
-                .map(|user| sumi_app::application::cloud_upload::Account { user, revision });
+            let account =
+                self.user.map(
+                    |user| sumi_application::application::cloud_upload::Account { user, revision },
+                );
             self.upload
                 .update(cx, |upload, cx| upload.configure(account, cx));
             self.reset(cx);
@@ -374,12 +376,12 @@ impl CloudView {
         let Some((generation, (user, offset))) = self.lane.start() else {
             return;
         };
-        let account = self
-            .user
-            .map(|user| sumi_app::application::cloud_upload::Account {
+        let account = self.user.map(
+            |user| sumi_application::application::cloud_upload::Account {
                 user,
                 revision: self.account_revision,
-            });
+            },
+        );
         let cloud_upload = self.client.services.cloud_upload();
         let observation = cloud_upload.observation().ok();
         let app = self.client.services.clone();

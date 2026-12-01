@@ -1,14 +1,14 @@
 pub use crate::playlists::data::Playlist;
 use crate::selection::TrackRef;
 use anyhow::{Context, Result, ensure};
-use sumi_app::application::AppServices;
+use sumi_application::application::AppServices;
 
 #[derive(Clone)]
 pub enum Target {
     Local(Vec<String>),
     Online {
         user: u64,
-        ids: Vec<sumi_app::TrackId>,
+        ids: Vec<sumi_application::TrackId>,
     },
 }
 impl Target {
@@ -93,7 +93,7 @@ pub async fn run(app: &AppServices, target: &Target, job: Job) -> Result<Outcome
                         .playlist_id
                 }
                 Some(user) => app
-                    .ncm()
+                    .ncm_playlists()
                     .create_online_playlist(user, name, private)?
                     .result()
                     .await?
@@ -110,7 +110,7 @@ pub async fn run(app: &AppServices, target: &Target, job: Job) -> Result<Outcome
                         .await?;
                 }
                 Target::Online { user, ids } => {
-                    app.ncm()
+                    app.ncm_playlists()
                         .add_online_playlist_tracks(
                             *user,
                             id.parse()

@@ -248,7 +248,7 @@ impl NativeHost {
         generation: u64,
         enabled: bool,
         playback: &crate::model::Playback,
-        artwork: &crate::client::Artwork,
+        artwork: &crate::service_adapter::Artwork,
     ) -> Result<()> {
         self.ensure_window()?;
         if !enabled || playback.file_path.is_none() {

@@ -4,6 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
+use sumi_application::app_database::LibraryRootSourceKind;
 
 #[derive(Clone, Debug)]
 pub struct Folder {
@@ -177,7 +178,7 @@ impl Folders {
         let roots: Vec<_> = library
             .roots
             .iter()
-            .filter(|root| root.source_kind == "local")
+            .filter(|root| root.source_kind == LibraryRootSourceKind::Local)
             .map(|root| normalize(&root.source_path))
             .collect();
         let mut counts = HashMap::<&str, usize>::new();
@@ -273,7 +274,10 @@ mod tests {
                 crate::model::test_support::folder("a", "D:/Music/Evening/Session 1"),
                 crate::model::test_support::folder("b", "D:/Music/Morning"),
             ],
-            vec![crate::model::test_support::root("local", "D:/Music")],
+            vec![crate::model::test_support::root(
+                LibraryRootSourceKind::Local,
+                "D:/Music",
+            )],
         );
         let folders = Folders::build(&library);
         let mut tree = TreeState::default();
@@ -322,8 +326,8 @@ mod tests {
                 crate::model::test_support::folder("c", "D:/Music2"),
             ],
             vec![
-                crate::model::test_support::root("local", r"\\?\D:\Music"),
-                crate::model::test_support::root("local", "D:/Music/Live"),
+                crate::model::test_support::root(LibraryRootSourceKind::Local, r"\\?\D:\Music"),
+                crate::model::test_support::root(LibraryRootSourceKind::Local, "D:/Music/Live"),
             ],
         );
         let folders = Folders::build(&library);

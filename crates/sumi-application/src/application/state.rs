@@ -1,0 +1,116 @@
+//! Application-owned state. Executable adapters use typed services; mutable
+//! database and player handles remain private to this package.
+
+use super::analysis::AnalysisRuntime;
+use super::playback;
+use crate::{
+    app_database::AppDatabase,
+    audio_settings::AudioSettingsCoordinator,
+    loudness_db::LoudnessDatabase,
+    player::{AudioPlayer, SharedState},
+    runtime::RuntimePaths,
+};
+use parking_lot::Mutex;
+use std::{
+    collections::HashMap,
+    sync::{atomic::AtomicU64, Arc},
+    time::{Duration, Instant},
+};
+
+/// Application state shared across handlers
+/// NetEase Cloud Music integration state: upstream client, resolved-audio
+/// cache, and app-level online settings.
+pub struct OnlineDomainState {
+    pub(super) uploads: super::cloud_upload::Queue,
+    pub(crate) radio: super::ncm::radio::Radio,
+    pub(crate) daily: super::ncm::daily::DailyRequests,
+    pub(crate) account_revision: AtomicU64,
+    pub(crate) jobs: Arc<super::jobs::Jobs>,
+    pub(crate) cache_jobs: Arc<super::jobs::Jobs>,
+    pub ncm_client: Arc<ncm_api_rs::ApiClient>,
+    /// On-disk cache for resolved NCM audio streams (background download +
+    /// LRU eviction). Independent of the decoder frame cache.
+    pub ncm_audio_cache: Arc<crate::application::online::audio_cache::NcmAudioCache>,
+    /// Application-level online settings (NCM cache / quality fallback / trial).
+    pub online_settings: Arc<super::settings_file::SettingsFile<super::online::OnlineSettings>>,
+}
+
+pub struct AppState {
+    pub(crate) changes: Arc<super::changes::Changes>,
+    pub(crate) event_jobs: super::ordered::OrderedJobs,
+    pub(crate) event_failure: Mutex<Option<super::AppError>>,
+    pub(crate) closing: crate::application::jobs::Cancellation,
+    pub(crate) control: crate::application::ordered::OrderedJobs,
+    pub(crate) db_jobs: Arc<crate::application::jobs::Jobs>,
+    pub(crate) lyric_library: super::assets::library::LocalLyricLibrary,
+    pub(crate) tag_jobs: crate::application::jobs::Jobs,
+    pub(crate) recognition_jobs: Arc<super::jobs::Jobs>,
+    /// Serializes commands and access to control-owned settings.
+    pub(crate) player: Mutex<AudioPlayer>,
+    /// Same runtime as `player`; telemetry and atomic controls do not take its mutex.
+    pub(crate) player_shared: Arc<SharedState>,
+    pub(crate) webdav: super::webdav::WebDavState,
+    pub app_db: Arc<AppDatabase>,
+    /// Single writer for persistent and runtime audio settings.
+    pub audio_settings: AudioSettingsCoordinator,
+    pub(crate) analysis: AnalysisState,
+    pub(crate) analysis_tasks: super::analysis::tasks::TaskRegistry,
+    pub(crate) library_scans: super::analysis::library_scheduler::LibraryScans,
+    /// Runtime-wide diagnostics and cache policy.
+    pub(crate) startup_ready_ms: AtomicU64,
+    pub(crate) cache_max_bytes: u64,
+    pub(crate) library_watch: super::library_watch::WatchState,
+    /// Playback-specific domain state.
+    pub playback: PlaybackDomainState,
+    /// NetEase Cloud Music integration state.
+    pub online: OnlineDomainState,
+    pub(crate) download_settings:
+        super::settings_file::SettingsFile<super::downloads::DownloadSettings>,
+    pub(crate) downloads: super::downloads::DownloadState,
+    /// Runtime directories and files, retained for local diagnostics without
+    /// exposing their absolute paths.
+    pub runtime_paths: RuntimePaths,
+}
+
+/// Audio analysis data and its owned workers. Library scheduling, task history,
+/// and unrelated services have separate owners on AppState.
+pub(crate) struct AnalysisState {
+    pub(crate) automix_cache:
+        Mutex<HashMap<super::analysis::automix::AutomixCacheKey, audio_automix::AutomixAnalysis>>,
+    pub(crate) background_jobs: super::jobs::Jobs,
+    pub(crate) loudness_db: Option<Arc<LoudnessDatabase>>,
+    pub(crate) runtime: Arc<AnalysisRuntime>,
+}
+
+/// Playback-domain state that is shared by handlers and the playback supervisor.
+pub struct PlaybackDomainState {
+    pub(crate) heartbeat_user: AtomicU64,
+    pub(crate) ab_loop: playback::ab_loop::AbLoopSupervisor,
+    pub(crate) sleep_timer: playback::sleep_timer::SleepTimer,
+    pub(crate) queue_preparation: Mutex<Option<playback::queue_source::QueuePreparationId>>,
+    pub(crate) queue_source_refresh_attempt:
+        Mutex<Option<playback::queue_source::QueueSourceRefreshId>>,
+    pub(crate) queue_load_autoplay: std::sync::atomic::AtomicBool,
+    pub(crate) ir_intent: AtomicU64,
+    pub(crate) jobs: super::jobs::Jobs,
+    pub(crate) intent: AtomicU64,
+    /// Active playback session id in the domain database
+    pub active_session_id: Mutex<Option<i64>>,
+    /// Prebuilt playback control events fanned out to all WebSocket sessions.
+    pub events: tokio::sync::broadcast::Sender<super::messages::Event>,
+    /// Backend-owned NCM scrobble session accumulator
+    pub ncm_scrobble: Mutex<NcmScrobbleState>,
+    pub(crate) listening: Mutex<playback::listening::ListeningState>,
+}
+
+#[derive(Default)]
+pub struct NcmScrobbleState {
+    pub sessions: HashMap<i64, NcmScrobbleSession>,
+}
+
+pub struct NcmScrobbleSession {
+    pub source_path: String,
+    pub song_id: u64,
+    pub accumulated: Duration,
+    pub segment_started_at: Option<Instant>,
+}

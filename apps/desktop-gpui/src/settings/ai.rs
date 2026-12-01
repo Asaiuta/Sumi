@@ -329,20 +329,20 @@ impl SettingsView {
                     }),
                 )
         };
-        let mut rows = vec![self.block("settings.mcp_status", card)];
-        if let Some(error) = state.error {
-            rows.push(self.block("settings.mcp_error", || {
+        let mut rows = vec![self.block(settings::MCP_STATUS, card)];
+        if settings::MCP_ERROR.is_available(self, cx) {
+            let error = state.error.unwrap_or_default();
+            rows.push(self.block(settings::MCP_ERROR, || {
                 div().text_color(rgb(tokens::ERROR)).child(label(error))
             }));
         }
         let view = self.ai.clone();
-        rows.push(self.lazy_row(
-            "settings.enable_mcp_server",
-            crate::tr!("settings.enable_the_local_mcp_server_so_ai_agents_can_join_the_app_ecos"),
+        rows.push(self.row(
+            settings::ENABLE_MCP_SERVER,
             |window, cx| {
                 crate::controls::toggle_scaled(
                     "mcp-enabled",
-                    crate::tr!("settings.enable_mcp_server"),
+                    crate::i18n::text(settings::ENABLE_MCP_SERVER.key),
                     state.enabled,
                     scale,
                     window,
@@ -356,7 +356,7 @@ impl SettingsView {
             cx,
             window,
         ));
-        if state.enabled {
+        if settings::LISTEN_PORT.is_available(self, cx) {
             let decrement = self.ai.clone();
             let increment = self.ai.clone();
             let port_input = crate::text_input::TextInput::new(&port)
@@ -406,51 +406,39 @@ impl SettingsView {
                     input.set_value(state.port.to_string(), window, cx)
                 });
             }
-            rows.push(
-                self.lazy_row(
-                    "settings.listen_port",
-                    crate::tr!(
-                        "settings.after_changing_the_port_click_restart_server_to_apply_it_1024"
-                    ),
-                    |window, cx| {
-                        crate::text_input::field(
-                            "mcp-port",
-                            port_input,
-                            busy,
-                            crate::text_input::FieldSurface {
-                                scale,
-                                background: colors.panel,
-                            },
-                            window,
-                            cx,
-                        )
-                        .w(self.unit(200.))
-                    },
-                    cx,
-                    window,
-                )
-                .child_of("settings.enable_mcp_server", SettingVisibility::Always),
-            );
+            rows.push(self.row(
+                settings::LISTEN_PORT,
+                |window, cx| {
+                    crate::text_input::field(
+                        "mcp-port",
+                        port_input,
+                        busy,
+                        crate::text_input::FieldSurface {
+                            scale,
+                            background: colors.panel,
+                        },
+                        window,
+                        cx,
+                    )
+                    .w(self.unit(200.))
+                },
+                cx,
+                window,
+            ));
             let view = self.ai.clone();
-            rows.push(
-                self.lazy_row(
-                    "settings.mcp_configuration",
-                    crate::tr!(
-                        "settings.view_and_copy_the_mcp_configuration_required_to_connect_an_ai"
-                    ),
-                    |_window, _cx| {
-                        ActionButton::labeled("mcp-config", crate::tr!("settings.configure"), 32.)
-                            .scaled(scale)
-                            .disabled(busy)
-                            .on_click(move |_, window, cx| {
-                                view.update(cx, |this, cx| this.open_config(window, cx))
-                            })
-                    },
-                    cx,
-                    window,
-                )
-                .child_of("settings.enable_mcp_server", SettingVisibility::Always),
-            );
+            rows.push(self.row(
+                settings::MCP_CONFIGURATION,
+                |_window, _cx| {
+                    ActionButton::labeled("mcp-config", crate::tr!("settings.configure"), 32.)
+                        .scaled(scale)
+                        .disabled(busy)
+                        .on_click(move |_, window, cx| {
+                            view.update(cx, |this, cx| this.open_config(window, cx))
+                        })
+                },
+                cx,
+                window,
+            ));
         }
         vec![Section {
             title: "MCP",
@@ -569,7 +557,7 @@ impl Render for Ai {
             .backdrop(p.backdrop())
             .popup(
                 p.frame(
-                    crate::tr!("settings.mcp_configuration"),
+                    crate::i18n::text(settings::MCP_CONFIGURATION.key),
                     600.,
                     false,
                     window,
@@ -615,4 +603,39 @@ impl Render for Ai {
             )
             .into_any_element()
     }
+}
+
+describe_settings! {
+    MCP_STATUS = Setting::text(
+        Category::AiIntegration,
+        "settings.mcp_status",
+        "settings.mcp_status",
+    );
+    MCP_ERROR = Setting::text(
+        Category::AiIntegration,
+        "settings.mcp_error",
+        "settings.mcp_error",
+    ).when(mcp_failed);
+    ENABLE_MCP_SERVER = Setting::text(
+        Category::AiIntegration,
+        "settings.enable_mcp_server",
+        "settings.enable_the_local_mcp_server_so_ai_agents_can_join_the_app_ecos",
+    );
+    LISTEN_PORT = Setting::text(
+        Category::AiIntegration,
+        "settings.listen_port",
+        "settings.after_changing_the_port_click_restart_server_to_apply_it_1024",
+    ).child_of(ENABLE_MCP_SERVER, SettingVisibility::Always).when(mcp_enabled);
+    MCP_CONFIGURATION = Setting::text(
+        Category::AiIntegration,
+        "settings.mcp_configuration",
+        "settings.view_and_copy_the_mcp_configuration_required_to_connect_an_ai",
+    ).child_of(ENABLE_MCP_SERVER, SettingVisibility::Always).when(mcp_enabled);
+}
+
+fn mcp_failed(view: &SettingsView, cx: &App) -> bool {
+    view.ai.read(cx).status.error.is_some()
+}
+fn mcp_enabled(view: &SettingsView, cx: &App) -> bool {
+    view.ai.read(cx).status.enabled
 }

@@ -82,11 +82,11 @@ pub struct Values {
     pub created: Option<f64>,
     pub track: Option<u32>,
 }
-impl From<&crate::ncm::Entry> for Values {
-    fn from(t: &crate::ncm::Entry) -> Self {
+impl From<&sumi_application::application::catalog::CatalogTrack> for Values {
+    fn from(track: &sumi_application::application::catalog::CatalogTrack) -> Self {
         Self {
-            identity: format!("{:?}", t.id),
-            duration: Some(t.duration),
+            identity: track.id.to_string(),
+            duration: track.duration_secs,
             ..Default::default()
         }
     }

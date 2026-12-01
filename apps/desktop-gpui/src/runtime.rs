@@ -1,12 +1,12 @@
 //! The native executable owns one application and joins it after its event loop.
-use crate::client::Client;
+use crate::service_adapter::Client;
 use anyhow::{Context, Result};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
     thread::JoinHandle,
 };
-use sumi_app::application::{AppOptions, AppRuntime, jobs::Cancellation};
+use sumi_application::application::{AppOptions, AppRuntime, jobs::Cancellation};
 pub fn data_directory() -> Result<PathBuf> {
     std::env::var_os("SUMI_DATA_DIR")
         .map(PathBuf::from)
@@ -36,7 +36,7 @@ impl Runtime {
         };
         let (owner, app_ready) = AppRuntime::launch_prepared(options, |paths| {
             crate::preferences::maintenance::prepare(paths).map_err(|error| {
-                sumi_app::application::AppError::Failed(crate::tf!(
+                sumi_application::application::AppError::Failed(crate::tf!(
                     "runtime.startup_data_maintenance_failed",
                     error = format!("{:#}", error)
                 ))
@@ -124,7 +124,7 @@ impl Runtime {
         startup?;
         projection?;
         match application {
-            Ok(()) | Err(sumi_app::application::AppError::Cancelled) => Ok(()),
+            Ok(()) | Err(sumi_application::application::AppError::Cancelled) => Ok(()),
             Err(error) => Err(error.into()),
         }
     }
@@ -150,7 +150,7 @@ mod tests {
             maintenance::{self, Action},
         };
         use std::fs;
-        use sumi_app::{
+        use sumi_application::{
             app_database::NcmAccountUpsert, application::playback::LoadTrack,
             config::EngineSettings,
         };
@@ -192,8 +192,8 @@ mod tests {
         let (runtime, client) = boot();
         let usage = client
             .services
-            .diagnostics()
-            .cache_usage()
+            .cache()
+            .usage()
             .unwrap()
             .blocking_result()
             .unwrap();
@@ -221,8 +221,8 @@ mod tests {
         )?;
         let usage = client
             .services
-            .diagnostics()
-            .cache_usage()
+            .cache()
+            .usage()
             .unwrap()
             .blocking_result()
             .unwrap();
@@ -303,8 +303,8 @@ mod tests {
         assert_eq!(
             client
                 .services
-                .diagnostics()
-                .cache_usage()
+                .cache()
+                .usage()
                 .unwrap()
                 .blocking_result()
                 .unwrap()
@@ -344,7 +344,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(15));
         assert!(matches!(
             client.services.playback().snapshot(),
-            Err(sumi_app::application::AppError::Closing)
+            Err(sumi_application::application::AppError::Closing)
         ));
         drop(client);
         std::fs::remove_dir_all(root).unwrap();

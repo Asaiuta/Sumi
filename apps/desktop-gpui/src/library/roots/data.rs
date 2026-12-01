@@ -1,7 +1,7 @@
 //! Thin root adapter: application services remain the mutation/scan owner.
 use anyhow::{Result, bail};
-use sumi_app::{
-    app_database::LibraryRootRecord,
+use sumi_application::{
+    app_database::{LibraryRootRecord, LibraryRootScanStatus},
     application::{
         AppServices,
         analysis::{
@@ -17,7 +17,7 @@ pub(super) struct Snapshot {
     pub roots: Vec<LibraryRootRecord>,
     pub tasks: Vec<TaskRecord>,
     pub failures: Vec<String>,
-    pub settings: sumi_app::application::library::LibraryScanSettings,
+    pub settings: sumi_application::application::library::LibraryScanSettings,
 }
 impl Snapshot {
     pub fn cancellable(&self, root_id: i64) -> bool {
@@ -51,7 +51,7 @@ impl Snapshot {
     /// status alone is not enough: a cancelled owner keeps the root scanning until
     /// it actually exits, so destructive actions stay locked until then.
     pub fn scanning(&self, root: &LibraryRootRecord) -> bool {
-        root.scan_status == "scanning"
+        root.scan_status == LibraryRootScanStatus::Scanning
             || self
                 .task(root.root_id)
                 .is_some_and(|task| !task.status.is_terminal())
@@ -62,7 +62,7 @@ pub(super) enum Action {
     Add(Vec<String>),
     Rescan(i64, LibraryScanMode),
     CueEncoding(i64, CueTextEncoding),
-    Settings(sumi_app::application::library::LibraryScanSettings),
+    Settings(sumi_application::application::library::LibraryScanSettings),
     Remove(i64),
     Cancel(i64),
 }

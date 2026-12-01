@@ -1,10 +1,10 @@
 use crate::{
     assets::icon,
-    client::Client,
     collections::CollectionsView,
     controls::{standard, tint},
     library::LibraryView,
     navigation::{History, Navigate, Page, Route, SidebarItem, SidebarSelection},
+    service_adapter::Client,
     theme::*,
 };
 use gpui_kit::{base::motion, prelude::FluentBuilder, *};
@@ -63,16 +63,16 @@ impl Shell {
         let (login, menu) = account.probe_surfaces();
         use crate::native_probe::content_state;
         let content = match self.displayed_route.page() {
-            Page::Daily => Some(content_state(self.daily.read(cx))),
-            Page::Favorites => Some(content_state(self.favorites.read(cx))),
-            Page::Downloads => Some(content_state(self.downloads.read(cx))),
-            Page::Recent => Some(content_state(self.recent.read(cx))),
-            Page::Collections => Some(content_state(self.collections.read(cx))),
-            Page::Library => Some(content_state(self.library.read(cx))),
-            Page::Search => Some(content_state(self.search.read(cx))),
-            Page::Online => Some(content_state(self.online.read(cx))),
-            Page::Liked => Some(content_state(self.liked.read(cx))),
-            Page::Cloud => Some(content_state(self.cloud.read(cx))),
+            Page::Daily => Some(content_state(self.daily.read(cx), cx)),
+            Page::Favorites => Some(content_state(self.favorites.read(cx), cx)),
+            Page::Downloads => Some(content_state(self.downloads.read(cx), cx)),
+            Page::Recent => Some(content_state(self.recent.read(cx), cx)),
+            Page::Collections => Some(content_state(self.collections.read(cx), cx)),
+            Page::Library => Some(content_state(self.library.read(cx), cx)),
+            Page::Search => Some(content_state(self.search.read(cx), cx)),
+            Page::Online => Some(content_state(self.online.read(cx), cx)),
+            Page::Liked => Some(content_state(self.liked.read(cx), cx)),
+            Page::Cloud => Some(content_state(self.cloud.read(cx), cx)),
             Page::Home | Page::Statistics | Page::MediaSources => None,
         };
         serde_json::json!({
@@ -256,8 +256,8 @@ impl Shell {
             cx.notify();
         });
         self.begin_route_transition(&route, false, window, cx);
-        self.client.send(crate::client::Command::Library);
-        self.client.send(crate::client::Command::Refresh);
+        self.client.send(crate::service_adapter::Command::Library);
+        self.client.send(crate::service_adapter::Command::Refresh);
     }
     fn subscribe_navigation<T: EventEmitter<Navigate> + 'static>(
         view: &Entity<T>,

@@ -15,9 +15,10 @@ use gpui_kit::{
     base::{Dialog, Placement},
     *,
 };
-use sumi_app::application::analysis::library::LibraryScanMode;
-use sumi_app::application::analysis::tasks::TaskStatus;
-use sumi_app::cue_sheet::CueTextEncoding;
+use sumi_application::app_database::{LibraryRootScanStatus, LibraryRootSourceKind};
+use sumi_application::application::analysis::library::LibraryScanMode;
+use sumi_application::application::analysis::tasks::TaskStatus;
+use sumi_application::cue_sheet::CueTextEncoding;
 
 const ROW_HEIGHT: f32 = 76.;
 const MAX_LIST_HEIGHT: f32 = 360.;
@@ -97,7 +98,7 @@ impl RootManager {
                         (crate::tr!("library.scan_timed_out"), tokens::ERROR)
                     }
                     Some(task) if task.status == TaskStatus::Queued => (
-                        if root.scan_status == "scanning" {
+                        if root.scan_status == LibraryRootScanStatus::Scanning {
                             crate::tr!("library.scanning_queued")
                         } else {
                             crate::tr!("library.queued")
@@ -115,7 +116,7 @@ impl RootManager {
                         tokens::WARNING,
                     ),
                     _ if scanning => (crate::tr!("library.scanning"), colors.accent),
-                    _ if root.scan_status == "error" => (
+                    _ if root.scan_status == LibraryRootScanStatus::Error => (
                         crate::tr!("library.folder_unavailable_or_scan_failed"),
                         tokens::ERROR,
                     ),
@@ -165,7 +166,7 @@ impl RootManager {
                     tone,
                     scanning,
                     cancellable,
-                    local: root.source_kind == "local",
+                    local: root.source_kind == LibraryRootSourceKind::Local,
                     cue_encoding: CueTextEncoding::parse(&root.cue_encoding).unwrap_or_default(),
                 }
             })

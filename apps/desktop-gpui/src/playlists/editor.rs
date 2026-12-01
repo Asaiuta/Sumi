@@ -2,10 +2,10 @@
 use super::data::Playlist;
 use crate::theme::tokens;
 use crate::{
-    client::Client,
     controls::ActionButton,
     modal::Presentation,
     navigation::{Navigate, Route},
+    service_adapter::Client,
 };
 use gpui_kit::{
     base::{Dialog, actions::Confirm},

@@ -3,14 +3,14 @@ use crate::{
     assets::{Icon, icon},
     controls::{ActionButton, standard, tint},
     navigation::Route,
-    online::data::DetailRoute,
+    online::data::{DetailRoute, collection_key},
     typography::label,
 };
 use gpui_kit::{
     base::{Button, motion},
     prelude::FluentBuilder,
 };
-use sumi_app::application::ncm::favorites_page::KINDS;
+use sumi_application::application::{catalog::CollectionKind, ncm::favorites_page::KINDS};
 
 impl FavoritesView {
     fn heading(&self, opacity: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -207,22 +207,29 @@ impl Render for FavoritesView {
                             .items_start()
                             .gap(px(20.))
                             .children(this.items.iter().skip(row * columns).take(columns).map(
-                                |entry| {
-                                    let route = DetailRoute::from_entry(entry);
+                                |collection| {
+                                    let route = DetailRoute::from_collection(collection);
                                     crate::cover_card::CoverCard {
-                                        id: ("favorite-cover", crate::ncm::entry_key(entry)).into(),
-                                        title: entry.name.clone(),
-                                        subtitle: if entry.kind == Kind::Playlist {
-                                            entry
+                                        id: ("favorite-cover", collection_key(collection)).into(),
+                                        title: collection.title.clone(),
+                                        subtitle: if collection.id.kind()
+                                            == CollectionKind::Playlist
+                                        {
+                                            collection
                                                 .track_count
                                                 .map(|count| {
                                                     crate::tf!("daily.songs", count = count)
                                                 })
                                                 .unwrap_or_default()
                                         } else {
-                                            entry.artist.clone()
+                                            collection
+                                                .related_artists
+                                                .iter()
+                                                .map(|artist| artist.name.as_str())
+                                                .collect::<Vec<_>>()
+                                                .join(" / ")
                                         },
-                                        image: entry.cover.as_ref().and_then(|cover| {
+                                        image: collection.artwork_url.as_ref().and_then(|cover| {
                                             this.client.covers.get(cover, edge * 1.1, window)
                                         }),
                                         artist,

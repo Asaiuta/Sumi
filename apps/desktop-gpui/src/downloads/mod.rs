@@ -1,9 +1,9 @@
 //! Shared download admission and confirmed feature state; pages own their queries.
 mod view;
-use crate::client::Client;
+use crate::service_adapter::Client;
 use gpui_kit::*;
 use std::sync::Arc;
-use sumi_app::application::downloads::{DownloadSettings, DownloadTrack, Filter};
+use sumi_application::application::downloads::{DownloadSettings, DownloadTrack, Filter};
 pub use view::DownloadsView;
 
 const READ_SETTINGS: u8 = 1;
@@ -13,7 +13,7 @@ pub struct State {
     client: Arc<Client>,
     pub settings: DownloadSettings,
     pub active: usize,
-    pub completed: std::collections::HashSet<sumi_app::TrackId>,
+    pub completed: std::collections::HashSet<sumi_application::TrackId>,
     refresh: Option<Task<()>>,
     pending_reads: u8,
     enqueue: Option<Task<()>>,
@@ -59,7 +59,7 @@ pub fn enabled(cx: &App) -> bool {
     cx.try_global::<Owner>()
         .is_some_and(|s| s.0.read(cx).settings.enabled)
 }
-pub fn downloaded(id: sumi_app::TrackId, cx: &App) -> bool {
+pub fn downloaded(id: sumi_application::TrackId, cx: &App) -> bool {
     cx.try_global::<Owner>()
         .is_some_and(|s| s.0.read(cx).settings.enabled && s.0.read(cx).completed.contains(&id))
 }
@@ -86,7 +86,7 @@ impl State {
                         .result()
                         .await?;
                     let completed = app.downloads().downloaded_ids()?.result().await?;
-                    Ok::<_, sumi_app::application::AppError>((page.active, completed))
+                    Ok::<_, sumi_application::application::AppError>((page.active, completed))
                 }
                 .await;
                 Some(result)
@@ -117,7 +117,7 @@ impl State {
     fn enqueue(
         &mut self,
         tracks: Vec<DownloadTrack>,
-        quality: Option<String>,
+        quality: Option<sumi_application::stream_quality::QualityPreference>,
         cx: &mut Context<Self>,
     ) {
         if !self.settings.enabled || self.enqueue.is_some() {
@@ -125,8 +125,8 @@ impl State {
         }
         let app = self.client.services.clone();
         let work = cx.background_executor().spawn(async move {
-            let mut total = sumi_app::application::downloads::Enqueued::default();
-            for chunk in tracks.chunks(sumi_app::application::downloads::MAX_BATCH) {
+            let mut total = sumi_application::application::downloads::Enqueued::default();
+            for chunk in tracks.chunks(sumi_application::application::downloads::MAX_BATCH) {
                 match async {
                     app.downloads()
                         .enqueue(chunk.to_vec(), quality.clone())?
@@ -140,7 +140,7 @@ impl State {
                         total.existing += result.existing;
                     }
                     Err(error) => {
-                        return Err(sumi_app::application::AppError::Failed(crate::tf!(
+                        return Err(sumi_application::application::AppError::Failed(crate::tf!(
                             "downloads.added_tracks_later_batches_failed",
                             a0 = total.added,
                             error = error
@@ -171,20 +171,27 @@ impl State {
         }));
     }
 }
-pub fn track(entry: &sumi_app::application::ncm::browse::Entry) -> Option<DownloadTrack> {
-    let id = entry.id.track()?;
-    Some(DownloadTrack {
+pub fn track(entry: &sumi_application::application::catalog::CatalogTrack) -> DownloadTrack {
+    let id = entry.id;
+    DownloadTrack {
         track_id: id,
-        title: entry.name.clone(),
-        artist: entry.artist.clone(),
-        album: entry.album.clone(),
-        cover_url: entry.cover.clone(),
-        duration_secs: Some(entry.duration),
-        download_max_level: entry.download_max_level.clone(),
+        title: entry.title.clone(),
+        artist: entry.artist_names(),
+        album: entry.album_name().to_owned(),
+        cover_url: entry.artwork_url.clone(),
+        duration_secs: entry.duration_secs,
+        download_max_level: entry
+            .ncm
+            .as_ref()
+            .and_then(|facts| facts.download_max_level),
         provider_metadata: entry.provider_metadata.clone(),
-    })
+    }
 }
-pub fn enqueue(tracks: Vec<DownloadTrack>, quality: Option<String>, cx: &mut App) {
+pub fn enqueue(
+    tracks: Vec<DownloadTrack>,
+    quality: Option<sumi_application::stream_quality::QualityPreference>,
+    cx: &mut App,
+) {
     if tracks.is_empty() {
         return;
     }
@@ -192,15 +199,13 @@ pub fn enqueue(tracks: Vec<DownloadTrack>, quality: Option<String>, cx: &mut App
 }
 pub fn menu(
     menu: crate::menu::Menu,
-    entry: &sumi_app::application::ncm::browse::Entry,
+    entry: &sumi_application::application::catalog::CatalogTrack,
     cx: &App,
 ) -> crate::menu::Menu {
     if !enabled(cx) {
         return menu;
     }
-    let Some(track) = track(entry) else {
-        return menu;
-    };
+    let track = track(entry);
     menu.item(
         crate::menu::MenuItem::new(crate::tr!("assets.download_song"))
             .icon(crate::assets::Icon::Download)
@@ -219,7 +224,7 @@ pub fn playback_track(playback: &crate::model::Playback) -> Option<DownloadTrack
         duration_secs: Some(playback.duration),
         download_max_level: None,
         provider_metadata: playback.provider_metadata.clone().unwrap_or_else(|| {
-            sumi_app::application::catalog::ProviderTrackMetadata::for_track(track_id)
+            sumi_application::track_metadata::ProviderTrackMetadata::for_track(track_id)
         }),
     })
 }
@@ -231,24 +236,35 @@ pub fn quality_menu(track: DownloadTrack) -> crate::menu::Menu {
             .on_click(move |_, _, cx| enqueue(vec![default_track.clone()], None, cx)),
     );
     for (level, label) in [
-        ("standard", crate::tr!("downloads.standard")),
-        ("higher", crate::tr!("downloads.high")),
-        ("exhigh", crate::tr!("downloads.very_high")),
-        ("lossless", crate::tr!("downloads.lossless")),
-        ("hires", "Hi-Res"),
+        (
+            sumi_application::stream_quality::QualityPreference::Standard,
+            crate::tr!("downloads.standard"),
+        ),
+        (
+            sumi_application::stream_quality::QualityPreference::Higher,
+            crate::tr!("downloads.high"),
+        ),
+        (
+            sumi_application::stream_quality::QualityPreference::Exhigh,
+            crate::tr!("downloads.very_high"),
+        ),
+        (
+            sumi_application::stream_quality::QualityPreference::Lossless,
+            crate::tr!("downloads.lossless"),
+        ),
+        (
+            sumi_application::stream_quality::QualityPreference::Hires,
+            "Hi-Res",
+        ),
     ] {
-        if !sumi_app::application::downloads::quality_allowed(
-            level,
-            track.download_max_level.as_deref(),
-        ) {
+        if !level.supports(track.track_id) || !level.allowed_by(track.download_max_level) {
             continue;
         }
         let track = track.clone();
-        submenu =
-            submenu
-                .item(crate::menu::MenuItem::new(label).on_click(move |_, _, cx| {
-                    enqueue(vec![track.clone()], Some(level.into()), cx)
-                }));
+        submenu = submenu.item(
+            crate::menu::MenuItem::new(label)
+                .on_click(move |_, _, cx| enqueue(vec![track.clone()], Some(level), cx)),
+        );
     }
     submenu
 }
@@ -257,8 +273,8 @@ pub fn quality_menu(track: DownloadTrack) -> crate::menu::Menu {
 mod tests {
     use super::playback_track;
     use crate::model::Playback;
-    use sumi_app::TrackId;
-    use sumi_app::application::catalog::{KugouQuality, KugouQualityHash, ProviderTrackMetadata};
+    use sumi_application::TrackId;
+    use sumi_application::track_metadata::{KugouQuality, KugouQualityHash, ProviderTrackMetadata};
 
     #[test]
     fn playback_download_uses_the_current_provider_metadata() {
@@ -298,5 +314,36 @@ mod tests {
                 media_mid: None,
             }
         );
+    }
+}
+
+pub(crate) fn preference_label(
+    quality: sumi_application::stream_quality::QualityPreference,
+) -> &'static str {
+    use sumi_application::stream_quality::QualityPreference as Q;
+    match quality {
+        Q::Standard => "LQ",
+        Q::Higher => "SQ",
+        Q::Exhigh => "HQ",
+        Q::Lossless => "Lossless",
+        Q::Hires => "Hi-Res",
+        Q::NcmSurround => "Surround",
+        Q::NcmSpatial => "Spatial",
+        Q::NcmMaster => "Master",
+    }
+}
+
+fn stream_quality_label(quality: sumi_application::stream_quality::StreamQuality) -> &'static str {
+    use sumi_application::stream_quality::{NcmQuality as N, QqQuality as QQ, StreamQuality as Q};
+    use sumi_application::track_metadata::KugouQuality as K;
+    match quality {
+        Q::Ncm(N::Standard) | Q::Qq(QQ::Aac) | Q::Kugou(K::K128) => "LQ",
+        Q::Ncm(N::Higher) | Q::Qq(QQ::Mp3_128) => "SQ",
+        Q::Ncm(N::Exhigh) | Q::Qq(QQ::Mp3_320) | Q::Kugou(K::K320) => "HQ",
+        Q::Ncm(N::Lossless) | Q::Qq(QQ::Flac) | Q::Kugou(K::Flac) => "Lossless",
+        Q::Ncm(N::Hires) | Q::Qq(QQ::HiRes) | Q::Kugou(K::Flac24) => "Hi-Res",
+        Q::Ncm(N::Jyeffect) => "Surround",
+        Q::Ncm(N::Sky) => "Spatial",
+        Q::Ncm(N::Jymaster) => "Master",
     }
 }

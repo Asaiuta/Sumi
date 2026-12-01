@@ -4,7 +4,7 @@ use serde::Deserialize;
 #[cfg(test)]
 use serde_json::json;
 use std::collections::HashSet;
-use sumi_app::application::AppServices;
+use sumi_application::application::AppServices;
 
 #[derive(Clone, Deserialize)]
 pub struct Playlist {
@@ -27,8 +27,8 @@ pub struct Groups {
     pub owned: Vec<Playlist>,
     pub saved: Vec<Playlist>,
 }
-impl From<sumi_app::app_database::LocalPlaylistRecord> for Playlist {
-    fn from(p: sumi_app::app_database::LocalPlaylistRecord) -> Self {
+impl From<sumi_application::app_database::LocalPlaylistRecord> for Playlist {
+    fn from(p: sumi_application::app_database::LocalPlaylistRecord) -> Self {
         Self {
             playlist_id: p.playlist_id,
             name: p.name,
@@ -56,7 +56,12 @@ pub async fn list(app: &AppServices, user: Option<u64>) -> Result<Groups> {
         });
     };
     let mut groups = Groups::default();
-    for p in app.ncm().account_playlists(user)?.result().await? {
+    for p in app
+        .ncm_playlists()
+        .account_playlists(user)?
+        .result()
+        .await?
+    {
         let creator = p.creator_id;
         let playlist = Playlist {
             playlist_id: p.id.to_string(),
@@ -117,7 +122,7 @@ mod tests {
         third.title = Some("Night C".into());
         let library =
             crate::model::test_support::library(vec![first, second, third], vec![], vec![]);
-        let catalog = crate::client::Catalog {
+        let catalog = crate::service_adapter::Catalog {
             collections: std::sync::Arc::new(crate::local_catalog::Collections::build(&library)),
             library: std::sync::Arc::new(library),
             ..Default::default()

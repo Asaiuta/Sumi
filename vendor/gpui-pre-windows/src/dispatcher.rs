@@ -92,9 +92,8 @@ impl WindowsDispatcher {
     pub(crate) fn execute_runnable(runnable: RunnableVariant) {
         let location = runnable.metadata().location;
         let spawned = runnable.metadata().spawned;
-        gpui::profiler::update_running_task(spawned, location);
+        let _task_poll = gpui::profiler::task_poll_guard(spawned, location);
         runnable.run();
-        gpui::profiler::save_task_timing();
     }
 }
 

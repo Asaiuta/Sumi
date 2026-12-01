@@ -21,13 +21,13 @@ pub struct MediaSourceAccess {
     source_key: Option<String>,
 }
 
-pub(super) fn resolve_media_source(
+pub(crate) fn resolve_media_source(
     app_db: &AppDatabase,
     raw_path: &str,
     explicit_source_key: Option<&str>,
 ) -> Result<ResolvedMediaSource, String>;
 
-pub(super) fn resolve_queue_media_source(
+pub(crate) fn resolve_queue_media_source(
     app_db: &AppDatabase,
     entry: &QueueEntryRecord,
 ) -> Result<ResolvedMediaSource, String>;
@@ -35,15 +35,15 @@ pub(super) fn resolve_queue_media_source(
 pub(crate) fn normalize_source_key(source_key: &str) -> Result<String, String>;
 pub(crate) fn validate_browse_path(path: &str) -> Result<(), WebDavError>;
 
-pub(super) fn scan_webdav_library(
-    data: &web::Data<Arc<AppState>>,
+pub(in crate::application::analysis) fn scan_webdav_library(
+    data: &Arc<AppState>,
     scan_task_id: u64,
     started_at: u64,
     root_id: i64,
     root_path: &str,
     source_key: &str,
     cancel_token: AnalysisCancelToken,
-) -> Result<LibraryScanOutcome, String>;
+) -> Result<(), AppError>;
 ```
 
 Production WebDAV traversal limits are depth 64, 100,000 listed entries, and
@@ -54,12 +54,12 @@ one hour elapsed time.
 | Source | Contract |
 |--------|----------|
 | Request-supplied HTTP(S) media URL | Validate through `validate_path` before queue persistence or playback. M3U/PLS entries use the same boundary as direct loads. |
-| Public/NCM/playlist media | Construct `MediaSourceAccess::public_only()` and persist `source_identity = 'public'`; never infer WebDAV authority from a matching URL. Playlist append/replace maps every validated entry through `QueueEntryInput::public` and uses the source-aware queue APIs. |
+| Public/NCM/playlist media | Construct `MediaSourceAccess::public_only()` and persist `source_identity = 'public'`; never infer WebDAV authority from a matching URL. Playlist append/replace maps every validated entry through `QueueEntryInput::path(path, QueueSourceSelection::Public)` and uses the source-aware queue APIs. |
 | Playlist WebDAV URL | Reject `webdav://` and `webdavs://`; a playlist has no configured source identity with which to bind credentials. |
 | Configured WebDAV source | Require a persisted `source_key`, normalize the media URL against that source's origin and collection path, then construct one `MediaSourceAccess` binding credentials to that source. `trusted_origin` validates that the configured origin is an HTTP(S) URL with a host; it no longer grants a private-address allowance, because the core removed every destination-policy opt-in. A source configured on a LAN/private address can therefore no longer be opened by the decoder. |
 | Source key omitted for indexed media | Infer from durable `library_root_memberships`; exactly one WebDAV owner grants configured access, no owner stays public-only, and multiple owners fail closed. |
-| Persistent queue replay/preload | Resolve the complete `QueueEntryRecord`, including `source_identity` and `source_key`; never select credentials from the process-global default WebDAV config. |
-| Duplicate queue URLs | Treat `entry_id` as the cursor and preserve `source_key`; path equality alone cannot identify an entry or authorize credentials. |
+| Persistent queue replay/preload | Consume `QueueEntryRecord.source`: `OnlinePending` requires provider resolution; `Path` carries `QueueSourceAccess::{Public, InferWebDav, WebDav, MissingWebDav}`. Storage decodes identity strings and provider metadata once; playback does not infer state from an empty path or choose credentials from process-global defaults. |
+| Duplicate queue URLs | Treat `entry_id` as the cursor and preserve the typed source access; path equality alone cannot identify an entry or authorize credentials. |
 | Library scan root without `source_key` | Treat as local only after local path validation. Reject HTTP(S), and reject leading `/` on Windows; on non-Windows, leading `/` remains a local absolute path. |
 | WebDAV response href | Resolve with `Url`, reject userinfo/query/fragment, require normalized scheme/host/effective-port equality, and require collection-path containment before returning a media URL. |
 | Credentialed redirect | The pinned core validates every destination unconditionally: a custom DNS resolver rejects loopback/private/link-local/CGNAT/reserved addresses, and `redirect::Policy::custom` re-resolves and re-validates every hop, erroring instead of following a rejected one. A rejected hop sends no second request. WebDAV PROPFIND additionally rejects cross-origin redirects before another authenticated request. |
@@ -87,7 +87,7 @@ and `MediaSourceAccess` as the only producer of credentials.
 | Public/NCM URL while WebDAV is configured | Resolve public-only access with no Basic Auth. |
 | Explicit WebDAV `source_key` does not own the URL | Reject before decoder open. |
 | Media belongs to multiple WebDAV sources and has no explicit key | Reject as ambiguous; do not choose the default source. |
-| Queue row has `source_identity = 'webdav'` but its source was deleted | Fail closed; do not reinterpret it as public or another configured source. |
+| Queue row has `source_identity = 'webdav'` but its source was deleted | Decode the missing binding as `QueueSourceAccess::MissingWebDav` and fail closed on use; do not reinterpret it as public or another configured source. |
 | Cross-origin, userinfo, query, fragment, encoded parent/slash, or collection-escape href | Skip/reject before indexing or decoder open. |
 | Same-origin WebDAV redirect | Preserve Basic Auth and the trusted-origin policy. |
 | Redirect target rejected by address/origin policy | Send no second authenticated request. |
@@ -104,11 +104,11 @@ and `MediaSourceAccess` as the only producer of credentials.
 - Good: a configured NAS source named `archive` scans `/music`, and a depth
   limit retains previously indexed tracks below the unvisited branch.
 - Good: two queue rows may share one URL while retaining distinct `entry_id`
-  and `source_key` values; restart, navigation, status updates, and preload use
+  and `QueueSourceAccess` values; restart, navigation, status updates, and preload use
   the selected row's source only.
 - Base: a local Unix `/music` root still passes through local canonicalization;
   a Windows `/music` request without source identity is rejected.
-- Base: an inferred-source queue row has `source_identity = 'infer'` and may recover
+- Base: a `QueueSourceAccess::InferWebDav` row may recover
   one unambiguous library membership; otherwise it remains public-only or fails
   closed when ambiguous.
 - Bad: accept an arbitrary absolute URL, inherit process-global WebDAV
@@ -149,7 +149,9 @@ let is_remote = path.starts_with("http") || path.starts_with('/');
 let credentials = global_webdav_config.http_credentials();
 player.load_with_credentials(path, credentials.as_ref())?;
 
-let entries = playlist_paths.into_iter().map(QueueEntryInput::new).collect();
+let entries = playlist_paths.into_iter()
+    .map(|path| QueueEntryInput::path(path, QueueSourceSelection::WebDavInfer))
+    .collect::<Vec<_>>();
 app_db.replace_queue_entries_with_sources("active", &entries)?;
 ```
 
@@ -161,7 +163,7 @@ player.load_with_source_access(&resolved.path, &resolved.access)?;
 
 let entries = playlist_paths
     .into_iter()
-    .map(QueueEntryInput::public)
+    .map(|path| QueueEntryInput::path(path, QueueSourceSelection::Public))
     .collect::<Vec<_>>();
 app_db.replace_queue_entries_with_sources("active", &entries)?;
 ```
@@ -179,7 +181,8 @@ response and is therefore validated independently from the signed API client.
 
 ### 2. Signatures
 
-- `CloudUpload::enqueue(account, paths, available)` accepts 1–200 selected files.
+- `CloudUpload::enqueue(account, paths)` accepts 1–200 selected files and uses
+  the account's observed free-capacity estimate.
 - `transfer_client::validate_upload_lbs(&Url)` and
   `transfer_client::validate_upload_body(&Url)` enforce purpose-specific hosts.
 - `transfer_client::builder()` supplies the shared DNS resolver and connection
@@ -202,6 +205,10 @@ response and is therefore validated independently from the signed API client.
 - Account changes fail queued rows. An active row retains its captured account
   session. Cancellation stops the client request and later protocol steps but
   cannot remove bytes already accepted by NOS.
+- State transitions and progress notifications belong to the upload queue;
+  protocol code owns transport, integrity and cancellation. See
+  [upload state and capacity](./application-services.md#cloud-upload-state-and-capacity-observations)
+  for the typed state and progress-handle boundary.
 
 ### 4. Validation & Error Matrix
 
@@ -246,7 +253,7 @@ client.post(upload_url).body(file_bytes).send().await?;
 ```rust
 transfer_client::validate_upload_body(&base)?;
 let upload_url = upload_url(&base, object_key)?;
-send_file(&client, &active, &upload_url, &prepared, token).await?;
+send_file(&client, &cancel, &progress, &upload_url, &prepared, token).await?;
 ```
 
 The address filter remains centralized in the application transfer client

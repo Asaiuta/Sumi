@@ -3,12 +3,7 @@
 ## CUE sheet edits
 
 `parse_file` derives `cue_id` from the canonical CUE path with case preserved.
-`store_cue_sheet(&CueSheet)` compares stored and incoming virtual `media_id`s
-within the sheet. Moving a track number to a different `FILE` changes its media
-ID. Clean up the old media and its references before upserting the replacement,
-inside the same transaction, so `(cue_id, track_number)` stays unique. Resolve
-cleanup targets by stored media ID. The canonical schema gives `source_path` a
-unique index.
+`store_scanned_cue_sheet` writes any probed physical metadata, one sheet's virtual rows, and its physical/virtual scan-seen IDs in one immediate transaction. It validates physical file versions after acquiring the writer, normalizes legacy media identities before linking tracks, and returns stale-track cleanup information for live playback reconciliation. Moving a track number to a different `FILE` changes its virtual media ID; clean up the old media and its references before upserting the replacement so `(cue_id, track_number)` stays unique. Resolve cleanup targets by stored media ID. Reject distinct `FILE` paths that normalize to the same media ID. The transaction is sheet-scoped: a failed later sheet does not undo previously committed sheets; the root scan skips destructive finalization.
 
 Keep regressions for metadata-only edits, deleted tracks and tracks moved to a
 different `FILE`. Assert that unchanged tracks retain identity, removed tracks
@@ -131,9 +126,42 @@ Summary, catalog and plain pagination share `LIBRARY_VISIBLE_TRACKS_CTE` for
 root visibility, physical asset identity and CUE size resolution. Materialized
 CUE rows carry their physical asset size, including when the physical row is
 hidden; deduplication uses canonical media identity rather than display paths.
-Plain pagination still scans the visible catalog for folder/statistics metadata;
-LIMIT/OFFSET bounds only the returned track projection. No constant-time paging
-or measured performance improvement is claimed.
+The default ranged view keeps one in-memory derived summary containing only
+catalog revision, visible count, unique physical-asset size and folder summaries.
+`AppDatabase` compares that cache to `catalog_revision` while holding the
+connection mutex and within the same read transaction used for the returned
+ORDER BY/LIMIT/OFFSET page. A cache miss scans visible tracks once using the
+existing Rust path splitter; later ranges at the same revision only query the
+requested page. Changes to media, memberships, roots, cover art and cue-track
+mappings advance the revision; schema v3 installs the cue-track triggers, and
+opening a v2 database installs them in a data-preserving transaction. Schema v4
+adds only root-scoped local metadata probe failure/backoff state; its writes do
+not change `catalog_revision`. A v2 database must apply v2→v3→v4 in order. Retain
+this bounded revision-keyed summary cache for default ranged pagination.
+
+The standalone API server captures one owned `ProcessEnvironment` after loading dotenv
+and derives `RuntimePaths`, engine bootstrap defaults, and server limits from that
+snapshot. Existing `settings.json` is authoritative over bootstrap defaults;
+environment-derived audio settings seed a missing file or corrupt-file recovery.
+Embedded `AppOptions` receives explicit paths, defaults, and limits and does not
+read process environment. Do not load dotenv or reread environment values from
+settings/database constructors.
+
+Schema v4 stores only failed local probe paths per root, together with the
+observed size/mtime fingerprint and capped retry time. A successful reader pass
+with no tags is complete and creates no failure row. Incremental scans retry a
+matching failure only after its backoff; changed fingerprints and explicit full
+scans bypass it. Failure-only paths are tracked separately from media IDs so a
+row present through another root cannot gain membership in the scanning root.
+Failure state is internal and does not change the catalog revision.
+
+Media-item reads share `MEDIA_ITEM_COLUMNS` and `media_item_select_sql`; decoders use explicit SQL aliases rather than offsets. Library decoding yields `library_catalog::TrackFacts`, without derived folder labels. CUE physical metadata uses a named record instead of an ordered tuple. `store_scanned_cue_sheet` loads physical metadata once per `FILE` entry and reuses it for that file's virtual tracks.
+
+`library_catalog` owns Unicode matching, sorting, grouping, folder projection and physical-asset aggregation; it has no database or application-runtime dependency. `application/library/catalog.rs` selects the plain ordered page or a full snapshot and constructs service results. The database owns SQL, row decoding, revision checks and cache coherence. Plain pages read revision, cached summaries and ordered rows in one connection lock/read transaction. Cold-cache aggregation streams row facts through the domain accumulator; it does not retain a full decoded catalog. Full snapshots return facts before deriving folders or filtering/sorting/grouping. Do not restore `AppDatabase::library_track_view` or an old-method forwarding layer.
+
+Keep the bounded cache contract above; filtered, sorted and grouped views still materialize visible track summaries before Rust-side filtering and aggregation. Their query snapshot is read under the connection mutex, while subsequent projections run after the lock is released. This path is not bounded-memory search. Preserve Unicode lowercase substring matching and folder/physical-asset aggregation if it is later moved into SQL; SQLite `lower`/`LIKE` are not equivalent by default.
+
+The existing ignored 100k-row benchmark exercises production query APIs in the debug test profile. Its earlier five warm samples reported p50 369 ms for the plain page, 3.59 s for a filtered search matching 1,000 rows (100-row page), 3.68 s for artist grouping, and 3.64 s for the full decoded snapshot helper; the first cold page took 1.11 s. The helper time is an uncontended upper-bound proxy, not isolated mutex-hold instrumentation. Windows process peak working set was 93,634,560 bytes since process start, including fixture and test harness. These are historical measurements, not measurements of the responsibility refactor. They do not justify SQL pushdown alone: preserve Rust Unicode/folder/asset semantics and compare a semantics-equivalent optimized candidate before changing the query. The CUE shadowing anti-join starts from `idx_cue_tracks_physical_media_id`, then checks exact root membership; `library_catalog_query_plans_keep_summary_scan_and_ordered_page` asserts the index in the production query plans. A separate Python SQLite 3.50.4 fixture measured the old/new CTE at 2k rows as 145.5/3.1 ms, 4k as 575.3/4.2 ms, and 8k as 2252.4/8.6 ms. That fixture was an in-memory SQLite micro-measurement without the complete Rust API or real CUE distribution, so treat it as plan diagnosis rather than end-to-end benchmark.
 
 #### Signatures
 
@@ -381,7 +409,7 @@ await userAccount(); // backend injects the active cookie
 
 ### NCM user playlist DTO contract
 
-User playlist list parsing belongs in Rust once the frontend only needs playlist summaries for navigation and cards. Keep raw `/user/playlist` parsing inside `crates/sumi-app/src/application/ncm/parsers`; native consumers call typed services.
+User playlist list parsing belongs in Rust once the frontend only needs playlist summaries for navigation and cards. Keep raw `/user/playlist` parsing inside `crates/sumi-application/src/application/ncm/parsers`; native consumers call typed services.
 
 #### Signature
 
@@ -426,7 +454,7 @@ Content-Type: application/json
 
 #### Tests Required
 
-- Unit-test playlist summary parsing and mode filtering in `crates/sumi-app/src/application/ncm/parser_tests.rs`.
+- Unit-test playlist summary parsing and mode filtering in `crates/sumi-application/src/application/ncm/parser_tests.rs`.
 - Run frontend typecheck after changing `ApiClient.listNcmUserPlaylists()`.
 
 ### NCM track list DTO contract
@@ -770,7 +798,7 @@ NCM listen reporting belongs to the Rust playback layer because the backend owns
 
 #### Online track identity (2026-11-13)
 
-`sumi_app::TrackId` is the only representation of an online track: `Ncm(u64)`, `Qq([u8; 14])`,
+`sumi_application::TrackId` is the only representation of an online track: `Ncm(u64)`, `Qq([u8; 14])`,
 `Kugou([u8; 16])`, `Copy`, 24 bytes. Its canonical text `<provider>:<id>` is the serde form (HTTP
 `song_id`, snapshot/history/top-track `track_id`), the lyric-offset key, and `provider || ':' || track_id`
 in SQL. Do not pass a bare `i64`/`u64` song id across a function boundary outside the NetEase client
@@ -1045,10 +1073,14 @@ ALTER TABLE playback_queue_entries
 ```
 
 ```rust
-pub struct QueueEntryInput {
-    pub source_path: String,
-    pub source_key: Option<String>,
-    pub infer_source_key: bool,
+pub enum QueueEntryInput {
+    Path { path: String, selection: QueueSourceSelection, online: Option<OnlineQueueTrack> },
+    OnlinePending(OnlineQueueTrack),
+}
+
+pub enum QueueEntrySource {
+    OnlinePending { online: QueueOnlineIdentity },
+    Path { path: String, access: QueueSourceAccess, online: Option<QueueOnlineIdentity> },
 }
 
 pub fn replace_queue_entries_with_sources(
@@ -1061,8 +1093,8 @@ pub fn mark_queue_entry_status(
     &self,
     queue_id: &str,
     entry_id: i64,
-    status: &str,
-) -> Result<(), String>;
+    status: QueueEntryStatus,
+) -> DbResult<()>;
 ```
 
 Request DTOs may carry `{ path, source_key }`; `/queue_next` may additionally
@@ -1072,19 +1104,34 @@ carry `entry_id`. They never carry a username or password.
 
 | Boundary | Contract |
 |----------|----------|
-| `QueueEntryInput::public(path)` | Persist `source_identity = 'public'`, `source_key = NULL`; later membership changes cannot grant credentials |
-| `QueueEntryInput::with_source_key(path, key)` | Require an existing WebDAV source and persist `source_identity = 'webdav'` with that exact key |
-| `QueueEntryInput::new(path)` | Resolve an unambiguous membership at write time when possible; otherwise persist `source_identity = 'infer'` and resolve authority on playback |
-| Source deletion | `ON DELETE SET NULL` clears the key; the remaining `webdav` identity fails closed instead of changing authority |
+| `QueueEntryInput::path(path, QueueSourceSelection::Public)` | Persist `source_identity = 'public'`, `source_key = NULL`; later membership changes cannot grant credentials |
+| `QueueEntryInput::path(path, QueueSourceSelection::WebDavExplicit(key))` | Require an existing WebDAV source and persist `source_identity = 'webdav'` with that exact key |
+| `QueueEntryInput::path(path, QueueSourceSelection::WebDavInfer)` | Resolve an unambiguous membership at write time when possible; otherwise persist `source_identity = 'infer'`; reject multiple candidate sources |
+| Source deletion | `ON DELETE SET NULL` clears the key; decode as `QueueSourceAccess::MissingWebDav` so listing still works and playback fails without changing authority |
 | Queue cursor/navigation/status | Use `entry_id`, not path; duplicate URLs and normalized path aliases remain distinct ordered entries |
 | Preload publication/cleanup | Carry `entry_id` with path and generation so an old failure cannot clear or promote a newer row sharing the same URL |
+
+The database decoder alone interprets empty stored paths, access strings and
+provider metadata JSON. `QueueEntryRecord.source` is a pending online identity
+or a path with explicit access. Invalid JSON, mismatched provider metadata,
+foreign-provider account ownership, and a pending row without a track ID fail
+at this boundary. Metadata absent for an identified path uses that provider's
+identity-only metadata; callers never parse JSON again. `OnlineQueueTrack`
+accepts typed metadata, serialized once on write. Shared provider data types live
+in `track_metadata`, independently of application services.
+
+`refresh_queue_entry_source` takes `Option<&str>` for the expected path: `None`
+means pending, `Some(path)` means a resolved source. Only this storage operation
+maps pending to the empty SQL value. Compare-and-set preserves the queue entry
+and provider identity when replacing its URL. Account fallback for an indexed
+source applies only to NetEase, never to public QQ or Kugou rows.
 
 #### 4. Validation & Error Matrix
 
 | Case | Expected behavior |
 |------|-------------------|
 | Explicit source key does not exist | Reject the queue write |
-| Multiple WebDAV memberships and no explicit key | Keep infer authority at persistence; playback resolver rejects ambiguity |
+| Multiple WebDAV memberships and no explicit key | Reject ambiguous ownership on write; infer playback also rejects later ambiguity |
 | `source_identity = 'webdav'` and `source_key IS NULL` | Playback/preload returns an error; no default fallback |
 | `entry_id` matches but supplied path does not | Return queue entry not found |
 | Two rows share one path | Navigation and status updates affect only the selected `entry_id` |
@@ -1104,10 +1151,11 @@ carry `entry_id`. They never carry a username or password.
 - Fresh-schema tests assert both source identity columns, their index and
   foreign-key behavior.
 - Queue persistence tests restart the database with multiple WebDAV sources and
-  assert `source_key` plus `source_identity` round-trip.
+  assert typed access round-trips, including deleted-source state.
 - Duplicate-URL tests assert exact next/previous cursor movement, one-row status
   updates, strict queue-play entry-id matching, and preload generation ownership.
-- Run focused source/queue tests and `cargo test --locked`.
+- Run focused source/queue tests through `scripts/cargo.ps1`; compile affected
+  application and adapter callers. No full-workspace run is implied.
 
 #### 7. Wrong vs Correct
 
@@ -1121,7 +1169,7 @@ let credentials = default_webdav_config.http_credentials();
 #### Correct
 
 ```rust
-db.mark_queue_entry_status("active", entry.entry_id, "played")?;
+db.mark_queue_entry_status("active", entry.entry_id, QueueEntryStatus::Played)?;
 let resolved = resolve_queue_media_source(&db, &entry)?;
 player.queue_next_with_source_access(
     &resolved.path,
@@ -1227,7 +1275,7 @@ case "playback_history_updated":
 
 #### Tests required
 
-- `cargo check -p sumi-audio-server --bin audio_server` after changing event constants or playback handlers.
+- `cargo check -p sumi-api-server --bin audio_server` after changing event constants or playback handlers.
 - Frontend `typecheck` after changing `WsEvent` payloads.
 - Manual or integration coverage should verify direct load and queue play both create recent-playback rows and refresh an already-open History page.
 
@@ -1378,7 +1426,7 @@ operations.
 ## AppDatabase current schema
 
 AppDatabase initializes app.db from
-crates/sumi-app/src/app_database/schema.sql. That file is the canonical current
+crates/sumi-application/src/app_database/schema.sql. That file is the canonical current
 schema, including the indexes required by set-based media cleanup. PRAGMA
 user_version identifies the layout. The current value is 2.
 

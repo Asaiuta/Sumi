@@ -1,8 +1,8 @@
 use anyhow::Result;
 use chrono::{Datelike, NaiveDate};
 use std::collections::HashMap;
-use sumi_app::app_database::{ListeningActivity, ListeningDay, ListeningTopTrack};
-use sumi_app::application::AppServices;
+use sumi_application::app_database::{ListeningActivity, ListeningDay, ListeningTopTrack};
+use sumi_application::application::AppServices;
 
 pub struct Snapshot {
     pub activity: ListeningActivity,

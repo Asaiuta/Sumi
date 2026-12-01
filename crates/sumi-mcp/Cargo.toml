@@ -7,7 +7,7 @@ rust-version = "1.99"
 description = "Streamable HTTP MCP adapter for Sumi application services"
 
 [dependencies]
-sumi-app = { path = "../sumi-app" }
+sumi-application = { path = "../sumi-application" }
 anyhow = "1"
 bytes = "1"
 http-body-util = "0.1"

@@ -1,5 +1,5 @@
 //! One dialog owns bounded drafts; only the application service writes files.
-use crate::{client::Client, controls::ActionButton, modal::Presentation};
+use crate::{controls::ActionButton, modal::Presentation, service_adapter::Client};
 use gpui_kit::{
     base::input::TextareaState,
     component::input::{InputEvent, InputState},
@@ -7,7 +7,7 @@ use gpui_kit::{
     *,
 };
 use std::sync::Arc;
-use sumi_app::{
+use sumi_application::{
     application::{
         jobs::Cancellation,
         library::tag_edit::{Edit, SaveState},
@@ -20,7 +20,7 @@ mod view;
 
 pub fn supports_file(path: &str) -> bool {
     std::path::Path::new(path).is_absolute()
-        && !path.contains(sumi_app::cue_sheet::VIRTUAL_SOURCE_MARKER)
+        && !path.contains(sumi_application::cue_sheet::VIRTUAL_SOURCE_MARKER)
 }
 
 struct Draft {
@@ -30,8 +30,7 @@ struct Draft {
     format: String,
     original: Fields,
     patch: Patch,
-    candidates: Vec<matching::Candidate>,
-    account: Option<u64>,
+    matches: Option<matching::CandidateMatches>,
     duration: Option<f64>,
     error: Option<crate::i18n::Message>,
     saved: bool,
@@ -45,6 +44,19 @@ impl Draft {
     }
     fn values(&self) -> [String; 9] {
         std::array::from_fn(|i| self.value(Field::ALL[i]).to_owned())
+    }
+
+    fn apply_matched_patch(&mut self, patch: Patch) {
+        for (index, value) in patch.fields.into_iter().enumerate() {
+            if let Some(value) = value {
+                self.patch.fields[index] =
+                    (value != self.original.values()[index]).then_some(value);
+            }
+        }
+        if !matches!(patch.cover, CoverChange::Keep) {
+            self.patch.cover = patch.cover;
+        }
+        self.error = None;
     }
 }
 
@@ -238,8 +250,7 @@ impl MetadataEditor {
                             format,
                             original: fields,
                             patch: Patch::default(),
-                            candidates: Vec::new(),
-                            account: None,
+                            matches: None,
                             duration,
                             error: None,
                             saved: false,
@@ -658,9 +669,9 @@ impl MetadataEditor {
                             let path = path.ok_or(crate::tm!("metadata_editor.no_file_selected"))?;
                             let mut bytes = Vec::new();
                             std::fs::File::open(path)?
-                                .take((sumi_app::metadata::editor::MAX_COVER_BYTES + 1) as u64)
+                                .take((sumi_application::metadata::editor::MAX_COVER_BYTES + 1) as u64)
                                 .read_to_end(&mut bytes)?;
-                            sumi_app::metadata::editor::validate_cover(&bytes).map_err(anyhow::Error::msg)?;
+                            sumi_application::metadata::editor::validate_cover(&bytes).map_err(anyhow::Error::msg)?;
                             let image = crate::image_decode::decode(&bytes, 300)
                                 .map(crate::image_decode::render_image)?;
                             Ok::<_, anyhow::Error>(Some((Arc::<[u8]>::from(bytes), image)))

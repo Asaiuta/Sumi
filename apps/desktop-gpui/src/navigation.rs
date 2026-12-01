@@ -22,10 +22,13 @@ pub enum Route {
     Search(
         String,
         crate::ncm::Kind,
-        sumi_app::application::catalog::Provider,
+        sumi_application::application::catalog::Provider,
     ),
     Online(crate::online::data::DetailRoute),
-    CatalogCollection(sumi_app::application::catalog::CatalogCollection, bool),
+    CatalogCollection(
+        sumi_application::application::catalog::CatalogCollection,
+        bool,
+    ),
 }
 
 impl Route {
@@ -74,9 +77,13 @@ impl Route {
                 | crate::online::data::CollectionKind::Playlist => SidebarItem::Home,
             }),
             Self::CatalogCollection(collection, _) => Some(match collection.id.kind() {
-                sumi_app::application::catalog::CollectionKind::Album => SidebarItem::Library,
-                sumi_app::application::catalog::CollectionKind::Artist
-                | sumi_app::application::catalog::CollectionKind::Playlist => SidebarItem::Home,
+                sumi_application::application::catalog::CollectionKind::Album => {
+                    SidebarItem::Library
+                }
+                sumi_application::application::catalog::CollectionKind::Artist
+                | sumi_application::application::catalog::CollectionKind::Playlist => {
+                    SidebarItem::Home
+                }
             }),
         }
     }
@@ -255,12 +262,12 @@ mod tests {
         let ncm = Route::Search(
             "query".into(),
             crate::ncm::Kind::Song,
-            sumi_app::application::catalog::Provider::Ncm,
+            sumi_application::application::catalog::Provider::Ncm,
         );
         let qq = Route::Search(
             "query".into(),
             crate::ncm::Kind::Song,
-            sumi_app::application::catalog::Provider::Qq,
+            sumi_application::application::catalog::Provider::Qq,
         );
         let mut history = History::default();
 
@@ -295,7 +302,7 @@ mod tests {
                 Route::Search(
                     "query".into(),
                     crate::ncm::Kind::Song,
-                    sumi_app::application::catalog::Provider::Ncm,
+                    sumi_application::application::catalog::Provider::Ncm,
                 ),
                 Some(SidebarItem::Home),
             ),
@@ -377,7 +384,7 @@ mod tests {
                 Route::Search(
                     "query".into(),
                     crate::ncm::Kind::Song,
-                    sumi_app::application::catalog::Provider::Ncm,
+                    sumi_application::application::catalog::Provider::Ncm,
                 ),
                 Page::Search,
             ),

@@ -2,9 +2,9 @@ mod modes;
 pub use modes::{repeat_icon, repeat_label_key, shuffle_icon, shuffle_label_key};
 use serde::Serialize;
 use std::time::Instant;
-pub use sumi_app::player::{RepeatMode, ShuffleMode};
+pub use sumi_application::player::{RepeatMode, ShuffleMode};
 
-pub type Word = sumi_app::application::lyrics::LyricWord;
+pub type Word = sumi_application::application::lyrics::LyricWord;
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct LyricLine {
@@ -22,25 +22,25 @@ pub struct Playback {
     pub paused: bool,
     pub duration: f64,
     pub position: f64,
-    pub speed: sumi_app::application::playback::SpeedSnapshot,
+    pub speed: sumi_application::application::playback::SpeedSnapshot,
     pub anchor: Instant,
     pub title: String,
     pub artist: String,
     pub album: String,
     pub file_path: Option<String>,
     pub media_id: Option<String>,
-    pub track_id: Option<sumi_app::TrackId>,
-    pub provider_metadata: Option<sumi_app::application::catalog::ProviderTrackMetadata>,
+    pub track_id: Option<sumi_application::TrackId>,
+    pub provider_metadata: Option<sumi_application::track_metadata::ProviderTrackMetadata>,
     pub current_queue_entry_id: Option<i64>,
     pub volume: f64,
     pub repeat: RepeatMode,
     pub shuffle: ShuffleMode,
     pub heartbeat: bool,
-    pub fm: Option<sumi_app::application::ncm::radio::FmOptions>,
+    pub fm: Option<sumi_application::application::ncm::radio::FmOptions>,
     pub has_cover_art: bool,
     /// Explicit seek identity, independent of periodic clock corrections.
     pub seek_revision: u64,
-    pub ab_loop: sumi_app::application::playback::AbLoopSnapshot,
+    pub ab_loop: sumi_application::application::playback::AbLoopSnapshot,
 }
 
 impl Default for Playback {
@@ -80,7 +80,7 @@ impl Playback {
     /// UI state.
     pub fn apply_snapshot(
         &mut self,
-        state: &sumi_app::application::playback::PlaybackSnapshot,
+        state: &sumi_application::application::playback::PlaybackSnapshot,
         now: Instant,
     ) -> bool {
         let mut next = self.clone();
@@ -94,7 +94,7 @@ impl Playback {
 
     fn project_snapshot(
         &mut self,
-        state: &sumi_app::application::playback::PlaybackSnapshot,
+        state: &sumi_application::application::playback::PlaybackSnapshot,
         now: Instant,
     ) {
         self.duration = state.duration.max(0.);
@@ -197,7 +197,7 @@ pub fn validate_lyrics(lines: &[LyricLine]) -> bool {
 #[cfg(test)]
 mod tests;
 
-pub type Track = sumi_app::app_database::LibraryTrackSummaryRecord;
+pub type Track = sumi_application::library_catalog::LibraryTrackSummaryRecord;
 
 pub trait TrackPresentation {
     fn quality(&self) -> Option<&'static str>;
@@ -245,9 +245,9 @@ impl TrackPresentation for Track {
             .unwrap_or(&self.file_name)
     }
 }
-pub type Library = sumi_app::app_database::LibraryCatalogRecord;
+pub type Library = sumi_application::application::library::LibraryCatalogRecord;
 
-pub type QueueEntry = sumi_app::app_database::QueueEntryRecord;
+pub type QueueEntry = sumi_application::app_database::QueueEntryRecord;
 
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -269,12 +269,13 @@ impl QueueEntryPresentation for QueueEntry {
             .as_ref()
             .filter(|s| !s.trim().is_empty())
             .cloned()
-            .unwrap_or_else(|| {
-                self.source_path
-                    .rsplit(['/', '\\'])
-                    .next()
-                    .unwrap_or(&self.source_path)
-                    .to_owned()
+            .unwrap_or_else(|| match &self.source {
+                sumi_application::app_database::QueueEntrySource::Path { path, .. } => {
+                    path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned()
+                }
+                sumi_application::app_database::QueueEntrySource::OnlinePending { online } => {
+                    online.track_id.to_string()
+                }
             })
     }
     fn is_current(&self, playback: &Playback) -> bool {
@@ -284,7 +285,7 @@ impl QueueEntryPresentation for QueueEntry {
     fn same_projection(&self, other: &Self) -> bool {
         self.entry_id == other.entry_id
             && self.order_index() == other.order_index()
-            && self.source_path == other.source_path
+            && self.source == other.source
             && self.title == other.title
             && self.artist == other.artist
             && self.media_id == other.media_id
@@ -293,8 +294,8 @@ impl QueueEntryPresentation for QueueEntry {
 }
 
 pub fn empty_library() -> Library {
-    sumi_app::app_database::LibraryCatalogRecord {
-        stats: sumi_app::app_database::LibrarySummaryStatsRecord {
+    sumi_application::application::library::LibraryCatalogRecord {
+        stats: sumi_application::library_catalog::LibrarySummaryStatsRecord {
             total_count: 0,
             total_size_bytes: 0,
             revision: String::new(),

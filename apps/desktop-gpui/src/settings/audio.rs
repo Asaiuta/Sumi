@@ -1,10 +1,10 @@
-use crate::remote::{Configuration, Remote};
+use crate::service_config::{Configuration, ServiceConfig};
 use anyhow::Result;
-use sumi_app::{
+use sumi_application::{
     application::AppServices,
     audio_settings::{AudioSettingsApplyState, AudioSettingsSnapshot},
+    config::EngineSettingsUpdate,
     player::AudioDeviceInfo,
-    settings::PersistentSettingsUpdate,
 };
 
 pub(super) type Snapshot = AudioSettingsSnapshot;
@@ -42,8 +42,8 @@ pub(super) enum Change {
     Exclusive(bool),
 }
 impl Change {
-    fn patch(self) -> PersistentSettingsUpdate {
-        let mut patch = PersistentSettingsUpdate::default();
+    fn patch(self) -> EngineSettingsUpdate {
+        let mut patch = EngineSettingsUpdate::default();
         match self {
             Self::Loudness(v) => patch.loudness_enabled = Some(v),
             Self::Prefetch(v) => patch.use_next_prefetch = Some(v),
@@ -53,7 +53,7 @@ impl Change {
         patch
     }
 }
-pub(super) type AudioSettings = Remote<Audio>;
+pub(super) type AudioSettings = ServiceConfig<Audio>;
 #[derive(Clone)]
 pub(super) struct Audio {
     pub snapshot: Snapshot,

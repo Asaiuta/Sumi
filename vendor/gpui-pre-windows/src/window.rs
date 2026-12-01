@@ -404,6 +404,21 @@ impl WindowsWindowInner {
         Ok(())
     }
 
+    fn flash_for_attention(&self) {
+        if self.state.is_retired() || unsafe { GetForegroundWindow() } == self.hwnd {
+            return;
+        }
+        let info = FLASHWINFO {
+            cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+            hwnd: self.hwnd,
+            dwFlags: FLASHW_ALL,
+            uCount: 1,
+            dwTimeout: 0,
+        };
+        // The return value reports the previous active state, not success.
+        let _ = unsafe { FlashWindowEx(&info) };
+    }
+
     pub(crate) fn system_settings(&self) -> &WindowsSystemSettings {
         &self.system_settings
     }
@@ -846,77 +861,39 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn activate(&self) {
-        let hwnd = self.0.hwnd;
         let this = self.0.clone();
         self.0
             .executor
             .spawn(async move {
+                if this.state.is_retired() {
+                    return;
+                }
                 this.set_window_placement().log_err();
-
+                let hwnd = this.hwnd;
                 unsafe {
-                    // If the window is minimized, restore it.
                     if IsIconic(hwnd).as_bool() {
                         ShowWindowAsync(hwnd, SW_RESTORE).ok().log_err();
                     }
 
-                    SetActiveWindow(hwnd).ok();
-                    SetFocus(Some(hwnd)).ok();
+                    // Windows grants foreground activation based on the caller's
+                    // activation rights. On denial, request attention without
+                    // sending input to the current foreground application.
+                    if !this.state.is_retired()
+                        && !SetForegroundWindow(hwnd).as_bool()
+                        && GetForegroundWindow() != hwnd
+                    {
+                        this.flash_for_attention();
+                    }
                 }
-
-                // premium ragebait by windows, this is needed because the window
-                // must have received an input event to be able to set itself to foreground
-                // so let's just simulate user input as that seems to be the most reliable way
-                // some more info: https://gist.github.com/Aetopia/1581b40f00cc0cadc93a0e8ccb65dc8c
-                // bonus: this bug also doesn't manifest if you have vs attached to the process
-                let inputs = [
-                    INPUT {
-                        r#type: INPUT_KEYBOARD,
-                        Anonymous: INPUT_0 {
-                            ki: KEYBDINPUT {
-                                wVk: VK_MENU,
-                                dwFlags: KEYBD_EVENT_FLAGS(0),
-                                ..Default::default()
-                            },
-                        },
-                    },
-                    INPUT {
-                        r#type: INPUT_KEYBOARD,
-                        Anonymous: INPUT_0 {
-                            ki: KEYBDINPUT {
-                                wVk: VK_MENU,
-                                dwFlags: KEYEVENTF_KEYUP,
-                                ..Default::default()
-                            },
-                        },
-                    },
-                ];
-                unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-
-                // todo(windows)
-                // crate `windows 0.56` reports true as Err
-                unsafe { SetForegroundWindow(hwnd).as_bool() };
             })
             .detach();
     }
 
     fn request_attention(&self) {
-        if self.is_active() {
-            return;
-        }
-
-        let hwnd = self.0.hwnd;
+        let this = self.0.clone();
         self.0
             .executor
-            .spawn(async move {
-                let info = FLASHWINFO {
-                    cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
-                    hwnd,
-                    dwFlags: FLASHW_ALL,
-                    uCount: 1,
-                    dwTimeout: 0,
-                };
-                unsafe { FlashWindowEx(&info).ok().log_err() };
-            })
+            .spawn(async move { this.flash_for_attention() })
             .detach();
     }
 

@@ -1,7 +1,7 @@
 //! A bounded dialog-owned lane for playlist reads and explicit mutations.
 mod data;
 mod view;
-use crate::{client::Client, selection::TrackRef};
+use crate::{selection::TrackRef, service_adapter::Client};
 use data::{Job, Outcome, Playlist, Target};
 use gpui_kit::{
     component::input::{InputEvent, InputState},

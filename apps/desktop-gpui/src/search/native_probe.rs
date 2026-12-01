@@ -1,10 +1,11 @@
 use super::{Kind, SearchView};
 use gpui_kit::{Context, Window};
 use std::collections::HashMap;
-use sumi_app::application::catalog::{
+use sumi_application::application::catalog::{
     CatalogCollection, CatalogEntry, CatalogTrack, CollectionId, CollectionKind,
-    CollectionReference, Provider, ProviderTrackMetadata,
+    CollectionReference, Provider,
 };
+use sumi_application::track_metadata::ProviderTrackMetadata;
 
 impl SearchView {
     pub(crate) fn probe_load_more(&mut self, cx: &mut Context<Self>) {
@@ -132,11 +133,13 @@ fn search_results_fixture(
             .map(|(index, title)| {
                 let local_id = 910_000 + index as u64;
                 let id = match provider {
-                    Provider::Ncm => sumi_app::TrackId::Ncm(local_id),
-                    Provider::Qq => sumi_app::TrackId::from_parts("qq", &format!("{local_id:014}"))
-                        .expect("fixed QQ fixture identity is valid"),
+                    Provider::Ncm => sumi_application::TrackId::Ncm(local_id),
+                    Provider::Qq => {
+                        sumi_application::TrackId::from_parts("qq", &format!("{local_id:014}"))
+                            .expect("fixed QQ fixture identity is valid")
+                    }
                     Provider::Kugou => {
-                        sumi_app::TrackId::from_parts("kugou", &format!("{local_id:032x}"))
+                        sumi_application::TrackId::from_parts("kugou", &format!("{local_id:032x}"))
                             .expect("fixed Kugou fixture identity is valid")
                     }
                 };
@@ -153,6 +156,7 @@ fn search_results_fixture(
                 )
                 .expect("fixed album fixture identity is valid");
                 CatalogEntry::Track(CatalogTrack {
+                    ncm: None,
                     id,
                     title: title.into(),
                     artists: vec![CollectionReference {

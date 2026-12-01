@@ -3663,6 +3663,8 @@ impl Window {
         #[cfg(feature = "profiler")]
         let frame_dirty = self.invalidator.take_frame_dirty();
         #[cfg(feature = "profiler")]
+        let _foreground_turn = profiler::journal::foreground_turn();
+        #[cfg(feature = "profiler")]
         self.window_profiler.begin_draw();
 
         // Set up the per-App arena for element allocation during this draw.
@@ -5874,6 +5876,8 @@ impl Window {
     #[profiling::function]
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
         #[cfg(feature = "profiler")]
+        let _foreground_turn = profiler::journal::foreground_turn();
+        #[cfg(feature = "profiler")]
         self.window_profiler.begin_input(event.kind_name());
         let update_count_before = self.invalidator.update_count();
         // Track input modality for focus-visible styling and hover suppression.
@@ -6803,6 +6807,8 @@ impl Window {
         {
             for listener in &global_listeners {
                 #[cfg(feature = "profiler")]
+                let _foreground_turn = profiler::journal::foreground_turn();
+                #[cfg(feature = "profiler")]
                 self.window_profiler.begin_action_handler(action, cx);
                 listener(action.as_any(), DispatchPhase::Capture, cx);
                 #[cfg(feature = "profiler")]
@@ -6837,6 +6843,8 @@ impl Window {
                 let any_action = action.as_any();
                 if action_type == any_action.type_id() {
                     #[cfg(feature = "profiler")]
+                    let _foreground_turn = profiler::journal::foreground_turn();
+                    #[cfg(feature = "profiler")]
                     self.window_profiler.begin_action_handler(action, cx);
                     listener(any_action, DispatchPhase::Capture, self, cx);
                     #[cfg(feature = "profiler")]
@@ -6861,6 +6869,8 @@ impl Window {
                 if action_type == any_action.type_id() {
                     cx.propagate_event = false; // Actions stop propagation by default during the bubble phase
                     #[cfg(feature = "profiler")]
+                    let _foreground_turn = profiler::journal::foreground_turn();
+                    #[cfg(feature = "profiler")]
                     self.window_profiler.begin_action_handler(action, cx);
                     listener(any_action, DispatchPhase::Bubble, self, cx);
                     #[cfg(feature = "profiler")]
@@ -6881,6 +6891,8 @@ impl Window {
             for listener in global_listeners.iter().rev() {
                 cx.propagate_event = false; // Actions stop propagation by default during the bubble phase
 
+                #[cfg(feature = "profiler")]
+                let _foreground_turn = profiler::journal::foreground_turn();
                 #[cfg(feature = "profiler")]
                 self.window_profiler.begin_action_handler(action, cx);
                 listener(action.as_any(), DispatchPhase::Bubble, cx);

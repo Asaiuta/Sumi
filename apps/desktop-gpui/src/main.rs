@@ -11,7 +11,16 @@ macro_rules! probe_content {
     ($view:ty, |$this:ident| $state:expr) => {
         #[cfg(all(windows, feature = "native-probe"))]
         impl crate::native_probe::Content for $view {
-            fn content(&self) -> (bool, bool, bool) {
+            fn content(&self, _: &gpui_kit::App) -> (bool, bool, bool) {
+                let $this = self;
+                $state
+            }
+        }
+    };
+    ($view:ty, |$this:ident, $cx:ident| $state:expr) => {
+        #[cfg(all(windows, feature = "native-probe"))]
+        impl crate::native_probe::Content for $view {
+            fn content(&self, $cx: &gpui_kit::App) -> (bool, bool, bool) {
                 let $this = self;
                 $state
             }
@@ -24,7 +33,6 @@ mod actions;
 mod assets;
 mod background;
 mod batch_toolbar;
-mod client;
 mod close;
 mod cloud;
 mod collections;
@@ -85,12 +93,13 @@ mod queue;
 mod recent;
 mod recognition;
 mod recommendations;
-mod remote;
 mod render_probe;
 mod runtime;
 mod search;
 mod select_field;
 mod selection;
+mod service_adapter;
+mod service_config;
 mod settings;
 mod shell;
 mod shortcuts;
@@ -135,7 +144,11 @@ struct Desktop {
     _probe_actions: Option<Task<()>>,
 }
 impl Desktop {
-    fn new(client: Arc<client::Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        client: Arc<service_adapter::Client>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         feedback::connect(client.feedback.clone(), window, cx);
         client.configure_lyrics(&cx.global::<preferences::Preferences>().local_lyrics);
         let lyric_client = client.clone();

@@ -9,7 +9,7 @@ use crate::{
 };
 use gpui_kit::base::Button;
 use gpui_kit::prelude::FluentBuilder;
-use sumi_app::application::downloads::{Action, DownloadJob, DownloadPage, Status};
+use sumi_application::application::downloads::{Action, DownloadJob, DownloadPage, Status};
 
 const PAGE_SIZE: usize = 200;
 
@@ -287,7 +287,7 @@ impl DownloadsView {
                         .await?;
                     let count = page.jobs.len();
                     paths.extend(page.jobs.into_iter().filter_map(|job| job.file_path).map(
-                        |path| sumi_app::application::queue::QueueSource {
+                        |path| sumi_application::application::queue::QueueSource {
                             path: path.to_string_lossy().into_owned(),
                             source_key: None,
                         },
@@ -346,10 +346,10 @@ impl DownloadsView {
                     .text_color(rgb(colors.muted))
                     .child(crate::track_row::quality_tag(
                         quality_label.to_owned(),
-                        if matches!(
-                            job.actual_quality.as_deref().unwrap_or(&job.quality),
-                            "lossless" | "hires"
-                        ) {
+                        if job
+                            .actual_quality
+                            .is_some_and(|quality| quality.is_lossless())
+                        {
                             tokens::WARNING
                         } else {
                             colors.muted
@@ -357,19 +357,22 @@ impl DownloadsView {
                     ))
                     .child(div().truncate().child(label(job.track.artist.clone()))),
             )
-            .when_some(job.error.as_ref().or(job.warning.as_ref()), |el, error| {
-                el.child(
-                    div()
-                        .truncate()
-                        .text_size(px(11.))
-                        .text_color(rgb(if job.error.is_some() {
-                            tokens::ERROR
-                        } else {
-                            tokens::WARNING_INK
-                        }))
-                        .child(label(crate::i18n::diagnostic(error))),
-                )
-            })
+            .when_some(
+                job.status.error().or(job.warning.as_deref()),
+                |el, error| {
+                    el.child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(rgb(if job.status.error().is_some() {
+                                tokens::ERROR
+                            } else {
+                                tokens::WARNING_INK
+                            }))
+                            .child(label(crate::i18n::diagnostic(error))),
+                    )
+                },
+            )
     }
 
     fn row_actions(
@@ -379,12 +382,12 @@ impl DownloadsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let id = job.id;
-        let action = match job.status {
+        let action = match &job.status {
             Status::Queued | Status::Downloading => {
                 Some(("assets.pause", Icon::Pause, Action::Pause))
             }
             Status::Paused => Some(("downloads.resume", Icon::Play, Action::Resume)),
-            Status::Failed | Status::Cancelled => {
+            Status::Failed { .. } | Status::Cancelled => {
                 Some(("cloud.retry", Icon::Refresh, Action::Retry))
             }
             Status::Done => None,
@@ -441,7 +444,7 @@ impl DownloadsView {
         }
         if matches!(
             job.status,
-            Status::Done | Status::Failed | Status::Cancelled
+            Status::Done | Status::Failed { .. } | Status::Cancelled
         ) {
             actions.push(
                 ActionButton::new(
@@ -626,15 +629,10 @@ impl DownloadsView {
     fn row(&self, index: usize, job: &DownloadJob, window: &Window, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::colors(cx);
         let id = job.id;
-        let quality = job.actual_quality.as_deref().unwrap_or(&job.quality);
-        let quality_label = match quality {
-            "standard" => "LQ",
-            "higher" => "SQ",
-            "exhigh" => "HQ",
-            "lossless" => "Lossless",
-            "hires" => "Hi-Res",
-            other => other,
-        };
+        let quality_label = job
+            .actual_quality
+            .map(super::stream_quality_label)
+            .unwrap_or_else(|| super::preference_label(job.quality));
         let artwork = job
             .track
             .cover_url
@@ -642,12 +640,12 @@ impl DownloadsView {
             .and_then(|url| self.client.covers.get(url, 48., window))
             .map(|image| img(image).size(px(48.)).rounded(px(8.)).into_any_element())
             .unwrap_or_else(|| crate::theme::cover(48., 8.).into_any_element());
-        let state = match job.status {
+        let state = match &job.status {
             Status::Queued => crate::tr!("downloads.waiting_to_download"),
             Status::Downloading => crate::tr!("downloads.downloading"),
             Status::Paused => crate::tr!("downloads.paused"),
             Status::Done => crate::tr!("downloads.completed"),
-            Status::Failed => crate::tr!("downloads.download_failed"),
+            Status::Failed { .. } => crate::tr!("downloads.download_failed"),
             Status::Cancelled => crate::tr!("downloads.canceled"),
         };
         let details = self.row_details(job, quality_label, colors);
@@ -661,7 +659,7 @@ impl DownloadsView {
                     if event.click_count() == 2
                         && let Some(path) = &path
                     {
-                        client.send(crate::client::Command::Load {
+                        client.send(crate::service_adapter::Command::Load {
                             path: path.to_string_lossy().into_owned(),
                             source_key: None,
                         });

@@ -16,31 +16,26 @@ impl LikedView {
         };
         self.selection.summarize(selected);
     }
-    fn row_key(&self, row: usize) -> Option<SelectionKey> {
+    fn row_key(&self, row: usize) -> SelectionKey {
         let index = self.visible[row];
         if self.online {
-            self.remote[index].id.track().map(SelectionKey::Online)
+            SelectionKey::Online(self.remote[index].id)
         } else {
-            Some(SelectionKey::Local(
-                self.snapshot.catalog.library.tracks[index].track_key,
-            ))
+            SelectionKey::Local(self.snapshot.catalog.library.tracks[index].track_key)
         }
     }
     pub(super) fn row_selected(&self, row: usize) -> bool {
-        self.row_key(row)
-            .is_some_and(|id| self.selection.contains(id))
+        self.selection.contains(self.row_key(row))
     }
     fn selected_ids(&self) -> Vec<TrackRef> {
         (0..self.visible.len())
             .filter(|&row| self.row_selected(row))
-            .filter_map(|row| {
+            .map(|row| {
                 let index = self.visible[row];
                 if self.online {
-                    self.remote[index].id.track().map(TrackRef::Online)
+                    TrackRef::Online(self.remote[index].id)
                 } else {
-                    Some(TrackRef::Local(
-                        self.snapshot.catalog.library.tracks[index].media_id.clone(),
-                    ))
+                    TrackRef::Local(self.snapshot.catalog.library.tracks[index].media_id.clone())
                 }
             })
             .collect()
@@ -59,9 +54,7 @@ impl LikedView {
             .collect()
     }
     pub(super) fn toggle_row(&mut self, row: usize, cx: &mut Context<Self>) {
-        if let Some(id) = self.row_key(row) {
-            self.selection.toggle_visible(id);
-        }
+        self.selection.toggle_visible(self.row_key(row));
         cx.notify();
     }
     fn enqueue_selected_next(&mut self, cx: &mut Context<Self>) {
@@ -111,7 +104,7 @@ impl LikedView {
             .visible
             .iter()
             .map(|&i| &self.remote[i])
-            .filter(|track| track.id.track().is_some_and(|id| ids.contains(&id)))
+            .filter(|track| ids.contains(&track.id))
             .map(|track| track.as_ref().clone())
             .collect();
         self.prepare = crate::online_playback::queue_task(
@@ -230,19 +223,17 @@ impl LikedView {
                 if self.online {
                     let tracks = (0..self.visible.len())
                         .filter(|&row| self.row_selected(row))
-                        .filter_map(|row| crate::downloads::track(&self.remote[self.visible[row]]))
+                        .map(|row| crate::downloads::track(&self.remote[self.visible[row]]))
                         .collect();
                     crate::downloads::enqueue(tracks, None, cx);
                 }
             }
             Action::SelectAll | Action::Invert => {
-                let keys = self.visible.iter().filter_map(|&index| {
+                let keys = self.visible.iter().map(|&index| {
                     if self.online {
-                        self.remote[index].id.track().map(SelectionKey::Online)
+                        SelectionKey::Online(self.remote[index].id)
                     } else {
-                        Some(SelectionKey::Local(
-                            self.snapshot.catalog.library.tracks[index].track_key,
-                        ))
+                        SelectionKey::Local(self.snapshot.catalog.library.tracks[index].track_key)
                     }
                 });
                 if action == Action::SelectAll {

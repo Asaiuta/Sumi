@@ -5,7 +5,7 @@ use std::{
     net::TcpStream,
     time::{Duration, Instant},
 };
-use sumi_app::application::{AppOptions, AppRuntime};
+use sumi_application::application::{AppOptions, AppRuntime};
 
 fn port() -> u16 {
     TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -243,12 +243,14 @@ fn fixture_search_play_pause_seek_and_release() -> anyhow::Result<()> {
         .mcp
         .services
         .analysis()
-        .scan_library(sumi_app::application::analysis::LibraryScanRequest {
-            path: music.display().to_string(),
-            display_name: None,
-            source_key: None,
-            mode: Default::default(),
-        })
+        .scan_library(
+            sumi_application::application::analysis::LibraryScanRequest {
+                path: music.display().to_string(),
+                display_name: None,
+                source_key: None,
+                mode: Default::default(),
+            },
+        )
         .unwrap()
         .blocking_result()
         .unwrap();

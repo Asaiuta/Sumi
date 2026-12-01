@@ -1,8 +1,8 @@
 //! Shared main-thread actions. Window-owning input callbacks defer dispatch so
 //! view actions can borrow the main window through its handle.
 use crate::{
-    client::{Client, Command},
     model::Playback,
+    service_adapter::{Client, Command},
     shortcuts,
 };
 use gpui_kit::{AnyWindowHandle, App, Global, WeakEntity};
@@ -26,7 +26,7 @@ pub enum Action {
     SongComments {
         title: String,
         artist: String,
-        track_id: Option<sumi_app::TrackId>,
+        track_id: Option<sumi_application::TrackId>,
     },
     #[cfg(all(windows, feature = "native-probe"))]
     Probe(crate::native_probe::UiRequest),

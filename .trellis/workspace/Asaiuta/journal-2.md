@@ -1572,3 +1572,429 @@ Topics: [.trellis/spec/backend/quality-guidelines.md](../../spec/backend/quality
 ### Git Commits
 
 (No associated commits)
+
+
+## Session 107: 精简测试执行路径并补齐工具 CI
+<!-- trellis-session: v=3 fp=83cc0629b3882b52 -->
+
+**Date**: 2026-11-29
+**Task**: 精简测试执行路径并补齐工具 CI
+**Branch**: `master`
+
+### Summary
+
+确认不按测试数量整体删减。将全工作区测试与模块定向调试命令拆开，明确 Loom 是额外 feature 路径；性能工具 CI 接入现有 Python unittest，并移除不需要外部依赖安装的 npm ci。
+Topics: [docs/testing.md](../../../docs/testing.md)
+
+### Main Changes
+
+- 分离 workspace 全量回归、数据库/model 定向调试与 Loom 并发模型入口，避免同轮重复执行。
+- CI 运行原有 Python unittest；Node 测试无需 npm ci/Electron 包安装。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- tools/performance: npm test，13 passed。
+- tools/performance: python -B -m unittest discover -s native -p 'test_*.py' -v，49 passed。
+- Git diff --check 与 CI YAML 解析通过。
+
+### Next Steps
+
+- 视觉场景账号矩阵须先用截图确认非门控页面一致，再决定是否减项；保留超过 12 秒下载的闲置超时回归。
+
+
+## Session 108: 明确重构所有权与旧路径清理规则
+<!-- trellis-session: v=3 fp=ef44c8393341da56 -->
+
+**Date**: 2026-11-29
+**Task**: 明确重构所有权与旧路径清理规则
+**Branch**: `master`
+
+### Summary
+
+用户确认：AudioPlayer 尚未发布，重构应直接迁移在用调用方并删除旧路径，不保留兼容层。主代理负责架构决策和集成验收；先追踪实际调用与不变量，再选择单一所有者和最简单的状态表示，避免重复状态和并行实现。
+Topics: [.trellis/spec/backend/quality-guidelines.md](../../spec/backend/quality-guidelines.md)
+
+### Git Commits
+
+(No associated commits)
+
+
+## Session 109: 审计 GPUI vendor 平台与安全边界
+<!-- trellis-session: v=3 fp=1d2adccbef702f5a -->
+
+**Date**: 2026-11-30
+**Task**: 审计 GPUI vendor 平台与安全边界
+**Branch**: `master`
+
+### Summary
+
+用户确认保留曲库 revision-keyed 摘要缓存和无损迁移。审计并修复 vendored GPUI Windows IME 对齐/复制长度处理、全局合成 Alt 抢焦点、Windows panic stub、视觉测试上下文 raw-pointer 静态借用、窗口 tab 哈希顺序和本地 profiler turn/task accounting。Apple/Linux 后端也已迁移到同一个 guard；Windows、Apple 和 Linux 的任务计时均在 Rust unwind 时结算。WindowProfiler 活动栈和部分窗口状态不会自动回滚。
+Topics: [.trellis/spec/backend/database-guidelines.md](../../spec/backend/database-guidelines.md)
+
+### Main Changes
+
+- 保留 bounded catalog_revision 派生摘要缓存与 v2→v3 保数据迁移，记录这是用户选定的分页策略
+- Windows IME 缓冲改为对齐 u16 storage，并验证 API 实际复制字节数；移除无证据 black_box
+- 删除全局 SendInput Alt 脉冲，尊重 SetForegroundWindow 策略，失败时请求 attention；Windows 不支持隐藏其他应用时改为 no-op
+- 用所有者生命周期管理 VisualTestContext，并按 group id 排序窗口组遍历与合并
+- threaded、Windows、Apple 和 Linux dispatcher 使用任务计时 guard；嵌套 poll 退出时恢复外层计时。GPUI draw、input 和 action callback 使用 turn guard。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- gpui-pre-windows 32 项通过（含新增 IME 3 项）；系统剪贴板用例读回 None，单独排除后其余通过。
+- gpui-pre 的 turn unwind、嵌套 task unwind、tab 顺序和 visual context quit 回归均通过。vendor 独立测试缺两份上游字体和 util_macros，定向测试临时绕过了这些与用例无关的阻塞，随后恢复。
+- Windows 桌面端、服务端 all-targets 检查和使用本地 GPUI 的 gpui-base test-support 测试编译通过；Linux 后端无默认功能交叉检查通过。Apple 后端用临时空 Metal 产物做了 Rust 类型检查，未验证原生构建；桌面端 Linux 交叉检查受限于缺少 x86_64-linux-gnu-gcc。
+
+### Next Steps
+
+- 原生验收仍需覆盖 Windows 实际焦点/输入法和系统剪贴板、macOS Metal 构建和 Linux Wayland/X11 构建。
+
+
+## Session 110: 审计数据库错误与曲库热路径
+<!-- trellis-session: v=3 fp=0c7430866369a977 -->
+
+**Date**: 2026-11-30
+**Task**: 审计数据库错误与曲库热路径
+**Branch**: `master`
+
+### Summary
+
+核实八项数据库、曲库、扫描和解析报告；修复歌词队列读取错误吞没、曲库 watcher 根读取失败后退出、state_view 最佳努力补全静默错误、Lofty 错误丢弃、QQ 双次解析及行克隆等确定问题。统一 media item 投影和 CUE 物理记录的具名读取；减掉部分 CUE 和媒体身份查询。保留已确认的 catalog_revision 摘要缓存。DB 全域 Result<String> 尚未迁移，过滤/分组仍需全量快照；metadata 完整性标记与失败文件后续重试策略未更改。
+Topics: [.trellis/spec/backend/database-guidelines.md](../../spec/backend/database-guidelines.md)
+
+### Main Changes
+
+- lyrics current-track capture 用 QueueEntryReadError 传播 SQL/锁错误；新增缺失行与真实查询失败的 ticket 回归
+- watcher 复用单次 roots 查询，启动根扫描与 watcher 使用同一快照；根查询错误记录警告并重试
+- media_item 行读取改用共享 MEDIA_ITEM_COLUMNS + 显式 alias/name；summary 也用命名列，CUE physical metadata 用 named struct
+- QQ row 直接进原 parser，保留 size128/320/flac alias；一次解析算 rejected_count。Kugou artist 不再克隆整行，新增 author fallback 测试
+- CUE 扫描复用记录写入返回的 media_id；store_cue_sheet 每 FILE 查询并缓存 physical metadata，track reuse 而不重复 SQL；probe 写入与 seen 集合仍未批量化
+- record_media_stub identity lookup 从两次 SELECT 收成一次，并保留 legacy rename/merge 路径；canonical/legacy collision 检查不跳过
+- Lofty extraction 区分 open/read source error 与 no-tag，optional enrichment 记录警告；短轨筛选采用任一来源的 title
+- 将 crate 私有 Claude 设置移至 crate 根 .claude，删除验证为空的旧 Trellis task 目录树
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- sumi-app lib 869 tests: 864 passed, 0 failed, 5 ignored
+- 桌面与服务端 all-targets check、Rustfmt、git diff --check 通过
+
+### Next Steps
+
+- 若继续，按调用边界引入 DbError 并先迁移 media_items/library_media/library_memberships；downloads Result<String> 仍未 typed。优化过滤和分组前维持 Unicode 匹配、文件夹聚合，并用 10 万曲库基准量化收益
+
+
+## Session 111: 收敛数据库错误与扫描事务
+<!-- trellis-session: v=3 fp=b682327ff9402cd5 -->
+
+**Date**: 2026-11-30
+**Task**: 收敛数据库错误与扫描事务
+**Branch**: `master`
+
+### Summary
+
+继续完成 sumi-app 数据层重构：统一队列行/曲库/playlist/media metadata/download 关键服务路径的 source-preserving DbError；新增 v4 本地 probe failure/backoff 状态和 v2→v3→v4 数据保留迁移；CUE 按 FILE 复用物理信息并将 probe、虚拟行及 seen 写入单 sheet 事务，修复 legacy physical ID 的 cue_tracks 引用级联；WebDAV 元数据按上限批量写入；QQ/Kugou歌单直接解析，不再为每行构造规范化 Value；减少搜索过滤及分组记录克隆。全量 lib 测试、桌面/服务端 all-targets、rustfmt 与 diff check 通过。未执行曲库查询性能基准；筛选/分组仍物化全量摘要，queue_entries/runtime_state 等 DB 模块仍有 legacy String 错误边界。
+Topics: [.trellis/spec/backend/database-guidelines.md](../../spec/backend/database-guidelines.md)
+
+### Main Changes
+
+- DbError/DbResult保留 SQLite/JSON source 和锁错误；QueueEntryReadError 合并为 DbError，playlist、media metadata、downloads、library queries 关键调用路径完成迁移，保留 NotFound/Conflict/验证分类
+- 媒体 metadata 批写保持外层 transaction 与 per-row savepoint 错误区分；canonical/legacy merge 链保留源并 retarget cue_tracks.physical_media_id
+- schema v4 增加 root-scoped failed probe size/mtime/backoff；完整无 tag 读者成功算完成，增量扫描指纹相同退避、变化/Full 跳过退避，source_path presence 独立于 media_id，防止跨根意外 membership
+- CUE sheet 单独一个 IMMEDIATE transaction 写 probe/virtual rows/seen，锁内再次校验版本；stale cleanup 返回后在线程控制 lane 做播放清理，仅发生清理时发布通知
+- WebDAV扫描以500记录或64MiB上限批写，outer transaction 错误中止，row错误按partial继续并维护 seen顺序
+- QQ playlist uses endpoint-specific direct reader; Kugou resource/artist/playlist readers construct CatalogTrack directly with tests for alias precedence, invalid authors, ID/duration/quality/cover. No generic JSON adapter.
+- filtered/group queries reduce intermediate cloning but still materialize visible summaries; Unicode lowercase field-boundary search preserved in reusable buffer
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- sumi-app lib: 883 passed, 0 failed, 5 ignored
+- check --locked -p sumi-desktop-gpui -p sumi-audio-server --all-targets passed; Rustfmt and git diff --check passed
+
+### Next Steps
+
+- 保持有界审查；若继续，先迁移 queue_entries/runtime_state 的具体错误边界，并对 filtered/group query 做 100k 语义差分与锁时/分配基准后再决定 SQL/UDF 下推
+
+
+## Session 112: 队列错误边界与曲库基准尝试
+<!-- trellis-session: v=3 fp=2e40f8d2329518c7 -->
+
+**Date**: 2026-11-30
+**Task**: 队列错误边界与曲库基准尝试
+**Branch**: `master`
+
+### Summary
+
+收尾队列列表、queue snapshot读写与cursor existence的DbError/DbResult边界，应用服务映射到AppError::Database，保留空队列、stale cursor和SQLite故障差别；新增测试覆盖缺行与source-bearing SQL错误。100k production-path ignored baseline测试已添加，debug profile两次运行都超过10分钟命令上限且没有输出stage timing，已停止进程并清理基准数据库；不能据此下推SQL或给性能数字。最后全量 lib 测试 885 passed/0 failed/6 ignored，GPUI+audio-server all-target check、fmt check、diff check通过。
+Topics: [.trellis/spec/backend/database-guidelines.md](../../spec/backend/database-guidelines.md)
+
+### Main Changes
+
+- queue_entry_exists/list_queue_entries/get_queue_snapshot/upsert_queue_snapshot 使用DbResult；队列服务传播AppError::Database，startup stale cursor仍为无恢复状态而DB failure作为启动故障传播
+- ignored 100k real-query test在debug profile超过10分钟无阶段输出；所有尝试进程/临时数据库已清理，无性能数据。将来需release/optimized profile加stage progress再测，现阶段不做SQL下推。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- sumi-app lib: 885 passed, 0 failed, 6 ignored; initial Windows file replacement failure was rerun alone and the full suite passed on repeat
+- check --locked -p sumi-desktop-gpui -p sumi-audio-server --all-targets passed; fmt --check and git diff --check passed
+
+### Next Steps
+
+- 如仍需定量决定曲库查询是否SQL化，优化manual 100k ignored test profile和阶段输出后再运行；当前可见摘要全量加载事实保持为未测风险，不宣称基准。
+
+
+## Session 113: 配置、队列与播放状态边界收尾
+<!-- trellis-session: v=3 fp=d634074e9dea674b -->
+
+**Date**: 2026-11-30
+**Task**: 配置、队列与播放状态边界收尾
+**Branch**: `master`
+
+### Summary
+
+将 standalone 配置改为 dotenv 后单次捕获 ProcessEnvironment；JSON 保持权威，环境值仅作为缺失/损坏 settings 的恢复默认。AudioSettingsCoordinator 写盘期间释放 state/player 锁，继续复用有序 control lane；Next 拆为 admission、ready/promotion、commit 阶段并将队列读路径错误类型化。区分 OutcomeUnknown 与 WorkerTerminated。播放快照在 gapless claim/swap/install 窗口省略 track identity 并置 track_identity_pending；修复 enrich 的路径/TrackId 校验。复审发现 `Installed→Withdrawn` 字段发布窗口会绕过相位检查，增加覆盖整个逐字段发布周期的 scoped atomic marker，并让事件读侧继续识别在途 transition；用可控交错测试验证半写期间隐藏身份、完成后读完整新身份，GPUI 不展示旧曲目。CUE anti-join 用物理媒体索引起查；100k production debug fixture 五样本：plain page warm p50 369ms、search 3.59s、artist groups 3.68s、snapshot helper 3.64s（不是独立 mutex 时间），首次 cold page 1.11s，进程 high-water 93,634,560 bytes。AppError::Failed(String) 仍留作未分类 legacy/player 字符串边界；不据 message 猜重试/不确定性，也未全仓移除。
+Topics: [.trellis/spec/backend/application-services.md](../../spec/backend/application-services.md), [.trellis/spec/backend/audio-settings-control-plane.md](../../spec/backend/audio-settings-control-plane.md), [.trellis/spec/backend/error-handling.md](../../spec/backend/error-handling.md), [.trellis/spec/backend/playback-publication.md](../../spec/backend/playback-publication.md), [.trellis/spec/backend/database-guidelines.md](../../spec/backend/database-guidelines.md)
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- cargo test --locked -p sumi-app --lib: 891 passed, 0 failed, 6 ignored; 首次全量遇到 Windows os error 1175 文件替换失败，隔离重跑通过，随后全量通过。
+- cargo check --locked -p sumi-desktop-gpui -p sumi-audio-server --all-targets；cargo fmt --all -- --check；git diff --check。
+- gapless Withdrawn 窗口确定性交错测试通过；GPUI pending-identity projection 定向测试通过（1 passed）。
+- 忽略的 100k 曲库 benchmark 完成；查询计划断言和队列 DB 边界测试通过。
+
+### Next Steps
+
+- 若继续删除 AppError::Failed(String)，先按真实 String 来源分组迁移底层 API 与调用者；不要批量改名或抹掉播放器、存储、worker panic 的来源语义。
+
+
+## Session 114: 迁移分析任务数据库错误类型
+<!-- trellis-session: v=3 fp=a5d65eaa7de1b11e -->
+
+**Date**: 2026-11-30
+**Task**: 迁移分析任务数据库错误类型
+**Branch**: `master`
+
+### Summary
+
+按“开始”选择一组集中且语义纯粹的 AppDatabase 字符串错误来源：analysis_tasks 数据库 API。recover_analysis_tasks、upsert、get 和 recent/list APIs 改为 DbResult，SQLite 查询/事务/锁错误保留 DbError 上下文与原 rusqlite source；AnalysisService task/list/persist 服务映射到 AppError::Database。存储任务 kind/status/result 的 domain/JSON 解码错误仍由 TaskRecord 转换层单独分类，避免把数据异常误标成 SQL 错误。更新错误处理规范并增加删表故障测试，验证读/写/列表/恢复均保留来源。
+Topics: [.trellis/spec/backend/error-handling.md](../../spec/backend/error-handling.md)
+
+### Main Changes
+
+- analysis_tasks.rs 错误路径改为 DbError/DbResult，迁移 AnalysisService 的真实服务边界。
+- 测试专门验证分析任务读、写、列表和恢复在 SQLite 故障时保留上下文与 source。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- cargo test --locked -p sumi-app --lib：892 passed, 0 failed, 6 ignored。
+- 受影响任务持久化/数据库错误测试及 application::analysis::tests 通过；desktop/audio-server all-target check、fmt check、git diff --check 通过。
+
+### Next Steps
+
+- 继续按底层返回源批量迁移明确的数据库 API；下一组从调用者少、无用户输入校验混合的 API 开始，避免将队列 placement/WebDAV 校验文本机械包装成 DbError。
+
+
+## Session 115: 迁移设备与 DSP 配置读取错误
+<!-- trellis-session: v=3 fp=bc76d8b5d5a26f28 -->
+
+**Date**: 2026-11-30
+**Task**: 迁移设备与 DSP 配置读取错误
+**Branch**: `master`
+
+### Summary
+
+依照只读 AppDatabase 错误盘点，第二批收敛 runtime_state 的两条纯读取路径：get_device_config/list_dsp_configs 现在返回 DbResult，EffectsService 传播 AppError::Database。确认 upsert_device_config/upsert_dsp_config 在仓库内无调用后删除未发布的死 API，不增加兼容包装；底层 schema 数据未删除。list_dsp_configs 对无效 JSON payload 仍按既有行为解码为 Null。新增测试覆盖空结果、原始 SQLite 错误与 malformed JSON fallback。
+Topics: [.trellis/spec/backend/error-handling.md](../../spec/backend/error-handling.md)
+
+### Main Changes
+
+- 删除无人调用的设备/DSP 配置写入 API；保留只读查询及持久化 schema。
+- 把两个只读查询及 EffectsService 的数据库错误映射切换到 DbError/AppError::Database。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- cargo test --locked -p sumi-app --lib：893 passed, 0 failed, 6 ignored。
+- runtime config 错误来源与 JSON fallback 测试通过；desktop/audio-server all-target check、fmt check、git diff --check 通过。
+
+### Next Steps
+
+- 继续优先迁移没有混合输入规则或文件副作用的 DB API；复杂队列/CUE/tag-edit 返回值需先拆清 domain 与 SQLite 错误。
+
+
+## Session 116: 代码品味重构与职责收敛
+<!-- trellis-session: v=3 fp=9ad7b7b8b4e877b1 -->
+
+**Date**: 2026-12-01
+**Task**: 代码品味重构与职责收敛
+**Branch**: `master`
+
+### Summary
+
+按职责边界完成一组结构重构：拆分播放 raw projection 与响应 DTO、将有限 EQ 与曲库根/队列来源状态类型化、收敛 Analysis Task 存储 codec、按真实调用方迁移 NCM catalog/cloud/playlist capability。移除 QueueEntryInput 原始字符串/布尔交叉状态并迁移消费者。账号远程流程因生命周期差异保持分离；TrackId SQL 拼接和 CUE 文件不做纯搬迁。
+Topics: [.trellis/spec/backend/quality-guidelines.md](../../spec/backend/quality-guidelines.md)
+
+### Main Changes
+
+- PlaybackSnapshot 从 player raw capture、AppState/DB enrichment 生成最终 DTO；持久化播放字段直接从 raw projection 构建。
+- TaskKind/TaskStatus 增加显式 storage codec；EQ、LibraryRoot 与 QueueEntryInput 用实际闭合集合的语义类型表达，边界 JSON/SQLite spellings 保持不变。
+- NCM 能力 API 分给 catalog/cloud/playlist service，复用一个 NcmRequestRunner；迁移当前 callers，旧合并入口不保留。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- scripts/cargo.ps1 test --locked -p sumi-app --lib：900 passed, 0 failed, 6 ignored。
+- scripts/cargo.ps1 check --locked --workspace --all-targets 通过；NCM 定向 92/92，队列/来源定向 19 项和 EQ/根类型定向测试通过。
+- cargo fmt --all -- --check 与 git diff --check 通过。
+
+### Next Steps
+
+- 后续只在有真实独立职责/调用边界时继续拆分；不要仅按文件长度搬代码，也不要为不可达状态加防御分支。
+
+
+## Session 117: 代码品味重构：明确职责与直接迁移
+<!-- trellis-session: v=3 fp=00fa239d7a11b6ba -->
+
+**Date**: 2026-12-01
+**Task**: 代码品味重构：明确职责与直接迁移
+**Branch**: `master`
+
+### Summary
+
+落实配置模型/环境/持久化/HTTP 职责分离，统一设置规则和下载完成语义，收窄诊断输入，由播放器拥有切歌身份发布；队列身份/状态和下载错误改为具名类型。保留本轮外的 AnalysisState 归属等后续范围。
+Topics: [docs/2026-12-01_code-quality-audit-report.md](../../../docs/2026-12-01_code-quality-audit-report.md), [.trellis/spec/backend/quality-guidelines.md](../../spec/backend/quality-guidelines.md)
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- 受影响三个包及测试目标 check 通过；106 项定向测试通过，1 项既有素材测试忽略；未运行全工作区测试。
+
+
+## Session 118: 完成代码品味追加重构 T8–T12
+<!-- trellis-session: v=3 fp=7486bc34001ed14d -->
+
+**Date**: 2026-12-01
+**Task**: 完成代码品味追加重构 T8–T12
+**Branch**: `master`
+
+### Summary
+
+按用户确认完成追加五项重构：分开持久化与临时音效命令，统一完整预览，公共平台协议独立归属，分析错误类型化，任务/扫描/WebDAV/播放后台操作归真实所有者。直接迁移调用方并删除旧接口；未提交 Git。
+Topics: [docs/2026-12-01_code-quality-audit-report.md](../../../docs/2026-12-01_code-quality-audit-report.md)
+
+### Main Changes
+
+- AnalysisRuntime 负责准入/超时/退出；TaskRegistry 负责恢复/持久化/保留/取消句柄；LibraryScans 负责调度与生命周期。
+- HTTP 完整 preview 与 transient saturation 为新契约；路由清单 137，旧写入口删除。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- 应用/HTTP/GPUI 含测试目标编译退出 0；应用定向测试 66 + HTTP 库测试 3，共 69 通过、0 失败。格式化与限定 diff check 通过。
+- HTTP binary 误选执行 0 项未计数，已改 --lib 验证。未跑全工作区测试或上游请求。证据在 .tmp/code-taste-followup-20261201/validation.json。
+
+
+## Session 119: 完成 T13–T19 代码品味职责重构
+<!-- trellis-session: v=3 fp=36be5b560f44b6fb -->
+
+**Date**: 2026-12-01
+**Task**: 完成 T13–T19 代码品味职责重构
+**Branch**: `master`
+
+### Summary
+
+统一 NCM 歌曲事实与酷狗质量/请求协议，桌面投影和分页归一；缓存清理归 CacheService，播放器保护来源；下载复用归 local_files，删除历史 Skip 旁路。直接迁移消费者，无兼容转发。
+Topics: [docs/2026-12-01_code-quality-audit-report.md](../../../docs/2026-12-01_code-quality-audit-report.md)
+
+### Main Changes
+
+- T13–T19 已实施，相关 backend/frontend spec 与审查报告同步；保留并行 dirty work，未提交。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- 87 项定向测试通过，0 失败，1 项既有媒体素材测试忽略；HTTP/GPUI/native-probe 测试目标编译、限定格式与差异检查通过。未访问上游或执行全库/真实设备/视觉验收。
+
+
+## Session 120: 完成 T20–T25 代码品味职责重构
+<!-- trellis-session: v=3 fp=3a5b9d96ce3f3a3b -->
+
+**Date**: 2026-12-01
+**Task**: 完成 T20–T25 代码品味职责重构
+**Branch**: `master`
+
+### Summary
+
+队列拥有跨平台输入、准备与提交；来源在存储边界类型化，元数据归共享领域模块。识曲独立于网易云账号生命周期，QQ协议归供应商，上传状态与进度各有所有者。旧入口和兼容转发删除。
+Topics: [docs/2026-12-01_code-quality-audit-report.md](../../../docs/2026-12-01_code-quality-audit-report.md)
+
+### Main Changes
+
+- T20–T25 已实施，相关 spec 与审查报告同步；保留既有 dirty work，未提交。队列 HTTP/native-probe 改 typed source，QQ envelope 明确校验，可选 NCM 映射失败保留识曲结果。
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- 应用103项与桌面10项定向测试，共113通过、0失败、0忽略。最终 HTTP/GPUI/native-probe 测试目标编译、限定格式和差异检查通过；未访问上游或运行全库/设备/视觉验收。证据 .tmp/code-taste-fourth-20261201/validation.json。
+
+
+## Session 121: 文档规则也接受设计审查
+<!-- trellis-session: v=3 fp=d718900d70edce09 -->
+
+**Date**: 2026-12-01
+**Task**: 文档规则也接受设计审查
+**Branch**: `master`
+
+### Summary
+
+用户确认：文档规定不合理时可以废弃。已将该判断原则补入现有质量规范；具体实现变更仍按实际完成状态记录。
+Topics: [.trellis/spec/backend/quality-guidelines.md](../../spec/backend/quality-guidelines.md)
+
+### Git Commits
+
+(No associated commits)

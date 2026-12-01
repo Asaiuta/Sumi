@@ -2,8 +2,8 @@
 use crate::assets::Icon;
 use crate::theme::tokens;
 use crate::{
-    client::{Client, Command},
     controls::{reveal, tint},
+    service_adapter::{Client, Command},
     theme::{app_font, circle},
     value_slider::{
         SliderKind, SliderStyle, ValueSlider, volume_gain as gain, volume_position as position,

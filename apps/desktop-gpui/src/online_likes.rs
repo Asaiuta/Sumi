@@ -11,7 +11,7 @@ use std::{
         mpsc::{self, SyncSender},
     },
 };
-use sumi_app::{TrackId, application::AppServices};
+use sumi_application::{TrackId, application::AppServices};
 
 #[derive(Clone, Default)]
 pub struct Snapshot {
@@ -171,14 +171,14 @@ impl OnlineLikes {
 }
 fn run(app: &AppServices, user: u64, previous: &Snapshot, job: Job) -> Result<Vec<TrackId>> {
     match job {
-        Job::Refresh => Ok(app.ncm().account_liked_ids(user)?.blocking_result()?),
+        Job::Refresh => Ok(app.ncm_cloud().account_liked_ids(user)?.blocking_result()?),
         Job::Toggle(id) => {
             ensure!(
                 previous.ready,
                 crate::tr!("likes.the_liked_list_has_not_loaded_yet_try_again_shortly")
             );
             let liked = !previous.members.contains(&id);
-            app.ncm()
+            app.ncm_cloud()
                 .set_online_liked(user, id, liked)?
                 .blocking_result()?;
             let mut ids = previous.ordered.clone();
@@ -193,7 +193,7 @@ fn run(app: &AppServices, user: u64, previous: &Snapshot, job: Job) -> Result<Ve
 }
 pub fn button(
     id: impl Into<gpui_kit::ElementId>,
-    client: &Arc<crate::client::Client>,
+    client: &Arc<crate::service_adapter::Client>,
     song: TrackId,
     edge: f32,
     glyph: f32,

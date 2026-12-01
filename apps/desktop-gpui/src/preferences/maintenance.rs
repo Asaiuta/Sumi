@@ -6,8 +6,8 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
 };
-use sumi_app::{
-    application::cache_usage::CacheUsage,
+use sumi_application::{
+    application::cache::clear_offline,
     runtime::{FILE_ONLINE_SETTINGS, RuntimePaths},
 };
 
@@ -156,7 +156,7 @@ pub fn prepare(paths: &mut RuntimePaths) -> Result<()> {
                 if let Some(path) = &next {
                     claim(path, &data)?;
                 }
-                CacheUsage::clear_offline(&paths.cache_dir)?;
+                clear_offline(&paths.cache_dir)?;
                 match &next {
                     Some(path) => json_store::write(&location, path)?,
                     None => remove_file(&location)?,
@@ -176,7 +176,7 @@ pub fn prepare(paths: &mut RuntimePaths) -> Result<()> {
                 remove_file(path)?;
             }
             if matches!(action, Action::ClearData) {
-                CacheUsage::clear_offline(&paths.cache_dir)?;
+                clear_offline(&paths.cache_dir)?;
                 for database in [&paths.app_db_path, &paths.loudness_db_path] {
                     for suffix in ["-wal", "-shm", "-journal", ""] {
                         let mut name = database.as_os_str().to_os_string();
@@ -207,7 +207,7 @@ pub fn prepare(paths: &mut RuntimePaths) -> Result<()> {
 mod tests {
     use super::*;
     use crate::preferences::Preferences;
-    use sumi_app::{application::online::OnlineSettings, config::EngineSettings};
+    use sumi_application::{application::online::OnlineSettings, config::EngineSettings};
 
     fn fixture() -> (PathBuf, RuntimePaths) {
         let root = std::env::temp_dir().join(format!("sumi-maintenance-{}", rand::random::<u64>()));
@@ -255,7 +255,7 @@ mod tests {
             device_id: Some(7),
             ..EngineSettings::application_defaults()
         };
-        base.save(&paths.settings_path).unwrap();
+        sumi_application::settings::save(&paths.settings_path, &base).unwrap();
         let original = fs::read(&paths.settings_path).unwrap();
         for (field, invalid) in [
             ("preferences", serde_json::json!({"cover_ratio": 8})),
@@ -282,7 +282,7 @@ mod tests {
         fs::remove_dir(data.join(FILE_ONLINE_SETTINGS)).unwrap();
         prepare(&mut paths).unwrap();
         assert!(!data.join(PENDING).exists());
-        let saved = EngineSettings::load_with_defaults(&paths.settings_path, base).unwrap();
+        let saved = sumi_application::settings::load_or_create(&paths.settings_path, base).unwrap();
         assert_eq!((saved.volume, saved.device_id), (0.25, Some(7)));
         assert!(
             json_store::read_optional::<OnlineSettings>(&data.join(FILE_ONLINE_SETTINGS), LIMIT)

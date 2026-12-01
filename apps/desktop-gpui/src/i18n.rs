@@ -152,7 +152,7 @@ impl std::error::Error for Message {}
 /// Translate the typed service category at the presentation boundary. Diagnostic
 /// details and external messages are bounded literals, never catalog identities.
 pub fn error(error: &(impl std::fmt::Display + std::any::Any)) -> Message {
-    use sumi_app::application::AppError;
+    use sumi_application::application::AppError;
     let any = error as &dyn std::any::Any;
     if let Some(message) = any.downcast_ref::<Message>() {
         return message.clone();
@@ -180,7 +180,9 @@ pub fn error(error: &(impl std::fmt::Display + std::any::Any)) -> Message {
         Some(AppError::Unauthorized(_)) => "error.unauthorized",
         Some(AppError::RateLimited(_)) => "error.rate_limited",
         Some(AppError::Upstream(_)) => "error.upstream",
-        Some(AppError::QueueEntryRead(_) | AppError::Failed(_)) | None => "error.failed",
+        Some(AppError::OutcomeUnknown(_)) => "error.outcome_unknown",
+        Some(AppError::Database(_) | AppError::Failed(_) | AppError::WorkerTerminated(_))
+        | None => "error.failed",
     };
     if matches!(
         service,
@@ -197,6 +199,7 @@ pub fn error(error: &(impl std::fmt::Display + std::any::Any)) -> Message {
             | AppError::Unauthorized(value)
             | AppError::RateLimited(value)
             | AppError::Upstream(value)
+            | AppError::OutcomeUnknown(value)
             | AppError::Failed(value),
         ) => value.clone(),
         _ => error.to_string(),
@@ -247,8 +250,10 @@ pub fn diagnostic(value: &str) -> Message {
     Message::Diagnostic(diagnostic_detail(value))
 }
 
-pub fn fm_category(category: sumi_app::application::ncm::radio::SceneCategory) -> &'static str {
-    use sumi_app::application::ncm::radio::SceneCategory;
+pub fn fm_category(
+    category: sumi_application::application::ncm::radio::SceneCategory,
+) -> &'static str {
+    use sumi_application::application::ncm::radio::SceneCategory;
     match category {
         SceneCategory::Activities => crate::tr!("fm.category_activities"),
         SceneCategory::Mood => crate::tr!("fm.category_mood"),
@@ -425,7 +430,7 @@ mod tests {
         assert_eq!(message.render(Locale::English), "Tracks: 12");
         let user = Message::Literal("播放 · settings.interface_language".into());
         assert_eq!(user.render(Locale::Chinese), user.render(Locale::English));
-        let failure = error(&sumi_app::application::AppError::Busy)
+        let failure = error(&sumi_application::application::AppError::Busy)
             .context("cloud.matching_failed", "detail");
         assert!(failure.render(Locale::English).contains("busy"));
         assert!(failure.render(Locale::Chinese).contains("稍后"));
@@ -449,8 +454,22 @@ mod tests {
     }
 
     #[test]
+    fn unknown_remote_outcome_keeps_its_distinct_category() {
+        use sumi_application::application::AppError;
+        let message = error(&AppError::OutcomeUnknown(
+            "NCM update may have committed".into(),
+        ));
+        assert!(
+            message
+                .render(Locale::English)
+                .contains("outcome is unknown")
+        );
+        assert!(message.render(Locale::Chinese).contains("操作结果未知"));
+    }
+
+    #[test]
     fn typed_service_errors_keep_their_category_through_anyhow() {
-        use sumi_app::application::AppError;
+        use sumi_application::application::AppError;
         let failure = anyhow::Error::from(AppError::Busy).context("Refreshing library");
         let message = error(&failure);
         assert_eq!(message, Message::Key("error.busy"));

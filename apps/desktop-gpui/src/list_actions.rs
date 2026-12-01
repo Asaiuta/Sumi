@@ -3,9 +3,9 @@
 pub(crate) mod probe;
 use crate::model::TrackPresentation as _;
 use crate::{
-    client::{Client, Command},
     local_actions::Operation,
     selection::TrackRef,
+    service_adapter::{Client, Command},
 };
 use gpui_kit::*;
 use std::sync::Arc;
@@ -18,7 +18,7 @@ pub struct Target {
     pub item: Option<TrackRef>,
     pub path: Option<String>,
     pub playlist: Option<String>,
-    pub online: Option<sumi_app::application::ncm::browse::Entry>,
+    pub online: Option<sumi_application::application::catalog::CatalogTrack>,
     pub can_edit_metadata: bool,
     pub can_delete_file: bool,
 }
@@ -26,7 +26,7 @@ impl Target {
     pub fn local(track: &crate::model::Track) -> Self {
         let (path, is_cue_track) = track
             .source_path
-            .split_once(sumi_app::cue_sheet::VIRTUAL_SOURCE_MARKER)
+            .split_once(sumi_application::cue_sheet::VIRTUAL_SOURCE_MARKER)
             .map_or((track.source_path.as_str(), false), |(path, _)| {
                 (path, true)
             });
@@ -44,12 +44,12 @@ impl Target {
             can_delete_file: !is_cue_track,
         }
     }
-    pub fn online(track: &crate::ncm::Entry) -> Self {
+    pub fn online(track: &sumi_application::application::catalog::CatalogTrack) -> Self {
         Self {
-            title: track.name.clone(),
-            artist: track.artist.clone(),
-            artwork_key: track.cover.clone(),
-            item: track.id.track().map(TrackRef::Online),
+            title: track.title.clone(),
+            artist: track.artist_names(),
+            artwork_key: track.artwork_url.clone(),
+            item: Some(TrackRef::Online(track.id)),
             path: None,
             playlist: None,
             online: Some(track.clone()),
@@ -153,7 +153,7 @@ impl ListActions {
                     crate::actions::Action::Navigate(crate::navigation::Route::Search(
                         target.title,
                         crate::ncm::Kind::Song,
-                        sumi_app::application::catalog::Provider::Ncm,
+                        sumi_application::application::catalog::Provider::Ncm,
                     ))
                 };
                 cx.defer(move |cx| crate::actions::dispatch(action, cx));
@@ -172,7 +172,7 @@ impl ListActions {
     }
     fn enqueue(
         &mut self,
-        entry: sumi_app::application::ncm::browse::Entry,
+        entry: sumi_application::application::catalog::CatalogTrack,
         cx: &mut Context<Self>,
     ) {
         if self.work.is_some() {
@@ -202,11 +202,11 @@ impl ListActions {
         let work = cx.background_executor().spawn(async move {
             app.queue()
                 .insert(
-                    vec![sumi_app::application::queue::QueueSource {
+                    vec![sumi_application::application::queue::QueueSource {
                         path,
                         source_key: None,
                     }],
-                    sumi_app::app_database::QueuePlacement::Next,
+                    sumi_application::app_database::QueuePlacement::Next,
                 )?
                 .result()
                 .await

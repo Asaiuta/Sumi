@@ -1,12 +1,14 @@
 use super::*;
-use sumi_app::application::ncm::{browse::Entry, daily::DailyRequest, queue::QueueAction};
+use sumi_application::application::{
+    catalog::CatalogTrack, ncm::daily::DailyRequest, queue::QueueAction,
+};
 
 pub(super) struct OnlineHero {
     pub user: u64,
     pub revision: u64,
     pub liked: bool,
     pub total: usize,
-    pub tracks: Vec<Entry>,
+    pub tracks: Vec<CatalogTrack>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,7 +59,7 @@ impl HomeView {
                     {
                         // Retain a bounded preview; remaining identities resolve only when played.
                         let ids = likes.ordered.iter().take(50).copied().collect();
-                        app.ncm()
+                        app.ncm_catalog()
                             .account_song_details(user, ids)?
                             .result()
                             .await
@@ -87,7 +89,8 @@ impl HomeView {
             }
         });
         self.hero_task = Some(cx.spawn(async move |this, cx| {
-            let result: Result<Option<OnlineHero>, sumi_app::application::AppError> = work.await;
+            let result: Result<Option<OnlineHero>, sumi_application::application::AppError> =
+                work.await;
             let _ = this.update(cx, |this, cx| {
                 this.hero_task = None;
                 this.sync_account();
@@ -121,14 +124,14 @@ impl HomeView {
         let work = cx.background_executor().spawn(async move {
             if let Some(likes) = likes.filter(|likes| likes.user == Some(user)) {
                 let known: std::collections::HashSet<_> =
-                    tracks.iter().filter_map(|track| track.id.track()).collect();
+                    tracks.iter().map(|track| track.id).collect();
                 tracks.extend(
                     likes
                         .ordered
                         .iter()
                         .filter(|id| !known.contains(id))
                         .copied()
-                        .map(Entry::unresolved),
+                        .map(CatalogTrack::unresolved),
                 );
             }
             if !client.online_preparation_current(generation) {
@@ -136,11 +139,18 @@ impl HomeView {
             }
             client
                 .services
-                .ncm()
+                .queue()
                 .queue_tracks(
-                    Some(user),
-                    revision,
-                    tracks,
+                    tracks
+                        .into_iter()
+                        .map(CatalogTrack::into_queue_track)
+                        .collect(),
+                    Some(
+                        sumi_application::application::ncm::types::NcmAccountIdentity {
+                            user_id: Some(user),
+                            revision,
+                        },
+                    ),
                     if append {
                         QueueAction::Next
                     } else {
@@ -151,7 +161,7 @@ impl HomeView {
                 .await
         });
         self.hero_action = Some(cx.spawn(async move |this, cx| {
-            let result: Result<(), sumi_app::application::AppError> = work.await;
+            let result: Result<(), sumi_application::application::AppError> = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.hero_action = None;
                 if let Err(error) = result {

@@ -68,13 +68,13 @@ pub(super) fn execute(
         )?,
         Command::LibraryRoots => json!({
             "roots": app.library().roots()?.blocking_result()?,
-            "tasks": app.analysis().tasks(Some(sumi_app::application::analysis::tasks::TaskKind::LibraryScan), 500)?.blocking_result()?,
+            "tasks": app.analysis().tasks(Some(sumi_application::application::analysis::tasks::TaskKind::LibraryScan), 500)?.blocking_result()?,
             "settings": app.library().scan_settings()?.blocking_result()?,
         }),
         Command::WebdavSource { base_url } => {
             let source = app
                 .webdav()
-                .save(sumi_app::application::webdav::SaveSource {
+                .save(sumi_application::application::webdav::SaveSource {
                     source_key: "fixture".into(),
                     display_name: Some("WebDAV fixture".into()),
                     base_url,
@@ -89,7 +89,7 @@ pub(super) fn execute(
             scan_on_startup,
             watch_folders,
         } => json!({
-            "settings": app.library().save_scan_settings(sumi_app::application::library::LibraryScanSettings { scan_on_startup, watch_folders })?.blocking_result()?,
+            "settings": app.library().save_scan_settings(sumi_application::application::library::LibraryScanSettings { scan_on_startup, watch_folders })?.blocking_result()?,
         }),
         Command::Rescan { root_id, mode } => {
             json!({"task": app.analysis().rescan_library(root_id, mode)?.blocking_result()?})
@@ -99,10 +99,10 @@ pub(super) fn execute(
                 .analysis()
                 .cancel(
                     task_id,
-                    sumi_app::application::analysis::tasks::TaskKind::LibraryScan,
+                    sumi_application::application::analysis::tasks::TaskKind::LibraryScan,
                 )?
                 .blocking_result()?;
-            json!({"canceled": canceled == sumi_app::application::analysis::tasks::CancelResult::Canceled})
+            json!({"canceled": canceled == sumi_application::application::analysis::tasks::CancelResult::Canceled})
         }
         Command::RemoveRoot { root_id } => {
             app.library().delete_root(root_id)?.blocking_result()?;
@@ -270,7 +270,7 @@ fn visual_account(app: &AppServices, signed_in: bool) -> Result<Value> {
         let snapshot = accounts.snapshot()?.blocking_result()?;
         if snapshot.active_user_id.is_none() {
             accounts
-                .save(sumi_app::app_database::NcmAccountUpsert {
+                .save(sumi_application::app_database::NcmAccountUpsert {
                     user_id: 7,
                     nickname: Some("Local fixture".into()),
                     avatar_url: None,
@@ -295,7 +295,7 @@ fn queue_fixture(app: &AppServices, count: usize, current_path: String) -> Resul
         "Queue fixture count must be between 2 and 10,000"
     );
     let sources = (0..count)
-        .map(|index| sumi_app::application::queue::QueueSource {
+        .map(|index| sumi_application::application::queue::QueueSource {
             path: if index == 0 {
                 current_path.clone()
             } else {
@@ -324,7 +324,7 @@ fn queue_snapshot(app: &AppServices) -> Result<Value> {
         .map(|entry| {
             json!({
                 "entry_id": entry.entry_id,
-                "source_path": entry.source_path,
+                "source": entry.source,
                 "status": entry.status,
             })
         })
@@ -351,7 +351,7 @@ fn queue_frame_measure() -> Result<Value> {
 }
 
 fn ab_loop(app: &AppServices, a: f64, b: f64, enabled: bool) -> Result<Value> {
-    use sumi_app::application::playback::AbLoopAction;
+    use sumi_application::application::playback::AbLoopAction;
     let generation = app
         .playback()
         .snapshot()?
@@ -371,9 +371,9 @@ fn ab_loop(app: &AppServices, a: f64, b: f64, enabled: bool) -> Result<Value> {
 
 fn catalog_stream(
     app: &AppServices,
-    track_id: sumi_app::TrackId,
-    provider_metadata: sumi_app::application::catalog::ProviderTrackMetadata,
-    requested_level: Option<String>,
+    track_id: sumi_application::TrackId,
+    provider_metadata: sumi_application::track_metadata::ProviderTrackMetadata,
+    requested_level: Option<sumi_application::stream_quality::QualityPreference>,
 ) -> Result<Value> {
     let stream = app
         .catalog()
@@ -381,7 +381,7 @@ fn catalog_stream(
             track_id,
             Some(provider_metadata),
             requested_level,
-            sumi_app::application::jobs::Cancellation::default(),
+            sumi_application::application::jobs::Cancellation::default(),
         )?
         .blocking_result()?;
     Ok(json!({
@@ -393,8 +393,8 @@ fn catalog_stream(
 
 fn catalog_lyrics(
     app: &AppServices,
-    track_id: sumi_app::TrackId,
-    provider_metadata: sumi_app::application::catalog::ProviderTrackMetadata,
+    track_id: sumi_application::TrackId,
+    provider_metadata: sumi_application::track_metadata::ProviderTrackMetadata,
     title: String,
     artist: Option<String>,
     duration_secs: Option<f64>,
@@ -407,7 +407,7 @@ fn catalog_lyrics(
             title,
             artist,
             duration_secs,
-            sumi_app::application::jobs::Cancellation::default(),
+            sumi_application::application::jobs::Cancellation::default(),
         )?
         .blocking_result()?;
     Ok(json!({

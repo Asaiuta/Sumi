@@ -35,7 +35,7 @@ try {
 
     Push-Location $repoRoot
     try {
-        & cargo @arguments
+        & cargo.exe @arguments
         if ($LASTEXITCODE -ne 0) {
             throw "stage-windows-runtime failed with exit code $LASTEXITCODE"
         }

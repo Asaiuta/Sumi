@@ -8,8 +8,8 @@ pub use numeric::{NumericSlider, NumericSliderEvent};
 pub use primitive::Fill as SliderFill;
 
 use crate::{
-    client::{Client, Command},
     controls::{ease, tint},
+    service_adapter::{Client, Command},
 };
 use gpui_kit::{
     base::{

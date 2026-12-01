@@ -1133,6 +1133,7 @@
   "error.rate_limited": "服务请求过于频繁，请稍后重试：%{detail}",
   "error.upstream": "服务暂时不可用：%{detail}",
   "error.failed": "操作失败：%{detail}",
+  "error.outcome_unknown": "操作结果未知；请求可能已生效：%{detail}",
   "date.jan": "1月",
   "date.feb": "2月",
   "date.mar": "3月",

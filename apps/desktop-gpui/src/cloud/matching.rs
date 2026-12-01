@@ -1,14 +1,14 @@
 //! Cloud mutations share the catalogue's owner; the dialog retains only one page.
 use super::*;
 mod view;
-use sumi_app::{TrackId, application::ncm::types::CloudMatchRequest};
+use sumi_application::{TrackId, application::ncm::types::CloudMatchRequest};
 
 pub(super) struct MatchDialog {
-    source: Entry,
+    source: CatalogTrack,
     input: Entity<InputState>,
     focus: FocusHandle,
     restore: Option<FocusHandle>,
-    candidates: Vec<Entry>,
+    candidates: Vec<CatalogTrack>,
     selected: Option<usize>,
     searching: bool,
     searched: bool,
@@ -28,12 +28,7 @@ impl CloudView {
         {
             return;
         }
-        let Some(source) = self
-            .tracks
-            .iter()
-            .find(|entry| entry.id.track() == Some(id))
-            .cloned()
-        else {
+        let Some(source) = self.tracks.iter().find(|entry| entry.id == id).cloned() else {
             return;
         };
         let input = cx.new(|cx| {
@@ -44,7 +39,7 @@ impl CloudView {
             )
         });
         input.update(cx, |input, cx| {
-            input.set_value(source.name.clone(), window, cx)
+            input.set_value(source.title.clone(), window, cx)
         });
         let subscription = cx.subscribe(&input, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
@@ -173,14 +168,11 @@ impl CloudView {
         else {
             return;
         };
-        let Some((user, source, target)) = self
-            .user
-            .zip(dialog.source.id.track())
-            .zip(target.id.track())
-            .map(|((user, source), target)| (user, source, target))
-        else {
+        let Some(user) = self.user else {
             return;
         };
+        let source = dialog.source.id;
+        let target = target.id;
         let Ok(user_id) = i64::try_from(user) else {
             return;
         };
@@ -190,7 +182,7 @@ impl CloudView {
         self.loading = false;
         let app = self.client.services.clone();
         let work = cx.background_executor().spawn(async move {
-            app.ncm()
+            app.ncm_cloud()
                 .match_cloud_track(CloudMatchRequest {
                     account_revision: Some(revision),
                     user_id,
@@ -240,10 +232,10 @@ impl CloudView {
 }
 
 async fn candidates(
-    app: &sumi_app::application::AppServices,
+    app: &sumi_application::application::AppServices,
     user: Option<u64>,
     query: &str,
-) -> std::result::Result<Vec<Entry>, crate::i18n::Message> {
+) -> std::result::Result<Vec<CatalogTrack>, crate::i18n::Message> {
     if query.is_empty() || query.chars().count() > 256 {
         return Err(crate::tm!("cloud.enter_1_to_256_characters"));
     }
@@ -255,7 +247,7 @@ async fn candidates(
             .ok_or(crate::tm!("cloud.enter_a_valid_netease_track_id"))?;
         let user = user.ok_or(crate::tm!("cloud.sign_in_to_netease_music_first"))?;
         let entries = app
-            .ncm()
+            .ncm_catalog()
             .account_song_details(user, vec![TrackId::Ncm(id)])
             .map_err(|error| crate::i18n::error(&error))?
             .result()
@@ -267,10 +259,10 @@ async fn candidates(
         Ok(entries)
     } else {
         Ok(app
-            .ncm()
+            .ncm_catalog()
             .search_catalog(
                 query.into(),
-                sumi_app::application::ncm::browse::Kind::Song,
+                sumi_application::application::ncm::browse::Kind::Song,
                 0,
             )
             .map_err(|error| crate::i18n::error(&error))?
@@ -279,18 +271,23 @@ async fn candidates(
             .map_err(|error| crate::i18n::error(&error))?
             .items
             .into_iter()
+            .filter_map(|entry| match entry {
+                sumi_application::application::catalog::CatalogEntry::Track(track) => Some(track),
+                sumi_application::application::catalog::CatalogEntry::Collection(_) => None,
+            })
             .take(50)
             .collect())
     }
 }
 
-fn result_uncertain(error: &sumi_app::application::AppError) -> bool {
+fn result_uncertain(error: &sumi_application::application::AppError) -> bool {
     matches!(
         error,
-        sumi_app::application::AppError::Timeout(_)
-            | sumi_app::application::AppError::Failed(_)
-            | sumi_app::application::AppError::Cancelled
-            | sumi_app::application::AppError::Closing
-            | sumi_app::application::AppError::Conflict(_)
+        sumi_application::application::AppError::Timeout(_)
+            | sumi_application::application::AppError::OutcomeUnknown(_)
+            | sumi_application::application::AppError::WorkerTerminated(_)
+            | sumi_application::application::AppError::Cancelled
+            | sumi_application::application::AppError::Closing
+            | sumi_application::application::AppError::Conflict(_)
     )
 }

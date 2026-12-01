@@ -1133,6 +1133,7 @@
   "error.rate_limited": "The service is rate limiting requests. Try again later: %{detail}",
   "error.upstream": "The service is unavailable: %{detail}",
   "error.failed": "Operation failed: %{detail}",
+  "error.outcome_unknown": "The operation may have completed, but its outcome is unknown: %{detail}",
   "date.jan": "Jan",
   "date.feb": "Feb",
   "date.mar": "Mar",

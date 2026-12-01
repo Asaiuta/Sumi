@@ -46,8 +46,8 @@ impl CloudView {
             .gap(p.unit(12.))
             .child(div().text_color(rgb(colors.muted)).child(label(crate::tf!(
                 "cloud.cloud_track",
-                a0 = dialog.source.name,
-                a1 = dialog.source.artist
+                a0 = dialog.source.title,
+                a1 = dialog.source.artist_names()
             ))))
             .child(
                 div()
@@ -106,7 +106,9 @@ impl CloudView {
         if let Some(target) = selected {
             body = body.child(div().text_color(rgb(colors.accent)).child(label(format!(
                 "{} → {} · {}",
-                dialog.source.name, target.name, target.artist
+                dialog.source.title,
+                target.title,
+                target.artist_names()
             ))));
         }
         if let Some(error) = &dialog.error {
@@ -181,7 +183,7 @@ impl CloudView {
         let colors = crate::theme::colors(cx);
         let unit = |value| px(value * scale);
         let artwork = entry
-            .cover
+            .artwork_url
             .as_ref()
             .and_then(|url| self.client.covers.get(url, 48., window))
             .map(|image| {
@@ -191,7 +193,7 @@ impl CloudView {
                     .into_any_element()
             })
             .unwrap_or_else(|| crate::theme::cover(48. * scale, 6. * scale).into_any_element());
-        Button::new(("cloud-match-candidate", crate::ncm::entry_key(entry)))
+        Button::new(("cloud-match-candidate", crate::ncm::track_key(entry.id)))
             .disabled(self.mutation.is_some() || dialog.unknown)
             .w_full()
             .h(unit(64.))
@@ -216,20 +218,22 @@ impl CloudView {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().truncate().child(label(entry.name.clone())))
+                    .child(div().truncate().child(label(entry.title.clone())))
                     .child(
                         div()
                             .text_size(unit(12.))
                             .text_color(rgb(colors.muted))
                             .truncate()
-                            .child(label(crate::ncm::entry_subtitle(entry))),
+                            .child(label(crate::online_track::subtitle(entry))),
                     ),
             )
             .child(
                 div()
                     .text_size(unit(12.))
                     .text_color(rgb(colors.muted))
-                    .child(crate::model::timestamp(entry.duration)),
+                    .child(crate::model::timestamp(
+                        entry.duration_secs.unwrap_or_default(),
+                    )),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 if let Some(dialog) = &mut this.matching.dialog {

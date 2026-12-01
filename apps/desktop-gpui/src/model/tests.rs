@@ -1,6 +1,7 @@
 use super::*;
 use std::time::Duration;
-use sumi_app::application::playback::PlaybackSnapshot;
+use sumi_application::app_database::{QueueEntrySource, QueueEntryStatus, QueueSourceAccess};
+use sumi_application::application::playback::PlaybackSnapshot;
 
 // Explicit projection input, independent of runtime startup and persisted defaults.
 fn snapshot() -> PlaybackSnapshot {
@@ -10,6 +11,7 @@ fn snapshot() -> PlaybackSnapshot {
         is_playing: false,
         is_paused: false,
         is_loading: false,
+        track_identity_pending: false,
         duration: 0.,
         current_time: 0.,
         speed: Default::default(),
@@ -100,6 +102,34 @@ fn service_snapshot_is_the_only_playback_projection() {
 }
 
 #[test]
+fn pending_track_identity_does_not_keep_the_previous_track_visible() {
+    let now = Instant::now();
+    let mut playback = Playback::default();
+    let mut state = snapshot();
+    state.file_path = Some("old.wav".into());
+    state.title = Some("Old track".into());
+    state.current_queue_entry_id = Some(11);
+    assert!(playback.apply_snapshot(&state, now));
+    assert_eq!(playback.title, "Old track");
+
+    state.track_identity_pending = true;
+    state.file_path = None;
+    state.media_id = None;
+    state.track_id = None;
+    state.provider_metadata = None;
+    state.current_queue_entry_id = None;
+    state.title = None;
+    state.artist = None;
+    state.album = None;
+    state.has_cover_art = false;
+    assert!(playback.apply_snapshot(&state, now + Duration::from_millis(10)));
+
+    assert!(playback.title.is_empty());
+    assert!(playback.file_path.is_none());
+    assert!(playback.current_queue_entry_id.is_none());
+}
+
+#[test]
 fn effective_speed_controls_clock_and_duration_bounds_it() {
     let now = Instant::now();
     let mut state = snapshot();
@@ -128,19 +158,18 @@ fn queue_rows_follow_the_accepted_current_entry_identity() {
     state.media_id = Some("same".into());
     state.current_queue_entry_id = Some(11);
 
-    let row = |entry_id| sumi_app::app_database::QueueEntryRecord {
-        track_id: None,
-        online_user_id: None,
-        provider_metadata_json: None,
+    let row = |entry_id| sumi_application::app_database::QueueEntryRecord {
+        source: QueueEntrySource::Path {
+            path: "same.wav".into(),
+            access: QueueSourceAccess::Public,
+            online: None,
+        },
         queue_id: "active".into(),
         entry_id,
         position_index: entry_id,
         shuffle_index: None,
-        source_path: "same.wav".into(),
-        source_key: None,
-        source_identity: "same".into(),
         media_id: Some("same".into()),
-        status: "playing".into(),
+        status: QueueEntryStatus::Playing,
         added_at_epoch_secs: 0,
         updated_at_epoch_secs: 0,
         title: None,

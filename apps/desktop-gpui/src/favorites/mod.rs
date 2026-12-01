@@ -1,15 +1,12 @@
 //! Account-scoped saved collections. One bounded read lane owns pagination.
 mod view;
 use crate::{
-    account::AccountView,
-    client::Client,
-    latest_request::LatestRequest,
-    navigation::Navigate,
-    ncm::{Entry, Kind},
-    paged_list::PagedList,
+    account::AccountView, latest_request::LatestRequest, navigation::Navigate, ncm::Kind,
+    paged_list::PagedList, service_adapter::Client,
 };
 use gpui_kit::*;
 use std::{collections::HashSet, sync::Arc};
+use sumi_application::application::catalog::{CatalogCollection, CollectionId};
 
 pub struct FavoritesView {
     client: Arc<Client>,
@@ -18,8 +15,8 @@ pub struct FavoritesView {
     user: Option<u64>,
     kind: Kind,
     selected_kind: Kind,
-    items: Vec<Entry>,
-    identities: HashSet<crate::ncm::Id>,
+    items: Vec<CatalogCollection>,
+    identities: HashSet<CollectionId>,
     offset: usize,
     more: bool,
     loading: bool,
@@ -161,7 +158,7 @@ impl FavoritesView {
         let work = cx.background_executor().spawn(async move {
             let result: Result<_, anyhow::Error> = async {
                 let ticket = app
-                    .ncm()
+                    .ncm_catalog()
                     .favorites_page(user, kind, offset)
                     .map_err(anyhow::Error::from)?;
                 ticket.result().await.map_err(anyhow::Error::from)
@@ -180,11 +177,10 @@ impl FavoritesView {
                         Ok(page) => {
                             this.offset += page.consumed;
                             this.more = page.more;
-                            this.items.extend(
-                                page.items
-                                    .into_iter()
-                                    .filter(|entry| this.identities.insert(entry.id)),
-                            );
+                            this.items
+                                .extend(page.items.into_iter().filter(|collection| {
+                                    this.identities.insert(collection.id.clone())
+                                }));
                             if this.active && this.items.is_empty() && this.more {
                                 this.load_more(cx);
                             }

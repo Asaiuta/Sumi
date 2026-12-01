@@ -1,8 +1,8 @@
 //! The overlay projects the shared lyric snapshot without changing service data.
 use crate::{
-    client::Lyrics,
     model::{LyricLine, Playback, Word},
     preferences::{DesktopAlignment, DesktopLyric, LyricAlignment},
+    service_adapter::Lyrics,
 };
 use std::{rc::Rc, sync::Arc};
 

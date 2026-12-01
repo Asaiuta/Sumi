@@ -23,7 +23,7 @@ pub struct SearchIndex {
     album_discs: Option<Arc<std::collections::HashMap<usize, u32>>>,
 }
 impl SearchIndex {
-    pub fn build<'a>(rows: impl Iterator<Item = (usize, [&'a str; 3])>) -> Self {
+    pub fn build<S: AsRef<str>>(rows: impl Iterator<Item = (usize, [S; 3])>) -> Self {
         Self {
             all_words: false,
             local: None,
@@ -31,7 +31,15 @@ impl SearchIndex {
             album_discs: None,
             pages: vec![Arc::new(
                 rows.map(|(index, fields)| {
-                    (index, fields.join("\0").to_lowercase(), Values::default())
+                    (
+                        index,
+                        fields
+                            .each_ref()
+                            .map(AsRef::as_ref)
+                            .join("\0")
+                            .to_lowercase(),
+                        Values::default(),
+                    )
                 })
                 .collect(),
             )],

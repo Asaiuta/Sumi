@@ -1,6 +1,6 @@
 //! Small immutable projection, derived once per accepted library snapshot off-thread.
 use std::collections::BTreeMap;
-use sumi_app::app_database::LibraryCatalogRecord;
+use sumi_application::application::library::LibraryCatalogRecord;
 
 #[derive(Default)]
 pub(super) struct LibrarySummary {

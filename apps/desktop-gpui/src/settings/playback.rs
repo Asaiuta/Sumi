@@ -6,7 +6,6 @@ impl SettingsView {
         let audio = self.audio.read(cx);
         let busy = audio.busy();
         let disabled = audio.disabled();
-        let failed = audio.error.is_some();
         let value = audio.value.clone();
         let snapshot = value.as_ref().map(|v| &v.snapshot);
         let devices = value.as_ref().map_or(&[][..], |v| v.devices.as_slice());
@@ -33,17 +32,13 @@ impl SettingsView {
         let exclusive = values.is_some_and(|v| v.exclusive_mode);
         let normalization = values.is_some_and(|v| v.loudness_enabled);
         let prefetch = values.is_some_and(|v| v.use_next_prefetch);
-        let description = |field: &str, text: &str| {
-            snapshot.map_or_else(|| text.to_owned(), |s| audio::description(s, field, text))
-        };
         let mut sections = Vec::new();
-        if failed {
+        if settings::SETTINGS_COULD_NOT_BE_UPDATED.is_available(self, cx) {
             let model = self.audio.clone();
             sections.push(self.section(
                 "settings.audio_settings",
-                [self.lazy_row(
-                    "settings.settings_could_not_be_updated",
-                    crate::tr!("settings.your_last_confirmed_settings_have_been_kept_try_again"),
+                [self.row(
+                    settings::SETTINGS_COULD_NOT_BE_UPDATED,
                     |_window, _cx| {
                         crate::controls::ActionButton::labeled(
                             "audio-retry",
@@ -72,16 +67,12 @@ impl SettingsView {
             };
         sections.push(self.section(
             "settings.playback_control",
-            [self.lazy_row(
-                "settings.loudness_normalization",
-                description(
-                    "loudness_enabled",
-                    crate::tr!("settings.automatically_balance_volume_levels_between_tracks"),
-                ),
+            [self.row(
+                settings::LOUDNESS_NORMALIZATION,
                 |window, cx| {
                     toggle(
                         "audio-normalization",
-                        crate::tr!("settings.loudness_normalization"),
+                        crate::i18n::text(settings::LOUDNESS_NORMALIZATION.key),
                         normalization,
                         Change::Loudness,
                         window,
@@ -94,18 +85,12 @@ impl SettingsView {
             cx,
         ));
         let mut sources = self.online_rows(window, cx);
-        sources.push(self.lazy_row(
-            "settings.preload_next_track",
-            description(
-                "use_next_prefetch",
-                crate::tr!(
-                    "settings.cache_and_decode_the_next_track_in_advance_which_may_increase"
-                ),
-            ),
+        sources.push(self.row(
+            settings::PRELOAD_NEXT_TRACK,
             |window, cx| {
                 toggle(
                     "audio-prefetch",
-                    crate::tr!("settings.preload_next_track"),
+                    crate::i18n::text(settings::PRELOAD_NEXT_TRACK.key),
                     prefetch,
                     Change::Prefetch,
                     window,
@@ -117,45 +102,39 @@ impl SettingsView {
         ));
         sections.push(self.section("settings.audio_source", sources, cx));
         let width = cx.global::<Preferences>().spectrum_bar_width as f32;
-        if !self.search_metadata_only.get() {
-            slider::sync(&self.spectrum_width.state, width, window, cx);
-        }
+        slider::sync(&self.spectrum_width.state, width, window, cx);
         let mut spectrum = self.section(
             "settings.music_spectrum",
             [
                 self.toggle(
                     "spectrum-enabled",
-                    (
-                        "settings.enable_spectrum",
-                        crate::tr!("settings.real_time_spectrum_analysis_adds_some_cpu_load_consider_disabl"),
-                    ),
+                    settings::ENABLE_SPECTRUM,
                     |p| p.spectrum_enabled,
                     |p, value| p.spectrum_enabled = value,
                     window,
                     cx,
                 ),
-                self.lazy_row(
-                    "settings.bar_width",
-                    crate::tr!("settings.smaller_values_give_thinner_denser_bars"),
-                    |_window, _cx| { super::slider::SettingSlider::new(
-                        &self.spectrum_width.state,
-                        crate::tr!("settings.bar_width"),
-                        &[1., 4., 8., 12.],
-                    )
-                    .scaled(self.scale) },
+                self.row(
+                    settings::BAR_WIDTH,
+                    |_window, _cx| {
+                        super::slider::SettingSlider::new(
+                            &self.spectrum_width.state,
+                            crate::i18n::text(settings::BAR_WIDTH.key),
+                            &[1., 4., 8., 12.],
+                        )
+                        .scaled(self.scale)
+                    },
                     cx,
                     window,
-                )
-                .child_of("settings.enable_spectrum", SettingVisibility::SpectrumEnabled),
+                ),
                 self.toggle(
                     "spectrum-reverse",
-                    ("settings.reverse_spectrum", crate::tr!("settings.when_enabled_the_frequency_of_the_bars_decreases_from_the_cent")),
+                    settings::REVERSE_SPECTRUM,
                     |p| p.spectrum_reverse,
                     |p, value| p.spectrum_reverse = value,
                     window,
                     cx,
-                )
-                .child_of("settings.enable_spectrum", SettingVisibility::SpectrumEnabled),
+                ),
             ],
             cx,
         );
@@ -166,16 +145,12 @@ impl SettingsView {
         sections.push(self.section(
             "player.output_device",
             [
-                self.lazy_row(
-                    "player.output_device",
-                    description(
-                        "device_id",
-                        crate::tr!("settings.select_audio_output_device"),
-                    ),
+                self.row(
+                    settings::OUTPUT_DEVICE,
                     move |_window, _cx| {
                         crate::select_field::SelectField::new(
                             "audio-device",
-                            crate::tr!("player.output_device"),
+                            crate::i18n::text(settings::OUTPUT_DEVICE.key),
                             &options,
                             selected,
                         )
@@ -188,16 +163,12 @@ impl SettingsView {
                     cx,
                     window,
                 ),
-                self.lazy_row(
-                    "settings.audio_output_mode",
-                    description(
-                        "exclusive_mode",
-                        crate::tr!("settings.select_the_current_windows_wasapi_audio_output_mode"),
-                    ),
+                self.row(
+                    settings::AUDIO_OUTPUT_MODE,
                     move |_window, _cx| {
                         crate::select_field::SelectField::new(
                             "audio-output-mode",
-                            crate::tr!("settings.audio_output_mode"),
+                            crate::i18n::text(settings::AUDIO_OUTPUT_MODE.key),
                             &[
                                 crate::tr!("player.shared_mode"),
                                 crate::tr!("settings.wasapi_exclusive_mode"),
@@ -236,7 +207,6 @@ impl SettingsView {
         let online = self.online.read(cx);
         let disabled = online.disabled();
         let busy = online.busy();
-        let failed = online.error.is_some();
         let value = online.value.clone();
         let current = value.as_ref();
         let level = current.map(|v| v.default_level.as_str());
@@ -256,15 +226,12 @@ impl SettingsView {
         let quality_model = self.online.clone();
         let trial_model = self.online.clone();
         let mut rows = vec![
-            self.lazy_row(
-                "settings.online_audio_quality",
-                crate::tr!(
-                    "settings.preferred_quality_for_online_tracks_the_actual_level_depends_o"
-                ),
+            self.row(
+                settings::ONLINE_AUDIO_QUALITY,
                 |_window, _cx| {
                     crate::select_field::SelectField::new(
                         "online-quality",
-                        crate::tr!("settings.online_audio_quality"),
+                        crate::i18n::text(settings::ONLINE_AUDIO_QUALITY.key),
                         &labels,
                         selected,
                     )
@@ -280,15 +247,12 @@ impl SettingsView {
                 cx,
                 window,
             ),
-            self.lazy_row(
-                "settings.allow_trial_playback",
-                crate::tr!(
-                    "settings.play_trial_clips_returned_by_the_platform_only_when_full_sourc"
-                ),
+            self.row(
+                settings::ALLOW_TRIAL_PLAYBACK,
                 |window, cx| {
                     crate::controls::toggle_scaled(
                         "online-trial",
-                        crate::tr!("settings.allow_trial_playback"),
+                        crate::i18n::text(settings::ALLOW_TRIAL_PLAYBACK.key),
                         current.is_some_and(|v| v.allow_trial_playback),
                         self.scale,
                         window,
@@ -304,11 +268,10 @@ impl SettingsView {
                 window,
             ),
         ];
-        if failed {
+        if settings::AUDIO_SOURCE_SETTINGS_COULD_NOT_BE_UPDATED.is_available(self, cx) {
             let model = self.online.clone();
-            rows.push(self.lazy_row(
-                "settings.audio_source_settings_could_not_be_updated",
-                crate::tr!("settings.your_last_confirmed_settings_have_been_kept_try_again"),
+            rows.push(self.row(
+                settings::AUDIO_SOURCE_SETTINGS_COULD_NOT_BE_UPDATED,
                 |_window, _cx| {
                     crate::controls::ActionButton::labeled(
                         "online-retry",
@@ -350,4 +313,113 @@ impl SettingsView {
         )
         .warning()
     }
+}
+
+describe_settings! {
+    SETTINGS_COULD_NOT_BE_UPDATED = Setting::text(
+        Category::Player,
+        "settings.settings_could_not_be_updated",
+        "settings.your_last_confirmed_settings_have_been_kept_try_again",
+    ).when(audio_failed);
+    LOUDNESS_NORMALIZATION = Setting::dynamic(
+        Category::Player,
+        "settings.loudness_normalization",
+        normalization_description,
+    );
+    ONLINE_AUDIO_QUALITY = Setting::text(
+        Category::Player,
+        "settings.online_audio_quality",
+        "settings.preferred_quality_for_online_tracks_the_actual_level_depends_o",
+    );
+    ALLOW_TRIAL_PLAYBACK = Setting::text(
+        Category::Player,
+        "settings.allow_trial_playback",
+        "settings.play_trial_clips_returned_by_the_platform_only_when_full_sourc",
+    );
+    AUDIO_SOURCE_SETTINGS_COULD_NOT_BE_UPDATED = Setting::text(
+        Category::Player,
+        "settings.audio_source_settings_could_not_be_updated",
+        "settings.your_last_confirmed_settings_have_been_kept_try_again",
+    ).when(online_failed);
+    PRELOAD_NEXT_TRACK = Setting::dynamic(
+        Category::Player,
+        "settings.preload_next_track",
+        prefetch_description,
+    );
+    ENABLE_SPECTRUM = Setting::text(
+        Category::Player,
+        "settings.enable_spectrum",
+        "settings.real_time_spectrum_analysis_adds_some_cpu_load_consider_disabl",
+    );
+    BAR_WIDTH = Setting::text(
+        Category::Player,
+        "settings.bar_width",
+        "settings.smaller_values_give_thinner_denser_bars",
+    ).child_of(ENABLE_SPECTRUM, SettingVisibility::SpectrumEnabled);
+    REVERSE_SPECTRUM = Setting::text(
+        Category::Player,
+        "settings.reverse_spectrum",
+        "settings.when_enabled_the_frequency_of_the_bars_decreases_from_the_cent",
+    ).child_of(ENABLE_SPECTRUM, SettingVisibility::SpectrumEnabled);
+    OUTPUT_DEVICE = Setting::dynamic(
+        Category::Player,
+        "player.output_device",
+        device_description,
+    );
+    AUDIO_OUTPUT_MODE = Setting::dynamic(
+        Category::Player,
+        "settings.audio_output_mode",
+        output_mode_description,
+    );
+}
+
+fn audio_failed(view: &SettingsView, cx: &App) -> bool {
+    view.audio.read(cx).error.is_some()
+}
+fn online_failed(view: &SettingsView, cx: &App) -> bool {
+    view.online.read(cx).error.is_some()
+}
+fn applied_description(
+    view: &SettingsView,
+    cx: &App,
+    field: &str,
+    key: &'static str,
+) -> SharedString {
+    let text = crate::i18n::text(key);
+    view.audio
+        .read(cx)
+        .value
+        .as_ref()
+        .map_or_else(
+            || text.to_owned(),
+            |audio| audio::description(&audio.snapshot, field, text),
+        )
+        .into()
+}
+fn normalization_description(view: &SettingsView, cx: &App) -> SharedString {
+    applied_description(
+        view,
+        cx,
+        "loudness_enabled",
+        "settings.automatically_balance_volume_levels_between_tracks",
+    )
+}
+fn prefetch_description(view: &SettingsView, cx: &App) -> SharedString {
+    applied_description(
+        view,
+        cx,
+        "use_next_prefetch",
+        "settings.cache_and_decode_the_next_track_in_advance_which_may_increase",
+    )
+}
+fn device_description(view: &SettingsView, cx: &App) -> SharedString {
+    applied_description(view, cx, "device_id", "settings.select_audio_output_device")
+}
+fn output_mode_description(view: &SettingsView, cx: &App) -> SharedString {
+    applied_description(
+        view,
+        cx,
+        "exclusive_mode",
+        "settings.select_the_current_windows_wasapi_audio_output_mode",
+    )
 }

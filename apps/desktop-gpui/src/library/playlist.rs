@@ -10,7 +10,7 @@ impl LibraryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(detail) = &self.playlist.detail {
+        if let Some(detail) = &self.playlist_source.read(cx).snapshot().detail {
             let playlist = detail.playlist.clone();
             self.playlist_editor
                 .update(cx, |view, cx| view.open(playlist, delete, window, cx));
@@ -29,88 +29,15 @@ impl LibraryView {
         cx.notify();
     }
 
-    pub(super) fn playlist_changed(
-        &mut self,
-        next: &Arc<source::Snapshot>,
-        cx: &mut Context<Self>,
-    ) {
-        let changed = match (&self.playlist.detail, &next.detail) {
-            (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
-            (None, None) => false,
-            _ => true,
-        };
-        self.playlist = next.clone();
-        if changed {
-            if let Some(detail) = &self.playlist.detail {
-                self.selection
-                    .retain_available(detail.ids.iter().filter_map(|id| {
-                        self.snapshot
-                            .catalog
-                            .collections
-                            .media_indices
-                            .get(id)
-                            .map(|&i| self.snapshot.catalog.library.tracks[i].track_key)
-                    }));
-            }
-            self.rebuild_playlist_projection();
-            self.filter_tracks(cx);
-        }
-        cx.notify();
-    }
-    pub(super) fn filter_tracks(&mut self, cx: &mut Context<Self>) {
-        let query = self.search.read(cx).value().trim().to_lowercase();
-        let sort = crate::track_sort::preference(self.sort_scope(), false, cx);
-        let (visible, album) = self.track_filter.update(cx, |filter, cx| {
-            filter.configure_sorted(self.track_index.clone(), &query, sort, cx);
-            (filter.visible.clone(), filter.album.clone())
-        });
-        self.visible = visible;
-        self.album_layout = album;
-    }
-    pub(super) fn sort_scope(&self) -> &'static str {
-        match self.route {
-            Route::Playlist(_) => "playlist",
-            Route::Album(_) => "album",
-            Route::Artist(_) | Route::ArtistAlbums(_) => "artist",
-            Route::Folders => "folder",
-            _ => "library",
-        }
-    }
-    pub(super) fn rebuild_index(&mut self, cx: &App) {
-        if matches!(self.route, Route::Playlist(_)) {
-            self.rebuild_playlist_projection();
-        } else {
-            self.track_index = Arc::new(
-                self.snapshot
-                    .catalog
-                    .collections
-                    .search
-                    .scoped(self.snapshot.catalog.library.clone(), self.filter(cx)),
-            );
-        }
-    }
-    pub(super) fn rebuild_playlist_projection(&mut self) {
-        let order = self
-            .playlist
-            .detail
-            .as_ref()
-            .map_or_else(Vec::new, |detail| {
-                detail.order(&self.snapshot.catalog.collections)
-            });
-        self.track_index = Arc::new(self.snapshot.catalog.collections.search.in_order(order));
-        self.playlist_duration = self
-            .playlist
-            .detail
-            .as_ref()
-            .into_iter()
-            .flat_map(|d| d.ids.iter())
-            .filter_map(|id| self.snapshot.catalog.collections.media_indices.get(id))
-            .filter_map(|&i| self.snapshot.catalog.library.tracks[i].duration_secs)
-            .sum();
-    }
     pub(super) fn playlist_heading(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let playlist = self.playlist.detail.as_ref().map(|d| &d.playlist);
-        let duration = self.playlist_duration;
+        let playlist = self
+            .playlist_source
+            .read(cx)
+            .snapshot()
+            .detail
+            .as_ref()
+            .map(|d| &d.playlist);
+        let duration = self.playlist_source.read(cx).snapshot().duration;
         let colors = crate::theme::colors(cx);
         let mut fields = vec![(
             Icon::ListMusic,

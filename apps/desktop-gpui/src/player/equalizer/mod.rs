@@ -2,15 +2,15 @@
 mod data;
 mod view;
 use crate::{
-    client::Client,
     latest_request::LatestRequest,
-    remote::Remote,
+    service_adapter::Client,
+    service_config::ServiceConfig,
     value_slider::{NumericSlider, NumericSliderEvent},
 };
 use data::{Curve, Edit, Gesture, Settings};
 use gpui_kit::*;
 use std::sync::Arc;
-use sumi_app::{audio_settings::AudioSettingsSnapshot, settings::PersistentSettingsUpdate};
+use sumi_application::{audio_settings::AudioSettingsSnapshot, config::EngineSettingsUpdate};
 
 pub(super) struct EqualizerDialog {
     client: Arc<Client>,
@@ -18,7 +18,7 @@ pub(super) struct EqualizerDialog {
     dismissed: bool,
     focus: FocusHandle,
     restore: Option<FocusHandle>,
-    remote: Option<Entity<Remote<Settings>>>,
+    service_config: Option<Entity<ServiceConfig<Settings>>>,
     observation: Option<Subscription>,
     snapshot: Option<AudioSettingsSnapshot>,
     curve: Curve,
@@ -69,7 +69,7 @@ impl EqualizerDialog {
             dismissed: false,
             focus: cx.focus_handle(),
             restore: None,
-            remote: None,
+            service_config: None,
             observation: None,
             snapshot: None,
             curve: Curve::default(),
@@ -98,23 +98,23 @@ impl EqualizerDialog {
         cx.notify();
     }
     fn subscribe(&mut self, cx: &mut Context<Self>) {
-        let remote = cx.new(|_| Remote::<Settings>::new(self.client.clone()));
-        self.observation = Some(cx.observe(&remote, |this, remote, cx| {
-            let remote = remote.read(cx);
-            if let Some(value) = &remote.value {
+        let service_config = cx.new(|_| ServiceConfig::<Settings>::new(self.client.clone()));
+        self.observation = Some(cx.observe(&service_config, |this, service_config, cx| {
+            let service_config = service_config.read(cx);
+            if let Some(value) = &service_config.value {
                 this.accept(value.0.clone());
             }
-            if let Some(error) = &remote.error {
+            if let Some(error) = &service_config.error {
                 this.error = Some(error.clone());
             }
             cx.notify();
         }));
-        remote.update(cx, |remote, cx| remote.refresh(cx));
-        self.remote = Some(remote);
+        service_config.update(cx, |service_config, cx| service_config.refresh(cx));
+        self.service_config = Some(service_config);
     }
     fn stop_reading(&mut self) {
         self.observation = None;
-        self.remote = None;
+        self.service_config = None;
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.open {
@@ -197,7 +197,7 @@ impl EqualizerDialog {
             cx,
         );
     }
-    fn change(&mut self, patch: PersistentSettingsUpdate, cx: &mut Context<Self>) {
+    fn change(&mut self, patch: EngineSettingsUpdate, cx: &mut Context<Self>) {
         if !self.ready() || self.gesture.is_some() {
             return;
         }

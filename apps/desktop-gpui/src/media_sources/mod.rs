@@ -1,15 +1,15 @@
 //! Saved WebDAV sources share one ordered request lane between settings and browsing.
 pub mod editor;
 pub mod view;
-use crate::client::Client;
+use crate::service_adapter::Client;
 use anyhow::Result;
 use gpui_kit::*;
 use std::sync::Arc;
-use sumi_app::application::{
+use sumi_application::application::{
     AppServices,
     webdav::{SaveSource, WebDavSourceRecord},
 };
-use sumi_app::webdav::DavEntry;
+use sumi_application::webdav::DavEntry;
 pub use view::MediaSourcesView;
 #[cfg(test)]
 mod tests;

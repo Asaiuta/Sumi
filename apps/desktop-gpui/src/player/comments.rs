@@ -1,17 +1,18 @@
 use crate::assets::Icon;
 use crate::{
-    client::Client,
     controls::{ActionButton, tint},
     menu::MenuItem,
     modal::{FocusRestore, Presentation},
+    service_adapter::Client,
     theme::{circle, colors},
     typography::label,
 };
 use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
 use std::sync::Arc;
-use sumi_app::{
+use sumi_application::application::jobs::Cancellation;
+use sumi_application::{
     TrackId,
-    application::ncm::comments::{
+    application::comments::{
         Comment, CommentKind, CommentLikeRequest, CommentPage, CommentSource, CommentsRequest,
     },
 };
@@ -115,6 +116,18 @@ struct Request {
     request_id: u64,
 }
 
+struct PageWork {
+    request: Request,
+    cancel: Cancellation,
+    _task: Task<()>,
+}
+
+impl Drop for PageWork {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
 pub(super) struct CommentsDialog {
     client: Arc<Client>,
     open: bool,
@@ -127,7 +140,7 @@ pub(super) struct CommentsDialog {
     like_work: Option<Task<()>>,
     generation: u64,
     pending: Option<Request>,
-    work: Option<(Request, Task<()>)>,
+    work: Option<PageWork>,
     next_request_id: u64,
     focus: FocusHandle,
     restore_focus: FocusRestore,
@@ -185,6 +198,9 @@ impl CommentsDialog {
         self.open = false;
         self.generation = self.generation.wrapping_add(1);
         self.pending = None;
+        if let Some(work) = &self.work {
+            work.cancel.cancel();
+        }
         self.restore_focus.restore(window, cx);
         cx.notify();
     }
@@ -200,7 +216,7 @@ impl CommentsDialog {
                 self.generation,
                 self.pending
                     .iter()
-                    .chain(self.work.iter().map(|(request, _)| request)),
+                    .chain(self.work.iter().map(|work| &work.request)),
             )
     }
 
@@ -220,6 +236,9 @@ impl CommentsDialog {
     }
 
     fn enqueue(&mut self, tab: Tab, page: usize) {
+        if let Some(work) = &self.work {
+            work.cancel.cancel();
+        }
         self.next_request_id = self.next_request_id.wrapping_add(1);
         let request_id = self.next_request_id;
         self.pages[tab.index()].begin(page, request_id);
@@ -253,7 +272,7 @@ impl CommentsDialog {
     }
 
     fn toggle_like(&mut self, comment_id: String, liked: bool, cx: &mut Context<Self>) {
-        if self.like_work.is_some() || !self.open {
+        if self.like_work.is_some() || !self.open || self.source != CommentSource::Netease {
             return;
         }
         let generation = self.generation;
@@ -269,8 +288,8 @@ impl CommentsDialog {
         };
         let app = self.client.services.clone();
         let work = cx.background_executor().spawn(async move {
-            app.ncm()
-                .set_comment_liked(request)?
+            app.comments()
+                .set_liked(request)?
                 .result()
                 .await
                 .map_err(anyhow::Error::from)
@@ -314,35 +333,38 @@ impl CommentsDialog {
         let title = self.title.clone();
         let artist = self.artist.clone();
         let source = self.source;
+        let cancel = Cancellation::default();
+        let request_cancel = cancel.clone();
         let work = cx.background_executor().spawn(async move {
             let offset = (request.page - 1).saturating_mul(20);
-            let query = if let Some(song_id) = song_id.filter(|id| id.ncm().is_some()) {
-                let mut query = CommentsRequest::for_song(song_id, request.tab.kind(), offset);
-                query.source = source;
-                query
-            } else {
-                CommentsRequest::for_metadata_from(
-                    source,
-                    title,
-                    artist,
-                    request.tab.kind(),
-                    offset,
-                )
+            let query = CommentsRequest {
+                source,
+                kind: request.tab.kind(),
+                song_id: song_id.filter(|id| CommentSource::for_track(Some(*id)) == source),
+                title: Some(title),
+                artist,
+                limit: 20,
+                offset,
             };
-            app.ncm()
-                .comments(query)?
+            app.comments()
+                .page(query, request_cancel)?
                 .result()
                 .await
                 .map_err(anyhow::Error::from)
         });
-        self.work = Some((
+        self.work = Some(PageWork {
             request,
-            cx.spawn(async move |this, cx| {
+            cancel,
+            _task: cx.spawn(async move |this, cx| {
                 let result = work.await;
                 let _ = this.update(cx, |this, cx| {
+                    let was_cancelled = this
+                        .work
+                        .as_ref()
+                        .is_some_and(|work| work.cancel.is_cancelled());
                     this.work = None;
                     let state = &mut this.pages[request.tab.index()];
-                    if this.open && state.accepts(&request, this.generation) {
+                    if !was_cancelled && this.open && state.accepts(&request, this.generation) {
                         let page = &mut this.pages[request.tab.index()];
                         match result {
                             Ok(data) => {
@@ -367,7 +389,7 @@ impl CommentsDialog {
                     cx.notify();
                 });
             }),
-        ));
+        });
     }
 
     fn status(&self, cx: &mut Context<Self>) -> Div {
@@ -741,7 +763,7 @@ impl Render for CommentsDialog {
 #[cfg(test)]
 mod tests {
     use super::{PageState, Request, Tab, count_after_like};
-    use sumi_app::application::ncm::comments::CommentPage;
+    use sumi_application::application::comments::CommentPage;
 
     #[test]
     fn changing_pages_drops_old_rows_but_retains_total_for_error_paging() {

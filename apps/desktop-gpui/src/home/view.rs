@@ -132,11 +132,11 @@ impl HomeView {
         let (artwork, title, tag, subtitle, previews) = if let Some(hero) = &self.online_hero {
             let first = hero.tracks.first()?;
             (
-                first.cover.as_deref(),
+                first.artwork_url.as_deref(),
                 if hero.liked {
                     crate::tr!("home.revisit_your_favorites").to_string()
                 } else {
-                    crate::tf!("home.start_with", a0 = first.name)
+                    crate::tf!("home.start_with", a0 = first.title)
                 },
                 if hero.liked {
                     crate::tr!("home.favorites")
@@ -155,7 +155,7 @@ impl HomeView {
                 hero.tracks
                     .iter()
                     .take(4)
-                    .map(|track| (track.name.clone(), track.artist.clone()))
+                    .map(|track| (track.title.clone(), track.artist_names()))
                     .collect::<Vec<_>>(),
             )
         } else {

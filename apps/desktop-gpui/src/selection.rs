@@ -1,6 +1,6 @@
 //! Selection follows stable identities across filtering and catalog refreshes.
 use std::{collections::HashSet, hash::Hash};
-use sumi_app::TrackId;
+use sumi_application::TrackId;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TrackRef {

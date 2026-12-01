@@ -1,0 +1,107 @@
+{
+  "crate": "gpui-pre-apple-0.3.12",
+  "archive_sha256": "a460605ec4e8cbcc9b213462a84b1d6cc3efe4ed8f0e18669659f07b2d5c6aec",
+  "zed_revision": "d2a4fb6ded7c470be25d1541281da3882495b65b",
+  "files": [
+    {
+      "path": "build.rs",
+      "size": 8464,
+      "sha256": "64e593cc20e82ce21f644ec674ea3d37840d71a0ccbbce46f26829e971e60509"
+    },
+    {
+      "path": "Cargo.lock",
+      "size": 122926,
+      "sha256": "59a3de6f66956beb9f7a6d36de485ba2212836ba927c995b0971f59768ed228f"
+    },
+    {
+      "path": "Cargo.toml",
+      "size": 7329,
+      "sha256": "43f1e598242229d53189a8a27ac5aecf31b7113d870f382f12b13548ec03703e"
+    },
+    {
+      "path": "Cargo.toml.orig",
+      "size": 2950,
+      "sha256": "2f2448865e91fd8006ea557ea101de01f5da5d8d52deff88fd5ce6abe61f3489"
+    },
+    {
+      "path": "LICENSE-APACHE",
+      "size": 10768,
+      "sha256": "752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a"
+    },
+    {
+      "path": "src/dispatcher.rs",
+      "size": 7007,
+      "sha256": "21ec54613d48cd3c419f2f694f75460d1019491c2406a7ed4dfa3374c84824cf"
+    },
+    {
+      "path": "src/display_link.rs",
+      "size": 3744,
+      "sha256": "1a1776d9a8d5a0083ec07faced6ba16a9a0fa833c256ae2888d4cc784f7e356f"
+    },
+    {
+      "path": "src/gpui_apple.rs",
+      "size": 1321,
+      "sha256": "699d1bb1676ad55b8edca5020896b00c31c3de901a677227a102cdfcb5960563"
+    },
+    {
+      "path": "src/keychain.rs",
+      "size": 10046,
+      "sha256": "636ce5b08fe6e939dfef73fafc3be719b21b35da356a7d7053afe4dbf4d6f71c"
+    },
+    {
+      "path": "src/metal_atlas.rs",
+      "size": 19847,
+      "sha256": "0889f2ff0ec3091bc0749ea629b4c87eab2c6253f84cb459693895a48dcb1e73"
+    },
+    {
+      "path": "src/metal_renderer.rs",
+      "size": 85135,
+      "sha256": "a1b4fa7dcdfe636b0cd311bf7e0d20b3e05399756be8021fb0a2872dda042c99"
+    },
+    {
+      "path": "src/open_type.rs",
+      "size": 6559,
+      "sha256": "bc827c157fdce50125b158adb595b665d82f38b62fc6b3a9693c65abae640453"
+    },
+    {
+      "path": "src/process_info.rs",
+      "size": 5647,
+      "sha256": "533288f7707bfeaeea53f753d25c7af676235ebff57910bb79331f68492be139"
+    },
+    {
+      "path": "src/shaders.metal",
+      "size": 50218,
+      "sha256": "436647169d914d26092fcf3bfd4020a6638a97d1ea3b39466fd2d4641d1c219e"
+    },
+    {
+      "path": "src/text_system.rs",
+      "size": 40045,
+      "sha256": "5f59742a4396eeec97b06ed8515967713c67f37b74996c8631495015515c0732"
+    },
+    {
+      "path": "vendor/gpui/src/color.rs",
+      "size": 30454,
+      "sha256": "4292aa1a2bbc56b653aaef0702726325f8efb93f16226320519e257c3ba8a839"
+    },
+    {
+      "path": "vendor/gpui/src/geometry.rs",
+      "size": 122228,
+      "sha256": "965ae8f6c1d4bd2e7dcb43e253a99dd4363252b1ef6dc19c3031ea50c5192408"
+    },
+    {
+      "path": "vendor/gpui/src/platform.rs",
+      "size": 142078,
+      "sha256": "1a1002581b0afcc816cfa92473c928791faf49fb8a94ef359fc10b1a372065ba"
+    },
+    {
+      "path": "vendor/gpui/src/scene.rs",
+      "size": 31159,
+      "sha256": "b615c926356b9180c81706d84e1033501ff9f4cd70895374b0ce63fcf4bc153e"
+    },
+    {
+      "path": "vendor/gpui/src/window.rs",
+      "size": 416237,
+      "sha256": "9f4891f1e9c323d8d14a0624ce86c436cb9e623a52e8300a9b67ec0119f4aaa5"
+    }
+  ]
+}

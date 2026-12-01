@@ -1,74 +1,66 @@
+//! Folder navigation owns tree expansion, selection, keyboard focus and scroll.
 use super::*;
 use crate::assets::Icon;
 
-impl LibraryView {
-    pub(super) fn folder_heading(&self, cx: &App) -> Div {
-        let folders = &self.snapshot.catalog.collections.folders;
-        div()
-            .h(px(68.))
-            .px(px(20.))
-            .pt(px(8.))
-            .pb(px(24.))
-            .flex_shrink_0()
-            .flex()
-            .items_start()
-            .gap(px(16.))
-            .child(
-                div()
-                    .text_size(px(30.))
-                    .line_height(px(36.))
-                    .font_weight(FontWeight::BOLD)
-                    .child(crate::tr!("assets.folders")),
-            )
-            .child(
-                div()
-                    .mt(px(13.))
-                    .line_height(px(20.))
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .text_color(tint(crate::theme::colors(cx).muted, 0.5))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(
-                                icon(Icon::Folder, 14., crate::theme::colors(cx).muted)
-                                    .opacity(0.5),
-                            )
-                            .child(crate::tf!("library.total", a0 = folders.nodes.len())),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(
-                                icon(Icon::Music, 14., crate::theme::colors(cx).muted).opacity(0.5),
-                            )
-                            .child(crate::tf!("cloud.tracks", a0 = folders.track_count)),
-                    ),
-            )
-    }
-
-    fn select_folder(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.folder_tree.focus(path.clone());
-        if self.folder_path.as_ref() == Some(&path) {
-            return;
+pub(super) struct Selected;
+pub(super) struct FolderBrowser {
+    catalog: Arc<crate::local_catalog::Collections>,
+    path: Option<String>,
+    tree: crate::folders::TreeState,
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+}
+impl EventEmitter<Selected> for FolderBrowser {}
+impl FolderBrowser {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            catalog: Arc::default(),
+            path: None,
+            tree: Default::default(),
+            focus: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
         }
-        self.folder_path = Some(path);
-        self.selection.exit();
-        self.visible = Arc::new(Vec::new());
-        self.current_row = None;
-        self.scroll.reset();
-        self.search
-            .update(cx, |search, cx| search.set_value("", window, cx));
-        self.rebuild_index(cx);
-        self.filter_tracks(cx);
+    }
+    pub fn path(&self) -> Option<String> {
+        self.path.clone()
+    }
+    pub fn synchronize(
+        &mut self,
+        catalog: Arc<crate::local_catalog::Collections>,
+        reset: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = !Arc::ptr_eq(&self.catalog, &catalog);
+        self.catalog = catalog;
+        let folders = &self.catalog.folders;
+        let missing = self
+            .path
+            .as_ref()
+            .is_none_or(|path| folders.get(path).is_none());
+        if missing {
+            self.path = folders.nodes.first().map(|folder| folder.path.clone());
+        }
+        if reset || missing {
+            self.tree.reset(folders);
+        } else if changed {
+            self.tree.refresh(folders);
+        }
         cx.notify();
     }
-    fn folder_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn deactivate(&mut self) {
+        self.catalog = Arc::default();
+        self.tree = Default::default();
+    }
+    fn select_folder(&mut self, path: String, cx: &mut Context<Self>) {
+        self.tree.focus(path.clone());
+        if self.path.as_ref() == Some(&path) {
+            return;
+        }
+        self.path = Some(path.clone());
+        cx.emit(Selected);
+        cx.notify();
+    }
+    fn folder_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         use crate::folders::TreeKey;
         let key = match event.keystroke.key.as_str() {
             "up" => TreeKey::Up,
@@ -80,24 +72,17 @@ impl LibraryView {
             "enter" | "space" => TreeKey::Select,
             _ => return,
         };
-        if let Some(path) = self
-            .folder_tree
-            .key(key, &self.snapshot.catalog.collections.folders)
-        {
-            self.select_folder(path, window, cx);
+        if let Some(path) = self.tree.key(key, &self.catalog.folders) {
+            self.select_folder(path, cx);
         }
-        if let Some(row) = self
-            .folder_tree
-            .focused_row(&self.snapshot.catalog.collections.folders)
-        {
-            self.folder_scroll
-                .scroll_to_item(row, ScrollStrategy::Nearest);
+        if let Some(row) = self.tree.focused_row(&self.catalog.folders) {
+            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
         }
         cx.stop_propagation();
         cx.notify();
     }
-    pub(super) fn folder_tree(&self, _: &mut Window, cx: &mut Context<Self>) -> Div {
-        let visible = self.folder_tree.visible.clone();
+    fn tree(&self, _: &mut Window, cx: &mut Context<Self>) -> Div {
+        let visible = self.tree.visible.clone();
         div()
             .w(px(256.))
             .ml(px(12.))
@@ -115,11 +100,11 @@ impl LibraryView {
                     .id("folder-tree-pane")
                     .relative()
                     .size_full()
-                    .track_focus(&self.folder_focus)
+                    .track_focus(&self.focus)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
-                            window.focus(&this.folder_focus, cx);
+                            window.focus(&this.focus, cx);
                         }),
                     )
                     .on_key_down(cx.listener(Self::folder_key))
@@ -133,23 +118,23 @@ impl LibraryView {
                                     .collect()
                             }),
                         )
-                        .track_scroll(&self.folder_scroll)
+                        .track_scroll(&self.scroll)
                         .h_full(),
                     )
                     .child(crate::controls::scrollbar(
                         "library-folders-scrollbar",
-                        &self.folder_scroll,
+                        &self.scroll,
                         crate::theme::colors(cx).ink,
                     )),
             )
     }
 
     fn folder_row(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let folder = &self.snapshot.catalog.collections.folders.nodes[index];
+        let folder = &self.catalog.folders.nodes[index];
         let path = folder.path.clone();
         let toggle_path = path.clone();
-        let selected = self.folder_path.as_ref() == Some(&path);
-        let expanded = self.folder_tree.expanded(&path);
+        let selected = self.path.as_ref() == Some(&path);
+        let expanded = self.tree.expanded(&path);
         let id = SharedString::from(path.clone());
         let angle = gpui_kit::base::motion::transition(
             (ElementId::from(id.clone()), "folder-angle"),
@@ -195,10 +180,9 @@ impl LibraryView {
                                 .with_transformation(Transformation::rotate(radians(angle))),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            window.focus(&this.folder_focus, cx);
-                            this.folder_tree.focus(toggle_path.clone());
-                            this.folder_tree
-                                .toggle(&toggle_path, &this.snapshot.catalog.collections.folders);
+                            window.focus(&this.focus, cx);
+                            this.tree.focus(toggle_path.clone());
+                            this.tree.toggle(&toggle_path, &this.catalog.folders);
                             cx.stop_propagation();
                             cx.notify();
                         })),
@@ -267,15 +251,74 @@ impl LibraryView {
                 })
             })
             .on_click(cx.listener(move |this, _, window, cx| {
-                window.focus(&this.folder_focus, cx);
-                this.select_folder(path.clone(), window, cx);
+                window.focus(&this.focus, cx);
+                this.select_folder(path.clone(), cx);
             }))
             .into_any_element()
+    }
+}
+impl Render for FolderBrowser {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.tree(window, cx)
+    }
+}
+
+impl LibraryView {
+    pub(super) fn folder_heading(&self, cx: &App) -> Div {
+        let folders = &self.snapshot.catalog.collections.folders;
+        div()
+            .h(px(68.))
+            .px(px(20.))
+            .pt(px(8.))
+            .pb(px(24.))
+            .flex_shrink_0()
+            .flex()
+            .items_start()
+            .gap(px(16.))
+            .child(
+                div()
+                    .text_size(px(30.))
+                    .line_height(px(36.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(crate::tr!("assets.folders")),
+            )
+            .child(
+                div()
+                    .mt(px(13.))
+                    .line_height(px(20.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .text_color(tint(crate::theme::colors(cx).muted, 0.5))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                icon(Icon::Folder, 14., crate::theme::colors(cx).muted)
+                                    .opacity(0.5),
+                            )
+                            .child(crate::tf!("library.total", a0 = folders.nodes.len())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                icon(Icon::Music, 14., crate::theme::colors(cx).muted).opacity(0.5),
+                            )
+                            .child(crate::tf!("cloud.tracks", a0 = folders.track_count)),
+                    ),
+            )
     }
 
     pub(super) fn folder_toolbar(&self, cx: &mut Context<Self>) -> Div {
         let folder = self
-            .folder_path
+            .folders
+            .read(cx)
+            .path
             .as_deref()
             .and_then(|path| self.snapshot.catalog.collections.folders.get(path));
         let view = cx.entity().downgrade();
@@ -302,7 +345,8 @@ impl LibraryView {
                     crate::theme::colors(cx).ink,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.selection.enter();
+                    this.tracks
+                        .update(cx, |tracks, cx| tracks.enter_selection(cx));
                     cx.notify();
                 })),
             )
@@ -314,17 +358,15 @@ impl LibraryView {
                     .bg(tint(crate::theme::colors(cx).accent, 0.16))
                     .hover(|el| el.bg(tint(crate::theme::colors(cx).accent, 0.22)))
                     .text_color(rgb(crate::theme::colors(cx).accent))
-                    .disabled(self.visible.is_empty())
+                    .disabled(self.tracks.read(cx).is_empty())
                     .flex()
                     .items_center()
                     .gap(px(4.))
                     .cursor_pointer()
                     .child(icon(Icon::Play, 16., crate::theme::colors(cx).accent))
                     .child(crate::tr!("cloud.play_all"))
-                    .on_click(cx.listener(|this, _, _, _| {
-                        if let Some(&index) = this.visible.first() {
-                            this.play(index);
-                        }
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.tracks.read(cx).play_all();
                     })),
             )
             .child(
@@ -342,7 +384,8 @@ impl LibraryView {
                     menu.item(
                         MenuItem::new(crate::tr!("library.add_to_play_queue")).on_click(
                             move |_, _, cx| {
-                                let _ = view.update(cx, |this, _| this.enqueue_visible());
+                                let _ = view
+                                    .update(cx, |this, cx| this.tracks.read(cx).enqueue_visible());
                             },
                         ),
                     )

@@ -9,9 +9,9 @@ use crate::{
     typography::label,
 };
 use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
-use sumi_app::application::{
+use sumi_application::application::{
     AppError,
-    cloud_upload::{Account, Action, CloudUpload, Row, RowProgress, Stage},
+    cloud_upload::{Account, Action, CloudUpload, Row, RowProgress, UploadState},
     jobs::Ticket,
 };
 
@@ -251,7 +251,7 @@ impl UploadDialog {
             .snapshot
             .rows
             .iter()
-            .any(|progress| progress.row.stage.terminal());
+            .any(|progress| progress.row.state.is_terminal());
         let select = ActionButton::labeled(
             "cloud-upload-select",
             crate::tr!("cloud.upload.select_file"),
@@ -383,42 +383,38 @@ impl UploadDialog {
                 .round()
                 .clamp(0., 100.) as u8
         };
-        let status = match row.stage {
-            Stage::Queued => crate::tr!("cloud.upload.queued").to_string(),
-            Stage::Checking => crate::tr!("cloud.upload.checking").to_string(),
-            Stage::Uploading => format!("{percent}%"),
-            Stage::Finishing => crate::tr!("cloud.upload.finishing").to_string(),
-            Stage::Done => crate::tr!("downloads.completed").to_string(),
-            Stage::Instant => crate::tr!("cloud.upload.instant").to_string(),
-            Stage::Failed => row
-                .error
-                .as_deref()
-                .unwrap_or(crate::tr!("cloud.upload.failed"))
-                .to_owned(),
-            Stage::Cancelled => crate::tr!("cloud.upload.cancelled").to_string(),
+        let status = match &row.state {
+            UploadState::Queued => crate::tr!("cloud.upload.queued").to_string(),
+            UploadState::Checking => crate::tr!("cloud.upload.checking").to_string(),
+            UploadState::Uploading => format!("{percent}%"),
+            UploadState::Finishing => crate::tr!("cloud.upload.finishing").to_string(),
+            UploadState::Done => crate::tr!("downloads.completed").to_string(),
+            UploadState::Instant => crate::tr!("cloud.upload.instant").to_string(),
+            UploadState::Failed { message, .. } => message.to_string(),
+            UploadState::Cancelled => crate::tr!("cloud.upload.cancelled").to_string(),
         };
         let status = if row.size > 0 {
             format!("{status} · {}", crate::model::format_bytes(row.size))
         } else {
             status
         };
-        let status_color = if row.stage == Stage::Failed {
+        let status_color = if matches!(row.state, UploadState::Failed { .. }) {
             tokens::ERROR
-        } else if matches!(row.stage, Stage::Done | Stage::Instant) {
+        } else if matches!(row.state, UploadState::Done | UploadState::Instant) {
             tokens::SUCCESS
         } else {
             colors.muted
         };
-        let status_icon = match row.stage {
-            Stage::Queued | Stage::Checking => Icon::Music,
-            Stage::Uploading | Stage::Finishing => Icon::CloudUpload,
-            Stage::Done => Icon::Check,
-            Stage::Instant => Icon::Zap,
-            Stage::Failed => Icon::SearchX,
-            Stage::Cancelled => Icon::Close,
+        let status_icon = match &row.state {
+            UploadState::Queued | UploadState::Checking => Icon::Music,
+            UploadState::Uploading | UploadState::Finishing => Icon::CloudUpload,
+            UploadState::Done => Icon::Check,
+            UploadState::Instant => Icon::Zap,
+            UploadState::Failed { .. } => Icon::SearchX,
+            UploadState::Cancelled => Icon::Close,
         };
         let unit = |value| px(value * scale);
-        let mut item = div()
+        let item = div()
             .w_full()
             .h(unit(64.))
             .flex_shrink_0()
@@ -451,7 +447,7 @@ impl UploadDialog {
                             .text_size(unit(13.))
                             .child(label(row.name.to_string())),
                     )
-                    .child(if row.stage == Stage::Uploading {
+                    .child(if row.state == UploadState::Uploading {
                         div()
                             .flex()
                             .items_center()
@@ -485,15 +481,13 @@ impl UploadDialog {
                             .child(status)
                     }),
             );
-        if let Some((id, label, icon, action)) = row_action(row) {
-            item = item.child(
-                ActionButton::new((id, row.id), label, icon, 28., colors.ink)
-                    .glyph(14.)
-                    .hover_fill(0.12)
-                    .on_click(cx.listener(move |this, _, _, cx| this.submit(action, cx))),
-            );
-        }
-        item
+        let (id, label, icon, action) = row_action(row);
+        item.child(
+            ActionButton::new((id, row.id), label, icon, 28., colors.ink)
+                .glyph(14.)
+                .hover_fill(0.12)
+                .on_click(cx.listener(move |this, _, _, cx| this.submit(action, cx))),
+        )
     }
 }
 
@@ -504,26 +498,28 @@ impl Render for UploadDialog {
     }
 }
 
-fn row_action(row: &Row) -> Option<(&'static str, &'static str, Icon, Action)> {
-    match row.stage {
-        Stage::Queued | Stage::Checking | Stage::Uploading | Stage::Finishing => Some((
+fn row_action(row: &Row) -> (&'static str, &'static str, Icon, Action) {
+    if row.state.can_cancel() {
+        (
             "cloud-upload-cancel",
             "assets.remove_from_queue",
             Icon::Close,
             Action::Cancel(row.id),
-        )),
-        Stage::Failed if row.retryable => Some((
+        )
+    } else if matches!(row.state, UploadState::Failed { .. }) && row.state.can_retry() {
+        (
             "cloud-upload-retry",
             "cloud.retry",
             Icon::RotateCcw,
             Action::Retry(row.id),
-        )),
-        Stage::Done | Stage::Instant | Stage::Failed | Stage::Cancelled => Some((
+        )
+    } else {
+        (
             "cloud-upload-remove",
             "assets.remove_from_queue",
             Icon::Close,
             Action::Remove(row.id),
-        )),
+        )
     }
 }
 
@@ -531,15 +527,15 @@ fn row_action(row: &Row) -> Option<(&'static str, &'static str, Icon, Action)> {
 mod tests {
     use super::{Snapshot, row_action};
     use std::sync::Arc;
-    use sumi_app::application::{
+    use sumi_application::application::{
         AppError,
-        cloud_upload::{Action, Row, RowProgress, Stage},
+        cloud_upload::{Action, Row, RowProgress, UploadState},
     };
 
     #[test]
     fn snapshot_recovery_clears_read_error_even_when_rows_are_unchanged() {
         let rows = vec![RowProgress {
-            row: row(Stage::Queued, false),
+            row: row(UploadState::Queued),
             sent: 0,
         }];
         let mut snapshot = Snapshot::default();
@@ -552,38 +548,47 @@ mod tests {
         assert!(!snapshot.apply(Ok(rows)));
     }
 
-    fn row(stage: Stage, retryable: bool) -> Row {
+    fn row(state: UploadState) -> Row {
         Row {
             id: 7,
             name: Arc::from("song.flac"),
-            stage,
+            state,
             size: 1024,
-            error: None,
-            retryable,
         }
     }
 
     #[test]
     fn upload_rows_expose_one_action_for_each_stage() {
         for stage in [
-            Stage::Queued,
-            Stage::Checking,
-            Stage::Uploading,
-            Stage::Finishing,
+            UploadState::Queued,
+            UploadState::Checking,
+            UploadState::Uploading,
+            UploadState::Finishing,
         ] {
             assert!(matches!(
-                row_action(&row(stage, false)),
-                Some(("cloud-upload-cancel", _, _, Action::Cancel(7)))
+                row_action(&row(stage)),
+                ("cloud-upload-cancel", _, _, Action::Cancel(7))
             ));
         }
         assert!(matches!(
-            row_action(&row(Stage::Failed, true)),
-            Some(("cloud-upload-retry", _, _, Action::Retry(7)))
+            row_action(&row(UploadState::Failed {
+                message: "request failed".into(),
+                retryable: true
+            })),
+            ("cloud-upload-retry", _, _, Action::Retry(7))
         ));
-        for stage in [Stage::Done, Stage::Instant, Stage::Failed, Stage::Cancelled] {
+        for stage in [
+            UploadState::Done,
+            UploadState::Instant,
+            UploadState::Failed {
+                message: "account changed".into(),
+                retryable: false,
+            },
+            UploadState::Cancelled,
+        ] {
             assert!(matches!(
-                row_action(&row(stage, false)),
-                Some(("cloud-upload-remove", _, _, Action::Remove(7)))
+                row_action(&row(stage)),
+                ("cloud-upload-remove", _, _, Action::Remove(7))
             ));
         }
     }

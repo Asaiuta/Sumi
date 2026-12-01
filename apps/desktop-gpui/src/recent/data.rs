@@ -1,5 +1,5 @@
 //! Recent tracks keep provider identity even when a signed playback URL expires.
-use crate::{client::Client, model::Playback};
+use crate::{model::Playback, service_adapter::Client};
 use anyhow::Result;
 use serde::Deserialize;
 
@@ -9,7 +9,7 @@ pub struct Track {
     pub quality: Option<&'static str>,
     pub id: u64,
     pub media_id: Option<String>,
-    pub track_id: Option<sumi_app::TrackId>,
+    pub track_id: Option<sumi_application::TrackId>,
     pub source_path: String,
     pub title: Option<String>,
     pub artist: Option<String>,
@@ -18,8 +18,8 @@ pub struct Track {
     pub has_cover_art: bool,
     pub external_artwork_url: Option<String>,
 }
-impl From<sumi_app::app_database::PlaybackHistoryEntry> for Track {
-    fn from(t: sumi_app::app_database::PlaybackHistoryEntry) -> Self {
+impl From<sumi_application::app_database::PlaybackHistoryEntry> for Track {
+    fn from(t: sumi_application::app_database::PlaybackHistoryEntry) -> Self {
         Self {
             quality: None,
             id: t.id as u64,
@@ -101,7 +101,7 @@ mod tests {
         }))
         .unwrap();
         let playback = Playback {
-            track_id: Some(sumi_app::TrackId::Ncm(42)),
+            track_id: Some(sumi_application::TrackId::Ncm(42)),
             media_id: Some("new-media".into()),
             ..Default::default()
         };

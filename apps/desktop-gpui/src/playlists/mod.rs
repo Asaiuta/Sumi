@@ -3,7 +3,8 @@ pub mod editor;
 pub mod layout;
 mod view;
 use crate::{
-    account::AccountView, client::Client, latest_request::LatestRequest, navigation::Navigate,
+    account::AccountView, latest_request::LatestRequest, navigation::Navigate,
+    service_adapter::Client,
 };
 use gpui_kit::*;
 use std::sync::Arc;

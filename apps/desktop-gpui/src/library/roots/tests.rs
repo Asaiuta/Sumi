@@ -7,8 +7,8 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use sumi_app::{
-    app_database::{AppDatabase, LibraryRootRecord},
+use sumi_application::{
+    app_database::{AppDatabase, LibraryRootRecord, LibraryRootScanStatus, LibraryRootSourceKind},
     application::{
         AppError, AppOptions, AppRuntime, AppServices,
         analysis::tasks::{
@@ -147,7 +147,7 @@ fn add_refresh_rescan_and_remove_use_real_scanner_without_deleting_audio() {
         let finished = completed_scan(&app, first_task_id).await.unwrap();
         let root = &finished.roots[0];
         assert_eq!(root.root_id, root_id);
-        assert_eq!(root.scan_status, "completed");
+        assert_eq!(root.scan_status, LibraryRootScanStatus::Completed);
         assert_eq!(root.track_count, 1);
         assert!(root.last_scan_started_at_epoch_secs.is_some());
         assert!(root.last_scan_finished_at_epoch_secs.is_some());
@@ -378,18 +378,18 @@ fn root_manager_keeps_remote_identity_and_rejects_unconfigured_rescan() {
         .upsert_library_root(
             None,
             &music.canonicalize().unwrap().to_string_lossy(),
-            "local",
+            LibraryRootSourceKind::Local,
             "Custom local name",
-            "completed",
+            LibraryRootScanStatus::Completed,
         )
         .unwrap();
     let remote_id = database
         .upsert_library_root(
             Some("fixture-source"),
             "https://fixture.invalid/music",
-            "webdav",
+            LibraryRootSourceKind::WebDav,
             "Not a local root",
-            "completed",
+            LibraryRootScanStatus::Completed,
         )
         .unwrap();
     drop(database);
@@ -440,7 +440,7 @@ fn root_manager_keeps_remote_identity_and_rejects_unconfigured_rescan() {
         let all = app.library().roots().unwrap().result().await.unwrap();
         assert_eq!(all.len(), 2);
         let remote = all.iter().find(|root| root.root_id == remote_id).unwrap();
-        assert_eq!(remote.source_kind, "webdav");
+        assert_eq!(remote.source_kind, LibraryRootSourceKind::WebDav);
         assert_eq!(remote.source_key.as_deref(), Some("fixture-source"));
         assert_eq!(remote.display_name, "Not a local root");
 
@@ -539,14 +539,14 @@ fn snapshot_task_matches_typed_root_identity_and_latest_task_id_not_row_order() 
     assert!(Snapshot::default().task(42).is_none());
 }
 
-fn root(root_id: i64, scan_status: &str) -> LibraryRootRecord {
+fn root(root_id: i64, scan_status: LibraryRootScanStatus) -> LibraryRootRecord {
     LibraryRootRecord {
         root_id,
         source_key: None,
         source_path: format!("D:/music/{root_id}"),
-        source_kind: "local".into(),
+        source_kind: LibraryRootSourceKind::Local,
         display_name: format!("music-{root_id}"),
-        scan_status: scan_status.into(),
+        scan_status,
         track_count: 3,
         last_scan_started_at_epoch_secs: None,
         last_scan_finished_at_epoch_secs: None,
@@ -567,7 +567,7 @@ fn scanning_lock_requires_the_owner_to_exit_not_just_a_terminal_task() {
             tasks: vec![cancelled],
             ..Default::default()
         }
-        .scanning(&root(7, "scanning"))
+        .scanning(&root(7, LibraryRootScanStatus::Scanning))
     );
 
     let mut running = library_task(5, 7);
@@ -577,7 +577,7 @@ fn scanning_lock_requires_the_owner_to_exit_not_just_a_terminal_task() {
         tasks: vec![running],
         ..Default::default()
     };
-    assert!(live.scanning(&root(7, "scanning")));
+    assert!(live.scanning(&root(7, LibraryRootScanStatus::Scanning)));
     assert_eq!(live.progress(7).map(|progress| progress.root_id), Some(7));
     let mut live = live;
     let mut pending = library_task(6, 7);
@@ -595,9 +595,9 @@ fn scanning_lock_requires_the_owner_to_exit_not_just_a_terminal_task() {
         tasks: vec![library_task(5, 7)],
         ..Default::default()
     };
-    assert!(!settled.scanning(&root(7, "completed")));
+    assert!(!settled.scanning(&root(7, LibraryRootScanStatus::Completed)));
     assert!(!settled.cancellable(7));
-    assert!(!Snapshot::default().scanning(&root(8, "completed")));
+    assert!(!Snapshot::default().scanning(&root(8, LibraryRootScanStatus::Completed)));
 }
 
 fn disable_automatic(options: &AppOptions) {

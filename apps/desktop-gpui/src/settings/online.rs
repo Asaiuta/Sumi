@@ -1,8 +1,8 @@
-use crate::remote::{Configuration, Remote};
+use crate::service_config::{Configuration, ServiceConfig};
 use anyhow::Result;
-use sumi_app::application::{AppServices, online::OnlineSettings as DomainSettings};
+use sumi_application::application::{AppServices, online::OnlineSettings as DomainSettings};
 pub(super) type Values = DomainSettings;
-pub(super) type OnlineSettings = Remote<Values>;
+pub(super) type OnlineSettings = ServiceConfig<Values>;
 pub(crate) enum Change {
     Quality(&'static str),
     Trial(bool),

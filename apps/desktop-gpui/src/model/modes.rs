@@ -1,4 +1,4 @@
-use sumi_app::player::{RepeatMode, ShuffleMode};
+use sumi_application::player::{RepeatMode, ShuffleMode};
 
 pub fn repeat_label_key(mode: RepeatMode) -> &'static str {
     match mode {

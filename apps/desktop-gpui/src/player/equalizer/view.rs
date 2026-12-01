@@ -7,7 +7,7 @@ use crate::{
     value_slider::SliderStyle,
 };
 use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
-use sumi_app::{config::EQ_PRESETS, settings::PersistentSettingsUpdate};
+use sumi_application::{config::EQ_PRESETS, config::EngineSettingsUpdate};
 
 pub(super) fn labels() -> [&'static str; 11] {
     [
@@ -56,7 +56,7 @@ impl EqualizerDialog {
             .iter()
             .filter(|(field, _)| field.starts_with("eq_") || *field == "fir_taps")
             .filter_map(|(_, status)| {
-                use sumi_app::audio_settings::AudioSettingsApplyState;
+                use sumi_application::audio_settings::AudioSettingsApplyState;
                 status.message.clone().or_else(|| match status.state {
                     AudioSettingsApplyState::Pending => {
                         Some(crate::tr!("player.working_waiting_for_the_audio_pipeline").into())
@@ -107,7 +107,7 @@ impl EqualizerDialog {
         .on_change(move |value, _, _, cx| {
             let _ = owner.update(cx, |this, cx| {
                 this.change(
-                    PersistentSettingsUpdate {
+                    EngineSettingsUpdate {
                         eq_enabled: Some(value),
                         ..Default::default()
                     },
@@ -153,7 +153,7 @@ impl EqualizerDialog {
                     .on_change(move |index, _, cx| {
                         let _ = owner.update(cx, |this, cx| {
                             this.change(
-                                PersistentSettingsUpdate {
+                                EngineSettingsUpdate {
                                     eq_type: Some(if index == 0 { "IIR" } else { "FIR" }.into()),
                                     ..Default::default()
                                 },
@@ -274,8 +274,9 @@ impl Render for EqualizerDialog {
                         .disabled(self.terminal)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.error = None;
-                            if let Some(remote) = &this.remote {
-                                remote.update(cx, |remote, cx| remote.refresh(cx));
+                            if let Some(service_config) = &this.service_config {
+                                service_config
+                                    .update(cx, |service_config, cx| service_config.refresh(cx));
                             }
                         })),
                 )

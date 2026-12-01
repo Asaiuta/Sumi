@@ -1,8 +1,8 @@
-use crate::client::Client;
+use crate::service_adapter::Client;
 use anyhow::{Result, ensure};
 use gpui_kit::{Context, Task};
-pub use sumi_app::application::ncm::queue::QueueAction;
-use sumi_app::{
+pub use sumi_application::application::queue::QueueAction;
+use sumi_application::{
     TrackId,
     application::{AppServices, ncm::types::ResolveNcmTrackRequest},
 };
@@ -14,43 +14,38 @@ pub(crate) fn ncm_share_url(id: u64) -> String {
 /// Reuse the application queue transaction; only the starting song resolves now.
 pub async fn queue(
     client: &Client,
-    tracks: Vec<sumi_app::application::ncm::browse::Entry>,
+    tracks: Vec<sumi_application::application::catalog::CatalogTrack>,
     generation: u64,
     identity: Option<(Option<u64>, u64)>,
     action: QueueAction,
 ) -> Result<Option<()>> {
-    let catalog_only = !tracks.is_empty()
-        && tracks.iter().all(|track| {
-            track
-                .id
-                .track()
-                .is_some_and(|track_id| track_id.ncm().is_none())
-        });
-    if catalog_only {
-        if !client.online_preparation_current(generation) {
-            return Ok(None);
-        }
-        client
-            .services
-            .ncm()
-            .queue_tracks(None, 0, tracks, action)?
-            .result()
-            .await?;
-        return Ok(Some(()));
-    }
-    let account = client.services.accounts().snapshot()?.result().await?;
+    let tracks = tracks
+        .into_iter()
+        .map(|track| track.into_queue_track())
+        .collect::<Vec<_>>();
+    let account = if tracks.iter().any(|track| track.id.ncm().is_some()) {
+        let account = client.services.accounts().snapshot()?.result().await?;
+        let user = account.active_user_id.map(|user| user as u64);
+        ensure!(
+            identity.is_none_or(|expected| expected == (user, account.revision)),
+            crate::tr!("online_playback.the_playback_account_changed")
+        );
+        Some(
+            sumi_application::application::ncm::types::NcmAccountIdentity {
+                user_id: user,
+                revision: account.revision,
+            },
+        )
+    } else {
+        None
+    };
     if !client.online_preparation_current(generation) {
         return Ok(None);
     }
-    let user = account.active_user_id.map(|user| user as u64);
-    ensure!(
-        identity.is_none_or(|expected| expected == (user, account.revision)),
-        crate::tr!("online_playback.the_playback_account_changed")
-    );
     client
         .services
-        .ncm()
-        .queue_tracks(user, account.revision, tracks, action)?
+        .queue()
+        .queue_tracks(tracks, account, action)?
         .result()
         .await?;
     Ok(Some(()))
@@ -58,7 +53,7 @@ pub async fn queue(
 
 pub(crate) fn queue_task<T: 'static>(
     client: std::sync::Arc<Client>,
-    tracks: Vec<sumi_app::application::ncm::browse::Entry>,
+    tracks: Vec<sumi_application::application::catalog::CatalogTrack>,
     identity: Option<(Option<u64>, u64)>,
     action: QueueAction,
     cx: &mut Context<T>,
@@ -129,7 +124,7 @@ pub async fn resolve_track(
                 id,
                 None,
                 None,
-                sumi_app::application::jobs::Cancellation::default(),
+                sumi_application::application::jobs::Cancellation::default(),
             )?
             .result()
             .await?

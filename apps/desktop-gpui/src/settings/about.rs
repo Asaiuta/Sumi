@@ -117,22 +117,22 @@ impl SettingsView {
         vec![
             self.section(
                 "settings.about",
-                [self.block("settings.application_version", brand)],
+                [self.block(settings::APPLICATION_VERSION, brand)],
                 cx,
             ),
             self.section(
                 "settings.special_thanks",
-                [self.block("settings.open_source_projects", cards)],
+                [self.block(settings::OPEN_SOURCE_PROJECTS, cards)],
                 cx,
             ),
             self.section(
                 "settings.community",
-                [self.block("settings.project_homepage", community)],
+                [self.block(settings::PROJECT_HOMEPAGE, community)],
                 cx,
             ),
             self.section(
                 "settings.environment_info",
-                [self.block("settings.runtime_environment", environment)],
+                [self.block(settings::RUNTIME_ENVIRONMENT, environment)],
                 cx,
             ),
         ]
@@ -164,4 +164,27 @@ impl SettingsView {
             )
             .on_click(move |_, _, cx| cx.open_url(url))
     }
+}
+
+describe_settings! {
+    APPLICATION_VERSION = Setting::text(
+        Category::About,
+        "settings.application_version",
+        "settings.application_version",
+    );
+    OPEN_SOURCE_PROJECTS = Setting::text(
+        Category::About,
+        "settings.open_source_projects",
+        "settings.open_source_projects",
+    );
+    PROJECT_HOMEPAGE = Setting::text(
+        Category::About,
+        "settings.project_homepage",
+        "settings.project_homepage",
+    );
+    RUNTIME_ENVIRONMENT = Setting::text(
+        Category::About,
+        "settings.runtime_environment",
+        "settings.runtime_environment",
+    );
 }

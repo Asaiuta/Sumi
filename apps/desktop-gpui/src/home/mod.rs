@@ -4,10 +4,10 @@ mod hero;
 mod view;
 
 use crate::{
-    client::{Client, Command},
     latest_request::LatestRequest,
     model::Library,
     navigation::Navigate,
+    service_adapter::{Client, Command},
 };
 use gpui_kit::*;
 use rand::seq::SliceRandom;
@@ -22,8 +22,8 @@ pub struct HomeView {
     hero_lane: LatestRequest<()>,
     hero_task: Option<Task<()>>,
     hero_action: Option<Task<()>>,
-    summary: Option<sumi_app::app_database::ListeningSummary>,
-    top: Vec<sumi_app::app_database::ListeningTopTrack>,
+    summary: Option<sumi_application::app_database::ListeningSummary>,
+    top: Vec<sumi_application::app_database::ListeningTopTrack>,
     stats_error: Option<crate::i18n::Message>,
     stats_lane: LatestRequest<()>,
     stats_task: Option<Task<()>>,

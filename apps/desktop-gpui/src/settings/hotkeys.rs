@@ -571,19 +571,19 @@ impl SettingsView {
     pub(super) fn hotkeys(&self, cx: &App) -> Vec<Section> {
         vec![self.section(
             "settings.keyboard_shortcuts",
-            [SettingRow {
-                id: "settings.hotkey_settings",
-                label: "settings.hotkey_settings",
-                description: crate::tr!("settings.playback_window_and_view_shortcuts").into(),
-                content: if self.search_metadata_only.get() {
-                    div()
-                } else {
-                    div().w_full().child(self.hotkeys.clone())
-                },
-                parent: None,
-                visibility: SettingVisibility::Always,
-            }],
+            [SettingRow::block(
+                settings::HOTKEY_SETTINGS,
+                div().w_full().child(self.hotkeys.clone()),
+            )],
             cx,
         )]
     }
+}
+
+describe_settings! {
+    HOTKEY_SETTINGS = Setting::text(
+        Category::Hotkeys,
+        "settings.hotkey_settings",
+        "settings.playback_window_and_view_shortcuts",
+    );
 }

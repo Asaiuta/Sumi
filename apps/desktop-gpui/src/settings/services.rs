@@ -6,10 +6,7 @@ impl SettingsView {
             "settings.media_controls",
             [self.toggle(
                 "system-media-controls",
-                (
-                    "settings.system_media_controls",
-                    crate::tr!("settings.show_playback_info_in_system_media_controls"),
-                ),
+                settings::SYSTEM_MEDIA_CONTROLS,
                 |p| p.system_media_controls,
                 |p, enabled| p.system_media_controls = enabled,
                 window,
@@ -18,4 +15,12 @@ impl SettingsView {
             cx,
         )]
     }
+}
+
+describe_settings! {
+    SYSTEM_MEDIA_CONTROLS = Setting::text(
+        Category::Services,
+        "settings.system_media_controls",
+        "settings.show_playback_info_in_system_media_controls",
+    );
 }

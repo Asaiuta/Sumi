@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
     time::Instant,
 };
-use sumi_app::application::{playback::PlaybackSnapshot, AppError, AppServices};
+use sumi_application::application::{playback::PlaybackSnapshot, AppError, AppServices};
 
 #[derive(Clone)]
 pub(super) struct Tools {
@@ -44,6 +44,9 @@ fn parameters<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, AppErro
     serde_json::from_value(value)
         .map_err(|_| AppError::InvalidInput("Invalid tool arguments".into()))
 }
+fn empty_parameters(value: Value) -> Result<(), AppError> {
+    parameters::<Empty>(value).map(|_| ())
+}
 fn bounded(value: Option<String>) -> Option<String> {
     value.map(|v| v.chars().take(256).collect())
 }
@@ -56,42 +59,169 @@ fn snapshot(value: PlaybackSnapshot) -> Value {
         "repeat":value.repeat_mode, "shuffle":value.shuffle_mode})
 }
 
-pub(super) fn definitions() -> &'static [Tool] {
-    static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
-        [
-        ("get_playback_status", "Read playback state; all times are milliseconds.", true, json!({}), vec![]),
-        ("get_now_playing", "Read current track without local paths or lyrics.", true, json!({}), vec![]),
-        ("play", "Resume playback; result describes accepted engine state.", false, json!({}), vec![]),
-        ("pause", "Pause playback.", false, json!({}), vec![]),
-        ("stop", "Stop playback.", false, json!({}), vec![]),
-        ("next_track", "Play the next queue item.", false, json!({}), vec![]),
-        ("previous_track", "Play the previous queue item.", false, json!({}), vec![]),
-        ("seek", "Seek to a nonnegative millisecond position.", false,
-            json!({"positionMs":{"type":"number","minimum":0}}), vec!["positionMs"]),
-        ("search_library", "Search local catalog titles, artists and albums. Literal substring, bounded results.", true,
-            json!({"query":{"type":"string","minLength":1,"maxLength":200},"limit":{"type":"integer","minimum":1,"maximum":100,"default":20}}), vec!["query"]),
-        ("play_track", "Replace the queue with a local catalog ID returned by search_library and request playback. isLoading indicates pending decoding.", false,
-            json!({"id":{"type":"string","minLength":1,"maxLength":128}}), vec!["id"]),
-    ].into_iter().map(|(name, description, read, properties, required)| {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToolAction {
+    PlaybackSnapshot,
+    Play,
+    Pause,
+    Stop,
+    NextTrack,
+    PreviousTrack,
+    Seek,
+    SearchLibrary,
+    PlayTrack,
+}
+
+struct ToolSpec {
+    name: &'static str,
+    action: ToolAction,
+    description: &'static str,
+    read_only: bool,
+    destructive: bool,
+    idempotent: bool,
+    properties: Value,
+    required: &'static [&'static str],
+}
+
+impl ToolSpec {
+    fn definition(&self) -> Tool {
         let mut schema = JsonObject::new();
         schema.insert("type".into(), json!("object"));
-        schema.insert("properties".into(), properties);
-        schema.insert("required".into(), json!(required));
+        schema.insert("properties".into(), self.properties.clone());
+        schema.insert("required".into(), json!(self.required));
         schema.insert("additionalProperties".into(), json!(false));
-        Tool::new(name, description, schema).with_annotations(
-            ToolAnnotations::new().read_only(read).destructive(name == "play_track")
-                .idempotent(read || matches!(name, "play" | "pause" | "stop" | "seek"))
-                .open_world(false))
-    }).collect()
-    });
-    &TOOLS
+
+        Tool::new(self.name, self.description, schema).with_annotations(
+            ToolAnnotations::new()
+                .read_only(self.read_only)
+                .destructive(self.destructive)
+                .idempotent(self.idempotent)
+                .open_world(false),
+        )
+    }
+}
+
+static TOOL_SPECS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
+    vec![
+        ToolSpec {
+            name: "get_playback_status",
+            action: ToolAction::PlaybackSnapshot,
+            description: "Read playback state; all times are milliseconds.",
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            properties: json!({}),
+            required: &[],
+        },
+        ToolSpec {
+            name: "get_now_playing",
+            action: ToolAction::PlaybackSnapshot,
+            description: "Read current track without local paths or lyrics.",
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            properties: json!({}),
+            required: &[],
+        },
+        ToolSpec {
+            name: "play",
+            action: ToolAction::Play,
+            description: "Resume playback; result describes accepted engine state.",
+            read_only: false,
+            destructive: false,
+            idempotent: true,
+            properties: json!({}),
+            required: &[],
+        },
+        ToolSpec {
+            name: "pause",
+            action: ToolAction::Pause,
+            description: "Pause playback.",
+            read_only: false,
+            destructive: false,
+            idempotent: true,
+            properties: json!({}),
+            required: &[],
+        },
+        ToolSpec {
+            name: "stop",
+            action: ToolAction::Stop,
+            description: "Stop playback.",
+            read_only: false,
+            destructive: false,
+            idempotent: true,
+            properties: json!({}),
+            required: &[],
+        },
+        ToolSpec {
+            name: "next_track",
+            action: ToolAction::NextTrack,
+            description: "Play the next queue item.",
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+            properties: json!({}),
+            required: &[],
+        },
+        ToolSpec {
+            name: "previous_track",
+            action: ToolAction::PreviousTrack,
+            description: "Play the previous queue item.",
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+            properties: json!({}),
+            required: &[],
+        },
+        ToolSpec {
+            name: "seek",
+            action: ToolAction::Seek,
+            description: "Seek to a nonnegative millisecond position.",
+            read_only: false,
+            destructive: false,
+            idempotent: true,
+            properties: json!({"positionMs":{"type":"number","minimum":0}}),
+            required: &["positionMs"],
+        },
+        ToolSpec {
+            name: "search_library",
+            action: ToolAction::SearchLibrary,
+            description: "Search local catalog titles, artists and albums. Literal substring, bounded results.",
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            properties: json!({
+                "query":{"type":"string","minLength":1,"maxLength":200},
+                "limit":{"type":"integer","minimum":1,"maximum":100,"default":20}
+            }),
+            required: &["query"],
+        },
+        ToolSpec {
+            name: "play_track",
+            action: ToolAction::PlayTrack,
+            description: "Replace the queue with a local catalog ID returned by search_library and request playback. isLoading indicates pending decoding.",
+            read_only: false,
+            destructive: true,
+            idempotent: false,
+            properties: json!({"id":{"type":"string","minLength":1,"maxLength":128}}),
+            required: &["id"],
+        },
+    ]
+});
+
+fn tool_specs() -> &'static [ToolSpec] {
+    &TOOL_SPECS
+}
+
+pub(super) fn definitions() -> Vec<Tool> {
+    tool_specs().iter().map(ToolSpec::definition).collect()
 }
 
 impl Tools {
-    async fn execute(&self, name: &str, arguments: Value) -> Result<Value, AppError> {
+    async fn execute(&self, action: ToolAction, arguments: Value) -> Result<Value, AppError> {
         let playback = self.services.playback();
-        match name {
-            "search_library" => {
+        match action {
+            ToolAction::SearchLibrary => {
                 let Search { query, limit } = parameters(arguments)?;
                 let tracks = self
                     .services
@@ -101,7 +231,7 @@ impl Tools {
                     .await?;
                 Ok(json!({"tracks":tracks}))
             }
-            "play_track" => {
+            ToolAction::PlayTrack => {
                 let Track { id } = parameters(arguments)?;
                 let id = self
                     .services
@@ -118,7 +248,7 @@ impl Tools {
                         .state,
                 ))
             }
-            "seek" => {
+            ToolAction::Seek => {
                 let Seek { position_ms } = parameters(arguments)?;
                 if !position_ms.is_finite() || position_ms < 0. {
                     return Err(AppError::InvalidInput("Invalid position".into()));
@@ -127,20 +257,31 @@ impl Tools {
                     playback.seek(position_ms / 1000.)?.result().await?,
                 ))
             }
-            _ => {
-                let _: Empty = parameters(arguments)?;
-                let result = match name {
-                    "get_playback_status" | "get_now_playing" => {
-                        playback.snapshot()?.result().await?
-                    }
-                    "play" => playback.play()?.result().await?,
-                    "pause" => playback.pause()?.result().await?,
-                    "stop" => playback.stop()?.result().await?,
-                    "next_track" => self.services.queue().next()?.result().await?.snapshot,
-                    "previous_track" => self.services.queue().previous()?.result().await?,
-                    _ => return Err(AppError::InvalidInput("Unknown tool".into())),
-                };
-                Ok(snapshot(result))
+            ToolAction::PlaybackSnapshot => {
+                empty_parameters(arguments)?;
+                Ok(snapshot(playback.snapshot()?.result().await?))
+            }
+            ToolAction::Play => {
+                empty_parameters(arguments)?;
+                Ok(snapshot(playback.play()?.result().await?))
+            }
+            ToolAction::Pause => {
+                empty_parameters(arguments)?;
+                Ok(snapshot(playback.pause()?.result().await?))
+            }
+            ToolAction::Stop => {
+                empty_parameters(arguments)?;
+                Ok(snapshot(playback.stop()?.result().await?))
+            }
+            ToolAction::NextTrack => {
+                empty_parameters(arguments)?;
+                Ok(snapshot(
+                    self.services.queue().next()?.result().await?.snapshot,
+                ))
+            }
+            ToolAction::PreviousTrack => {
+                empty_parameters(arguments)?;
+                Ok(snapshot(self.services.queue().previous()?.result().await?))
             }
         }
     }
@@ -156,17 +297,20 @@ impl ServerHandler for Tools {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(definitions().to_vec()))
+        Ok(ListToolsResult::with_all_items(definitions()))
     }
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let definition = definitions()
+        let spec = tool_specs()
             .iter()
-            .find(|tool| tool.name == request.name)
+            .find(|spec| spec.name == request.name)
             .ok_or_else(|| ErrorData::invalid_params("Unknown tool", None))?;
+        let action = spec.action;
+        let tool_name = spec.name;
+        let read_only = spec.read_only;
         let permit = self
             .permits
             .clone()
@@ -193,19 +337,12 @@ impl ServerHandler for Tools {
             work.spawn(async move {
                 let _permit = permit;
                 let result = app
-                    .execute(
-                        &request.name,
-                        Value::Object(request.arguments.unwrap_or_default()),
-                    )
+                    .execute(action, Value::Object(request.arguments.unwrap_or_default()))
                     .await;
-                if !definition
-                    .annotations
-                    .as_ref()
-                    .is_some_and(|a| a.read_only_hint == Some(true))
-                {
+                if !read_only {
                     log::info!(
                         "MCP write tool={} request={} outcome={} elapsed_ms={}",
-                        definition.name,
+                        tool_name,
                         request_id,
                         if result.is_ok() {
                             "completed"

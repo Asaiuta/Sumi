@@ -25,7 +25,7 @@ impl LocalLyricLibrary {
             seen.insert(key)
         });
         self.directories
-            .truncate(sumi_app::application::assets::MAX_LOCAL_LYRIC_DIRECTORIES);
+            .truncate(sumi_application::application::assets::MAX_LOCAL_LYRIC_DIRECTORIES);
     }
 
     pub fn add_directories(
@@ -41,7 +41,7 @@ impl LocalLyricLibrary {
             .filter_map(|path| normalize_directory(path).map(|(_, key)| key))
             .collect();
         let mut result = DirectoryAddition::default();
-        let max = sumi_app::application::assets::MAX_LOCAL_LYRIC_DIRECTORIES;
+        let max = sumi_application::application::assets::MAX_LOCAL_LYRIC_DIRECTORIES;
 
         for path in directories {
             let Some((path, key)) = normalize_directory(&path) else {

@@ -19,9 +19,7 @@ impl OnlineView {
         else {
             return;
         };
-        let Some(track_id) = entry.id.track() else {
-            return;
-        };
+        let track_id = entry.id;
         if track_id.ncm().is_some() {
             self.client.play_online(track_id);
             return;
@@ -45,26 +43,22 @@ impl OnlineView {
         );
     }
 
-    pub(super) fn owned_playlist(&self) -> Option<(u64, (u64, u64))> {
+    pub(super) fn owned_playlist(&self) -> Option<(u64, data::NcmAccountIdentity)> {
         let route = self
             .route
             .as_ref()?
             .ncm_route()
             .filter(|r| r.kind == CollectionKind::Playlist)?;
         let detail = self.detail.as_ref()?;
-        let account = detail.account?;
-        (!detail.favorite && detail.creator_id == Some(account.0)).then_some((route.id, account))
+        let ncm = detail.ncm.as_ref()?;
+        let account = ncm.account?;
+        (!ncm.favorite && ncm.creator_id == Some(account.user_id)).then_some((route.id, account))
     }
     pub(super) fn summarize_selection(&mut self) {
         let count = self.detail.as_ref().map_or(0, |detail| {
             self.visible
                 .iter()
-                .filter(|&&i| {
-                    detail.tracks[i]
-                        .id
-                        .track()
-                        .is_some_and(|id| self.selection.contains(id))
-                })
+                .filter(|&&i| self.selection.contains(detail.tracks[i].id))
                 .count()
         });
         self.selection.summarize(count);
@@ -89,10 +83,7 @@ impl OnlineView {
         let Some(detail) = &self.detail else {
             return;
         };
-        let keys = self
-            .visible
-            .iter()
-            .filter_map(|&i| detail.tracks[i].id.track());
+        let keys = self.visible.iter().map(|&i| detail.tracks[i].id);
         match action {
             Action::Download => {
                 let tracks: Vec<_> = self
@@ -100,8 +91,10 @@ impl OnlineView {
                     .iter()
                     .filter_map(|&i| {
                         let entry = &detail.tracks[i];
-                        entry.id.track().filter(|&id| self.selection.contains(id))?;
-                        crate::downloads::track(entry)
+                        if !self.selection.contains(entry.id) {
+                            return None;
+                        }
+                        Some(crate::downloads::track(entry))
                     })
                     .collect();
                 crate::downloads::enqueue(tracks, None, cx);
@@ -114,7 +107,11 @@ impl OnlineView {
                     .filter(|&id| self.selection.contains(id))
                     .map(TrackRef::Online)
                     .collect();
-                let user = detail.account.map(|a| a.0);
+                let user = detail
+                    .ncm
+                    .as_ref()
+                    .and_then(|ncm| ncm.account)
+                    .map(|account| account.user_id);
                 self.picker
                     .update(cx, |p, cx| p.open(ids, user, window, cx));
             }
@@ -127,15 +124,14 @@ impl OnlineView {
                     .iter()
                     .filter_map(|&i| {
                         let t = &detail.tracks[i];
-                        t.id.track()
-                            .filter(|&id| self.selection.contains(id))
-                            .map(|_| t.clone())
+                        self.selection.contains(t.id).then(|| t.clone())
                     })
                     .collect();
                 let client = self.client.clone();
-                let identity = detail
-                    .account
-                    .map(|(user, revision)| (Some(user), revision));
+                let identity = detail.ncm.as_ref().and_then(|ncm| {
+                    ncm.account
+                        .map(|account| (Some(account.user_id), account.revision))
+                });
                 let epoch = self.selection.epoch;
                 if tracks.is_empty() {
                     return;
@@ -204,10 +200,9 @@ impl OnlineView {
             Err(error) => {
                 crate::feedback::show(error.clone(), true, cx);
                 if self.active
-                    && self
-                        .detail
-                        .as_ref()
-                        .is_some_and(|detail| detail.account.is_none())
+                    && self.detail.as_ref().is_some_and(|detail| {
+                        detail.ncm.as_ref().and_then(|ncm| ncm.account).is_none()
+                    })
                 {
                     self.reload(cx);
                 }
@@ -242,15 +237,13 @@ impl OnlineView {
         &self,
         row: usize,
         album: bool,
-        current_song: Option<sumi_app::TrackId>,
+        current_song: Option<sumi_application::TrackId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use crate::menu::{ContextMenuExt, MenuItem};
         let entry = &self.detail.as_ref().expect("loaded collection").tracks[self.visible[row]];
-        let Some(id) = entry.id.track() else {
-            return div().into_any_element();
-        };
+        let id = entry.id;
         let view = cx.entity().downgrade();
         let client = self.client.clone();
         let actions = self.row_actions.downgrade();
@@ -298,7 +291,7 @@ impl OnlineView {
                     detail
                         .tracks
                         .get(index)
-                        .filter(|entry| entry.id.track() == Some(id))
+                        .filter(|entry| entry.id == id)
                         .map(crate::list_actions::Target::online)
                 })
                 .ok()

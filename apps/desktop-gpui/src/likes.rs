@@ -15,7 +15,7 @@ use std::{
         mpsc::{self, SyncSender},
     },
 };
-use sumi_app::application::AppServices;
+use sumi_application::application::AppServices;
 
 #[derive(Default)]
 pub struct Snapshot {
@@ -143,7 +143,7 @@ impl Likes {
 
 pub fn button(
     id: impl Into<gpui_kit::ElementId>,
-    client: &Arc<crate::client::Client>,
+    client: &Arc<crate::service_adapter::Client>,
     media_id: Option<&str>,
     edge: f32,
     glyph: f32,
@@ -190,7 +190,7 @@ pub fn playback_id(playback: &Playback) -> Option<crate::selection::TrackRef> {
 
 pub fn for_track(
     id: impl Into<gpui_kit::ElementId>,
-    client: &Arc<crate::client::Client>,
+    client: &Arc<crate::service_adapter::Client>,
     track: Option<crate::selection::TrackRef>,
     edge: f32,
     glyph: f32,

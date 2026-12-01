@@ -6,9 +6,9 @@ use crate::assets::Icon;
 use crate::controls::{standard, tint};
 use crate::theme::tokens;
 use crate::{
-    client::{Client, Command, state::Snapshot},
     menu::{ContextMenuExt, MenuItem},
     model::QueueEntryPresentation,
+    service_adapter::{Client, Command, state::Snapshot},
     theme::circle,
 };
 use gpui_kit::base::{
@@ -187,8 +187,8 @@ impl QueueView {
             .catalog
             .queue
             .get(gap)
-            .map(|entry| sumi_app::app_database::QueueMovePlacement::Before(entry.entry_id))
-            .unwrap_or(sumi_app::app_database::QueueMovePlacement::End);
+            .map(|entry| sumi_application::app_database::QueueMovePlacement::Before(entry.entry_id))
+            .unwrap_or(sumi_application::app_database::QueueMovePlacement::End);
         self.client.send(Command::MoveQueue {
             entry_id: dragged.entry_id,
             placement,

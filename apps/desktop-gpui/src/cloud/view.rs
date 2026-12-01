@@ -201,11 +201,11 @@ impl CloudView {
     fn track_row(
         &self,
         row: usize,
-        current_song: Option<sumi_app::TrackId>,
+        current_song: Option<sumi_application::TrackId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let id = self.tracks[self.visible[row]].id.track();
+        let id = self.tracks[self.visible[row]].id;
         let actions = self.row_actions.downgrade();
         let client = self.client.clone();
         let revision = self.account_revision;
@@ -213,8 +213,8 @@ impl CloudView {
         let activate = cx.listener(move |this, _, _, cx| {
             if this.selection.active {
                 this.toggle_row(row, cx);
-            } else if let Some(id) = this.tracks[this.visible[row]].id.track() {
-                this.client.play_online(id);
+            } else {
+                this.client.play_online(this.tracks[this.visible[row]].id);
             }
         });
         let row_element = crate::online_track::presentation(
@@ -243,9 +243,7 @@ impl CloudView {
             |this| this.selection.active,
             move |this, cx| this.toggle_row(row, cx),
             move |this, _| {
-                if let Some(id) = this.tracks[this.visible[row]].id.track() {
-                    this.client.play_online(id);
-                }
+                this.client.play_online(this.tracks[this.visible[row]].id);
             },
         )
         .context_menu(move |menu, _, cx| {
@@ -254,7 +252,7 @@ impl CloudView {
                     this.visible
                         .get(row)
                         .and_then(|&index| this.tracks.get(index))
-                        .filter(|entry| entry.id.track() == id)
+                        .filter(|entry| entry.id == id)
                         .map(crate::list_actions::Target::online)
                 })
                 .ok()
@@ -273,12 +271,10 @@ impl CloudView {
             let menu = menu.item(
                 MenuItem::new(crate::tr!("assets.remove_from_cloud"))
                     .icon(Icon::CloudOff)
-                    .disabled(busy || id.is_none())
+                    .disabled(busy)
                     .on_click(move |_, window, cx| {
                         let _ = delete.update(cx, |this, cx| {
-                            if this.account.read(cx).revision() == revision
-                                && let Some(id) = id
-                            {
+                            if this.account.read(cx).revision() == revision {
                                 this.deletion.open(vec![(id, title.clone())], window, cx);
                                 cx.notify();
                             }
@@ -288,15 +284,13 @@ impl CloudView {
             crate::list_actions::menu(menu, target, client.clone(), actions.clone(), cx).item(
                 MenuItem::new(crate::tr!("cloud.match_track"))
                     .icon(Icon::Search)
-                    .disabled(busy || id.is_none())
+                    .disabled(busy)
                     .on_click(move |_, window, cx| {
-                        if let Some(id) = id {
-                            let _ = view.update(cx, |this, cx| {
-                                if this.account.read(cx).revision() == revision {
-                                    this.open_match(id, window, cx);
-                                }
-                            });
-                        }
+                        let _ = view.update(cx, |this, cx| {
+                            if this.account.read(cx).revision() == revision {
+                                this.open_match(id, window, cx);
+                            }
+                        });
                     }),
             )
         })

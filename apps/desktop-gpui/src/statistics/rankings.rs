@@ -3,7 +3,7 @@ use crate::{assets::icon, controls::tint, surface::card, typography::label};
 use gpui_kit::{prelude::FluentBuilder, *};
 
 fn group_rows<'a>(
-    groups: &'a [sumi_app::app_database::ListeningGroup],
+    groups: &'a [sumi_application::app_database::ListeningGroup],
     artists: bool,
 ) -> Vec<RankItem<'a>> {
     groups

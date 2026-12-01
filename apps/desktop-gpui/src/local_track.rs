@@ -1,7 +1,7 @@
 //! Local metadata/artwork construction shared by library and liked lists.
 use crate::{
-    client::Client,
     model::{Track, TrackPresentation as _},
+    service_adapter::Client,
     track_row::TrackRow,
 };
 use gpui_kit::{prelude::FluentBuilder, *};

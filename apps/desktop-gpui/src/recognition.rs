@@ -1,15 +1,15 @@
 use crate::assets::Icon;
 use crate::{
-    client::Client,
     controls::{ActionButton, tint},
     modal::{FocusRestore, Presentation},
     navigation::{Navigate, Route},
+    service_adapter::Client,
     theme::{circle, colors},
     typography::label,
 };
 use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
 use std::{sync::Arc, time::Duration};
-use sumi_app::application::ncm::recognition::{
+use sumi_application::application::recognition::{
     CaptureControl, CaptureSource, RecognitionPhase, RecognitionResult,
 };
 
@@ -111,7 +111,7 @@ impl RecognitionDialog {
         self.level = 0.0;
 
         let app = self.client.services.clone();
-        let session = match app.ncm().begin_recognition_capture(self.source) {
+        let session = match app.recognition().begin_capture(self.source) {
             Ok(session) => session,
             Err(error) => {
                 self.fail(crate::i18n::error(&error), cx);
@@ -163,7 +163,7 @@ impl RecognitionDialog {
                 return;
             }
 
-            let ticket = match app.ncm().recognize(samples, control.clone()) {
+            let ticket = match app.recognition().recognize(samples, control.clone()) {
                 Ok(ticket) => ticket,
                 Err(error) => {
                     let _ = this.update(cx, |this, cx| {
@@ -427,7 +427,7 @@ impl RecognitionDialog {
                                 cx.emit(Navigate(Route::Search(
                                     query.clone(),
                                     crate::ncm::Kind::Song,
-                                    sumi_app::application::catalog::Provider::Ncm,
+                                    sumi_application::application::catalog::Provider::Ncm,
                                 )));
                             }
                         }))

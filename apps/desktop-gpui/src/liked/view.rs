@@ -293,7 +293,7 @@ impl LikedView {
         &self,
         row: usize,
         count: usize,
-        current_song: Option<sumi_app::TrackId>,
+        current_song: Option<sumi_application::TrackId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -304,15 +304,15 @@ impl LikedView {
             return self.local_row(row, window, cx);
         }
 
-        let id = self.remote[self.visible[row]].id.track();
+        let id = self.remote[self.visible[row]].id;
         let view = cx.entity().downgrade();
         let actions = self.row_actions.downgrade();
         let client = self.client.clone();
         let activate = cx.listener(move |this, _, _, cx| {
             if this.selection.active {
                 this.toggle_row(row, cx);
-            } else if let Some(id) = this.remote[this.visible[row]].id.track() {
-                this.client.play_online(id);
+            } else {
+                this.client.play_online(this.remote[this.visible[row]].id);
             }
         });
         let row_element = crate::online_track::presentation(
@@ -339,9 +339,7 @@ impl LikedView {
             |this| this.selection.active,
             move |this, cx| this.toggle_row(row, cx),
             move |this, _| {
-                if let Some(id) = this.remote[this.visible[row]].id.track() {
-                    this.client.play_online(id);
-                }
+                this.client.play_online(this.remote[this.visible[row]].id);
             },
         )
         .context_menu(move |menu, _, cx| {
@@ -350,7 +348,7 @@ impl LikedView {
                     this.visible
                         .get(row)
                         .and_then(|&index| this.remote.get(index))
-                        .filter(|entry| entry.id.track() == id)
+                        .filter(|entry| entry.id == id)
                         .map(|entry| crate::list_actions::Target::online(entry))
                 })
                 .ok()

@@ -2,18 +2,27 @@
 resolver = "3"
 members = [
     "apps/desktop-gpui",
-    "apps/audio-server",
-    "crates/sumi-app",
+    "apps/api-server",
+    "crates/sumi-application",
+    "crates/sumi-bench",
     "crates/sumi-mcp",
     "crates/audio-runtime-paths",
     "crates/windows-runtime-stage",
 ]
 default-members = ["apps/desktop-gpui"]
-exclude = ["vendor/gpui-base", "vendor/gpui-pre", "vendor/gpui-pre-windows"]
+exclude = [
+    "vendor/gpui-base",
+    "vendor/gpui-pre",
+    "vendor/gpui-pre-apple",
+    "vendor/gpui-pre-linux",
+    "vendor/gpui-pre-windows",
+]
 
 [patch.crates-io]
 gpui-base = { path = "vendor/gpui-base" }
 gpui-pre = { path = "vendor/gpui-pre" }
+gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
+gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 
 [profile.dev]
@@ -27,7 +36,7 @@ debug = false
 # build and keeps the dev binary responsive while our own crates stay at O0.
 opt-level = 2
 
-[profile.dev.package.sumi-app]
+[profile.dev.package.sumi-application]
 # Audio DSP runs on a realtime thread; O0 makes the dev build glitch.
 opt-level = 1
 
@@ -49,7 +58,7 @@ debug = 1
 incremental = true
 codegen-units = 256
 
-[profile.audio-dev.package.sumi-app]
+[profile.audio-dev.package.sumi-application]
 opt-level = 1
 
 [profile.release-fast]
