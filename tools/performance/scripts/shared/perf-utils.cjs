@@ -8,12 +8,11 @@ const { execFile, spawn } = require("node:child_process");
 const { performance } = require("node:perf_hooks");
 const provenance = require("./provenance-utils.cjs");
 
-const appRoot = path.resolve(__dirname, "..");
-const repoRoot = path.resolve(appRoot, "..", "..");
+const { performanceRoot, repositoryRoot: repoRoot } = require("./paths.cjs");
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const toAppPath = (value) => (path.isAbsolute(value) ? value : path.resolve(appRoot, value));
+const toPerformancePath = (value) => (path.isAbsolute(value) ? value : path.resolve(performanceRoot, value));
 
 const positiveInteger = (value, name) => {
   const parsed = Number.parseInt(value, 10);
@@ -425,10 +424,10 @@ const readEffectivePlaybackConfig = async (options) => {
 };
 
 module.exports = {
-  appRoot,
+  performanceRoot,
   repoRoot,
   sleep,
-  toAppPath,
+  toPerformancePath,
   positiveInteger,
   positiveNumber,
   nonNegativeInteger,

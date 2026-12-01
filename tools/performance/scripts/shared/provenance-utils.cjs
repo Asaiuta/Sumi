@@ -4,7 +4,7 @@
 /**
  * Performance artifact provenance (PERF-005 remediation).
  *
- * Node mirror of `src/bench_provenance.rs`: one versioned provenance block
+ * Node mirror of `crates/sumi-bench/src/bench_provenance.rs`: one versioned provenance block
  * shared by Electron reports, Sumi benchmarks and native probe artifacts.
  *
  * The block records source identity (git HEAD, a privacy-safe dirty-tree
@@ -27,8 +27,7 @@ const { execFileSync } = require("node:child_process");
 
 const PROVENANCE_SCHEMA_VERSION = 1;
 
-const appRoot = path.resolve(__dirname, "..");
-const repoRoot = path.resolve(appRoot, "..", "..");
+const { performanceRoot, repositoryRoot: repoRoot } = require("./paths.cjs");
 
 const runGit = (args, cwd = repoRoot) => {
   try {

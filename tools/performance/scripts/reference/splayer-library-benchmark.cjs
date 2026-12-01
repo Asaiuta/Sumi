@@ -2,13 +2,13 @@
 "use strict";
 
 const fs = require("node:fs/promises");
-const { attachReportProvenance } = require("./provenance-utils.cjs");
+const { attachReportProvenance } = require("../shared/provenance-utils.cjs");
 const os = require("node:os");
 const path = require("node:path");
 const { performance } = require("node:perf_hooks");
 
-const appRoot = path.resolve(__dirname, "..");
-const defaultOutDir = path.join(appRoot, "output", "splayer-library-baseline");
+const { performanceRoot } = require("../shared/paths.cjs");
+const defaultOutDir = path.join(performanceRoot, "output", "splayer-library-baseline");
 const supportedExtensions = new Set([
   "mp3", "flac", "wav", "aac", "m4a", "ogg", "opus", "wma", "ape", "wv", "alac", "aiff",
   "aif", "dsf", "dff", "mpc", "tak", "tta", "ac3", "dts", "thd", "truehd", "mka", "mkv",
@@ -41,7 +41,7 @@ const parseArgs = (argv) => {
       options.betterSqlite3 = path.resolve(next);
       index += 1;
     } else if (arg === "--output-dir" && next) {
-      options.outputDir = path.resolve(appRoot, next);
+      options.outputDir = path.resolve(performanceRoot, next);
       index += 1;
     } else if (arg === "--sample-ms" && next) {
       options.sampleMs = Number.parseInt(next, 10);
@@ -62,7 +62,7 @@ const parseArgs = (argv) => {
 };
 
 const printHelp = () => {
-  console.log(`Usage: node scripts/splayer-library-benchmark.cjs --root <music-dir> [options]
+  console.log(`Usage: npm run perf:splayer-library-benchmark -- --root <music-dir> [options]
 
 Runs SPlayer's installed native local-library scanner directly against a
 read-only music directory and writes aggregate evidence under tools/performance/output/.
@@ -497,7 +497,7 @@ const main = async () => {
   }
 
   const outputPath = await writeReport(options, report);
-  console.log(`[splayer-library] wrote ${path.relative(appRoot, outputPath)}`);
+  console.log(`[splayer-library] wrote ${path.relative(performanceRoot, outputPath)}`);
   console.log(
     `[splayer-library] pass=${report.summary.pass} status=${report.scan ? report.scan.status : "error"} media=${report.library_summary ? report.library_summary.track_count : 0} elapsed=${report.scan ? report.scan.elapsed_ms : 0}ms`
   );

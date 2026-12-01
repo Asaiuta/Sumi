@@ -9,9 +9,9 @@ const path = require("node:path");
 const { performance } = require("node:perf_hooks");
 const { pathToFileURL } = require("node:url");
 const {
-  appRoot,
+  performanceRoot,
   sleep,
-  toAppPath,
+  toPerformancePath,
   positiveInteger,
   positiveNumber,
   summarizeNumeric,
@@ -20,9 +20,9 @@ const {
   ensureAudioFile,
   writeJsonReport,
   attachReportProvenance
-} = require("./perf-utils.cjs");
+} = require("../shared/perf-utils.cjs");
 
-const defaultOutDir = path.join(appRoot, "output", "electron-real-file-playback-baseline");
+const defaultOutDir = path.join(performanceRoot, "output", "electron-real-file-playback-baseline");
 const outputFileName = "real-file-playback-baseline.json";
 const workerEnvName = "SUMI_ELECTRON_REAL_FILE_WORKER";
 const runIdEnvName = "SUMI_ELECTRON_REAL_FILE_RUN_ID";
@@ -83,12 +83,12 @@ const parseArgs = (argv) => {
       case "--out":
         if (!next) throw new Error(`${arg} requires a value`);
         index += 1;
-        options.outputDir = toAppPath(next);
+        options.outputDir = toPerformancePath(next);
         break;
       case "--user-data-dir":
         if (!next) throw new Error("--user-data-dir requires a value");
         index += 1;
-        options.userDataDir = toAppPath(next);
+        options.userDataDir = toPerformancePath(next);
         break;
       case "--trials":
         options.trials = readInteger(arg);
@@ -169,7 +169,7 @@ const parseArgs = (argv) => {
 };
 
 const printHelp = () => {
-  console.log(`Usage: node scripts/electron-real-file-playback-baseline.cjs --track <audio-file> [options]
+  console.log(`Usage: npm run perf:electron-real-file-playback -- --track <audio-file> [options]
 
 Measures a plain Electron HTMLMediaElement/WebAudio baseline against real local
 audio files. It uses operations comparable to Sumi's playback latency and
@@ -525,7 +525,7 @@ const loadFixturePage = async (window, options, diagnostics) => {
 };
 
 const findElectronInvocation = async () => {
-  const cliPath = path.join(appRoot, "node_modules", "electron", "cli.js");
+  const cliPath = path.join(performanceRoot, "node_modules", "electron", "cli.js");
   try {
     await fs.access(cliPath);
     return {
@@ -549,7 +549,7 @@ const runSupervisor = async () => {
   let treeMonitor = null;
 
   const child = spawn(electronInvocation.command, [...electronInvocation.argsPrefix, __filename, ...process.argv.slice(2)], {
-    cwd: appRoot,
+    cwd: performanceRoot,
     env: {
       ...process.env,
       [workerEnvName]: "1",
@@ -634,7 +634,7 @@ const runSupervisor = async () => {
     attribution: ["real-file-playback", "supervisor-failure-report"]
   });
   const writtenPath = await writeJsonReport(options.outputDir, outputFileName, supervisorReport);
-  console.error(`[electron-real-file] supervisor wrote failed report ${path.relative(appRoot, writtenPath)}`);
+  console.error(`[electron-real-file] supervisor wrote failed report ${path.relative(performanceRoot, writtenPath)}`);
   process.exitCode = exit.code || 1;
 };
 
@@ -1509,7 +1509,7 @@ const run = async () => {
     attribution: ["real-file-playback", "pipeline-v2-evidence"]
   });
   const outputPath = await writeJsonReport(options.outputDir, outputFileName, report);
-  console.log(`[electron-real-file] wrote ${path.relative(appRoot, outputPath)}`);
+  console.log(`[electron-real-file] wrote ${path.relative(performanceRoot, outputPath)}`);
   console.log(`[electron-real-file] pass=${report.summary.pass}`);
   if (report.summary.operations) {
     for (const [operation, summary] of Object.entries(report.summary.operations)) {

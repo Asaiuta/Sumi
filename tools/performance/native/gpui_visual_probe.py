@@ -53,7 +53,7 @@ OPERATIONS = {
 SOURCE_FILES = (
     Path("apps/desktop-gpui/src/actions.rs"),
     Path("apps/desktop-gpui/src/account/mod.rs"),
-    Path("apps/desktop-gpui/src/client.rs"),
+    Path("apps/desktop-gpui/src/service_adapter/mod.rs"),
     Path("apps/desktop-gpui/src/collections.rs"),
     Path("apps/desktop-gpui/src/cloud/mod.rs"),
     Path("apps/desktop-gpui/src/cloud/upload.rs"),
@@ -72,8 +72,8 @@ SOURCE_FILES = (
     Path("apps/desktop-gpui/src/search/native_probe.rs"),
     Path("apps/desktop-gpui/src/search/results.rs"),
     Path("apps/desktop-gpui/src/shell.rs"),
-    Path("crates/sumi-app/src/application/catalog/types.rs"),
-    Path("crates/sumi-app/src/application/ncm/native_operations.rs"),
+    Path("crates/sumi-application/src/application/catalog/types.rs"),
+    Path("crates/sumi-application/src/application/ncm/native_operations.rs"),
     Path("apps/desktop-gpui/src/settings/mod.rs"),
     Path("apps/desktop-gpui/src/settings/slider.rs"),
     Path("apps/desktop-gpui/src/library.rs"),
@@ -130,7 +130,10 @@ def load_catalog(path=CATALOG):
     reference = json.loads(reference_path.read_text(encoding="utf-8"))
     reference_scenarios = reference if isinstance(reference, list) else reference.get("scenarios", [])
     reference_ids = {item["id"] for item in reference_scenarios}
-    reference_manifest = same_project_drive(ROOT / value.get("reference_manifest", ""))
+    reference_manifest_name = value.get("reference_manifest")
+    if not isinstance(reference_manifest_name, str) or not reference_manifest_name:
+        raise ValueError("reference manifest path is required")
+    reference_manifest = (ROOT / reference_manifest_name).resolve()
     if not reference_manifest.is_relative_to(ROOT):
         raise ValueError("reference manifest must remain inside AudioPlayer")
     seen = set()
@@ -451,6 +454,8 @@ def capture(args):
     if args.width < 960 or args.height < 640 or args.settle < 0:
         raise ValueError("viewport must be at least 960x640 and settle must be nonnegative")
     catalog = load_catalog(args.catalog)
+    reference_manifest_path = same_project_drive(ROOT / catalog["reference_manifest"])
+    reference_manifest = json.loads(reference_manifest_path.read_text(encoding="utf-8"))
     scenarios = selected_scenarios(catalog, args.scenarios)
     out = fresh_output(args.out)
     images = out / "screenshots"
@@ -461,8 +466,6 @@ def capture(args):
     reference_data = json.loads((ROOT / catalog["reference_catalog"]).read_text(encoding="utf-8"))
     reference_items = reference_data if isinstance(reference_data, list) else reference_data["scenarios"]
     reference_scenarios = {item["id"]: item for item in reference_items}
-    reference_manifest_path = ROOT / catalog["reference_manifest"]
-    reference_manifest = json.loads(reference_manifest_path.read_text(encoding="utf-8"))
     manifest_scenarios = []
     for scenario in scenarios:
         accounts = scenario.get("accounts", ["signed-out"])

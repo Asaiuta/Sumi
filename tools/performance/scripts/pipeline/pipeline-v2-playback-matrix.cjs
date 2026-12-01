@@ -2,18 +2,18 @@ const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-const { attachReportProvenance } = require("./provenance-utils.cjs");
+const { attachReportProvenance } = require("../shared/provenance-utils.cjs");
 
-const appRoot = path.resolve(__dirname, "..");
+const { performanceRoot } = require("../shared/paths.cjs");
 const DEFAULT_MANIFEST = path.join(
-  appRoot,
+  performanceRoot,
   "output",
   "sumi-evidence",
   "pipeline-v2-fixtures",
   "manifest.json"
 );
 const DEFAULT_OUTPUT_DIR = path.join(
-  appRoot,
+  performanceRoot,
   "output",
   "sumi-evidence",
   "pipeline-v2-baseline",
@@ -48,7 +48,7 @@ const parseArgs = (args) => {
         break;
       case "--output-dir": {
         const value = readValue();
-        outputDir = path.isAbsolute(value) ? value : path.resolve(appRoot, value);
+        outputDir = path.isAbsolute(value) ? value : path.resolve(performanceRoot, value);
         break;
       }
       case "--output-modes":
@@ -80,7 +80,7 @@ const parseArgs = (args) => {
 };
 
 const printUsage = () => {
-  console.log(`Usage: node scripts/pipeline-v2-playback-matrix.cjs [options]
+  console.log(`Usage: npm run perf:pipeline-v2-playback-matrix -- [options]
 
 Options:
   --manifest <path>          Generated fixture manifest
@@ -112,7 +112,7 @@ const loadManifest = async (manifestPath) => {
 const runProcess = (command, args) =>
   new Promise((resolve) => {
     const child = spawn(command, args, {
-      cwd: appRoot,
+      cwd: performanceRoot,
       env: process.env,
       stdio: "inherit",
       windowsHide: true
@@ -174,7 +174,7 @@ const runMatrixRow = async (options, fixture, outputMode) => {
   const rowOutputDir = path.join(options.outputDir, outputMode, fixture.id);
   await fs.promises.mkdir(rowOutputDir, { recursive: true });
   const port = await findAvailablePort();
-  const benchmarkScript = path.join(__dirname, "sumi-playback-latency-benchmark.cjs");
+  const benchmarkScript = path.join(__dirname, "..", "service", "sumi-playback-latency-benchmark.cjs");
   const args = [
     benchmarkScript,
     "--track",

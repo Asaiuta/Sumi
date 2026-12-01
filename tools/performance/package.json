@@ -8,18 +8,18 @@
     "npm": ">=11 <12"
   },
   "scripts": {
-    "test": "node --test ./scripts/provenance-utils.test.cjs ./scripts/sumi-subgates.test.cjs",
-    "perf:electron-webaudio": "electron ./scripts/electron-webaudio-baseline.cjs",
-    "perf:electron-realtime-playback": "node ./scripts/electron-realtime-playback-baseline.cjs",
-    "perf:electron-real-file-playback": "node ./scripts/electron-real-file-playback-baseline.cjs",
-    "perf:generate-pipeline-v2-fixtures": "node ./scripts/generate-pipeline-v2-audio-fixtures.cjs",
-    "perf:pipeline-v2-playback-matrix": "node ./scripts/pipeline-v2-playback-matrix.cjs",
-    "perf:sumi-control-probe": "node ./scripts/sumi-active-playback-control-probe.cjs",
-    "perf:sumi-playback-latency": "node ./scripts/sumi-playback-latency-benchmark.cjs",
-    "perf:sumi-playback-stability": "node ./scripts/sumi-playback-stability-benchmark.cjs",
-    "perf:library-scan-evidence": "node ./scripts/sumi-library-scan-evidence.cjs",
-    "perf:real-library-benchmark": "node ./scripts/sumi-real-library-benchmark.cjs",
-    "perf:splayer-library-benchmark": "node ./scripts/splayer-library-benchmark.cjs"
+    "test": "node --test ./scripts/tests/provenance-utils.test.cjs ./scripts/tests/sumi-subgates.test.cjs",
+    "perf:electron-webaudio": "electron ./scripts/reference/electron-webaudio-baseline.cjs",
+    "perf:electron-realtime-playback": "node ./scripts/reference/electron-realtime-playback-baseline.cjs",
+    "perf:electron-real-file-playback": "node ./scripts/reference/electron-real-file-playback-baseline.cjs",
+    "perf:generate-pipeline-v2-fixtures": "node ./scripts/pipeline/generate-pipeline-v2-audio-fixtures.cjs",
+    "perf:pipeline-v2-playback-matrix": "node ./scripts/pipeline/pipeline-v2-playback-matrix.cjs",
+    "perf:sumi-control-probe": "node ./scripts/service/sumi-active-playback-control-probe.cjs",
+    "perf:sumi-playback-latency": "node ./scripts/service/sumi-playback-latency-benchmark.cjs",
+    "perf:sumi-playback-stability": "node ./scripts/service/sumi-playback-stability-benchmark.cjs",
+    "perf:library-scan-evidence": "node ./scripts/service/sumi-library-scan-evidence.cjs",
+    "perf:real-library-benchmark": "node ./scripts/service/sumi-real-library-benchmark.cjs",
+    "perf:splayer-library-benchmark": "node ./scripts/reference/splayer-library-benchmark.cjs"
   },
   "devDependencies": {
     "electron": "39.4.0"

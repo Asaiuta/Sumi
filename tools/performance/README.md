@@ -1,32 +1,66 @@
 # Performance tools
 
-The [Windows native suite](native/README.md) measures the GPUI application with
-isolated workloads, process/GPU counters, optional PresentMon, input feedback
-and an owned real audio service. It requires 64-bit Python; it is not needed to
-build or run the application.
+The suite measures separate parts of the application. It provides one validation
+entry point while keeping collectors, comparisons, and historical evidence in
+their own areas.
 
-The Node.js tools below cover the Rust audio service and historical Electron
-comparisons. They require Node 24 and npm 11 and remain separate from the native
-suite.
+| Area | Owns | Runtime |
+| --- | --- | --- |
+| `native/` | Windows GPUI collection, isolated desktop probes, fixture builders, and portable Python tests | 64-bit Python 3.11+, Windows for collection |
+| `scripts/service/` | Current Sumi audio-server playback and library measurements | Node 24, Windows for collection |
+| `scripts/pipeline/` | Pipeline-v2 fixture generation and playback matrix | Node 24 |
+| `scripts/reference/` | Electron and SPlayer comparison runs | Node 24, Electron installed for Electron runs |
+| `scripts/shared/` | Artifact provenance, process helpers, and shared path resolution | Node 24 |
+| `baselines/archive/` | Committed historical result snapshots | Read-only evidence |
+| `output/` | Fresh local collection output | Generated and ignored by Git |
 
-From this directory:
+## Validate the suite
+
+From the repository root, install the Python dependencies once and run the
+shared test and static-check entry point:
 
 ```powershell
-# Pure Node unit tests; no dependency installation or upstream requests.
-npm test
-
-# Install Electron only when running the comparison benchmarks.
-npm ci
-npm run perf:electron-real-file-playback -- --help
-npm run perf:real-library-benchmark -- --help
+python -m pip install -r tools/performance/native/requirements.txt ruff==0.14.4
+pwsh -NoProfile -File tools/performance/run.ps1 validate
 ```
 
-All existing `perf:*` backend and comparison commands retain their arguments.
-Relative fixture/output paths resolve against `tools/performance`; default
-server paths still resolve against the repository root. Run scripts with
-`--help` before selecting a local corpus or a running service.
+The validation command runs Python and Node unit tests, Ruff lint, and JavaScript
+syntax checks. The Node tests use built-in modules and do
+not require `npm ci`, Electron, benchmark binaries, audio devices, or upstream
+accounts. CI installs the same Python dependencies and invokes the same command.
 
-On 2026-11-09 these tools moved from the retired desktop application. Existing
-local `output/` evidence moved here without rewriting the report contents or
-their recorded provenance. Historical paths inside those reports describe the
-original run. The Electron version remains pinned to the previous lockfile.
+Use `test` to run only unit tests or `lint` to run only static checks:
+
+```powershell
+pwsh -NoProfile -File tools/performance/run.ps1 test
+pwsh -NoProfile -File tools/performance/run.ps1 lint
+```
+
+## Collect measurements
+
+Performance collection is opt-in. Read the area-specific guide before running a
+collector. Use a fresh output directory for each run and keep generated evidence
+under the ignored `tools/performance/output/` tree.
+
+The Windows application collector, its metric boundaries, and fixture workflows
+are documented in [the native suite guide](native/README.md). Node commands are
+declared in `package.json`. Each `perf:*` command retains its established
+arguments and resolves default outputs under `output/`.
+
+Examples from the repository root:
+
+```powershell
+npm --prefix tools/performance run perf:real-library-benchmark -- --help
+npm --prefix tools/performance run perf:sumi-playback-latency -- --help
+npm --prefix tools/performance run perf:electron-real-file-playback -- --help
+```
+
+Electron is an optional comparison runtime. Install it only when using an
+Electron comparison command:
+
+```powershell
+npm ci --prefix tools/performance
+```
+
+The archived baseline files are preserved as recorded. Their embedded paths and
+provenance describe the original runs and are not rewritten when tools move.

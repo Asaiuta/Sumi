@@ -4,10 +4,10 @@
 const path = require("node:path");
 const { performance } = require("node:perf_hooks");
 const {
-  appRoot,
+  performanceRoot,
   repoRoot,
   sleep,
-  toAppPath,
+  toPerformancePath,
   positiveInteger,
   positiveNumber,
   normalizeBaseUrl,
@@ -25,9 +25,9 @@ const {
   readEffectivePlaybackConfig,
   writeJsonReport,
   attachReportProvenance
-} = require("./perf-utils.cjs");
+} = require("../shared/perf-utils.cjs");
 
-const defaultOutDir = path.join(appRoot, "output", "sumi-evidence", "playback-latency");
+const defaultOutDir = path.join(performanceRoot, "output", "sumi-evidence", "playback-latency");
 
 const parseArgs = (argv) => {
   const options = {
@@ -100,7 +100,7 @@ const parseArgs = (argv) => {
       case "--output-dir":
         if (!next) throw new Error("--output-dir requires a value");
         index += 1;
-        options.outputDir = toAppPath(next);
+        options.outputDir = toPerformancePath(next);
         break;
       case "--port":
         options.port = readInteger(arg);
@@ -217,7 +217,7 @@ const parseArgs = (argv) => {
 };
 
 const printHelp = () => {
-  console.log(`Usage: node scripts/sumi-playback-latency-benchmark.cjs --track <audio-file> [options]
+  console.log(`Usage: npm run perf:sumi-playback-latency -- --track <audio-file> [options]
 
 Measures Sumi's user-visible playback control latency using the native server:
 load-to-progress, pause/play resume, seek convergence, and optional next-track
@@ -1337,7 +1337,7 @@ const main = async () => {
     attribution: ["sumi", "real-playback-latency", "sub-gate-evidence"]
   });
   const outputPath = await writeJsonReport(options.outputDir, "playback-latency-benchmark.json", report);
-  console.log(`[sumi-playback-latency] wrote ${path.relative(appRoot, outputPath)}`);
+  console.log(`[sumi-playback-latency] wrote ${path.relative(performanceRoot, outputPath)}`);
   console.log(
     `[sumi-playback-latency] pass=${report.summary.pass} elapsed=${report.summary.total_elapsed_ms || 0}ms measurements=${report.measurements.length}`
   );

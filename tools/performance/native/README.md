@@ -1,4 +1,4 @@
-# Windows native performance fixtures
+# Windows desktop and audio measurements
 
 This suite launches the embedded GPUI measurement build with fresh data.
 `--architecture sidecar` explicitly selects a frozen older desktop plus server. It
@@ -10,8 +10,8 @@ provider accounts. Python is a benchmark dependency, not a product dependency.
 Use 64-bit Python 3.11 or newer on Windows:
 
 ```powershell
-python -m pip install -r tools/performance/native/requirements.txt
-python -m unittest discover -s tools/performance/native -p 'test_*.py' -v
+python -m pip install -r tools/performance/native/requirements.txt ruff==0.14.4
+pwsh -NoProfile -File tools/performance/run.ps1 validate
 
 # Explicit instrumentation; normal desktop builds omit this feature.
 pwsh -NoProfile -File scripts/cargo.ps1 build -p sumi-desktop-gpui --release --locked --features native-probe

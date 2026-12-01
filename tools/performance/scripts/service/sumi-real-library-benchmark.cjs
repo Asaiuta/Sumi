@@ -2,16 +2,15 @@
 "use strict";
 
 const fs = require("node:fs/promises");
-const { attachReportProvenance } = require("./provenance-utils.cjs");
+const { attachReportProvenance } = require("../shared/provenance-utils.cjs");
 const os = require("node:os");
 const path = require("node:path");
 const { execFile } = require("node:child_process");
 const { performance } = require("node:perf_hooks");
 const { spawn } = require("node:child_process");
 
-const appRoot = path.resolve(__dirname, "..");
-const repoRoot = path.resolve(appRoot, "..", "..");
-const defaultOutDir = path.join(appRoot, "output", "sumi-evidence", "real-library");
+const { performanceRoot, repositoryRoot: repoRoot } = require("../shared/paths.cjs");
+const defaultOutDir = path.join(performanceRoot, "output", "sumi-evidence", "real-library");
 
 const parseArgs = (argv) => {
   const options = {
@@ -50,7 +49,7 @@ const parseArgs = (argv) => {
       options.serverPath = path.resolve(next);
       index += 1;
     } else if (arg === "--output-dir" && next) {
-      options.outputDir = path.resolve(appRoot, next);
+      options.outputDir = path.resolve(performanceRoot, next);
       index += 1;
     } else if (arg === "--port") {
       options.port = readInteger(arg);
@@ -85,7 +84,7 @@ const parseArgs = (argv) => {
 };
 
 const printHelp = () => {
-  console.log(`Usage: node scripts/sumi-real-library-benchmark.cjs --root <music-dir> [options]
+  console.log(`Usage: npm run perf:real-library-benchmark -- --root <music-dir> [options]
 
 Starts an isolated audio_server.exe, runs the library scan evidence probe, samples
 the server process, writes generated reports under tools/performance/output/, and
@@ -343,7 +342,7 @@ const maxNumeric = (items, field) => {
 
 const runScanProbe = (options) =>
   new Promise((resolve, reject) => {
-    const scriptPath = path.join(appRoot, "scripts", "sumi-library-scan-evidence.cjs");
+    const scriptPath = path.join(performanceRoot, "scripts", "service", "sumi-library-scan-evidence.cjs");
     const args = [
       scriptPath,
       "--base-url",
@@ -362,7 +361,7 @@ const runScanProbe = (options) =>
       String(options.maxWaitMs)
     ];
     const child = spawn(process.execPath, args, {
-      cwd: appRoot,
+      cwd: performanceRoot,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"]
     });
@@ -514,7 +513,7 @@ const main = async () => {
   }
 
   const outputPath = await writeReport(options, report);
-  console.log(`[sumi-real-library] wrote ${path.relative(appRoot, outputPath)}`);
+  console.log(`[sumi-real-library] wrote ${path.relative(performanceRoot, outputPath)}`);
   if (report.scan_report && report.scan_report.summary) {
     const library = report.scan_report.library_summary || {};
     const scan = report.scan_report.scan || {};

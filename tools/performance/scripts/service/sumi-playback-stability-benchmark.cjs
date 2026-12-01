@@ -4,10 +4,10 @@
 const path = require("node:path");
 const { performance } = require("node:perf_hooks");
 const {
-  appRoot,
+  performanceRoot,
   repoRoot,
   sleep,
-  toAppPath,
+  toPerformancePath,
   positiveInteger,
   normalizeBaseUrl,
   requestJson,
@@ -24,9 +24,9 @@ const {
   readEffectivePlaybackConfig,
   writeJsonReport,
   attachReportProvenance
-} = require("./perf-utils.cjs");
+} = require("../shared/perf-utils.cjs");
 
-const defaultOutDir = path.join(appRoot, "output", "sumi-evidence", "playback-stability");
+const defaultOutDir = path.join(performanceRoot, "output", "sumi-evidence", "playback-stability");
 
 const parseArgs = (argv) => {
   const options = {
@@ -82,7 +82,7 @@ const parseArgs = (argv) => {
       case "--output-dir":
         if (!next) throw new Error("--output-dir requires a value");
         index += 1;
-        options.outputDir = toAppPath(next);
+        options.outputDir = toPerformancePath(next);
         break;
       case "--port":
         options.port = readInteger(arg);
@@ -137,7 +137,7 @@ const parseArgs = (argv) => {
 };
 
 const printHelp = () => {
-  console.log(`Usage: node scripts/sumi-playback-stability-benchmark.cjs --track <audio-file> [options]
+  console.log(`Usage: npm run perf:sumi-playback-stability -- --track <audio-file> [options]
 
 Runs a wall-clock playback stability benchmark with optional DSP enabled. It
 polls /diagnostics/runtime and process CPU/RSS while playback is active.
@@ -494,7 +494,7 @@ const main = async () => {
     attribution: ["sumi", "real-playback-stability", "underrun-evidence"]
   });
   const outputPath = await writeJsonReport(options.outputDir, "playback-stability-benchmark.json", report);
-  console.log(`[sumi-playback-stability] wrote ${path.relative(appRoot, outputPath)}`);
+  console.log(`[sumi-playback-stability] wrote ${path.relative(performanceRoot, outputPath)}`);
   const diagnostics = report.summary.diagnostics || {};
   console.log(
     `[sumi-playback-stability] pass=${report.summary.pass} samples=${diagnostics.sample_count || 0} underruns=${diagnostics.underrun_delta} silent_frames=${diagnostics.underrun_silence_frames_delta}`

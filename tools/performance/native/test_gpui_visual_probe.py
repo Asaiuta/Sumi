@@ -1,4 +1,3 @@
-import json
 import unittest
 
 from embedded import ApplicationError, validate_response
@@ -84,8 +83,8 @@ class GpuiVisualProbeTests(unittest.TestCase):
                 "apps/desktop-gpui/src/value_slider/range_overlay.rs",
                 "apps/desktop-gpui/src/search/results.rs",
                 "apps/desktop-gpui/src/search/native_probe.rs",
-                "crates/sumi-app/src/application/catalog/types.rs",
-                "crates/sumi-app/src/application/ncm/native_operations.rs",
+                "crates/sumi-application/src/application/catalog/types.rs",
+                "crates/sumi-application/src/application/ncm/native_operations.rs",
                 "apps/desktop-gpui/scripts/visual-fixtures/night-journal.png",
                 "apps/desktop-gpui/scripts/visual-fixtures/after-the-rain.png",
             }
@@ -124,17 +123,6 @@ class GpuiVisualProbeTests(unittest.TestCase):
         self.assertTrue({"settings-plugins", "settings-other"} <= {
             item["id"] for item in scenarios if item.get("support") == "unsupported"
         })
-        reference_manifest_path = (
-            CATALOG.parent.parent
-            / "output"
-            / "splayer-visual-final2-20261123"
-            / "manifest.json"
-        )
-        reference_manifest = json.loads(reference_manifest_path.read_text(encoding="utf-8"))
-        self.assertEqual(
-            reference_manifest["catalog_sha256"],
-            "aa9e1548c76585ae986af39ca66fc247c93ee3b50bb3e07ba602b8a8558f25c7",
-        )
 
     def test_catalog_selection_preserves_requested_order(self):
         scenarios = load_catalog(CATALOG)

@@ -2,12 +2,12 @@
 "use strict";
 
 const fs = require("node:fs/promises");
-const { attachReportProvenance } = require("./provenance-utils.cjs");
+const { attachReportProvenance } = require("../shared/provenance-utils.cjs");
 const path = require("node:path");
 const { performance } = require("node:perf_hooks");
 
-const appRoot = path.resolve(__dirname, "..");
-const defaultOutDir = path.join(appRoot, "output", "sumi-evidence");
+const { performanceRoot } = require("../shared/paths.cjs");
+const defaultOutDir = path.join(performanceRoot, "output", "sumi-evidence");
 const supportedExtensions = new Set([
   "mp3", "flac", "wav", "aac", "m4a", "ogg", "opus", "wma", "ape", "wv", "alac", "aiff",
   "aif", "dsf", "dff", "mpc", "tak", "tta", "ac3", "dts", "thd", "truehd", "mka", "mkv",
@@ -42,7 +42,7 @@ const parseArgs = (argv) => {
       options.expected = path.resolve(next);
       index += 1;
     } else if (arg === "--output-dir" && next) {
-      options.outputDir = path.resolve(appRoot, next);
+      options.outputDir = path.resolve(performanceRoot, next);
       index += 1;
     } else if (arg === "--timeout-ms" && next) {
       options.timeoutMs = Number.parseInt(next, 10);
@@ -71,7 +71,7 @@ const parseArgs = (argv) => {
 };
 
 const printHelp = () => {
-  console.log(`Usage: node scripts/sumi-library-scan-evidence.cjs --root <music-dir> [options]
+  console.log(`Usage: npm run perf:library-scan-evidence -- --root <music-dir> [options]
 
 Options:
   --base-url <url>      Audio server base URL (default: http://127.0.0.1:18083)
@@ -409,7 +409,7 @@ const main = async () => {
   }
 
   const outputPath = await writeReport(options, report);
-  console.log(`[sumi-scan-evidence] wrote ${path.relative(appRoot, outputPath)}`);
+  console.log(`[sumi-scan-evidence] wrote ${path.relative(performanceRoot, outputPath)}`);
   console.log(
     `[sumi-scan-evidence] pass=${report.summary.pass} status=${report.summary.status} files=${report.input_inventory ? report.input_inventory.supported_files : 0}`
   );

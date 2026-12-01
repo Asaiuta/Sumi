@@ -2,12 +2,12 @@
 "use strict";
 
 const fs = require("node:fs/promises");
-const { attachReportProvenance } = require("./provenance-utils.cjs");
+const { attachReportProvenance } = require("../shared/provenance-utils.cjs");
 const path = require("node:path");
 const { performance } = require("node:perf_hooks");
 
-const appRoot = path.resolve(__dirname, "..");
-const defaultOutDir = path.join(appRoot, "output", "sumi-evidence");
+const { performanceRoot } = require("../shared/paths.cjs");
+const defaultOutDir = path.join(performanceRoot, "output", "sumi-evidence");
 
 const parseArgs = (argv) => {
   const options = {
@@ -33,7 +33,7 @@ const parseArgs = (argv) => {
       options.track = path.resolve(next);
       index += 1;
     } else if (arg === "--output-dir" && next) {
-      options.outputDir = path.resolve(appRoot, next);
+      options.outputDir = path.resolve(performanceRoot, next);
       index += 1;
     } else if (arg === "--timeout-ms" && next) {
       options.timeoutMs = Number.parseInt(next, 10);
@@ -62,7 +62,7 @@ const parseArgs = (argv) => {
 };
 
 const printHelp = () => {
-  console.log(`Usage: node scripts/sumi-active-playback-control-probe.cjs [options]
+  console.log(`Usage: npm run perf:sumi-control-probe -- [options]
 
 Options:
   --base-url <url>      Audio server base URL (default: http://127.0.0.1:18083)
@@ -335,7 +335,7 @@ const main = async () => {
   }
 
   const outputPath = await writeReport(options, report);
-  console.log(`[sumi-control-probe] wrote ${path.relative(appRoot, outputPath)}`);
+  console.log(`[sumi-control-probe] wrote ${path.relative(performanceRoot, outputPath)}`);
   console.log(
     `[sumi-control-probe] pass=${report.summary.pass} playback=${report.playback_mode} steps=${report.summary.steps_passed}/${report.summary.steps_total}`
   );

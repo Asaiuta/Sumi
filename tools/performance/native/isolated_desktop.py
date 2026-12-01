@@ -161,9 +161,13 @@ def run(command, path, timeout, background=False, foreground=False):
                     receipt["terminated_pids"] = remaining
                     win32job.TerminateJobObject(job, 1)
                     deadline = time.monotonic() + 5
-                    while members(job) and time.monotonic() < deadline:
+                    while time.monotonic() < deadline and (
+                        members(job) or any(psutil.pid_exists(pid) for pid in remaining)
+                    ):
                         time.sleep(0.02)
-                receipt["remaining_descendants"] = members(job)
+                receipt["remaining_descendants"] = sorted(
+                    set(members(job)) | {pid for pid in remaining if psutil.pid_exists(pid)}
+                )
             if process is not None:
                 receipt["exit_code"] = win32process.GetExitCodeProcess(process)
             receipt.update(

@@ -278,7 +278,7 @@ Current test runs:
 
 Quick runtime budget benches:
 > Gate contract (2026-08): canonical realtime benches use `--check` for
-> deterministic integrity and `--gate --gate-spec benches/gate-specs/<bench>.gate.json`
+> deterministic integrity and `--gate --gate-spec crates/sumi-bench/benches/gate-specs/<bench>.gate.json`
 > for real budget verdicts. Use only `--check` for integrity validation.
 > Exit codes: 0 passed, 1 budget failed, 2 unsupported/misconfigured env,
 > 3 integrity failed. Report mode (no flag) never fails on timing. Budget
@@ -300,7 +300,7 @@ Quick runtime budget benches:
 > latest-wins seek serialization (owned by the seek-race remediation task).
 > Its `--check` mode enforces the relative guard
 > `persistent p50 <= reopen p50 + 2 ms` (structural invariant) and `--gate`
-> evaluates the absolute budgets in `benches/gate-specs/source_seek_perf.gate.json`.
+> evaluates the absolute budgets in `crates/sumi-bench/benches/gate-specs/source_seek_perf.gate.json`.
 
 | Bench | Representative path | 512-frame result | Includes | Excludes |
 | --- | --- | ---: | --- | --- |
@@ -337,7 +337,7 @@ capture.
 Command:
 
 ```powershell
-cargo bench --profile release --bench audio_quality_measurements -- --enforce --out tools/performance/output/lyne-evidence/audio-quality-2026-06-05/audio_quality_measurements_full.json
+pwsh -NoProfile -File scripts/cargo.ps1 bench -p sumi-bench --profile release --bench audio_quality_measurements -- --enforce --out tools/performance/output/lyne-evidence/audio-quality-2026-06-05/audio_quality_measurements_full.json
 ```
 
 The explicit `--profile release` is intentional. The repository's release
@@ -349,7 +349,7 @@ On this machine the current full run used the equivalent direct bench
 executable path after compiling with a one-shot panic-strategy override:
 
 ```powershell
-cargo build --profile release --config "profile.release.panic='unwind'" --bench audio_quality_measurements
+pwsh -NoProfile -File scripts/cargo.ps1 build -p sumi-bench --profile release --config "profile.release.panic='unwind'" --bench audio_quality_measurements
 .\target\release\deps\audio_quality_measurements-2b863f7868f74c8b.exe --enforce --out tools/performance/output/lyne-evidence/audio-quality-2026-06-05/audio_quality_measurements_full.json
 ```
 
@@ -438,7 +438,7 @@ Interpretation:
 
 A separate 5-minute Lyne native playback stability run was executed on the
 original 96 kHz FLAC with the heavier DSP stress profile from
-`lyne-playback-stability-benchmark.cjs`.
+[`sumi-playback-stability-benchmark.cjs`](../../tools/performance/scripts/service/sumi-playback-stability-benchmark.cjs).
 
 | Metric | Value |
 | --- | ---: |

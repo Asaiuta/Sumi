@@ -11,7 +11,9 @@ const {
   PROVENANCE_SCHEMA_VERSION,
   collectProvenance,
   compareProvenance
-} = require("./provenance-utils.cjs");
+} = require("../shared/provenance-utils.cjs");
+
+const { repositoryRoot } = require("../shared/paths.cjs");
 
 const makeGitDir = () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prov-test-"));
@@ -39,10 +41,10 @@ test("collect on the real repo is stable across calls", () => {
 });
 
 test("binary and fixture paths are recorded repo-relative (privacy)", () => {
-  const repoRoot = path.resolve(__dirname, "..", "..", "..");
-  const binary = path.join(repoRoot, ".tmp", "provenance-probe.bin");
+  const binary = path.join(repositoryRoot, ".tmp", "provenance-probe.bin");
+  fs.mkdirSync(path.dirname(binary), { recursive: true });
   fs.writeFileSync(binary, "probe-bytes");
-  const fixture = path.join(repoRoot, "tests", "fixtures-probe.wav");
+  const fixture = path.join(repositoryRoot, "tests", "fixtures-probe.wav");
   fs.mkdirSync(path.dirname(fixture), { recursive: true });
   fs.writeFileSync(fixture, "probe-fixture");
   try {
@@ -101,8 +103,8 @@ test("comparison rejects different git heads", () => {
 });
 
 test("compareProvenance identifies binary and fixture drift", () => {
-  const binary = path.join(__dirname, "provenance-utils.cjs");
-  const fixture = path.join(__dirname, "provenance-utils.test.cjs");
+  const binary = require.resolve("../shared/provenance-utils.cjs");
+  const fixture = __filename;
   const base = collectProvenance({ binaryPath: binary, fixturePaths: [fixture] });
   assert.ok(base.build.binary, "baseline must carry a binary identity");
   assert.equal(base.fixtures.length, 1, "baseline must carry a fixture identity");
@@ -134,7 +136,7 @@ test("workload and attribution are recorded verbatim", () => {
 });
 
 test("attachReportProvenance is idempotent per report", () => {
-  const { attachReportProvenance } = require("./provenance-utils.cjs");
+  const { attachReportProvenance } = require("../shared/provenance-utils.cjs");
   const report = { summary: { pass: true }, generated_at: "legacy-frozen" };
   attachReportProvenance(report, { attribution: ["a"] });
   const first = report.provenance;

@@ -6,9 +6,9 @@ const { spawn } = require("node:child_process");
 const path = require("node:path");
 const { performance } = require("node:perf_hooks");
 const {
-  appRoot,
+  performanceRoot,
   sleep,
-  toAppPath,
+  toPerformancePath,
   positiveInteger,
   positiveNumber,
   summarizeNumeric,
@@ -16,9 +16,9 @@ const {
   summarizeProcessSamples,
   writeJsonReport,
   attachReportProvenance
-} = require("./perf-utils.cjs");
+} = require("../shared/perf-utils.cjs");
 
-const defaultOutDir = path.join(appRoot, "output", "electron-realtime-playback-baseline");
+const defaultOutDir = path.join(performanceRoot, "output", "electron-realtime-playback-baseline");
 const outputFileName = "realtime-playback-baseline.json";
 const workerEnvName = "SUMI_ELECTRON_REALTIME_WORKER";
 const runIdEnvName = "SUMI_ELECTRON_REALTIME_RUN_ID";
@@ -57,7 +57,7 @@ const parseArgs = (argv) => {
       case "--out":
         if (!next) throw new Error(`${arg} requires a value`);
         index += 1;
-        options.outputDir = toAppPath(next);
+        options.outputDir = toPerformancePath(next);
         break;
       case "--sample-rate":
         options.sampleRate = Math.round(readNumber(arg));
@@ -89,7 +89,7 @@ const parseArgs = (argv) => {
       case "--user-data-dir":
         if (!next) throw new Error("--user-data-dir requires a value");
         index += 1;
-        options.userDataDir = toAppPath(next);
+        options.userDataDir = toPerformancePath(next);
         break;
       case "--help":
       case "-h":
@@ -104,7 +104,7 @@ const parseArgs = (argv) => {
 };
 
 const printHelp = () => {
-  console.log(`Usage: node scripts/electron-realtime-playback-baseline.cjs [options]
+  console.log(`Usage: npm run perf:electron-realtime-playback -- [options]
 
 Measures a plain Electron/WebAudio real-time playback baseline in a hidden
 BrowserWindow. This complements electron-webaudio-baseline.cjs, which uses
@@ -210,7 +210,7 @@ const rendererProbeSource = `(() => ({
 }))()`;
 
 const findElectronInvocation = async () => {
-  const cliPath = path.join(appRoot, "node_modules", "electron", "cli.js");
+  const cliPath = path.join(performanceRoot, "node_modules", "electron", "cli.js");
   try {
     await fs.access(cliPath);
     return {
@@ -233,7 +233,7 @@ const runSupervisor = async () => {
   let stderr = "";
 
   const child = spawn(electronInvocation.command, [...electronInvocation.argsPrefix, __filename, ...process.argv.slice(2)], {
-    cwd: appRoot,
+    cwd: performanceRoot,
     env: {
       ...process.env,
       [workerEnvName]: "1",
@@ -302,7 +302,7 @@ const runSupervisor = async () => {
     attribution: ["realtime-playback", "supervisor-failure-report"]
   });
   const writtenPath = await writeJsonReport(options.outputDir, outputFileName, supervisorReport);
-  console.error(`[electron-realtime] supervisor wrote failed report ${path.relative(appRoot, writtenPath)}`);
+  console.error(`[electron-realtime] supervisor wrote failed report ${path.relative(performanceRoot, writtenPath)}`);
   process.exitCode = exit.code || 1;
 };
 
@@ -653,7 +653,7 @@ const run = async () => {
     attribution: ["realtime-playback", "start-trial-control-update"]
   });
   const outputPath = await writeJsonReport(options.outputDir, outputFileName, report);
-  console.log(`[electron-realtime] wrote ${path.relative(appRoot, outputPath)}`);
+  console.log(`[electron-realtime] wrote ${path.relative(performanceRoot, outputPath)}`);
   if (report.start_trials) {
     console.log(
       `[electron-realtime] start p50=${report.start_trials.time_advance_ms.p50}ms p95=${report.start_trials.time_advance_ms.p95}ms control p95=${report.control_updates.latency_ms.p95}ms`

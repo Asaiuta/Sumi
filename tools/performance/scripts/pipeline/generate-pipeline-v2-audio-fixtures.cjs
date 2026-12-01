@@ -2,9 +2,9 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const appRoot = path.resolve(__dirname, "..");
+const { performanceRoot } = require("../shared/paths.cjs");
 const DEFAULT_OUTPUT_DIR = path.join(
-  appRoot,
+  performanceRoot,
   "output",
   "sumi-evidence",
   "pipeline-v2-fixtures"
@@ -49,7 +49,7 @@ const parseArgs = (args) => {
     switch (arg) {
       case "--output-dir":
         if (!next) throw new Error("--output-dir requires a value");
-        outputDir = path.isAbsolute(next) ? next : path.resolve(appRoot, next);
+        outputDir = path.isAbsolute(next) ? next : path.resolve(performanceRoot, next);
         index += 1;
         break;
       case "--duration-seconds":
@@ -72,7 +72,7 @@ const parseArgs = (args) => {
 };
 
 const printUsage = () => {
-  console.log(`Usage: node scripts/generate-pipeline-v2-audio-fixtures.cjs [options]
+  console.log(`Usage: npm run perf:generate-pipeline-v2-fixtures -- [options]
 
 Options:
   --output-dir <dir>       Fixture directory relative to tools/performance unless absolute

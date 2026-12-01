@@ -3,10 +3,10 @@
 const { app, BrowserWindow } = require("electron");
 const { mkdir, rename, writeFile } = require("node:fs/promises");
 const path = require("node:path");
-const { attachReportProvenance } = require("./provenance-utils.cjs");
+const { attachReportProvenance } = require("../shared/provenance-utils.cjs");
 
-const appRoot = path.resolve(__dirname, "..");
-const defaultOutDir = path.join(appRoot, "output", "electron-webaudio-baseline");
+const { performanceRoot } = require("../shared/paths.cjs");
+const defaultOutDir = path.join(performanceRoot, "output", "electron-webaudio-baseline");
 
 const parseArgs = (argv) => {
   const options = {
@@ -50,7 +50,7 @@ const parseArgs = (argv) => {
       case "--out":
         if (!next) throw new Error("--out requires a value");
         index += 1;
-        options.outputDir = path.resolve(appRoot, next);
+        options.outputDir = path.resolve(performanceRoot, next);
         break;
       default:
         throw new Error(`Unknown argument: ${arg}`);
@@ -343,7 +343,7 @@ const run = async () => {
   await writeFile(tempOutputPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
   await rename(tempOutputPath, outputPath);
 
-  console.log(`[electron-webaudio] wrote ${path.relative(appRoot, outputPath)}`);
+  console.log(`[electron-webaudio] wrote ${path.relative(performanceRoot, outputPath)}`);
   for (const scenario of report.scenarios) {
     console.log(
       `[electron-webaudio] ${scenario.name} median=${scenario.median_render_ms.toFixed(3)}ms realtime=${scenario.realtime_factor_at_median.toFixed(2)}x peak=${scenario.output_peak.toFixed(4)}`

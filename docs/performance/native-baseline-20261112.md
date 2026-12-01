@@ -58,9 +58,9 @@
 复现：
 
 ```powershell
-# streaming（工具会读取进程环境）
+# 历史运行使用该环境变量，当前命令入口见下方 npm alias。
 $env:AUDIO_STREAMING_FIRST_BUFFER='true'
-node tools/performance/scripts/lyne-playback-stability-benchmark.cjs `
+npm --prefix tools/performance run perf:sumi-playback-stability -- `
   --track "D:\...\aethoro - Arielle's Wish.flac" `
   --server target/release/audio_server.exe `
   --output-dir baseline-real-flac-stream --minutes 3 --sample-ms 1000
@@ -138,7 +138,7 @@ python tools\performance\native\run.py --architecture embedded --mode audio `
 
 两个都会让基线「看起来有数、其实是空的」：
 
-1. `tools/performance/scripts/lyne-playback-latency-benchmark.cjs`
+1. `tools/performance/scripts/service/sumi-playback-latency-benchmark.cjs`
    `measureSubGates` 内部的 `stabilitySummary` 未随返回值暴露，
    `runBenchmark` 引用它触发 `ReferenceError`，导致每次跑完都丢掉整个
    `summary` 块（`baseline-streaming-001` 的 `pass=false` 正是此因）。

@@ -3,7 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { measureSubGates } = require("./sumi-playback-latency-benchmark.cjs");
+const { measureSubGates } = require("../service/sumi-playback-latency-benchmark.cjs");
 
 const cleanStability = {
   enabled: true,

@@ -65,19 +65,13 @@ jobs:
         run: ./scripts/build-desktop.ps1
 
       - name: Build optional HTTP adapter
-        run: cargo build --release --locked -p sumi-audio-server
+        run: cargo build --release --locked -p sumi-api-server
 
       # The explicit embedded audio test needs a real output device and runs locally.
 
   performance-tools:
     name: optional performance tools
     runs-on: windows-latest
-    env:
-      # Unit tests need no Electron runtime; comparison runs are opt-in.
-      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
-    defaults:
-      run:
-        working-directory: tools/performance
     steps:
       - uses: actions/checkout@v4
 
@@ -95,17 +89,12 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install pinned Ruff
-        run: python -m pip install ruff==0.14.4
+      - name: Install native tool dependencies
+        run: python -m pip install -r tools/performance/native/requirements.txt ruff==0.14.4
 
-      - name: Ruff
-        run: python -m ruff check native
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Test
-        run: npm test
+      # This validates collectors without installing Electron or collecting benchmark data.
+      - name: Validate performance tools
+        run: pwsh -NoProfile -File tools/performance/run.ps1 validate
 
   audit:
     name: dependency audit
