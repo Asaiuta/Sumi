@@ -1,4 +1,4 @@
-// Modified for gpui-pre (snapshot of zed@d2a4fb6): the gpui sources it reads are vendored under `vendor/gpui`.
+// Sumi: shader bindings read the sibling patched gpui-pre sources, avoiding a second snapshot.
 #![allow(clippy::disallowed_methods, reason = "build scripts are exempt")]
 
 fn main() {
@@ -99,11 +99,10 @@ mod apple_build {
         output_path
     }
 
-    /// Locate the gpui crate directory relative to this crate. Resolved at
-    /// build-script runtime against this crate's manifest dir, so no checkout
-    /// path is baked into a compiled artifact (which corgi rejects).
+    /// The in-tree patch set keeps gpui-pre beside this crate. Resolve its source
+    /// at build time so shader bindings always describe the compiled GPUI types.
     fn find_gpui_crate_dir() -> PathBuf {
-        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("vendor/gpui")
+        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../gpui-pre")
     }
 
     /// To enable runtime compilation, we need to "stitch" the shaders file with the generated header

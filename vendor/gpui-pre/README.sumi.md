@@ -32,3 +32,9 @@ accounting.
 These guards restore turn depth and task accounting; they do not roll back
 `WindowProfiler` activity stacks or a partially mutated `Window` after a caught
 panic.
+
+The application uses the library, so the upstream example targets and their
+assets are omitted. The EXIF JPEG under `examples/image` remains because the
+library unit tests include it. Build and test from the repository workspace;
+its lockfile owns resolution. The original publication manifest and the exact
+current delta are indexed in [the vendor maintenance guide](../README.md).

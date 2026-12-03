@@ -55,6 +55,9 @@ jobs:
       - name: Native localization catalogs and source
         run: python apps/desktop-gpui/scripts/check-locales.py
 
+      - name: Vendored source provenance and patch delta
+        run: python scripts/check-vendor.py
+
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
