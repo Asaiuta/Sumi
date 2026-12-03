@@ -145,12 +145,42 @@ impl Jobs {
         self.spawn_async(operation, false)
     }
 
+    /// Reserve the supervisor before admitting a control-side mutation. The
+    /// preparation is queued before returning, preserving caller FIFO order.
+    /// The caller owns deadlines, cancellation and the eventual commit.
+    pub(crate) fn spawn_prepared<P, T, F>(
+        &self,
+        control: &super::ordered::OrderedJobs,
+        prepare: impl FnOnce() -> Result<P, AppError> + Send + 'static,
+        run: impl FnOnce(Result<Ticket<P>, AppError>) -> F,
+    ) -> Result<Ticket<T>, AppError>
+    where
+        P: Send + 'static,
+        T: Send + 'static,
+        F: Future<Output = Result<T, AppError>> + Send + 'static,
+    {
+        self.spawn_async_with(|| run(control.submit(prepare)), false)
+    }
+
     fn spawn_async<T, F>(&self, operation: F, cancel_on_close: bool) -> Result<Ticket<T>, AppError>
     where
         T: Send + 'static,
         F: Future<Output = Result<T, AppError>> + Send + 'static,
     {
+        self.spawn_async_with(|| operation, cancel_on_close)
+    }
+
+    fn spawn_async_with<T, F>(
+        &self,
+        operation: impl FnOnce() -> F,
+        cancel_on_close: bool,
+    ) -> Result<Ticket<T>, AppError>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T, AppError>> + Send + 'static,
+    {
         let (mut state, permit) = self.admission()?;
+        let operation = operation();
         let id = state.next_id;
         state.next_id += 1;
         let (sender, result) = oneshot::channel();
@@ -231,6 +261,93 @@ impl Jobs {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[tokio::test]
+    async fn prepared_job_reserves_before_mutation_and_queues_preparation_before_returning() {
+        let control = super::super::ordered::OrderedJobs::new("prepared-order", 8).unwrap();
+        let jobs = Jobs::new(Handle::current(), 1);
+        let (release, wait) = oneshot::channel::<()>();
+        let occupied = jobs
+            .spawn_drain(async {
+                wait.await.unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let called = Arc::new(AtomicBool::new(false));
+        let written = called.clone();
+        let rejected = jobs.spawn_prepared(
+            &control,
+            move || {
+                written.store(true, Ordering::Release);
+                Ok(())
+            },
+            |prepared| async { prepared?.result().await },
+        );
+        assert!(matches!(rejected, Err(AppError::Busy)));
+        control.submit(|| Ok(())).unwrap().result().await.unwrap();
+        assert!(!called.load(Ordering::Acquire));
+        release.send(()).unwrap();
+        occupied.result().await.unwrap();
+
+        let values = Arc::new(Mutex::new(Vec::new()));
+        let prepared_values = values.clone();
+        let (release, wait) = oneshot::channel::<()>();
+        let ticket = jobs
+            .spawn_prepared(
+                &control,
+                move || {
+                    prepared_values.lock().push(1);
+                    Ok(7)
+                },
+                |prepared| async {
+                    let value = prepared?.result().await?;
+                    wait.await.unwrap();
+                    Ok(value)
+                },
+            )
+            .unwrap();
+        let next_values = values.clone();
+        control
+            .submit(move || {
+                next_values.lock().push(2);
+                Ok(())
+            })
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+        assert_eq!(*values.lock(), [1, 2]);
+        jobs.close();
+        release.send(()).unwrap();
+        jobs.drain().await.unwrap();
+        assert_eq!(ticket.result().await.unwrap(), 7);
+        control.drain().unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejected_control_preparation_returns_terminal_error_and_releases_job_capacity() {
+        let control = super::super::ordered::OrderedJobs::new("prepared-error", 1).unwrap();
+        let jobs = Jobs::new(Handle::current(), 1);
+        control.close();
+        let ticket = jobs
+            .spawn_prepared(
+                &control,
+                || Ok(()),
+                |prepared| async { prepared?.result().await },
+            )
+            .unwrap();
+        assert!(matches!(ticket.result().await, Err(AppError::Closing)));
+        assert_eq!(
+            jobs.spawn(async { Ok(42) })
+                .unwrap()
+                .result()
+                .await
+                .unwrap(),
+            42
+        );
+        jobs.drain().await.unwrap();
+        control.drain().unwrap();
+    }
 
     #[tokio::test]
     async fn accepted_supervisor_persists_terminal_state_during_close_without_a_waiter() {
