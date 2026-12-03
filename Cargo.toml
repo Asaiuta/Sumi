@@ -4,6 +4,7 @@ members = [
     "apps/desktop-gpui",
     "apps/api-server",
     "crates/sumi-application",
+    "crates/sumi-ncm-api",
     "crates/sumi-bench",
     "crates/sumi-mcp",
     "crates/audio-runtime-paths",
@@ -17,6 +18,30 @@ exclude = [
     "vendor/gpui-pre-linux",
     "vendor/gpui-pre-windows",
 ]
+
+[workspace.dependencies]
+# Keep version/default-feature policy here; each member selects its own features.
+sumi-application = { path = "crates/sumi-application" }
+sumi-ncm-api = { path = "crates/sumi-ncm-api" }
+anyhow = "1"
+base64 = "0.22"
+cpal = "0.15"
+crossbeam = "0.8"
+futures-util = "0.3"
+hex = "0.4"
+image = { version = "=0.25.10", default-features = false }
+jwalk = "0.8"
+log = "0.4"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false }
+rusqlite = "0.32"
+serde = "1"
+serde_json = "1"
+sha2 = "0.10"
+tokio = "1"
+tokio-util = "0.7"
+windows = "0.62"
+windows-sys = "0.61"
 
 [patch.crates-io]
 gpui-base = { path = "vendor/gpui-base" }

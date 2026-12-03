@@ -1,0 +1,28 @@
+[package]
+name = "sumi-ncm-api"
+version = "0.1.0"
+edition = "2021"
+publish = false
+rust-version = "1.99"
+description = "Native NetEase Cloud Music API transport for Sumi"
+
+[dependencies]
+aes = "0.8"
+aes-gcm = "0.10"
+base64 = { workspace = true }
+cbc = { version = "0.1", features = ["alloc"] }
+ecb = { version = "0.1", features = ["alloc"] }
+flate2 = "1"
+hex = { workspace = true }
+hmac = "0.12"
+md-5 = "0.10"
+rand = { workspace = true }
+reqwest = { workspace = true, features = ["json", "rustls-tls"] }
+rsa = "0.9"
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = "2"
+tokio = { workspace = true, features = ["sync", "time"] }
+urlencoding = "2"
+x25519-dalek = { version = "2", features = ["static_secrets"] }

@@ -1,0 +1,795 @@
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use rand::Rng;
+use reqwest::{
+    header::{HeaderMap, HeaderValue, CONTENT_TYPE, COOKIE, REFERER, USER_AGENT},
+    StatusCode,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use tokio::sync::Mutex;
+
+use crate::{
+    crypto,
+    error::NcmApiError,
+    xeapi::{self, XeapiPublicKey},
+};
+
+const WEB_DOMAIN: &str = "https://music.163.com";
+const API_DOMAIN: &str = "https://interface.music.163.com";
+const EAPI_DOMAIN: &str = "https://interfacepc.music.163.com";
+const XEAPI_DOMAIN: &str = "https://interface3.music.163.com";
+const XEAPI_USER_AGENT: &str = "NeteaseMusic/9.5.61.260802021928(9005061);Dalvik/2.1.0 (Linux; U; Android 12; HBN-AL00 Build/cd737a2.0)";
+const WEAPI_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0";
+const EAPI_USER_AGENT: &str = "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)";
+const SPECIAL_STATUS_CODES: [i64; 8] = [201, 302, 400, 502, 800, 801, 802, 803];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NcmCrypto {
+    Weapi,
+    #[default]
+    Eapi,
+    Xeapi,
+    Linuxapi,
+    Api,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NcmRequestOptions {
+    pub crypto: NcmCrypto,
+    pub cookie: Option<String>,
+    pub e_r: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NcmApiResponse {
+    pub status: i64,
+    pub body: Value,
+    #[serde(default)]
+    pub cookie: Vec<String>,
+}
+
+#[derive(Clone)]
+pub struct NcmApiClient {
+    http: reqwest::Client,
+    device_id: Arc<String>,
+    wnmcid: Arc<String>,
+    xeapi: Arc<Mutex<XeapiCache>>,
+}
+
+#[derive(Default)]
+struct XeapiCache {
+    public_key: Option<XeapiPublicKey>,
+    session_id: String,
+    session_key: Option<String>,
+    account_fingerprint: Option<[u8; 32]>,
+    account_initialized: bool,
+    next_request_id: u64,
+    latest_session_request: u64,
+}
+
+struct XeapiMaterial {
+    public_key: XeapiPublicKey,
+    session_id: String,
+    session_key: Option<String>,
+    account_fingerprint: Option<[u8; 32]>,
+    request_id: u64,
+}
+
+impl NcmApiClient {
+    pub fn new() -> Result<Self, NcmApiError> {
+        let http = reqwest::Client::builder().build()?;
+        Ok(Self {
+            http,
+            device_id: Arc::new(random_device_id()),
+            wnmcid: Arc::new(generate_wnmcid()),
+            xeapi: Arc::new(Mutex::new(XeapiCache::default())),
+        })
+    }
+
+    pub async fn request(
+        &self,
+        uri: &str,
+        data: Value,
+        options: NcmRequestOptions,
+    ) -> Result<NcmApiResponse, NcmApiError> {
+        let endpoint = api_endpoint(uri)?;
+        let request_cookies = parse_cookie(options.cookie.as_deref().unwrap_or_default());
+        let mut cookies = prepare_cookies(request_cookies, &self.device_id, &self.wnmcid, uri);
+        let account_fingerprint = account_fingerprint(&cookies);
+        let csrf_token = cookies.get("__csrf").cloned().unwrap_or_default();
+        let mut headers = HeaderMap::new();
+        let (url, form, xeapi_material) = match options.crypto {
+            NcmCrypto::Weapi => {
+                let mut data = data;
+                insert_field(&mut data, "csrf_token", Value::String(csrf_token))?;
+                let form = crypto::encrypt_weapi(&data)?;
+                insert_header(&mut headers, USER_AGENT.as_str(), WEAPI_USER_AGENT)?;
+                insert_header(&mut headers, REFERER.as_str(), WEB_DOMAIN)?;
+                insert_header(&mut headers, COOKIE.as_str(), &cookie_header(&cookies))?;
+                (format!("{WEB_DOMAIN}/weapi/{endpoint}"), form, None)
+            }
+            NcmCrypto::Eapi => {
+                let header_fields = eapi_header_fields(&cookies);
+                let mut data = data;
+                insert_field(&mut data, "header", Value::Object(header_fields.clone()))?;
+                insert_field(&mut data, "e_r", Value::Bool(options.e_r.unwrap_or(false)))?;
+                let form = crypto::encrypt_eapi(uri, &data)?;
+                insert_header(&mut headers, USER_AGENT.as_str(), EAPI_USER_AGENT)?;
+                insert_header(
+                    &mut headers,
+                    COOKIE.as_str(),
+                    &cookie_header_values(&header_fields),
+                )?;
+                (format!("{EAPI_DOMAIN}/eapi/{endpoint}"), form, None)
+            }
+            NcmCrypto::Xeapi => {
+                let xeapi_cookies = prepare_xeapi_cookies(&mut cookies);
+                let material = self.xeapi_material(account_fingerprint).await?;
+                let form = xeapi::encrypt_xeapi(
+                    uri,
+                    &data,
+                    &material.public_key,
+                    &material.session_id,
+                    material.session_key.as_deref(),
+                    "android",
+                )?;
+                let device_id = xeapi_cookies
+                    .get("deviceId")
+                    .map(String::as_str)
+                    .unwrap_or(&self.device_id);
+                let build_version = xeapi_cookies
+                    .get("buildver")
+                    .cloned()
+                    .unwrap_or_else(unix_timestamp_seconds);
+                insert_header(&mut headers, USER_AGENT.as_str(), XEAPI_USER_AGENT)?;
+                insert_header(
+                    &mut headers,
+                    COOKIE.as_str(),
+                    &cookie_header(&xeapi_cookies),
+                )?;
+                insert_header(&mut headers, "X-Client-Enc-State", "ENCRYPTED")?;
+                insert_header(&mut headers, "x-aeapi", "true")?;
+                insert_header(&mut headers, "x-deviceid", device_id)?;
+                insert_header(&mut headers, "x-os", "android")?;
+                insert_header(&mut headers, "x-osver", "16")?;
+                insert_header(&mut headers, "x-appver", "9.1.65")?;
+                insert_header(&mut headers, "x-sdeviceid", device_id)?;
+                insert_header(&mut headers, "x-buildver", &build_version)?;
+                if let Some(music_u) = xeapi_cookies.get("MUSIC_U") {
+                    insert_header(&mut headers, "x-music-u", music_u)?;
+                }
+                (
+                    format!("{XEAPI_DOMAIN}/xeapi/{endpoint}"),
+                    form,
+                    Some(material),
+                )
+            }
+            NcmCrypto::Linuxapi => {
+                let linux_data = json!({
+                    "method": "POST",
+                    "url": format!("{WEB_DOMAIN}{uri}"),
+                    "params": data,
+                });
+                let form = crypto::encrypt_linuxapi(&linux_data)?;
+                insert_header(&mut headers, USER_AGENT.as_str(), WEAPI_USER_AGENT)?;
+                insert_header(&mut headers, COOKIE.as_str(), &cookie_header(&cookies))?;
+                (format!("{WEB_DOMAIN}/api/linux/forward"), form, None)
+            }
+            NcmCrypto::Api => {
+                insert_header(&mut headers, USER_AGENT.as_str(), EAPI_USER_AGENT)?;
+                insert_header(&mut headers, COOKIE.as_str(), &cookie_header(&cookies))?;
+                (format!("{API_DOMAIN}{uri}"), form_fields(&data)?, None)
+            }
+        };
+
+        let response = self
+            .http
+            .post(url)
+            .headers(headers)
+            .form(&form)
+            .send()
+            .await?;
+        let http_status = response.status();
+        let response_content_type = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let response_cookies = response_cookies(response.headers());
+        let session_headers = if xeapi_material.is_some() {
+            Some((
+                response
+                    .headers()
+                    .get("x-encr-ssid")
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned),
+                response
+                    .headers()
+                    .get("x-encr-sskey")
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned),
+            ))
+        } else {
+            None
+        };
+        let bytes = response.bytes().await?;
+        let body = match options.crypto {
+            NcmCrypto::Xeapi => xeapi::decrypt_response(&bytes)?,
+            NcmCrypto::Eapi if options.e_r.unwrap_or(false) => {
+                crypto::decrypt_eapi_response(&bytes)?
+            }
+            _ => decode_json_response(uri, http_status.as_u16(), response_content_type, &bytes)?,
+        };
+        if !body.is_object() {
+            return Err(NcmApiError::InvalidResponse);
+        }
+        if let (Some(material), Some((Some(session_id), Some(session_key)))) =
+            (xeapi_material, session_headers)
+        {
+            self.update_xeapi_session(material, session_id, session_key)
+                .await;
+        }
+
+        let api_code = read_api_code(&body);
+        let effective_code = api_code.unwrap_or(i64::from(http_status.as_u16()));
+        if !is_success_status(http_status, effective_code) {
+            let message = body
+                .get("msg")
+                .and_then(Value::as_str)
+                .or_else(|| body.get("message").and_then(Value::as_str))
+                .unwrap_or("Unknown error")
+                .to_owned();
+            return Err(NcmApiError::Api {
+                http_status: http_status.as_u16(),
+                api_code,
+                message,
+            });
+        }
+
+        Ok(NcmApiResponse {
+            status: 200,
+            body,
+            cookie: response_cookies,
+        })
+    }
+
+    async fn xeapi_material(
+        &self,
+        account_fingerprint: Option<[u8; 32]>,
+    ) -> Result<XeapiMaterial, NcmApiError> {
+        let mut cache = self.xeapi.lock().await;
+        if cache.account_initialized && cache.account_fingerprint != account_fingerprint {
+            cache.session_id.clear();
+            cache.session_key = None;
+            cache.latest_session_request = 0;
+        }
+        cache.account_initialized = true;
+        cache.account_fingerprint = account_fingerprint;
+
+        if cache.public_key.is_none() {
+            let current_version = String::new();
+            cache.public_key = Some(self.fetch_xeapi_public_key(&current_version).await?);
+        }
+
+        cache.next_request_id = cache.next_request_id.wrapping_add(1);
+        let request_id = cache.next_request_id;
+        Ok(XeapiMaterial {
+            public_key: cache
+                .public_key
+                .clone()
+                .expect("public key initialized above"),
+            session_id: cache.session_id.clone(),
+            session_key: cache.session_key.clone(),
+            account_fingerprint,
+            request_id,
+        })
+    }
+
+    async fn fetch_xeapi_public_key(
+        &self,
+        current_version: &str,
+    ) -> Result<XeapiPublicKey, NcmApiError> {
+        let nonce = generate_nonce();
+        let timestamp = unix_timestamp_millis();
+        let data = HashMap::from([
+            ("appVersion".to_owned(), "9.5.61".to_owned()),
+            ("currentKeyVersion".to_owned(), current_version.to_owned()),
+            ("deviceId".to_owned(), (*self.device_id).clone()),
+            ("nonce".to_owned(), nonce.clone()),
+            ("os".to_owned(), "android".to_owned()),
+            ("requestType".to_owned(), "active".to_owned()),
+            ("signature".to_owned(), xeapi::sign(&timestamp, &nonce)),
+            ("t1".to_owned(), String::new()),
+            ("t2".to_owned(), String::new()),
+            ("timestamp".to_owned(), timestamp),
+            ("uid".to_owned(), String::new()),
+        ]);
+        let cookie = format!("deviceId={}", urlencoding::encode(&self.device_id));
+        let response = self
+            .http
+            .post(format!("{API_DOMAIN}/api/bsr/sk/get"))
+            .header(USER_AGENT, XEAPI_USER_AGENT)
+            .header(COOKIE, cookie)
+            .timeout(std::time::Duration::from_secs(8))
+            .form(&data)
+            .send()
+            .await?;
+        let http_status = response.status();
+        let content_type = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let bytes = response.bytes().await?;
+        let body = decode_json_response(
+            "/api/bsr/sk/get",
+            http_status.as_u16(),
+            content_type,
+            &bytes,
+        )?;
+        let payload = body.get("data").ok_or(NcmApiError::InvalidResponse)?;
+        let code = read_api_code(&body);
+        if code != Some(200) || !http_status.is_success() {
+            return Err(NcmApiError::Api {
+                http_status: http_status.as_u16(),
+                api_code: code,
+                message: body
+                    .get("msg")
+                    .and_then(Value::as_str)
+                    .unwrap_or("XEAPI public key request failed")
+                    .to_owned(),
+            });
+        }
+        let encrypted_key = payload
+            .get("encryptedData")
+            .and_then(Value::as_str)
+            .ok_or(NcmApiError::InvalidResponse)?;
+        verify_xeapi_response_signature(payload, &nonce)?;
+        let key = xeapi::decrypt_public_key(encrypted_key)?;
+        if key.sk.is_empty() {
+            return Err(NcmApiError::Crypto(
+                "XEAPI key response omitted its server key".into(),
+            ));
+        }
+        Ok(key)
+    }
+
+    async fn update_xeapi_session(
+        &self,
+        material: XeapiMaterial,
+        session_id: String,
+        session_key: String,
+    ) {
+        let mut cache = self.xeapi.lock().await;
+        if cache.account_fingerprint == material.account_fingerprint
+            && material.request_id >= cache.latest_session_request
+        {
+            cache.latest_session_request = material.request_id;
+            cache.session_id = session_id;
+            cache.session_key = Some(session_key);
+        }
+    }
+}
+
+fn verify_xeapi_response_signature(payload: &Value, nonce: &str) -> Result<(), NcmApiError> {
+    let timestamp = response_timestamp_text(payload.get("timestamp")).ok_or_else(|| {
+        NcmApiError::Crypto("XEAPI key response omitted a valid timestamp".into())
+    })?;
+    let signature = payload
+        .get("signature")
+        .and_then(Value::as_str)
+        .ok_or_else(|| NcmApiError::Crypto("XEAPI key response omitted signature".into()))?;
+    if xeapi::sign(&timestamp, nonce) != signature {
+        return Err(NcmApiError::Crypto(
+            "XEAPI key response signature mismatch".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn response_timestamp_text(value: Option<&Value>) -> Option<String> {
+    match value {
+        None | Some(Value::Null) => Some(String::new()),
+        Some(Value::String(timestamp)) => Some(timestamp.clone()),
+        Some(Value::Number(timestamp)) => timestamp
+            .as_i64()
+            .map(|timestamp| timestamp.to_string())
+            .or_else(|| timestamp.as_u64().map(|timestamp| timestamp.to_string()))
+            .or_else(|| timestamp.as_f64().map(|timestamp| timestamp.to_string())),
+        Some(_) => None,
+    }
+}
+
+fn api_endpoint(uri: &str) -> Result<&str, NcmApiError> {
+    uri.strip_prefix("/api/")
+        .filter(|endpoint| !endpoint.is_empty())
+        .ok_or_else(|| NcmApiError::InvalidRequest("endpoint path must start with /api/".into()))
+}
+
+fn prepare_cookies(
+    mut cookies: HashMap<String, String>,
+    device_id: &str,
+    wnmcid: &str,
+    uri: &str,
+) -> HashMap<String, String> {
+    let nuid = random_hex(16);
+    let (os, app_version, os_version, channel) = host_configuration();
+    let timestamp = unix_timestamp_millis();
+    cookies
+        .entry("__remember_me".into())
+        .or_insert_with(|| "true".into());
+    cookies
+        .entry("ntes_kaola_ad".into())
+        .or_insert_with(|| "1".into());
+    cookies
+        .entry("_ntes_nnid".into())
+        .or_insert_with(|| format!("{nuid},{timestamp}"));
+    cookies.entry("_ntes_nuid".into()).or_insert(nuid);
+    cookies
+        .entry("WNMCID".into())
+        .or_insert_with(|| wnmcid.to_owned());
+    cookies
+        .entry("WEVNSM".into())
+        .or_insert_with(|| "1.0.0".into());
+    cookies
+        .entry("osver".into())
+        .or_insert_with(|| os_version.into());
+    cookies
+        .entry("deviceId".into())
+        .or_insert_with(|| device_id.to_owned());
+    cookies.entry("os".into()).or_insert_with(|| os.into());
+    cookies
+        .entry("channel".into())
+        .or_insert_with(|| channel.into());
+    cookies
+        .entry("appver".into())
+        .or_insert_with(|| app_version.into());
+    if !uri.contains("login") {
+        cookies
+            .entry("NMTID".into())
+            .or_insert_with(|| random_hex(8));
+    }
+    cookies
+}
+
+fn decode_json_response(
+    path: &str,
+    http_status: u16,
+    content_type: Option<String>,
+    bytes: &[u8],
+) -> Result<Value, NcmApiError> {
+    serde_json::from_slice(bytes).map_err(|source| NcmApiError::ResponseDecode {
+        path: path.to_owned(),
+        http_status,
+        content_type,
+        body_bytes: bytes.len(),
+        source,
+    })
+}
+
+fn prepare_xeapi_cookies(cookies: &mut HashMap<String, String>) -> HashMap<String, String> {
+    let mut xeapi_cookies = cookies.clone();
+    xeapi_cookies.insert("os".into(), "android".into());
+    xeapi_cookies.insert("osver".into(), "16".into());
+    xeapi_cookies.insert("appver".into(), "9.1.65".into());
+    xeapi_cookies
+        .entry("buildver".into())
+        .or_insert_with(unix_timestamp_seconds);
+    if let Some(device_id) = cookies.get("deviceId") {
+        xeapi_cookies
+            .entry("sDeviceId".into())
+            .or_insert_with(|| device_id.clone());
+    }
+    if let Some(device_id) = xeapi_cookies.get("deviceId").cloned() {
+        xeapi_cookies.entry("sDeviceId".into()).or_insert(device_id);
+    }
+    *cookies = xeapi_cookies.clone();
+    xeapi_cookies
+}
+
+fn eapi_header_fields(cookies: &HashMap<String, String>) -> Map<String, Value> {
+    let now_seconds = unix_timestamp_seconds();
+    let request_id = format!(
+        "{}_{}",
+        unix_timestamp_millis(),
+        rand::thread_rng().gen_range(0..1000)
+    );
+    let mut fields = Map::new();
+    for key in [
+        "osver",
+        "deviceId",
+        "os",
+        "appver",
+        "mobilename",
+        "channel",
+        "__csrf",
+    ] {
+        fields.insert(
+            key.into(),
+            Value::String(cookies.get(key).cloned().unwrap_or_default()),
+        );
+    }
+    fields.insert(
+        "versioncode".into(),
+        Value::String(
+            cookies
+                .get("versioncode")
+                .cloned()
+                .unwrap_or_else(|| "140".into()),
+        ),
+    );
+    fields.insert(
+        "buildver".into(),
+        Value::String(cookies.get("buildver").cloned().unwrap_or(now_seconds)),
+    );
+    fields.insert(
+        "resolution".into(),
+        Value::String(
+            cookies
+                .get("resolution")
+                .cloned()
+                .unwrap_or_else(|| "1920x1080".into()),
+        ),
+    );
+    fields.insert("requestId".into(), Value::String(request_id));
+    for key in ["MUSIC_U", "MUSIC_A", "NMTID"] {
+        if let Some(value) = cookies.get(key) {
+            fields.insert(key.into(), Value::String(value.clone()));
+        }
+    }
+    fields
+}
+
+fn parse_cookie(cookie: &str) -> HashMap<String, String> {
+    cookie
+        .split(';')
+        .filter_map(|part| part.trim().split_once('='))
+        .map(|(key, value)| (key.trim().to_owned(), value.trim().to_owned()))
+        .collect()
+}
+
+fn cookie_header(cookies: &HashMap<String, String>) -> String {
+    cookies
+        .iter()
+        .map(|(key, value)| {
+            format!(
+                "{}={}",
+                urlencoding::encode(key),
+                urlencoding::encode(value)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn cookie_header_values(cookies: &Map<String, Value>) -> String {
+    cookies
+        .iter()
+        .filter_map(|(key, value)| value.as_str().map(|value| (key, value)))
+        .map(|(key, value)| {
+            format!(
+                "{}={}",
+                urlencoding::encode(key),
+                urlencoding::encode(value)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn insert_field(data: &mut Value, key: &str, value: Value) -> Result<(), NcmApiError> {
+    data.as_object_mut()
+        .ok_or_else(|| NcmApiError::InvalidRequest("request body must be a JSON object".into()))?
+        .insert(key.to_owned(), value);
+    Ok(())
+}
+
+fn insert_header(
+    headers: &mut HeaderMap,
+    key: &'static str,
+    value: &str,
+) -> Result<(), NcmApiError> {
+    let name = reqwest::header::HeaderName::from_bytes(key.as_bytes())
+        .map_err(|error| NcmApiError::InvalidRequest(error.to_string()))?;
+    headers.insert(name, HeaderValue::from_str(value)?);
+    Ok(())
+}
+
+fn form_fields(data: &Value) -> Result<HashMap<String, String>, NcmApiError> {
+    let fields = data
+        .as_object()
+        .ok_or_else(|| NcmApiError::InvalidRequest("request body must be a JSON object".into()))?;
+    Ok(fields
+        .iter()
+        .map(|(key, value)| {
+            let value = match value {
+                Value::String(value) => value.clone(),
+                Value::Null => String::new(),
+                value => value.to_string(),
+            };
+            (key.clone(), value)
+        })
+        .collect())
+}
+
+fn response_cookies(headers: &HeaderMap) -> Vec<String> {
+    headers
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .map(|value| value.replace("; Domain=.music.163.com", ""))
+        .collect()
+}
+
+fn read_api_code(body: &Value) -> Option<i64> {
+    body.get("code")
+        .and_then(|value| value.as_i64().or_else(|| value.as_str()?.parse().ok()))
+}
+
+fn is_success_status(http_status: StatusCode, api_code: i64) -> bool {
+    api_code == 200
+        || SPECIAL_STATUS_CODES.contains(&api_code)
+        || (readable_http_success(http_status) && api_code == i64::from(http_status.as_u16()))
+}
+
+fn readable_http_success(status: StatusCode) -> bool {
+    status.is_success()
+}
+
+fn account_fingerprint(cookies: &HashMap<String, String>) -> Option<[u8; 32]> {
+    let credential = cookies.get("MUSIC_U").or_else(|| cookies.get("MUSIC_A"))?;
+    Some(Sha256::digest(credential.as_bytes()).into())
+}
+
+fn random_device_id() -> String {
+    let mut rng = rand::thread_rng();
+    (0..52)
+        .map(|_| b"0123456789ABCDEF"[rng.gen_range(0..16)] as char)
+        .collect()
+}
+
+fn random_hex(length: usize) -> String {
+    let mut rng = rand::thread_rng();
+    let bytes = (0..length).map(|_| rng.gen::<u8>()).collect::<Vec<_>>();
+    hex::encode(bytes)
+}
+
+fn generate_wnmcid() -> String {
+    let mut rng = rand::thread_rng();
+    let suffix = (0..6)
+        .map(|_| b"abcdefghijklmnopqrstuvwxyz"[rng.gen_range(0..26)] as char)
+        .collect::<String>();
+    format!("{suffix}.{}.01.0", unix_timestamp_millis())
+}
+
+fn generate_nonce() -> String {
+    let mut rng = rand::thread_rng();
+    (0..16)
+        .map(|_| char::from(b'0' + rng.gen_range(0..10)))
+        .collect()
+}
+
+fn unix_timestamp_millis() -> String {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .to_string()
+}
+
+fn unix_timestamp_seconds() -> String {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        .to_string()
+}
+
+fn host_configuration() -> (&'static str, &'static str, &'static str, &'static str) {
+    if cfg!(target_os = "windows") {
+        (
+            "pc",
+            "3.1.29.205117",
+            "Microsoft-Windows-10-Professional-build-19045-64bit",
+            "netease",
+        )
+    } else if cfg!(target_os = "macos") {
+        ("osx", "3.1.10.5100", "15.5", "netease")
+    } else {
+        ("linux", "1.2.1.0428", "Deepin 20.9", "netease")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_api_code_is_preserved_as_an_upstream_failure() {
+        let status = StatusCode::OK;
+        assert!(!is_success_status(status, 0));
+        assert!(!is_success_status(status, -460));
+        assert!(is_success_status(status, 400));
+    }
+
+    #[test]
+    fn request_cookie_parser_keeps_values_with_equals() {
+        let cookies = parse_cookie("MUSIC_U=token==; __csrf=csrf");
+        assert_eq!(cookies.get("MUSIC_U").map(String::as_str), Some("token=="));
+        assert_eq!(cookies.get("__csrf").map(String::as_str), Some("csrf"));
+    }
+
+    #[test]
+    fn cookies_match_the_previous_ncm_api_defaults() {
+        let mut cookies = prepare_cookies(HashMap::new(), "device-id", "wnmcid", "/api/album/new");
+        let nmtid = cookies.get("NMTID").unwrap();
+        assert_eq!(nmtid.len(), 16);
+        assert!(nmtid.bytes().all(|byte| byte.is_ascii_hexdigit()));
+
+        let xeapi_cookies = prepare_xeapi_cookies(&mut cookies);
+        assert_eq!(xeapi_cookies.get("deviceId").unwrap(), "device-id");
+        assert_eq!(xeapi_cookies.get("sDeviceId").unwrap(), "device-id");
+        assert_eq!(xeapi_cookies.get("buildver").unwrap().len(), 10);
+    }
+
+    #[test]
+    fn empty_response_decode_error_keeps_safe_http_context() {
+        let error = decode_json_response("/api/artist/top", 403, Some("text/plain".into()), &[])
+            .unwrap_err();
+
+        assert!(matches!(
+            error,
+            NcmApiError::ResponseDecode {
+                path,
+                http_status: 403,
+                content_type: Some(content_type),
+                body_bytes: 0,
+                ..
+            } if path == "/api/artist/top" && content_type == "text/plain"
+        ));
+    }
+
+    #[test]
+    fn xeapi_response_signature_accepts_string_and_numeric_timestamps() {
+        let nonce = "1234567890123456";
+        let timestamp = "1700000000000";
+        let signature = xeapi::sign(timestamp, nonce);
+
+        for payload in [
+            serde_json::json!({ "timestamp": timestamp, "signature": signature }),
+            serde_json::json!({ "timestamp": 1700000000000_u64, "signature": signature }),
+        ] {
+            verify_xeapi_response_signature(&payload, nonce).unwrap();
+        }
+    }
+
+    #[test]
+    fn xeapi_response_signature_preserves_missing_timestamp_and_rejects_invalid_values() {
+        let nonce = "1234567890123456";
+        let empty_timestamp_signature = xeapi::sign("", nonce);
+        let missing_timestamp = serde_json::json!({ "signature": empty_timestamp_signature });
+        let null_timestamp = serde_json::json!({
+            "timestamp": null,
+            "signature": empty_timestamp_signature,
+        });
+
+        verify_xeapi_response_signature(&missing_timestamp, nonce).unwrap();
+        verify_xeapi_response_signature(&null_timestamp, nonce).unwrap();
+        assert!(verify_xeapi_response_signature(
+            &serde_json::json!({ "timestamp": true, "signature": empty_timestamp_signature }),
+            nonce,
+        )
+        .is_err());
+        assert!(verify_xeapi_response_signature(
+            &serde_json::json!({ "timestamp": 1700000000000_u64, "signature": "wrong" }),
+            nonce,
+        )
+        .is_err());
+    }
+}
