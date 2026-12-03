@@ -1,5 +1,10 @@
 # 原生基线 2026-11-12
 
+> Historical standalone-service evidence. The HTTP/WS host and its service
+> collectors were retired on 2026-12-03. Commands below document the original
+> runs and are no longer current entrypoints. Use the [native collector](../../tools/performance/native/README.md)
+> for the GPUI client; its metrics are not numerically comparable.
+
 本文件记录一次完整的 Windows 原生采集，可作为后续回归的对照点。所有数字来自
 同一次会话内的新鲜输出目录；`tools/performance/output/` 被忽略，不进版本库，
 因此这里固化的只有数值与复现命令，原始样本保留在本机。

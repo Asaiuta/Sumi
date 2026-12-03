@@ -4,6 +4,8 @@
 
 独立构建目录在验证后的清理要求见 [仓库构建缓存约定](../AGENTS.md#development-tools-and-rust-build-cache)。
 
+通用 HTTP/WS 宿主和对应 smoke 已退役。应用行为由 Rust 服务测试、GPUI 投影测试和下方嵌入式音频集成入口验证；MCP 仅验证其自身声明的本机工具接口。旧服务的 HTTP 延迟、WebSocket 契约与独立进程基线不代表当前客户端验收。
+
 ## 日常回归
 
 ### 全工作区
@@ -12,7 +14,7 @@
 pwsh -NoProfile -File scripts/cargo.ps1 test --workspace --locked
 ```
 
-这条命令已经包含 `sumi-application` 的数据库测试和桌面端的播放 model 测试；同一轮全量回归不要再重复执行下面的定向命令。
+这条命令已经包含 `sumi-application` 的数据库测试和桌面端的投影测试；同一轮全量回归不要再重复执行下面的定向命令。
 
 ### 局部调试
 
@@ -22,8 +24,9 @@ pwsh -NoProfile -File scripts/cargo.ps1 test --workspace --locked
 # 数据库行为与 schema 检查
 pwsh -NoProfile -File scripts/cargo.ps1 test -p sumi-application --lib app_database:: --locked
 
-# 纯播放投影，不启动应用运行时或音频设备
-pwsh -NoProfile -File scripts/cargo.ps1 test -p sumi-desktop-gpui --release model::tests:: --locked
+# 播放投影，不启动应用运行时或音频设备
+pwsh -NoProfile -File scripts/cargo.ps1 test -p sumi-desktop-gpui --release service_adapter::state:: --locked
+pwsh -NoProfile -File scripts/cargo.ps1 test -p sumi-desktop-gpui --release local_catalog:: --locked
 ```
 
 ### 并发模型检查

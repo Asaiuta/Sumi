@@ -1,6 +1,121 @@
 # 代码品味与维护成本审查
 
-日期：2026-12-01。对象：`D:\AI\AudioPlayer` 当前工作区，包含未提交修改。T1–T30 的职责重构和定向验证已完成；本轮 T31–T39 的职责重构和定向验证也已完成，结果见下。历史问题证据保留各轮重构前源码定位，当前职责落点以实施栏为准。
+## 串行锁、出站策略与维护边界收敛（2026-12-03）
+
+复核第 4 类问题后按实际所有权处理。`source_policy.rs` 本身没有创建 HTTP client；曲库纯读已在 `db_jobs`，账号快照则仍需与账号 revision 的变更顺序一致，未机械迁出控制队列。
+
+- AppDatabase 改为一个 WAL writer 与一个独立只读连接。57 个读取入口使用 `read_snapshot`，多条 SQL 在同一快照中完成；读取不再等待 writer 的 Rust mutex，读请求之间仍串行。`MEDIA_PATH` 在两条连接注册；普通内存单测保留单连接，真实并发回归使用磁盘 WAL。
+- 扫描批次及 CUE 文件版本校验移到 SQLite 锁外。扫描与标签替换共用独立 `media_publication`，锁顺序固定为该 gate → writer。保留 CUE 单 sheet 原子提交及取消提交门控。标签编辑最终授权、替换和索引仍在短 writer 段内，避免失去“文件已保存、索引失败”的保护；没有用可能不递增的 catalog revision 冒充文件版本。
+- 匿名 QQ/Kugou 搜索和合集完成不再提交无状态 control 闭包；在线任务直接返回，统一在请求等待和返回前复核 shutdown、cancel、deadline。回归实际占住 control 队列后完成匿名搜索。
+- `http_policy` 统一公共地址分类、URL literal 检查、DNS resolver 与 async/blocking builder；公共 provider 请求共用限时客户端和逐跳公共地址检查，改为直连以避免代理绕过本地 DNS 策略。音频缓存与下载共享 CDN allowlist/redirect 规则，缓存保留 12 秒 deadline，并将 NCM 的 HTTP CDN 地址升级为 HTTPS 后校验。上传仍保留按用途的域名与无重定向规则；允许系统代理的 CDN/上传分支明确不声称能验证代理端 DNS。WebDAV PROPFIND 保留配置私网 NAS、同源凭据重定向与独立超时；core 解码器原有私网限制未被这次修改解除。
+- NCM、播放器与数据库共用 HTTP URL 分类；WebDAV 浏览路径直接拒绝绝对 URL。合集与酷狗资源页共用相同的 HTML 文本提取；普通文本、数值类型和数字字符串容错有语义差异，保留相应 parser。
+- 应用诊断统一英文源消息，使用已有 UI 中英翻译边界；保留旧持久化任务消息所需的翻译键。供应商分类、上游文本与曲目元数据不作翻译迁移。
+- `application::maintenance::PortableSettings` 拥有音频字段白名单、audio/online 校验及恢复；后端拥有 SQLite sidecar、设置与缓存清理。UI 只处理自己的设置、搜索/窗口状态、pending intent 与缓存位置标记。v2 备份、机器字段保留及部分失败重试保持。复制文件前的 metadata 检查移到后台，最新复制任务持有完成权，Win32 剪贴板操作仍在 UI 线程。
+
+验证：后端主集合 **282 passed / 0 failed / 3 ignored**，后续 URL 调用方回归 **36 passed**（34 项重叠，后端去重 **284** 项）；桌面备份、维护、菜单、双语 **22 passed**，同一测试产物单独执行真实服务重启/清理 **1 passed**，桌面合计 **23** 项。三个跳过项为 10 万曲库基准、需要生成音频夹具的下载容器测试、需真实音频设备的标签编辑播放恢复。WAL 快照与并发写、扫描校验期间独立数据库操作、标签保存后索引失败、取消/到期完成、私网 DNS 和禁止重定向第二跳均有离线回归。首次回归暴露一处漏迁的账号失效诊断写入点，修正后通过。
+
+最终 native-probe 桌面及测试代码 `cargo check` exit 0、无 warning；74 个限定 Rust 文件格式检查与 diff 检查通过。只读源码注释在最后类型检查后纠正，未改变行为。构建期间保留其他会话的工作，复用仓库共享 target/Cargo home/temp；等待共享构建锁不解释为首次构建。未重建 release，未再次遍历整套 GUI，也没有向真实上游账号发送测试流量，不能据此宣称所有线上功能已验收。详见 [验收记录](../.tmp/serialization-20261203/validation.json) 与 [本轮增量差异](../.tmp/serialization-20261203/owned.diff)。
+
+## 探针隔离与规范收敛（2026-12-03）
+
+按本轮开始时的工作区重新核对，问题成立，但原数字已过期：spec 是 7,381 行；三份目标文档为 database 655、quality 1,112、GPUI 1,239 行。统计全部原生 `.rs`，探针专用文件（native_probe、render_probe、probe.rs）7 个、1,738 行；其余文件中，匹配 feature、探针宏、探针调用和 probe_* 名称的去重行是 129 行／39 文件，包含 22 个测试专用 probe_* 函数。真实产品热键冲突探测 probe_hotkey 不计入测试后门。此口径与原审计的“96 处”不同，不将差异解释为代码回归。
+
+- 删除全局 probe_content! 和生产视图的测试方法；观察与夹具注入改为 feature-gated 子模块中的函数。利用 Rust 子模块私有访问，不扩大字段权限，不增加生产转发方法。共享夹具归 native_probe/fixtures；真实操作仍调用现有业务入口，Inspect 直接读实际实体且不创建页面。
+- Client/Desktop 不再保存探针收件箱或接收任务；启动就绪值交接收件箱，探针自身持有 UI 驱动。工作线程仍使用原有可 join 的所有者。渲染/实例计数集中于观测模块，普通构建为空操作；启动、动作分派与 gated 模块声明仍是必要接入点。
+- 原生托盘根据当前桌面的真实 shell 可用性注册；无 shell 时等待 TaskbarCreated。删除安装阶段 CODEX_ACCEPTANCE_DESKTOP 特判。运行库暂存器同时删除无人消费的 sidecar-runtime 复制目的地，保留可执行文件旁和 deps 的依赖闭包暂存。
+- 三份 spec 改为按职责组织的当前契约，删除重复签名、七段模板和补丁编年史；保留原用户确认的日期、条件和历史证据链接。修订现有索引和探针文档，不把删掉的全文复制成新的规范巨石。
+- 采集来源清单自动包含全部原生 Rust 源码及嵌套适配器。边界回归在修改前快照上检出 24 处违规；当前 Python 54 项通过。原有场景断言仍预期设置 About=13，实际现有模型/场景早已为 11；同步断言到现有 12 类，未改变设置模型或场景。
+
+当前三份规范为 **226／307／447 行**，合计 **3,006 → 980 行**；database 的 7 行净增来自并行会话的新读写连接契约，已保留。按相同扫描口径，生产模块探针匹配行 **129 → 57**、文件 **39 → 36**、测试专用函数 **22 → 0**；剩余主要是编译声明、启动分派和观测记录。探针专用文件由 7 增到 25：这是私有状态所有者下的编译隔离，不能称为探针总量消失。
+
+验证：桌面 native-probe 测试 **269 passed / 0 failed / 7 ignored**；Python **54 passed**；Windows runtime staging **6 passed**；普通构建 all-targets 和探针 all-targets 检查通过，Ruff/compileall、限定 rustfmt、diff 空白和文档链接检查通过。当时严格 Clippy 检出 **12 项原有 lint**（exit 101），逐项位置与本轮开始快照核对，见 [对照](../.tmp/probe-spec-refactor-20261203/clippy-baseline-comparison.json)；探针隔离引入的两处冗余闭包已在该轮修正。
+
+后续按用户要求修复上述 **12 项 lint**：`Tracks` 的专辑标记直接从 `TrackScope.route` 推导，删除重复字段和参数；其余清理 Copy 值的 clone、嵌套条件、固定像素分块和无效默认更新，三个测试模块移至文件末尾。未增加参数包装、兼容层或 lint 豁免。桌面与 Windows runtime staging 的普通／native-probe 两种组合严格 Clippy（`--all-targets --no-deps -- -D warnings`）均 **exit 0**；桌面 native-probe 测试再次 **269 passed / 0 failed / 7 ignored**，限定格式与差异空白检查通过。本次修改的 11 个 Rust 文件在验证期间未变；命令结果、源码哈希和增量差异见 [验证记录](../.tmp/clippy-fixes-20261203/validation.json)。此结论仅覆盖这两个 package 的检查范围。
+
+无 shell 的非活动桌面上，实际探针 **16 组**功能检查通过，覆盖惰性页面 Inspect、6 类内容状态、搜索夹具/滚动/分页、cloud/liked/online 行夹具、账号、播放器/工具箱、桌面歌词、菜单/反馈及 12 类设置/越界输入。应用正常 **exit 0**，无强杀/残余子进程、无前台或输入桌面切换。二进制 SHA-256 `e5c13e5a5c287806102ac58d982851004fbcc89ff290a2229c451a13ec8ac5d3`。首次冒烟因脚本在未加载曲目时要求全屏而失败；补上真实本地静音文件后第二次通过，原失败和清理日志保留。运行后仅将两处闭包改为同一函数指针，最终编译另验。共享工作区两次中间编译撞上其他会话的未完成语法/格式写入，其失败日志也保留。
+
+隔离桌面上的任务栏/光标 API 错误以及退出时音频命令通道告警仍在日志中；这次不声称系统托盘像素、物理输入、真实设备音质或性能预算已验收。自动安全审查以 `blocked by policy` 拒绝递归及逐文件清理已核实归属的验收副本，约 **112 MB** 暂留 `.tmp/probe-spec-refactor-20261203/native-bin`；未删除共享 target。
+
+历史性能数字从规范中移出，仅保留其原限定：旧 debug/in-memory 100k 行查询的 warm p50 为普通页 369 ms、筛选 1,000 行 3.59 s、歌手分组 3.68 s、完整快照 3.64 s，cold 首页 1.11 s；完整快照只是无竞争上界代理，并非锁持有测量。旧 SQLite 3.50.4 隔离 CTE 比较在 2k／4k／8k 行为 145.5/3.1、575.3/4.2、2252.4/8.6 ms，仅用于查询计划诊断。这些数字来自本轮修改前 database 规范，早于职责重构，不作为当前实现性能或本次收益。
+
+原始快照、限定文件清单、增量 diff、命令日志与验收结果保存在 [.tmp/probe-spec-refactor-20261203](../.tmp/probe-spec-refactor-20261203/)。共享工作区的其他会话同时改动过部分文件，增量快照可能含重叠变更；未覆盖或提交它们。
+
+
+### 跨页面样板与启动图收敛（2026-12-03）
+
+复核用户给出的第 3 类问题后，按生命周期和状态所有权直接迁移调用者。当前 API server 已退役，因此旧 `server/*/requests.rs` DTO 复制与响应包装问题不再存在；不为这些已删除的路径增加抽象。
+
+- Shell 只在启动时创建初始 Library 路由及常驻基础实体，其余 12 个页面实体首次导航/打开时创建并注册导航订阅，访问后保留。搜索弹窗首次打开、延迟路由提交和重载均经过同一个创建入口；只读探针不创建页面。此处没有宣称 Library 的全部子实体或设置/账号等常驻基础设施也已延迟创建。
+- 四个列表页的行级/批量添加歌单共享 ListActions 内的一个 picker。所有 picker（包括播放器、每日推荐、侧栏创建器）首次操作才创建；关闭、成功关闭及账号失效均停止 cover/like 观察，已接受的变更 waiter 保留。
+- 五页的 InputState、规范化查询及投影请求由 TrackFilter 拥有，页面保留渲染/焦点引用、排序/数据源和滚动处理。SearchIndex 的检索/排序实现保持不变。Selection::complete 统一旧异步结果不能清空新选择会话的约束；两个本地批量 enqueue 共用完成调度。各域删除、部分成功、身份检查仍留在所属业务页，没有把全部 batch.rs 强制套入一个通用执行器。
+- liked/cloud/online/daily/recent 的下载观察加 active 门控；常驻播放器继续更新。online 的一般展示通知、Collections 的刷新/新投影工作及关闭 Queue 的通知受可见性约束。重新进入读取最新状态，Library 内嵌的歌手专辑视图也接入 Collections 生命周期。账号失效仍可在隐藏态撤销旧意图；Home 复用 AccountView 的 revision 和 Changed 事件，不再创建临时服务订阅。
+- 数据库 23 个文件原有 **132** 处连接锁转换收敛到 AppDatabase::connection，逐项核对原错误上下文完全保留，SQL 和 guard/事务作用域仍在原操作内。其他非连接缓存锁不在该合并范围。
+- Jobs::spawn_prepared 先保留 supervisor 容量，再同步将准备操作入 control 队列，迁移账号、登录、NCM、导入歌单、在线队列、next、start_entry 共 **7** 个入口，删除额外 oneshot 接力。远程阶段、deadline、取消、身份/意图复核及最终 submit_wait 仍归业务调用者；已接受任务继续 drain。
+
+验证：桌面 native-probe `cargo check`、本轮 debug 应用构建及 Windows runtime staging 均 exit 0。后台定向测试 **228 passed / 0 failed / 1 ignored**，桌面筛选/选择/每日身份相关测试 **12 passed / 0 failed / 1 ignored**；跳过项分别为 10 万曲库和 5 万筛选性能基准。源码格式及限定文件 diff 检查通过。
+
+实际运行的 debug/native-probe EXE SHA-256 为 `96e6745ef28d042d374d9841155fb97c2dee5655d11a445a5db8fa20c885bb19`。9 首本地静音 WAV 的隔离 profile 下，**34/34 离线场景**完成状态检查和稳定窗口采集，覆盖首次进入各路由、设置、登录弹窗、歌手/专辑/文件夹/歌单、队列、全屏和桌面歌词；离线搜索的可恢复网络错误属于预期展示，不能解释为在线搜索成功。另实际操作核对：启动仅 Library 已初始化、picker=0；首次打开搜索只创建 Search；中文筛选、清空与离开/返回保留查询；行级首次添加创建 picker=1，批量添加复用该实例且歌单最终为两首；歌手专辑页重新进入、前进后退、在线本地 fixture 的过滤恢复；队列隐藏时由 9 首换成 2 首，重开立即显示两首。进程正常 **exit 0**，无采集器强制终止。见 [窗口拼图](../.tmp/mechanical-20261203/ui/scenarios-contact.png) 和 [验收清单](../.tmp/mechanical-20261203/validation.json)。
+
+本轮共享 target 曾等待并行会话构建；应用与测试 feature 组合仍导致部分 debug 依赖重编译，应用构建总耗时含排队为 27m10s。未清空/迁移缓存，也未再跑全 workspace release。开始验证后仅 TrackFilter 测试 import 被并行会话显式化（另有行尾格式变化），最终应用/测试都在其后生成，其余 831 个记录的源码/构建输入哈希未变。此前已有的并行更改保留，结论对应本轮二进制与最终源码清单。
+
+边界：这次验证使用 debug/native-probe 与 owned HWND 消息/PrintWindow，不代表物理输入、启动耗时或内存收益测量；真实在线登录/播放、云端增删/上传下载和主观听音未验收。原 release EXE 未重建，Release 功能补验节的证据仍只覆盖之前的冻结源码。未提交。
+
+
+
+## 共享状态与设置维护成本收口（2026-12-03）
+
+本轮按实际所有权重构，不以字段数或根模块数量作为拆文件目标：
+
+- `SharedState` 的解码来源、公开曲目路径、metadata、cached loudness 合并为 player 私有的 `TrackIdentity`。读取使用同一记录；应用层清理和异步补全走播放器发布入口。metadata 捕获与回写都遵守 load → preload → identity 顺序，按加载代次、队列 occurrence 和路径拒绝过期结果。RT 回调继续使用原有原子发布协议。
+- 删除 `AudioSettingsValues` 和 `AudioPlayer` 的 device/exclusive/dither/loudness 重复成员。desired/effective 直接使用 `EngineSettings`，仍按真实应用回执区分。27 项可编辑设置的 patch、模型路径和生效边界由一处声明生成；启动与修改共用穷举 actuator 分发。移除重复启动同步和无调用的 patch 包装入口；补齐 crossfeed cutoff、动态响度 transition 与补偿参考电平的正确映射。
+- `Preferences` 的字段、默认值和通知范围在一处声明，生成结构体和变更比对。每项必须显式选择通知影响，已有全局观察者／按需读取项标为 Passive。
+- 下载模型与状态转换归入 `download`，数据库生产代码不再反向导入 `application::downloads`。SQL／存储错误归持久层，编排、平台目录和文件副作用归应用层。下载与 NCM 复用同一个已下载文件验证入口。
+- `Changes` 统一拥有版本通知与事件广播；播放流程不再回调 events 桥。URL 判断复用 `source_policy`。FM pool 与推进归 playback，心动队列归 queue，NCM 保留请求和解析；删除无人调用的直接 enqueue/play 路径。由此移除原列出的五组生产模块双向依赖。
+
+`AppState` 仍是内部组合根，音频回调仍需要原子状态，页面仍可持有实体、订阅和任务。本轮没有将这些必要成员包装成另一套门面，也不以拆散大结构体声称解决耦合。验收以发布所有权、删除重复实现及行为回归为准。应用库首轮 900 passed / 0 failed / 6 ignored；随后 metadata 捕获、队列通知与相关模式流程定向复测 22 passed / 0 failed；桌面 native-probe 偏好／列表筛选回归 25 passed / 0 failed / 1 ignored。应用库与桌面 all-targets（含 native-probe）检查 exit 0；限定格式与差异空白检查通过。源码及命令记录保存在 [validation.json](../.tmp/state-settings-refactor-20261203/validation.json)。真实设备听音和原生视觉不由这些回归替代。
+
+
+## 客户端架构收口（2026-12-03，续接复核）
+
+用户在原聊天 `01a237a7-14f5-7540-82b9-bae9cad01245` 最后澄清：仓库是面向普通用户的播放器客户端。此前以“可能存在仓库外 API 消费者”保留通用宿主没有实际证据；构建、smoke、性能脚本的自引用也不能自行确立上游服务这一产品目标。以下旧轮次的宿主保留结论已被本节替代，历史测试数字只说明当时版本。
+
+- 移除 `apps/api-server`、workspace/CI 构建入口、专属 CPU 变体脚本及 HTTP/WS smoke。GPUI 继续直接调用 `AppServices`；主动启用的本机 MCP 保留其明确的工具边界。
+- 删除 `api-adapter`、NCM raw proxy、API 专用设备/DSP 归档表及读取接口，以及 WebSocket cadence、交付计数和写口。共享应用服务、业务数据和播放运行时按现有客户端调用保留。
+- 删除旧 service 性能脚本、专属子门测试、HTTP 假播放器、独立服务格式 runner 及其包装矩阵；保留本地 PCM 生成器、参考播放器测量和 GPUI native-probe 采集。旧基线与原始报告保持历史身份，不声称 GPUI 指标与旧服务等价。
+- `EffectService` 中只有设备枚举仍有客户端调用，已归入 `PlaybackService::devices`；移除其余 HTTP 专属操作、外部 IR 命令及合成内核状态。FIR EQ 数值回归迁到实际 EQ 发布入口，旧 external-IR bench 场景退役。
+- 来源解析和播放加载链路已迁移为 `AppError`，保留数据库来源及 CUE/WebDAV/队列错误类别。
+- 新建数据库不再创建两张 API 专用归档表；未改写用户数据库，现有 schema v4 文件可能保留无引用的旧表。本轮不新增迁移或兼容层。
+
+本轮验证与边界：
+
+- 工作区 `test --workspace --locked --offline --features sumi-desktop-gpui/native-probe`：**1,213 passed / 0 failed / 16 ignored**，exit 0。应用库为 898 项，桌面为 269 项，其余为工作区及集成 target；文档测试也完成。
+- 首次全工作区测试暴露既有标签编辑夹具的启动扫描竞争；独立复跑也失败。该夹具手工发布成员关系，现通过启动前的本地扫描配置关闭自动扫描，保持夹具唯一写入者；最终回归通过。产品自动扫描行为没有修改。
+- 性能工具验证：51 项 Python、8 项 Node 测试通过，Ruff 与 JavaScript 语法检查通过。
+- `check --workspace --all-targets --features sumi-desktop-gpui/native-probe --locked --offline`：exit 0，无编译警告；覆盖桌面、MCP、bench 和其余 workspace targets。
+- 本轮涉及的 46 个 Rust 文件按各自 crate edition 做限定格式检查通过。全 workspace fmt 仍有 18 个既有文件的格式差异；逐个 SHA-256 对照均与本轮开始字节相同，未扩大格式化。
+- 两项真实输出设备集成测试通过（debug + native-probe，串行运行），exit 0：缓存清理保持播放/预载/seek/replay，以及嵌入式扫描/队列/播放/暂停/seek/歌词流程；后一项同时验证 live FIR/IIR 应用回执。
+- `clippy --workspace --all-targets --features sumi-desktop-gpui/native-probe --locked --offline -- -D warnings`：exit 101，报出 10 条 lint，落在 9 个与本轮开始字节相同的文件（冗余字段名、无必要借用、较大的 enum variant、参数数量、Copy clone、测试模块顺序等）。[日志](../.tmp/client-architecture-20261203/clippy.log) 与 [源码哈希核对](../.tmp/client-architecture-20261203/preexisting-clippy-sources.json) 保留；本轮不宣称全仓质量门全绿。
+- 本轮未执行完整 18 格式矩阵、UI 焦点/视觉或主观听音验收；历史服务基线不作为当前客户端的等价证据。
+
+[本轮证据目录](../.tmp/client-architecture-20261203/) 保留初始工作区字节与哈希、初始失败日志、[最终工作区测试汇总](../.tmp/client-architecture-20261203/workspace-test-summary.json) 以及相对初始工作区的差异；未提交。Cargo.lock 移除 32 个包记录，新增 0、无依赖升级，音频引擎 pin 保持不变。
+
+
+### Release 功能补验（2026-12-03）
+
+用户要求试用 release 功能。本轮普通 release 通过 `scripts/build-desktop.ps1` 构建及 Windows 运行库 staging，exit 0；实际执行的冻结 EXE SHA-256 为 `bf60ec2eb5e713e8c7ead9d17d0b9f7e0f96ab250b625d990a17fa64df66a5f8`，未启用 `native-probe`。构建前后 1,409 个工作区文件哈希相同。使用仓库内独立 profile 和生成的本地静音 WAV，不接入用户账号。
+
+- 正式版实际 GUI 操作 **12/12 组通过**：Windows 文件夹选择器导入 9 首、播放全部、暂停和 seek、下一首与 9 项队列、封面和全屏本地歌词、Dark 主题、中英文切换与设置搜索、重启保留曲库/主题/语言、本地筛选与喜欢、喜欢/歌手/专辑/文件夹视图、新建并加入本地歌单、标题栏正常退出。两次最终退出均为 exit 0，未由采集器强制结束。见 [GUI 清单](../.tmp/release-functional-20261203/production-ui-summary.json) 和 [页面拼图](../.tmp/release-functional-20261203/production-clean-restart/routes-contact.png)。
+- 本轮生成的默认 feature release 桌面测试程序：**265 passed / 0 failed / 7 ignored**。随后串行执行其中 6 项：设备播放与缓存清理 2 项、本机 MCP 搜索/播放/暂停/seek/端口释放 1 项、DWM 封面 1 项、SMTC 元数据生命周期 1 项、隔离桌面的全局热键冲突/注销 1 项，全部 exit 0。设备集成覆盖实时 FIR/IIR 应用回执。合计 **271 passed / 0 failed / 1 未执行**，剩余为显式 5 万曲目投影性能基准。
+- 测试 EXE SHA-256 为 `6991f8c0e1617f4d3090f138dc6a69f84aa59da4545f5783217ac1af4cb94025`，12:54 构建完成。直接执行冻结测试 EXE 时仍通过仓库脚本设置 Cargo home 和测试临时目录；热键运行留有隔离桌面、无前台切换、无残余子进程回执。
+- 原先追加的 `test --workspace --release --locked --offline -j 1` 扩大了验证范围，测试 feature 组合和额外测试/示例 EXE 带来依赖重编译及逐目标 ThinLTO。用户质疑重复“首次构建”后，停止这次尚处编译阶段的工作区命令（exit 15，未执行工作区测试），改用已生成的桌面测试程序完成上述检查。**不宣称全工作区 release 测试通过**；普通应用 release 构建此前已经成功。
+- 正常退出可记录两条 stop/shutdown 向已关闭音频命令通道发送的警告；观察到重复关闭路径，进程仍正常 exit 0。本轮未修改产品实现。最初采集器使用部分 preferences JSON 和 `WM_CLOSE` 分别触发配置回退与隐藏窗口，已纠正采集方式后重验，不计作产品功能失败。
+- 修正可视采集场景中“关于”页的旧分类索引 `13 → 11`，与当前 12 个分类一致；只做配置核对，本轮没有执行完整 34 场景视觉采集。也未构建采集版、运行 18 格式矩阵、六场景音频健康采集、播放中标签替换设备测试或主观听音。
+
+边界：GUI 使用 owned HWND 消息和 PrintWindow，不能替代物理输入/焦点/合成器验收；静音素材不能证明听感；在线登录、在线播放、云盘上传下载、WebDAV 未验收。13:15 起检测到并行会话修改播放状态、EQ 等源码，发生在本轮正式版和桌面测试程序生成之后；这些后续改动不在本轮结论内，未覆盖或回退并行工作。收尾核对 `target/release/sumi-desktop-gpui.exe` 仍与上述正式版哈希相同，无需再次构建或覆盖。
+
+[完整补验证据](../.tmp/release-functional-20261203/validation.json) 保留构建来源、哈希、测试分母、退出码、首次采集纠正和工作区漂移清单。未提交。
+
+日期：2026-12-01 起，追加复核至 2026-12-02。对象：`D:\AI\AudioPlayer` 当前工作区，包含未提交修改。T1–T30、T31–T39 和本次 T40–T44 的职责重构及定向验证已完成，结果见下。历史问题证据保留各轮重构前源码定位，当前职责落点以实施栏为准。
 
 **审查重点：代码能否让维护者用较少概念理解行为，并将一次业务变化限制在少数明确的职责内。发现 bug 不是认定坏味道的前提，测试通过也不能证明设计简洁。**
 
@@ -14,13 +129,19 @@
 | --- | --- | --- |
 | T31 · 高：曲库页面协调器集中 | [重构前 LibraryView](../.tmp/code-taste-sixth-20261201/baseline/apps/desktop-gpui/src/library/mod.rs) 同时拥有路由、过滤、文件夹、选择、拖拽与数据刷新。 | [LibraryView](../apps/desktop-gpui/src/library/mod.rs) 负责路由、标题、布局与实体协调；[Tracks](../apps/desktop-gpui/src/library/tracks/mod.rs) 拥有搜索/虚拟行/选择/拖拽及批量操作，[FolderBrowser](../apps/desktop-gpui/src/library/folders.rs) 拥有树与路径交互，[Source](../apps/desktop-gpui/src/library/playlist/source.rs) 拥有歌单读取和目录投影。路由配置、隐藏和恢复为明确操作；弹层状态归 Tracks，页面负责挂载。 |
 | T32 · 高：本地扫描贯穿整条流水线 | [重构前扫描](../.tmp/code-taste-sixth-20261201/baseline/crates/sumi-app/src/application/analysis/library_worker.rs) 混合遍历、CUE、探测、封面、写库与收尾。 | [协调层](../crates/sumi-application/src/application/analysis/library_worker.rs) 拥有线程、背压、进度、全部 join 与最终发布；discovery 发现路径，ProbeContext 只读取快照并准备媒体/封面，cue 只准备 CUE 结果，writer 在取消屏障与版本复核后批量提交。运行时对账留在协调层。 |
-| T33 · 中高：WebSocket 会话跨分支状态 | [重构前会话](../.tmp/code-taste-sixth-20261201/baseline/apps/audio-server/src/server/ws_handlers.rs) 在同一循环处理连接、事件、设置、滞后恢复与遥测。 | [Connection](../apps/api-server/src/server/ws_handlers/session.rs) 拥有连接与收发寿命；ApplicationEvents 拥有事件投影和有界恢复；TelemetryFeed 拥有定时器、空闲降频和增量状态。事件通过具名 Update 请求重置预加载提示；发送成功后才记交付计数。 |
-| T34 · 中：playback 聚合多个业务域 | [旧 library_domain_handlers](../.tmp/code-taste-sixth-20261201/baseline/apps/audio-server/src/server/playback/library_domain_handlers.rs) 混合分析、历史、曲库、歌单、资产和扫描。 | [server](../apps/api-server/src/server.rs) 直接注册 analysis、assets、library、listening、local_playlists；各域拥有请求类型及路由声明。playback 保留播放、输出与队列。删除旧聚合文件和转发入口，137 个方法/路径声明集合保持一致。 |
+| T33 · 中高：WebSocket 会话跨分支状态 | [重构前会话](../.tmp/code-taste-sixth-20261201/baseline/apps/audio-server/src/server/ws_handlers.rs) 在同一循环处理连接、事件、设置、滞后恢复与遥测。 | `Connection`（已随宿主退役） 拥有连接与收发寿命；ApplicationEvents 拥有事件投影和有界恢复；TelemetryFeed 拥有定时器、空闲降频和增量状态。事件通过具名 Update 请求重置预加载提示；发送成功后才记交付计数。 |
+| T34 · 中：playback 聚合多个业务域 | [旧 library_domain_handlers](../.tmp/code-taste-sixth-20261201/baseline/apps/audio-server/src/server/playback/library_domain_handlers.rs) 混合分析、历史、曲库、歌单、资产和扫描。 | `server`（已随宿主退役） 直接注册 analysis、assets、library、listening、local_playlists；各域拥有请求类型及路由声明。playback 保留播放、输出与队列。删除旧聚合文件和转发入口，137 个方法/路径声明集合保持一致。 |
 | T35 · 中：搜索借页面构造提取元数据 | [旧设置构造](../.tmp/code-taste-sixth-20261201/baseline/apps/desktop-gpui/src/settings/mod.rs) 依赖隐式 SearchMetadataMode。 | [Setting](../apps/desktop-gpui/src/settings/descriptors.rs) 是类别、文案、父项、可见性与可用性的单一事实；各类别声明后同时供 UI 与搜索消费。[SearchIndex](../apps/desktop-gpui/src/settings/search.rs) 只读取描述并处理语言/动态变化；当前类别才构造控件。不再切换模式重跑隐藏页面。 |
 | T36 · 中：元数据匹配混合 UI 与准备流程 | [重构前 matching](../.tmp/code-taste-seventh-20261201/baseline/apps/desktop-gpui/src/metadata_editor/matching.rs) 同时绘制、请求、排序、准备资产和改草稿。 | [匹配协调器](../apps/desktop-gpui/src/metadata_editor/matching.rs) 只协调编辑器任务和过期结果；candidate 拥有具名匹配目标/排序规则，search 返回绑定账号的候选集合，preparation 返回完整已验证 Patch，view 负责展示。Draft 拥有相对原字段的合并语义。 |
 | T37 · 中：曲库数据库混合视图规则 | SQL/行映射/缓存与 Unicode 搜索、排序、文件夹、分组及读取策略交织。 | [数据库](../crates/sumi-application/src/app_database/library_media.rs) 只拥有 SQL、原始事实、事务和 revision 缓存；[library_catalog](../crates/sumi-application/src/library_catalog.rs) 拥有路径/文件夹/查询/分组规则；[应用读取](../crates/sumi-application/src/application/library/catalog.rs) 选择直接分页或完整快照。保留可见性 SQL、页快照一致性与冷缓存流式汇总，删除旧数据库视图 API。 |
 | T38 · 中：音频线程混合两套生命周期 | 输出设备/watchdog/停放流与活动/待切换流式会话、延迟安装、producer 回收共用运行时对象。 | [OutputController](../crates/sumi-application/src/player/audio_thread/output.rs) 拥有设备/协商/停放流/watchdog；[StreamingSessions](../crates/sumi-application/src/player/audio_thread/sessions.rs) 拥有活动/待切换会话、延迟安装、发布重试及 producer 回收。[主循环](../crates/sumi-application/src/player/audio_thread.rs) 协调命令与关闭顺序，保持 publication 锁范围；删除始终 Continue 的启动返回值。 |
 | T39 · 中：WASAPI 多条阅读路径混杂 | 样本编码、采样率候选、设备协商、worker、seek 与最终 noise shaping 混在大型实现中。 | [wasapi_output](../crates/sumi-application/src/wasapi_output.rs) 拥有命令、worker、握手与 seek 顺序；[device](../crates/sumi-application/src/wasapi_output/device.rs) 拥有设备/协商/端点，[conversion](../crates/sumi-application/src/wasapi_output/conversion.rs) 拥有重采样、剩余样本、noise shaper 与复用缓冲，[encoding](../crates/sumi-application/src/wasapi_output/encoding.rs) 明确 Float32/PCM 编码。移除无用包层和假平台实现。 |
+
+### 边界补充：WebSocket 指标、MCP 参数 schema 与曲库语义
+
+后续复核发现 T33 拆分会话后，WebSocket 采样调度与事件投影由 API server 的 telemetry adapter 拥有；应用层仍拥有共享诊断契约中的 cadence 参数和交付计数，adapter 在成功发送后记录计数，`/diagnostics/runtime` 返回应用层快照。MCP 工具约束也曾分别维护 schema JSON 和 Serde 参数类型；现由运行时参数类型生成 schema，调用仍执行范围和有限值检查。`PlaybackMonitor::read` 返回不可变遥测且不暴露 player；启用 `api-adapter` 时，adapter 通过独立方法记录成功交付。
+
+曲库语义复核发现 GPUI 与 application 分别维护搜索字段和艺人分隔规则。`library_catalog` 现拥有共同字段集合与艺人名拆分；GPUI 保留可取消的后台索引、路由/文件夹筛选及展示排序。应用查询与桌面仍各自采用其适合的查询操作符。
 
 本轮验证（测试用于验证行为边界，不作为设计评分）：
 
@@ -34,6 +155,47 @@
 并行包迁移的服务端环境配置曾因两个解析函数仍为 crate 私有、默认 EQ helper 跨 crate 不可见而失败。已公开实际复用的解析函数，并直接读取 `EngineSettings::application_defaults()` 的 EQ 字段；没有复制解析规则或新增兼容入口。初次失败日志保留。曲库旧 100k 性能基准未重跑，本轮不宣称性能提升；raw facts 与旧完整投影 helper 的计时口径也不同。
 
 本轮证据保存在 [T31–T35](../.tmp/code-taste-sixth-20261201/) 与 [T36–T39](../.tmp/code-taste-seventh-20261201/)；[最终验证清单](../.tmp/code-taste-seventh-20261201/validation.json)、[职责重构差异](../.tmp/code-taste-seventh-20261201/incremental.diff) 和 [当前文件哈希](../.tmp/code-taste-seventh-20261201/final-hashes.json) 覆盖 T31–T39。当前未做真实音频设备、上游请求或原生视觉验收，不以静态检查声称这些边界已经验证。
+
+### 本次复核后的最终收口
+
+- NCM provider 操作统一通过 `NcmRequestRunner`；心动退出由专用入口控制。删除没有调用方的公开 `AudioPlayer::queue_next` 转发口。
+- GPUI 曲库快照的跨域联合发布限定在当前播放身份下更新歌词与封面；一般快照写入口仅留在 service adapter 内部。
+- GPUI 与 `library_catalog` 共用曲目搜索字段及艺人拆分规则。桌面保留后台可取消索引与路由筛选，艺人组按共享规则拆分；本地搜索新增文件名和文件夹标签匹配。
+- 删除根级桌面 `model` 模块和重复 benchmark target，修正旧测试命令、WebSocket 消费者注释及采样职责说明。
+- 本次最终验证：`sumi-application` 911 通过、6 忽略；`sumi-api-server` 65 单测及 1 个 adapter 集成测试通过；`sumi-mcp` 3 通过；桌面 release 测试 258 通过、7 忽略。全 workspace `fmt --check` 和差异空白检查通过；桌面 release 测试目标编译通过。
+
+### 再次复核后的收口：T40–T44（2026-12-02）
+
+用户要求按最易维护的边界直接重构，删除旧入口，不保留兼容层。本次只处理复核确认的职责泄漏和局部重复，没有把语义不同的路径规则机械合并。
+
+| 项 | 重构后的职责边界 |
+| --- | --- |
+| T40 · 中：心动模式直接提交并启动队列 | [heartbeat.rs](../crates/sumi-application/src/application/ncm/heartbeat.rs) 保留 NCM 种子、推荐、账号及首流解析；[queue/playback.rs](../crates/sumi-application/src/application/queue/playback.rs) 的 `QueueService` 有序提交操作统一负责待预载撤销、队列替换/归属、随机播放设置、失效发布和启动。普通 `replace_and_play` 复用同一提交操作。 |
+| T41 · P3：通用搜索索引执行本地目录过滤 | [track_filter.rs](../apps/desktop-gpui/src/track_filter.rs) 不再引用本地曲库类型；它只在原可取消后台任务里调用无领域模型依赖的索引限制。路由/文件夹投影留在 [local_catalog.rs](../apps/desktop-gpui/src/local_catalog.rs)，UI 线程不遍历整库，也不重建归一化搜索文本。`Tracks` 按值比较 `TrackScope` 和 library snapshot identity，再用 revision 校验异步任务；重建闭包不会误清排序缓存。 |
+| T42 · P3：本地 scope 携带无用查询字段 | 将 `local_catalog::TrackFilter` 改为 `TrackScope` 并删除 `query`；查询文本只由交互过滤器持有，测试辅助查询显式接收参数。 |
+| T43 · P3：投影状态暴露过宽的闭包写口 | [service_adapter/state.rs](../apps/desktop-gpui/src/service_adapter/state.rs) 的播放、曲库和歌词写入收窄至 service adapter 内部；当前只有 `service_adapter::reads` 的投影服务写入。 |
+| T44 · P3：NCM 请求上下文重复组装 | [ncm.rs](../crates/sumi-application/src/application/ncm.rs) 私有 `RequestContext::capture_account` 统一账号、client、cookie、revision 和播放意图快照；队列会话复用该捕获后执行专属 owner/expected 检查，评论仍保留自身 provider、取消与 deadline 生命周期。 |
+
+T40–T44 再次复核收口：移除 `QueueSession` 对账号/client/cookie/revision 的重复组装，并让 GPUI 以显式 scope revision 识别异步筛选结果，删除两处闭包指针比较 helper。定向验证为 `sumi-application` 911 通过、6 忽略，`sumi-api-server` 65 单测及 1 个 adapter 集成测试通过，`sumi-mcp` 3 通过，`sumi-desktop-gpui --release` 258 通过、7 忽略；workspace `fmt --check` 和 `git diff --check` 通过。未执行真实音频设备、上游网络或原生视觉验收。
+
+独立品味复核没有确认到 P1/P2。剩余低严重度取舍为：[GPUI 筛选](../apps/desktop-gpui/src/track_filter.rs) 用 `local_album` 控制本地唱片分组投影，带入一项局部展示语义；`API runtime diagnostics`（已随宿主退役） 在窄 wire adapter 中将传输指标补入 JSON `Value`，静态类型约束较弱；[MCP 参数](../crates/sumi-mcp/src/tools.rs) 的 schema 与运行时校验重复声明范围，前者描述客户端契约，后者负责执行期拒绝。当前规模下这些取舍比新增通用抽象更直接，暂不扩大重构。
+
+### 历史判断（已被客户端架构收口替代）：独立 HTTP/WS 服务
+
+`apps/api-server` 仍是仓库支持的独立服务入口：根 README 说明可单独构建 `audio_server.exe`，`scripts/build_all.ps1` 与 CI 构建该目标。跨层 smoke 会启动真实二进制并验证鉴权、HTTP、WebSocket、播放及诊断；`tools/performance/scripts/service/` 的命令也会启动或连接该服务。它们证明服务实现和对应路由仍被仓库验证工具实际执行。文档引用证明接口有记录，不等于运行时调用。
+
+137 是 Actix 方法/路径声明数。`http_contracts.rs` 的清单测试校验总数、唯一性和少数关键路由，不是 137 条逐路由请求覆盖；性能和 smoke 同样只覆盖各自使用的路由。静态搜索没有 GPUI 调用，只能说明桌面端走进程内 `AppServices`，不能据此删除独立服务或推断暴露路由没有外部消费者。后续删路由需按独立服务契约、实际脚本/测试覆盖及弃用边界逐条判断。
+
+### 前轮债务清理与验证（保留宿主结论已被替代）
+
+- 保留 `apps/api-server` 独立 HTTP/WS 服务及 NCM raw adapter。构建脚本、CI、smoke 和 service 性能工具仍启动或连接该服务；GPUI 使用进程内 `AppServices` 是另一条生产入口。对没有仓库内显式请求调用的单个路由，当前证据只支持将其列为外部契约审查候选，尚无 API 弃用决定。
+- 播放引擎删除确认无生产发送者的 `EnsurePlaybackProgress` 与 FIR 命令处理、无生产写入的 DSP pending-chain 轮询、不可达的后台响度处理和无生产写入的诊断原子量。保留独立可达的外部 IR 命令、曲目响度分析和诊断端点；同步移除稳定性工具中已退役的 recovery 计数门槛。
+- 数据库边界将 NCM 账户、每日归档、听歌活动、在线曲目来源、WebDAV、CUE、标签编辑和曲库写入迁为 `DbError` 或携带数据库错误的领域类型，并在应用服务处映射 `AppError`。`playback/load` 旧字符串错误链仍会字符串化 `ListeningError` 和 `CueSheetError`，本轮未扩大到整条播放 API 的签名迁移。
+- 基准参数统一经过共享 parser。`--check` 运行确定性完整性/质量检查；本地候选与相对阈值由显式 `--candidate-regression-check` 运行；未校准绝对预算的 bench 不接受 `--gate`。删除替代实现的 WebSocket fanout bench，将本地模拟扫描 bench 命名为 `backend_library_scan_probe`，另行标注 `queue_sparse_projection_probe`。复核原统计口径后，HEAD 23 个 bench 共 15,413 行，手写解析 `--enforce` 的是 13 个，原先 15,490 行和 14 个的统计不符合当前 HEAD。
+- 性能工具仍保留两种格式验证入口并在 README 中说明测量对象：`dsp_formats.py` 启动独立 HTTP 服务，GPUI `dsp-format-matrix` 启动桌面进程；两者各测 18 次格式转换，运行边界不同。当前通过的是工具单测，未在真实音频设备运行 GPUI 矩阵。
+- 焦点恢复已统一到 `FocusRestore` 的焦点所有权与延迟恢复状态；移除未发布应用的 `fullscreen_cover` 布尔兼容别名和 Playlist 的无消费者反序列化别名。GPUI 单测通过，真实 UI 焦点时序未做桌面运行验收。
+
+本轮验证：`sumi-application --lib` 903 通过、6 忽略；`sumi-api-server --lib` 65 通过；`sumi-desktop-gpui` 265 通过、7 忽略；应用、API server、GPUI all-targets 与 bench all-target 编译检查通过。性能工具验证 54 项 Python 测试、13 项 Node 测试、Ruff 和 JavaScript 语法检查通过。全工作树 `git diff --check` 通过。
 
 ## 前轮职责重构：T26–T30
 
@@ -354,7 +516,7 @@ T8–T12 已在追加实施中完成，见下节。全库依赖必要性和 UI �
 | 大块诊断映射 | 机械重复有维护成本，但表达直接；优先级低于业务规则多份实现。 |
 | UI 尺寸、DSP 数值 | 有清晰上下文时直接数值可能更易读。含义不明、单位不清或策略多处漂移时才值得抽取。 |
 | 云空间观测与匹配提交 | 容量观测 token、匹配前后 revision 与单一 mutation owner 各有明确职责；不因状态多就删掉一致性屏障。 |
-| 标签编辑的发布与索引事务 | 共用 writer lock 和索引重试有明确文件发布/数据库协调契约，不能把必要等待机械归为 sleep 掩盖竞态。 |
+| 标签编辑的发布与索引事务 | 独立媒体提交锁协调扫描校验与标签替换；SQLite writer 仍保护最终授权与索引事务。索引重试保留文件已保存语义。 |
 
 保留判断对照当前源码及 [已有结构审查处置](../.trellis/research/11-24-gpui-structural-audit/completion.md)，不是靠历史完成标签证明质量。
 
@@ -385,6 +547,6 @@ T8–T12 已在追加实施中完成，见下节。全库依赖必要性和 UI �
 
 ## 顺序与边界
 
-T1–T39 均已实施，当前职责落点和验证边界见各轮实施栏。重构围绕变化原因、状态语义与依赖方向，不按文件长度拆分。
+T1–T44 均已实施，当前职责落点和验证边界见各轮实施栏。重构围绕变化原因、状态语义与依赖方向，不按文件长度拆分。
 
-前轮扫描用于定位候选，本轮重点追读上述模块，不冒充对 21 万行逐行完成品味验收。历史测试仅作为功能背景：1,239 通过、16 忽略。T1–T25 的定向验证结果见对应章节；T26–T30 的编译、应用与桌面定向验证见前轮实施栏；T31–T39 见当前实施栏。测试结果不用于给设计打分。
+前轮扫描用于定位候选，本轮重点追读上述模块，不冒充对 21 万行逐行完成品味验收。历史测试仅作为功能背景：1,239 通过、16 忽略。T1–T25 的定向验证结果见对应章节；T26–T30 的编译、应用与桌面定向验证见前轮实施栏；T31–T39 见上一实施栏；T40–T44 见再次复核栏。测试结果不用于给设计打分。

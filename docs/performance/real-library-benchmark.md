@@ -1,5 +1,10 @@
 # Real Library Benchmark
 
+> Historical standalone-service evidence. The HTTP/WS host and its service
+> collectors were retired on 2026-12-03. Commands below document the original
+> runs and are no longer current entrypoints. Use the [native collector](../../tools/performance/native/README.md)
+> for the GPUI client; its metrics are not numerically comparable.
+
 Date: 2026-06-01
 
 This page records one reproducible real-library benchmark used to check Lyne's

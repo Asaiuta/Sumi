@@ -1,5 +1,10 @@
 # Playback Latency Benchmark
 
+> Historical standalone-service evidence. The HTTP/WS host and its service
+> collectors were retired on 2026-12-03. Commands below document the original
+> runs and are no longer current entrypoints. Use the [native collector](../../tools/performance/native/README.md)
+> for the GPUI client; its metrics are not numerically comparable.
+
 Date: 2026-06-05
 
 Latest seek/resume-phase retest: 2026-06-06
@@ -438,7 +443,7 @@ Interpretation:
 
 A separate 5-minute Lyne native playback stability run was executed on the
 original 96 kHz FLAC with the heavier DSP stress profile from
-[`sumi-playback-stability-benchmark.cjs`](../../tools/performance/scripts/service/sumi-playback-stability-benchmark.cjs).
+`sumi-playback-stability-benchmark.cjs` (retired).
 
 | Metric | Value |
 | --- | ---: |
