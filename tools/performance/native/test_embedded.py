@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from embedded import read_json, start_embedded, validate_ready, validate_response
+from embedded import EmbeddedEndpoint, read_json, start_embedded, validate_ready, validate_response
 from fixture import generate_audio_workload
 
 
@@ -34,6 +34,9 @@ class EmbeddedTests(unittest.TestCase):
             child.call_args.kwargs["env"], {"SUMI_DATA_DIR": str((directory / "data").resolve())}
         )
         endpoint.assert_called_once_with(child.return_value, directory / "probe")
+
+    def test_local_library_scan_status_uses_the_typed_probe_operation(self):
+        self.assertIn("scan_status", EmbeddedEndpoint.OPERATIONS)
 
     def test_stale_invalid_and_failed_completion_are_not_success(self):
         self.assertEqual(validate_response(dict(id=2, result={"state": {}}), 2), {"state": {}})

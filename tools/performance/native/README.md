@@ -1,9 +1,10 @@
 # Windows desktop and audio measurements
 
-This suite launches the embedded GPUI measurement build with fresh data.
-`--architecture sidecar` explicitly selects a frozen older desktop plus server. It
-does not use Electron, your running player, your music library or upstream
-provider accounts. Python is a benchmark dependency, not a product dependency.
+This suite launches the embedded GPUI measurement build with fresh data. Default
+workloads do not use Electron, a running player, a user's music library or upstream
+provider accounts. The optional `--library-root` scan only reads the explicitly
+provided local directory. Python is a benchmark dependency, not a product
+dependency.
 
 ## Run from the repository root
 
@@ -17,7 +18,7 @@ pwsh -NoProfile -File tools/performance/run.ps1 validate
 pwsh -NoProfile -File scripts/cargo.ps1 build -p sumi-desktop-gpui --release --locked --features native-probe
 
 # Short collection smoke test (not a performance acceptance run).
-python tools/performance/native/run.py --architecture embedded --mode audio `
+python tools/performance/native/run.py --mode audio `
   --binary target/release/sumi-desktop-gpui.exe `
   --out tools/performance/output/native-smoke-001 `
   --seconds 5 --repeat 1 --input-trials 4 --require gpu input audio
@@ -28,20 +29,6 @@ launch, so another build cannot replace the executable being measured. The
 runner saves its own source files, arguments, dependency versions and hashes.
 Pass `--source-manifest path/to/build-manifest.json` to attach an existing
 build-source record. A current checkout is not proof of an older binary's source.
-
-### DSP cold-start regression
-
-```powershell
-python tools/performance/native/dsp_formats.py --server target/release/audio_server.exe `
-  --out tools/performance/output/dsp-formats-001
-```
-
-Starts six fresh services (mono/stereo at 44.1/48/96 kHz), each followed by two
-format transitions. Every case requires active callback/position progress and
-zero reported steady-playback errors. DSP error deltas also cover the load and
-first callbacks, before steady sampling. Exit 0 passes all 18 cases; 3 means a
-health failure, 2 means incomplete collection. This needs a working output
-device and uses generated silent PCM, without proving acoustic output quality.
 
 ### Presentation capture
 
@@ -63,14 +50,14 @@ the [versioned upstream schema](https://github.com/GameTechDev/PresentMon/blob/v
 
 ```powershell
 # Three 30-second windows per scene, six scenes with actual audio.
-python tools/performance/native/run.py --architecture embedded --mode audio `
+python tools/performance/native/run.py --mode audio `
   --binary target/release/sumi-desktop-gpui.exe `
   --presentmon C:/Tools/PresentMon-2.6.0-x64.exe `
   --out tools/performance/output/native-full-001 `
   --seconds 30 --repeat 3 --input-trials 20 --require frames gpu input audio
 
 # Ten-minute uninterrupted real lyric stress, including resource sampling.
-python tools/performance/native/run.py --architecture embedded --mode audio `
+python tools/performance/native/run.py --mode audio `
   --binary target/release/sumi-desktop-gpui.exe `
   --presentmon C:/Tools/PresentMon-2.6.0-x64.exe `
   --scenarios playing-timed-full --seconds 600 --repeat 1 `
@@ -81,23 +68,52 @@ python tools/performance/native/run.py --mode audio `
   --binary target/release/sumi-desktop-gpui.exe `
   --scenarios playing-normal-full --seconds 600 --repeat 1 --input-trials 0 `
   --out tools/performance/output/native-audio-soak-001 --require audio
+
+# Six isolated GPUI processes and 18 source-rate/channel transitions.
+python tools/performance/native/run.py --mode dsp-format-matrix `
+  --binary target/release/sumi-desktop-gpui.exe `
+  --out tools/performance/output/native-dsp-formats-001 `
+  --seconds 2 --require dsp_formats
 ```
 
-`--architecture embedded --mode audio` requires the explicit `native-probe`
-build. An owned worker waits on named Windows events, calls typed services and
+`--mode audio` requires the explicit `native-probe` build. An owned worker waits
+on named Windows events, calls typed services and
 returns completed results through bounded files. It does not bind sockets, create
 an audio child or fake playback. Request IDs and PID/event names are validated;
 a timeout poisons the collector session. Normal builds reject the measurement CLI.
 
-Both architectures' real mode scans two generated 48 kHz mono PCM16 tracks, one
-with ordinary LRC and one with 1,000 lines of 51 timed YRC words. The collector
-verifies the actual lyric response before measuring. Each trial resets position;
-paused scenes remain explicit paused workloads, not callback-health proof.
+The real mode scans two generated 48 kHz mono PCM16 tracks, one with ordinary LRC
+and one with 1,000 lines of 51 timed YRC words. The collector verifies the actual
+lyric response before measuring. Each trial resets position; paused scenes remain
+explicit paused workloads, not callback-health proof. No DSP/device preferences
+are modified to manufacture better results.
 
-For a frozen baseline, use `--architecture sidecar --server PATH --binary PATH`.
-Only that architecture supports the older `--mode ui|all` synthetic clock fixture
-(200 tracks, 32 covers). Never compare its fake audio clock with embedded playback.
-No DSP/device preferences are modified to manufacture better results.
+The DSP format mode creates six generated PCM16 WAV fixtures at 44.1, 48 and
+96 kHz in mono and stereo. Each of the six base-format cases starts a fresh GPUI
+process and data profile, then measures the initial format, a rate/channel change
+and a return to the initial format. It records the active source format, callback
+health and DSP error deltas. Its subject is the embedded GPUI whole application,
+so its numbers are not comparable to the retired `audio_server` format matrix.
+Silent samples establish callback/DSP health, not audible output or DAC latency.
+
+To opt into scanning an existing local library, provide its root explicitly. The
+runner uses a separate fresh GPUI profile for this scan, records elapsed time,
+aggregate scan/catalog counts, the GPUI process CPU delta and sampled working-set
+values, then removes that profile, its logs and probe exchange. CPU/RSS describe
+the whole GPUI process, including idle UI work. The JSON report omits the selected
+path, track names and metadata.
+
+```powershell
+python tools/performance/native/run.py --mode audio `
+  --binary target/release/sumi-desktop-gpui.exe `
+  --library-root D:/Music --library-scan-timeout 900 `
+  --scenarios playing-library --seconds 5 --repeat 1 --input-trials 0 `
+  --out tools/performance/output/native-library-scan-001
+```
+
+If the private scan profile cannot be removed, the run fails and marks its output
+as unsafe to share. A failed scan records only the failure type, never the private
+application error text.
 
 Six UI scenes: library paused/playing, minimized playing, full player paused,
 full player with ordinary lyrics playing, full player with timed stress lyrics.
@@ -126,8 +142,9 @@ DPI and build profiles. Instrumented and production EXEs retain distinct hashes.
 | GPU engines | PDH English per-process engine counters | Each engine/adapter kept separate; never sum into whole-GPU percent |
 | GPU memory | PDH dedicated/shared process allocations | Not proven physical residency; separate from RSS |
 | Input feedback | PostMessage to calibrated play/pause icon → PrintWindow capture | Injected-message-to-client-capture proxy, not physical input-to-photon |
-| Audio stability | Real service diagnostic counter deltas | Underrun/silence/shortfall/recovery/error counts; confirms advancing playback and active callbacks |
-| Audio commands | Request/response and state-poll brackets for pause/seek/play | Includes HTTP/polling; not DAC latency |
+| Audio stability | Embedded application diagnostic counter deltas | Underrun/silence/shortfall/recovery/error counts; confirms advancing playback and active callbacks |
+| Audio commands | Typed command receipts and state-poll brackets for pause/seek/play | Not DAC latency |
+| Library scan | Typed scan task completion, scanned/indexed/removed counts, process CPU delta and sampled RSS | Whole GPUI process measure; not directly comparable with the retired service process |
 | Sustained memory | Samples, endpoint retained delta/slope and maxima | One run cannot prove absence of leaks |
 
 All distributions use linear interpolation at `(n - 1) * percentile`. Missing,
@@ -151,7 +168,7 @@ Input feedback runs after resource measurements, because PrintWindow can force
 rendering and adds capture overhead. Stable references at the same hover state
 select only differing central icon pixels; ripple/background changes cannot
 pass calibration alone. Each trial records injection and capture brackets,
-capture duration, classification error and final service state. A failure or
+capture duration, classification error and final application state. A failure or
 timeout remains in the denominator. This is useful for regressions in command
 feedback, but must not be quoted as physical input-to-display latency.
 
@@ -177,7 +194,8 @@ Each scenario contains `samples.jsonl`, `audio.jsonl`, `summary.json`, and, when
 ETW succeeds, `presents.csv`. Input retains per-capture observations and reference
 images. Logs, exit records, binary copies and fixture sources remain in the run.
 Failure still writes a report and exception trace. Normal UI close is attempted
-before terminating an owned process; the owned service is terminated explicitly.
+before terminating an owned process. Retain the actual exit and any forced
+cleanup separately.
 
 Host cargo/rustc/link/cl activity and available RAM are sampled alongside each
 process sample. Any such build or available RAM below 2 GiB excludes that entire
@@ -386,3 +404,14 @@ python -m ruff format --check tools/performance/native
 Metric reductions/auth/lifecycle tests require no running app or upstream access.
 Actual collection requires a desktop session and, for audio, an output device.
 Keep generated artifacts in ignored `tools/performance/output/` directories.
+
+### Probe code ownership
+
+View observation and offline fixtures are feature-gated `probe.rs` child adapters;
+product views expose no test-only mutation methods. Bootstrap/action dispatch and
+observational render counters are the only executable hooks in product modules.
+The visual manifest includes all native Rust sources, including those adapters.
+Normal builds reject probe arguments. `Inspect` remains read-only, and fixture
+captures still require isolated data and blocked upstream traffic. Native tray
+registration now checks shell availability and retries on `TaskbarCreated`, without
+`CODEX_ACCEPTANCE_DESKTOP` handling inside platform installation.

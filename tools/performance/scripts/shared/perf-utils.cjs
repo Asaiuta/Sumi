@@ -4,7 +4,7 @@
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const { execFile, spawn } = require("node:child_process");
+const { execFile } = require("node:child_process");
 const { performance } = require("node:perf_hooks");
 const provenance = require("./provenance-utils.cjs");
 
@@ -36,72 +36,6 @@ const nonNegativeInteger = (value, name) => {
     throw new Error(`${name} must be a non-negative integer`);
   }
   return parsed;
-};
-
-const normalizeBaseUrl = (baseUrl) => baseUrl.replace(/\/$/, "");
-
-const cappedAppend = (current, chunk, maxLength = 60000) => {
-  const next = `${current}${chunk}`;
-  return next.length > maxLength ? next.slice(next.length - maxLength) : next;
-};
-
-const IMPORTANT_AUDIO_LOG_PATTERN =
-  /\b(?:error|warn)\b|wasapi|failed to (?:create|start|initialize)|no supported exclusive format/i;
-
-const appendImportantLogLines = (current, chunk, maxLength = 20000) => {
-  const important = chunk
-    .split(/\r?\n/)
-    .filter((line) => IMPORTANT_AUDIO_LOG_PATTERN.test(line))
-    .join("\n");
-  return important ? cappedAppend(current, `${important}\n`, maxLength) : current;
-};
-
-const requestJson = async (options, method, route, body) => {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), options.timeoutMs);
-  const headers = { "Content-Type": "application/json" };
-  if (options.token) {
-    headers.Authorization = `Bearer ${options.token}`;
-  }
-
-  const startedAt = performance.now();
-  try {
-    const response = await fetch(`${options.baseUrl}${route}`, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: controller.signal
-    });
-    const latencyMs = performance.now() - startedAt;
-    const text = await response.text();
-    const json = text ? JSON.parse(text) : null;
-    if (!response.ok) {
-      const message =
-        json && typeof json === "object" && typeof json.message === "string"
-          ? json.message
-          : text || `HTTP ${response.status}`;
-      throw new Error(`${method} ${route} failed: ${message}`);
-    }
-    return { json, latencyMs };
-  } finally {
-    clearTimeout(timeout);
-  }
-};
-
-const readState = async (options) => {
-  const { json, latencyMs } = await requestJson(options, "GET", "/domain/playback/state");
-  if (!json || typeof json !== "object" || json.status !== "success" || !json.state) {
-    throw new Error("Invalid /state response");
-  }
-  return { state: json.state, latencyMs };
-};
-
-const readRuntimeDiagnostics = async (options) => {
-  const { json, latencyMs } = await requestJson(options, "GET", "/diagnostics/runtime");
-  if (!json || typeof json !== "object" || json.status !== "success" || !json.snapshot) {
-    throw new Error("Invalid /diagnostics/runtime response");
-  }
-  return { snapshot: json.snapshot, latencyMs };
 };
 
 const pollUntil = async ({ label, timeoutMs, intervalMs, sample, predicate }) => {
@@ -285,105 +219,6 @@ const ensureAudioFile = async (filePath, label = "track") => {
   return filePath;
 };
 
-const startAudioServer = async (options) => {
-  const serverPath = options.serverPath || path.join(repoRoot, "target", "release", "audio_server.exe");
-  await ensureFile(serverPath, "audio_server");
-  const runtimeDir =
-    options.runtimeDir ||
-    path.join(repoRoot, ".tmp-sumi-evidence", `runtime-playback-${options.port}-${Date.now()}`);
-  const dataDir = path.join(runtimeDir, "data");
-  const cacheDir = path.join(runtimeDir, "cache");
-  const logsDir = path.join(runtimeDir, "logs");
-  await fs.mkdir(dataDir, { recursive: true });
-  await fs.mkdir(cacheDir, { recursive: true });
-  await fs.mkdir(logsDir, { recursive: true });
-
-  const env = {
-    ...process.env,
-    AUDIO_API_TOKEN: options.token,
-    AUDIO_APP_DATA_DIR: dataDir,
-    APP_DATA: dataDir,
-    APPDATA: dataDir,
-    AUDIO_CACHE_DIR: cacheDir,
-    AUDIO_LOG_DIR: logsDir,
-    AUDIO_SETTINGS_PATH: path.join(runtimeDir, "audio_settings.json"),
-    LOUDNESS_DB_PATH: path.join(runtimeDir, "loudness_cache.db"),
-    AUDIO_APP_DB_PATH: path.join(runtimeDir, "app_state.db"),
-    AUDIO_ALLOWED_ORIGINS: "*",
-    ANALYSIS_MAX_CONCURRENCY: String(options.analysisConcurrency || 1),
-    ANALYSIS_MAX_BLOCKING_THREADS: String(options.analysisBlockingThreads || 2),
-    LIBRARY_SCAN_MAX_WORKERS: String(options.scanWorkers || 2)
-  };
-
-  const child = spawn(serverPath, ["--port", String(options.port)], {
-    cwd: path.dirname(serverPath),
-    env,
-    windowsHide: true,
-    stdio: ["ignore", "pipe", "pipe"]
-  });
-
-  const logs = { stdout: "", stderr: "", stderrHighlights: "" };
-  child.stdout.on("data", (chunk) => {
-    logs.stdout = cappedAppend(logs.stdout, chunk.toString("utf8"));
-  });
-  child.stderr.on("data", (chunk) => {
-    const text = chunk.toString("utf8");
-    logs.stderr = cappedAppend(logs.stderr, text);
-    logs.stderrHighlights = appendImportantLogLines(logs.stderrHighlights, text);
-  });
-
-  return {
-    child,
-    logs,
-    runtime: { runtimeDir, dataDir, cacheDir, logsDir },
-    serverPath
-  };
-};
-
-const waitForAudioServer = async (options, child) => {
-  const startedAt = performance.now();
-  let lastError = null;
-  while (performance.now() - startedAt < options.serverReadyMs) {
-    if (child.exitCode !== null) {
-      throw new Error(`audio_server exited before readiness with code ${child.exitCode}`);
-    }
-    try {
-      const json = await requestJson(options, "GET", "/domain/playback/state");
-      if (json.json && json.json.status === "success") {
-        return Number((performance.now() - startedAt).toFixed(3));
-      }
-    } catch (error) {
-      lastError = error instanceof Error ? error.message : String(error);
-    }
-    await sleep(250);
-  }
-  throw new Error(`Timed out waiting for audio_server readiness: ${lastError || "no response"}`);
-};
-
-const shutdownAudioServer = async (options, child) => {
-  try {
-    await requestJson(options, "POST", "/shutdown");
-  } catch {
-    // A failed shutdown request is followed by a process kill below.
-  }
-
-  const exited = await new Promise((resolve) => {
-    if (child.exitCode !== null) {
-      resolve(true);
-      return;
-    }
-    const timer = setTimeout(() => resolve(false), 5000);
-    child.once("exit", () => {
-      clearTimeout(timer);
-      resolve(true);
-    });
-  });
-
-  if (!exited && child.exitCode === null) {
-    child.kill();
-  }
-};
-
 const writeJsonReport = async (outputDir, fileName, report) => {
   await fs.mkdir(outputDir, { recursive: true });
   const outputPath = path.join(outputDir, fileName);
@@ -391,36 +226,6 @@ const writeJsonReport = async (outputDir, fileName, report) => {
   await fs.writeFile(tempPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
   await fs.rename(tempPath, outputPath);
   return outputPath;
-};
-
-// Playback has one bounded windowed transport. Read the effective tunables so
-// each report records the active capacity and rate policy.
-const PLAYBACK_CONFIG_FIELDS = [
-  "streaming_pcm_window_limit_mib",
-  "preemptive_resample",
-  "target_samplerate",
-  "resample_quality",
-  "exclusive_mode",
-  "device_id"
-];
-
-const readEffectivePlaybackConfig = async (options) => {
-  const { json, latencyMs } = await requestJson(options, "GET", "/audio_settings");
-  const effective = json && json.snapshot && json.snapshot.effective ? json.snapshot.effective : null;
-  if (!effective) {
-    return { available: false, latency_ms: Number(latencyMs.toFixed(3)), effective: null };
-  }
-  const fields = {};
-  for (const field of PLAYBACK_CONFIG_FIELDS) {
-    fields[field] = Object.prototype.hasOwnProperty.call(effective, field) ? effective[field] : null;
-  }
-  return {
-    available: true,
-    latency_ms: Number(latencyMs.toFixed(3)),
-    revision: json.snapshot.revision ?? null,
-    effective: fields,
-    playback_path: "windowed_pcm"
-  };
 };
 
 module.exports = {
@@ -431,19 +236,11 @@ module.exports = {
   positiveInteger,
   positiveNumber,
   nonNegativeInteger,
-  normalizeBaseUrl,
-  requestJson,
-  readState,
-  readRuntimeDiagnostics,
   pollUntil,
   summarizeNumeric,
   createProcessMonitor,
   summarizeProcessSamples,
   ensureAudioFile,
-  startAudioServer,
-  waitForAudioServer,
-  shutdownAudioServer,
-  readEffectivePlaybackConfig,
   writeJsonReport,
   collectProvenance: provenance.collectProvenance,
   attachReportProvenance: provenance.attachReportProvenance,

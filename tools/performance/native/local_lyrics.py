@@ -128,7 +128,6 @@ def run(binary, out, mode, preferences_template):
         endpoint = window = None
         try:
             endpoint = EmbeddedEndpoint(child, probe)
-            endpoint.ROUTES.update({'/quit':'quit','/counts':'render_counts','/reset':'reset_render_counts','/open':'open_player','/close':'close_player'})
             window = NativeWindow(child.process, 1200, 1000, background=True)
             receipt[f'window_{launch}'] = dict(hwnd=window.hwnd, pid=child.process.pid, client=list(win32gui.GetClientRect(window.hwnd)), dpi=user.GetDpiForWindow(window.hwnd), desktop=os.environ['CODEX_ACCEPTANCE_DESKTOP'], cursor='unavailable on inactive desktop')
             scale = user.GetDpiForWindow(window.hwnd) / 96
@@ -161,17 +160,17 @@ def run(binary, out, mode, preferences_template):
                 value.setdefault('local_lyrics', dict(enabled=False, directories=[]))
                 return value
             def snapshot(name, source, text=None):
-                value = until(lambda: endpoint.request('/domain/current_lyrics'), lambda v:
+                value = until(lambda: endpoint.command('lyrics'), lambda v:
                     v['source']==source and (text is None or any(line['text']==text for line in v['lyrics'])))
                 receipt['snapshots'][name]=value
                 assert not value['error']
                 return value
             if launch == 0:
-                endpoint.request('/domain/library/scan', {'path':str(music)})
-            tracks = until(lambda:endpoint.request('/domain/library/track_summaries')['tracks'],lambda v:len(v)==1)
+                endpoint.command('scan', {'path':str(music)})
+            tracks = until(lambda:endpoint.command('catalog')['tracks'],lambda v:len(v)==1)
             track = next(t for t in tracks if t['title']=='Midnight Walk')
-            endpoint.request('/domain/library/queue_from_media_ids', {'media_ids':[track['media_id']], 'start_media_id':track['media_id']})
-            endpoint.request('/domain/playback/pause')
+            endpoint.command('queue', {'media_ids':[track['media_id']], 'start_media_id':track['media_id']})
+            endpoint.command('pause')
             if launch:
                 saved=config()['local_lyrics']
                 assert saved['enabled'] and saved['directories']==[str(repo_a)]
@@ -182,8 +181,8 @@ def run(binary, out, mode, preferences_template):
                 read('restart-repository','TTML Library','Add lyric folders')
                 continue
             snapshot('sidecar', 'lrc')
-            until(lambda:endpoint.request('/domain/current_lyrics'),lambda v:v['artwork_bytes']>0)
-            art=endpoint.request('/domain/current_lyrics')['artwork_revision']
+            until(lambda:endpoint.command('lyrics'),lambda v:v['artwork_bytes']>0)
+            art=endpoint.command('lyrics')['artwork_revision']
             buttons=settings()
             window.click(1036,buttons['Enable local lyric overrides'][1])
             until(config, lambda v:v['local_lyrics']['enabled'])
@@ -202,10 +201,10 @@ def run(binary, out, mode, preferences_template):
             time.sleep(.3)
             window.key(27)
             time.sleep(.3)
-            endpoint.request('/open')
+            endpoint.command('open_player')
             time.sleep(.5)
             read('player-ttml','TTML','Repository override')
-            endpoint.request('/close')
+            endpoint.command('close_player')
             time.sleep(.3)
             settings()
             window.click(*read('configure-again','Configure')['Configure'])
@@ -241,18 +240,18 @@ def run(binary, out, mode, preferences_template):
             read('enabled-settings','Enable local lyric overrides')
             window.key(27)
             time.sleep(.5)
-            endpoint.request('/open')
+            endpoint.command('open_player')
             time.sleep(.5)
             read('player-updated','TTML','Updated override')
-            endpoint.request('/close')
+            endpoint.command('close_player')
             time.sleep(2)
-            endpoint.request('/reset')
+            endpoint.command('reset_render_counts')
             process=psutil.Process(child.process.pid)
             before=process.cpu_times()
             start=time.monotonic()
             time.sleep(7)
             after=process.cpu_times()
-            counts=endpoint.request('/counts')['render_counts']
+            counts=endpoint.command('render_counts')['render_counts']
             receipt['idle']=dict(seconds=time.monotonic()-start,cpu_seconds=after.user+after.system-before.user-before.system,rss_bytes=process.memory_info().rss,render_counts=counts)
             assert not any(value for _, value in counts), counts
         except BaseException as error:
@@ -261,7 +260,7 @@ def run(binary, out, mode, preferences_template):
                 window.capture()[0].save(out / f'failure-{launch}.png')
             raise
         finally:
-            child.close((lambda:endpoint.request('/quit')) if endpoint else None)
+            child.close((lambda:endpoint.command('quit')) if endpoint else None)
             if endpoint:
                 endpoint.close()
             receipt['exits'].append(child.exit)

@@ -18,8 +18,8 @@ class GpuiVisualProbeTests(unittest.TestCase):
                 self.actions = []
                 self.pending_route_checks = 0
 
-            def request(self, path, body, timeout):
-                self.assert_visual_request(path, body)
+            def command(self, operation, body, timeout):
+                self.assert_visual_request(operation, body)
                 action = body["action"]
                 self.calls.append(action["kind"])
                 self.actions.append(action)
@@ -34,8 +34,8 @@ class GpuiVisualProbeTests(unittest.TestCase):
                 return {}
 
             @staticmethod
-            def assert_visual_request(path, body):
-                if path != "/ui/visual" or "action" not in body:
+            def assert_visual_request(operation, body):
+                if operation != "visual" or "action" not in body:
                     raise AssertionError("unexpected visual probe request")
 
         endpoint = DelayedEndpoint()
@@ -77,12 +77,12 @@ class GpuiVisualProbeTests(unittest.TestCase):
         self.assertTrue(
             {
                 "apps/desktop-gpui/src/settings/slider.rs",
-                "apps/desktop-gpui/src/value_slider.rs",
+                "apps/desktop-gpui/src/value_slider/mod.rs",
                 "apps/desktop-gpui/src/value_slider/numeric.rs",
                 "apps/desktop-gpui/src/value_slider/primitive.rs",
                 "apps/desktop-gpui/src/value_slider/range_overlay.rs",
                 "apps/desktop-gpui/src/search/results.rs",
-                "apps/desktop-gpui/src/search/native_probe.rs",
+                "apps/desktop-gpui/src/search/probe.rs",
                 "crates/sumi-application/src/application/catalog/types.rs",
                 "crates/sumi-application/src/application/ncm/native_operations.rs",
                 "apps/desktop-gpui/scripts/visual-fixtures/night-journal.png",
@@ -116,7 +116,7 @@ class GpuiVisualProbeTests(unittest.TestCase):
                 "online_playlist",
             },
         )
-        self.assertEqual(categories, set(range(11)) | {13})
+        self.assertEqual(categories, set(range(12)))
         self.assertEqual(len(scenarios), 41)
         self.assertEqual(len(catalog["native_only"]), 7)
         self.assertTrue(all(item.get("reason") for item in scenarios if item.get("support") == "unsupported"))

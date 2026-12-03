@@ -49,7 +49,6 @@ def run(binary, out, mode):
         endpoint = window = None
         try:
             endpoint = EmbeddedEndpoint(child, probe)
-            endpoint.ROUTES.update({"/quit": "quit", "/counts": "render_counts", "/reset": "reset_render_counts"})
             window = NativeWindow(child.process, 1200, 1000, background=True)
             scale = user.GetDpiForWindow(window.hwnd) / 96
             receipt[f"window_{launch}"] = window.metadata()
@@ -131,10 +130,10 @@ def run(binary, out, mode):
             window.key(27)
             time.sleep(.4)
             read("library-en", "Library")
-            endpoint.request("/domain/library/scan", {"path": str(music)})
+            endpoint.command("scan", {"path": str(music)})
             deadline = time.monotonic() + 30
             while True:
-                tracks = endpoint.request("/domain/library/track_summaries")["tracks"]
+                tracks = endpoint.command("catalog")["tracks"]
                 if len(tracks) == 12:
                     break
                 if time.monotonic() > deadline:
@@ -155,16 +154,15 @@ def run(binary, out, mode):
             window.click(282, 245)
             read("batch-toolbar-en", "Invert", "Exit")
             window.click(*read("batch-exit-en", "Exit")["Exit"])
-            endpoint.request("/domain/library/queue_from_media_ids", {
+            endpoint.command("queue", {
                 "media_ids": [track["media_id"] for track in tracks],
                 "start_media_id": tracks[0]["media_id"],
             })
-            endpoint.request("/domain/playback/pause")
-            endpoint.ROUTES.update({"/open-player": "open_player", "/close-player": "close_player"})
-            endpoint.request("/open-player")
+            endpoint.command("pause")
+            endpoint.command("open_player")
             time.sleep(.7)
             read("player-en", "Visual Study")
-            endpoint.request("/close-player")
+            endpoint.command("close_player")
             time.sleep(.5)
             read("player-bar-en", "Visual Study")
             for label in ("Artists", "Albums", "Folders", "Stats", "Liked Songs", "Favorites", "My Cloud", "Media Sources", "Play History"):
@@ -174,7 +172,7 @@ def run(binary, out, mode):
                 read(f"page-{label.lower().replace(' ', '-')}")
             # Idle captures use paused local fixtures, never upstream requests.
             process = psutil.Process(child.process.pid)
-            endpoint.request("/reset")
+            endpoint.command("reset_render_counts")
             start = process.cpu_times()
             started = time.monotonic()
             samples = []
@@ -186,16 +184,16 @@ def run(binary, out, mode):
             receipt["idle"] = dict(seconds=time.monotonic() - started,
                                    cpu_seconds=end.user + end.system - start.user - start.system,
                                    memory=samples, resident=private_working_set(child.process.pid),
-                                   render_counts=endpoint.request("/counts"))
+                                   render_counts=endpoint.command("render_counts"))
             # The product minimum is 960x640. Reuse the existing owned-window
             # geometry helper and retain its actual DPI/client-size evidence.
             window = NativeWindow(child.process, 960, 640, background=True)
             receipt["narrow_window"] = window.metadata()
             read("narrow-history-en")
-            endpoint.request("/open-player")
+            endpoint.command("open_player")
             time.sleep(.5)
             read("narrow-player-en", "Visual Study")
-            endpoint.request("/close-player")
+            endpoint.command("close_player")
             window.click(759, 32)
             window.click(*read("narrow-menu-en", "Global Settings")["Global Settings"])
             read("narrow-settings-open", "Search settings")
@@ -207,7 +205,7 @@ def run(binary, out, mode):
             window.click(*read("narrow-settings-navigation", "General")["General"])
             read("narrow-settings-en", "Interface Language")
         finally:
-            child.close((lambda: endpoint.request("/quit")) if endpoint else None)
+            child.close((lambda: endpoint.command("quit")) if endpoint else None)
             if endpoint:
                 endpoint.close()
             receipt["exits"].append(child.exit)

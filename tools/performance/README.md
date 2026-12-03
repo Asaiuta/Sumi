@@ -7,8 +7,7 @@ their own areas.
 | Area | Owns | Runtime |
 | --- | --- | --- |
 | `native/` | Windows GPUI collection, isolated desktop probes, fixture builders, and portable Python tests | 64-bit Python 3.11+, Windows for collection |
-| `scripts/service/` | Current Sumi audio-server playback and library measurements | Node 24, Windows for collection |
-| `scripts/pipeline/` | Pipeline-v2 fixture generation and playback matrix | Node 24 |
+| `scripts/pipeline/` | Local PCM fixture generation | Node 24 |
 | `scripts/reference/` | Electron and SPlayer comparison runs | Node 24, Electron installed for Electron runs |
 | `scripts/shared/` | Artifact provenance, process helpers, and shared path resolution | Node 24 |
 | `baselines/archive/` | Committed historical result snapshots | Read-only evidence |
@@ -50,10 +49,21 @@ arguments and resolves default outputs under `output/`.
 Examples from the repository root:
 
 ```powershell
-npm --prefix tools/performance run perf:real-library-benchmark -- --help
-npm --prefix tools/performance run perf:sumi-playback-latency -- --help
+python tools/performance/native/run.py --help
+npm --prefix tools/performance run perf:generate-pipeline-v2-fixtures -- --help
 npm --prefix tools/performance run perf:electron-real-file-playback -- --help
 ```
+
+The product is the embedded GPUI client. The standalone HTTP/WS host and its
+service scripts, HTTP fixture, format runner and wrapper matrix are retired.
+Use `native/run.py --mode audio` for desktop playback/resource collection,
+`--library-root` for an isolated local scan, and `--mode dsp-format-matrix` for
+18 source-rate/channel transitions. These workloads measure the desktop process;
+their numbers are not comparable to old standalone-service baselines. They do
+not reproduce the retired HTTP latency, remote-control or HTTP/WS contract tests.
+Their portable tests validate the collectors; device/visual acceptance requires
+an explicit native run. Shared application behavior is covered by Rust service
+tests and the desktop integration entrypoints in [testing](../../docs/testing.md).
 
 Electron is an optional comparison runtime. Install it only when using an
 Electron comparison command:

@@ -4,58 +4,11 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from urllib.error import HTTPError
-from urllib.request import ProxyHandler, build_opener
 
-from fixture import OwnedChild, UiFixture, generate_silence, start_app
+from fixture import OwnedChild, generate_silence
 
 
 class FixtureTests(unittest.TestCase):
-    @patch("fixture.OwnedChild")
-    def test_application_fixture_uses_sumi_environment_names(self, child):
-        endpoint = type("EndpointFixture", (), {"origin": "http://127.0.0.1:3100", "token": "token"})()
-        directory = Path("fixture-app")
-        start_app("sumi-desktop-gpui.exe", directory, endpoint)
-        self.assertEqual(
-            child.call_args.kwargs["env"],
-            {
-                "SUMI_AUDIO_ORIGIN": endpoint.origin,
-                "SUMI_AUDIO_TOKEN": endpoint.token,
-                "SUMI_DATA_DIR": str((directory / "data").resolve()),
-            },
-        )
-
-    def test_auth_and_state_mutation_are_owned_loopback_only(self):
-        fixture = UiFixture()
-        try:
-            unauthenticated = build_opener(ProxyHandler({}))
-            with self.assertRaises(HTTPError) as failure:
-                unauthenticated.open(fixture.endpoint.origin + "/domain/playback/state")
-            self.assertEqual(failure.exception.code, 401)
-            self.assertFalse(fixture.endpoint.state()["is_playing"])
-            fixture.endpoint.request("/domain/playback/play", {})
-            self.assertTrue(fixture.endpoint.state()["is_playing"])
-            fixture.endpoint.request("/domain/playback/pause", {})
-            fixture.endpoint.request("/domain/playback/seek", {"position": 12.5})
-            self.assertEqual(fixture.endpoint.state()["current_time"], 12.5)
-            with self.assertRaises(ValueError):
-                fixture.endpoint.request("//example.com/")
-            with self.assertRaises(HTTPError) as missing:
-                fixture.endpoint.request("/not-implemented")
-            self.assertEqual(missing.exception.code, 404)
-        finally:
-            fixture.close()
-        self.assertFalse(fixture.thread.is_alive())
-
-    def test_lyric_workload_dimensions(self):
-        fixture = UiFixture()
-        try:
-            self.assertEqual(len(fixture.lyrics[False]), 40)
-            self.assertEqual(len(fixture.lyrics[True]), 1000)
-            self.assertTrue(all(len(line["words"]) == 51 for line in fixture.lyrics[True]))
-        finally:
-            fixture.close()
-
     def test_owned_child_cleanup_and_output_reuse_refused(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "child"

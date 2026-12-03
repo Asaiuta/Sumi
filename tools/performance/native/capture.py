@@ -194,7 +194,7 @@ def measure(
                 if endpoint and (tick >= next_diagnostic or tick >= deadline):
                     request_start = time.perf_counter_ns()
                     try:
-                        value = endpoint.request("/diagnostics/runtime")
+                        value = endpoint.command("diagnostics")
                     except Exception as error:
                         value = dict(error=str(error))
                     value.update(
@@ -291,7 +291,7 @@ def measure(
                 (b["qpc_seconds"] - a["qpc_seconds"]) * 1000 for a, b in zip(samples, samples[1:])
             ),
             cpu_seconds=observer_end["cpu_seconds"] - observer_start["cpu_seconds"],
-            note="observer includes fixture HTTP threads; excludes separate PresentMon process overhead",
+            note="observer includes native probe polling; excludes separate PresentMon process overhead",
         ),
     )
     write_json(directory / "summary.json", result)

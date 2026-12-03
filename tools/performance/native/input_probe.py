@@ -28,11 +28,11 @@ def run_input_probe(window, endpoint, directory, trials, full=False):
     cx, cy, radius = round(point[0] * scale), round(point[1] * scale), round(11 * scale)
     roi = (cx - radius, cy - radius, cx + radius, cy + radius)
     references = {}
-    endpoint.request("/domain/playback/pause", {})
+    endpoint.command("pause")
     window.click(*point)  # settle hover and ripple before calibration
     time.sleep(1)
     for playing in (False, True):
-        endpoint.request("/domain/playback/" + ("play" if playing else "pause"), {})
+        endpoint.command("play" if playing else "pause")
         time.sleep(1)
         image, _, _ = window.capture()
         image.save(directory / f"calibration-{playing}.png")
@@ -52,9 +52,9 @@ def run_input_probe(window, endpoint, directory, trials, full=False):
     contrast = masked_error(references[False], references[True], mask)
     bursts = []
     for index in range(5):
-        endpoint.request("/domain/playback/pause", {})
-        endpoint.request("/domain/playback/seek", {"position": 5.0})
-        endpoint.request("/domain/playback/play", {})
+        endpoint.command("pause")
+        endpoint.command("seek", {"position": 5.0})
+        endpoint.command("play")
         time.sleep(0.8)
         image, _, _ = window.capture()
         image.crop(roi).save(directory / f"burst-{index}.png")
@@ -72,7 +72,7 @@ def run_input_probe(window, endpoint, directory, trials, full=False):
     for index in range(trials):
         initial = bool(index % 2)
         target = not initial
-        endpoint.request("/domain/playback/" + ("play" if initial else "pause"), {})
+        endpoint.command("play" if initial else "pause")
         time.sleep(0.8)
         before, _, _ = window.capture()
         if masked_error(before.crop(roi), references[initial], mask) > contrast * 0.25:
@@ -111,7 +111,7 @@ def run_input_probe(window, endpoint, directory, trials, full=False):
                 captures=captures,
             )
         )
-    endpoint.request("/domain/playback/pause", {})
+    endpoint.command("pause")
     time.sleep(0.8)
     logical_width, logical_height = width / scale, height / scale
     rail_width = min(480, max(360, (logical_width - 32) * 0.35)) - 88 if full else logical_width

@@ -45,28 +45,57 @@ def validate_response(value, request_id):
 class EmbeddedEndpoint:
     """Single in-flight request, bounded wait; a timeout poisons this session.
 
-    Route aliases exist only in the collector to reuse baseline measurement code.
-    The native measurement worker receives explicit typed operations.
+    The collector sends the same stable operation names the native worker decodes.
     """
 
-    ROUTES = {
-        "/domain/playback/state": "state",
-        "/domain/playback/play": "play",
-        "/domain/playback/pause": "pause",
-        "/domain/playback/seek": "seek",
-        "/domain/library/scan": "scan",
-        "/domain/library/track_summaries": "catalog",
-        "/domain/library/queue_from_media_ids": "queue",
-        "/domain/downloads/settings": "visual_download_settings",
-        "/domain/visual-playlist": "visual_playlist",
-        "/domain/current_lyrics": "lyrics",
-        "/diagnostics/runtime": "diagnostics",
-        "/ui/visual": "visual",
-        "/ui/visual-account": "visual_account",
-        "/ui/open-player": "open_player",
-        "/ui/close-player": "close_player",
-        "/ui/quit": "quit",
-    }
+    OPERATIONS = frozenset(
+        {
+            "state",
+            "settings",
+            "dpi_event",
+            "audio_settings",
+            "download_settings",
+            "download_enqueue",
+            "download_page",
+            "download_action",
+            "download_clear",
+            "download_progress",
+            "diagnostics",
+            "catalog",
+            "catalog_resolve_stream",
+            "catalog_lyrics",
+            "library_roots",
+            "webdav_source",
+            "scan_settings",
+            "rescan",
+            "cancel_scan",
+            "remove_root",
+            "lyrics",
+            "scan",
+            "scan_status",
+            "queue",
+            "visual",
+            "visual_account",
+            "visual_download_settings",
+            "visual_playlist",
+            "queue_fixture",
+            "queue_snapshot",
+            "start_queue_frame_measure",
+            "stop_queue_frame_measure",
+            "play",
+            "pause",
+            "seek",
+            "speed",
+            "ab_loop",
+            "next",
+            "render_counts",
+            "reset_render_counts",
+            "open_player",
+            "close_player",
+            "hide",
+            "quit",
+        }
+    )
 
     def __init__(self, child, directory, timeout=30):
         import win32con
@@ -97,8 +126,9 @@ class EmbeddedEndpoint:
             self.close()
             raise
 
-    def request(self, path, body=None, timeout=5):
-        operation = self.ROUTES[path]
+    def command(self, operation, body=None, timeout=5):
+        if operation not in self.OPERATIONS:
+            raise ValueError(f"Unsupported native-probe operation: {operation}")
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("Probe timeout must be finite and positive")
         command = dict(body or {})
@@ -129,7 +159,7 @@ class EmbeddedEndpoint:
         return value
 
     def state(self):
-        return self.request("/domain/playback/state")["state"]
+        return self.command("state")["state"]
 
     def close(self):
         with self.lock:

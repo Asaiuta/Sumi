@@ -163,7 +163,6 @@ AUDIO_COUNTERS = (
     "audio_buffer_output_shortfall_frames",
     "streaming_output_shortfall_count",
     "streaming_output_shortfall_frames",
-    "playback_recovery_count",
     "load_error_count",
     "output_callback_activity_count",
     "output_callback_silenced_inactive_count",
@@ -213,7 +212,6 @@ def audio_summary(samples, expect_playing=True):
         "dsp_stage_error_count",
         "audio_buffer_output_shortfall_count",
         "streaming_output_shortfall_count",
-        "playback_recovery_count",
         "load_error_count",
     )
     errors = {key: deltas[key]["delta"] for key in error_counters if deltas[key].get("delta", 0) > 0}

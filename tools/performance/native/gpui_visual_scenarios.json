@@ -37,7 +37,7 @@
     {"id":"settings-cache","reference_id":"settings-cache","accounts":["signed-out","signed-in"],"operation":"settings","category":10},
     {"id":"settings-plugins","reference_id":"settings-plugins","accounts":["signed-out","signed-in"],"support":"unsupported","reason":"GPUI settings has no plugin category content"},
     {"id":"settings-other","reference_id":"settings-other","accounts":["signed-out","signed-in"],"support":"unsupported","reason":"GPUI settings has no other-category content"},
-    {"id":"settings-about","reference_id":"settings-about","accounts":["signed-out","signed-in"],"operation":"settings","category":13},
+    {"id":"settings-about","reference_id":"settings-about","accounts":["signed-out","signed-in"],"operation":"settings","category":11},
     {"id":"login-dialog","reference_id":"login-dialog","accounts":["signed-out"],"operation":"account","open":true},
     {"id":"account-menu","reference_id":"account-menu","accounts":["signed-in"],"operation":"account","open":true},
     {"id":"cloud-upload-dialog","reference_id":"cloud-upload-dialog","accounts":["signed-in"],"operation":"navigate_and_upload"},

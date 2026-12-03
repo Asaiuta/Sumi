@@ -51,36 +51,11 @@ OPERATIONS = {
     "playlist",
 }
 SOURCE_FILES = (
-    Path("apps/desktop-gpui/src/actions.rs"),
-    Path("apps/desktop-gpui/src/account/mod.rs"),
-    Path("apps/desktop-gpui/src/service_adapter/mod.rs"),
-    Path("apps/desktop-gpui/src/collections.rs"),
-    Path("apps/desktop-gpui/src/cloud/mod.rs"),
-    Path("apps/desktop-gpui/src/cloud/upload.rs"),
-    Path("apps/desktop-gpui/src/daily/mod.rs"),
-    Path("apps/desktop-gpui/src/desktop_lyrics/mod.rs"),
-    Path("apps/desktop-gpui/src/desktop_lyrics/native.rs"),
-    Path("apps/desktop-gpui/src/downloads/view.rs"),
-    Path("apps/desktop-gpui/src/favorites/mod.rs"),
-    Path("apps/desktop-gpui/src/liked/mod.rs"),
-    Path("apps/desktop-gpui/src/main.rs"),
-    Path("apps/desktop-gpui/src/navigation.rs"),
-    Path("apps/desktop-gpui/src/native_probe.rs"),
-    Path("apps/desktop-gpui/src/player/mod.rs"),
-    Path("apps/desktop-gpui/src/recent/mod.rs"),
-    Path("apps/desktop-gpui/src/search/mod.rs"),
-    Path("apps/desktop-gpui/src/search/native_probe.rs"),
-    Path("apps/desktop-gpui/src/search/results.rs"),
-    Path("apps/desktop-gpui/src/shell.rs"),
+    # Include every native implementation and gated adapter. A hand-maintained
+    # view list silently omitted moved probe implementations from provenance.
+    *sorted(path.relative_to(ROOT) for path in (ROOT / "apps/desktop-gpui/src").rglob("*.rs")),
     Path("crates/sumi-application/src/application/catalog/types.rs"),
     Path("crates/sumi-application/src/application/ncm/native_operations.rs"),
-    Path("apps/desktop-gpui/src/settings/mod.rs"),
-    Path("apps/desktop-gpui/src/settings/slider.rs"),
-    Path("apps/desktop-gpui/src/library.rs"),
-    Path("apps/desktop-gpui/src/value_slider.rs"),
-    Path("apps/desktop-gpui/src/value_slider/numeric.rs"),
-    Path("apps/desktop-gpui/src/value_slider/primitive.rs"),
-    Path("apps/desktop-gpui/src/value_slider/range_overlay.rs"),
     Path("apps/desktop-gpui/scripts/make-visual-fixture.py"),
     Path("apps/desktop-gpui/scripts/visual-fixtures/night-journal.png"),
     Path("apps/desktop-gpui/scripts/visual-fixtures/coastal-signal.png"),
@@ -237,10 +212,10 @@ def write_fixture(directory):
 
 
 def seed_library(endpoint, music, expected_tracks):
-    endpoint.request("/domain/library/scan", {"path": str(music)}, timeout=15)
+    endpoint.command("scan", {"path": str(music)}, timeout=15)
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
-        catalog = endpoint.request("/domain/library/track_summaries", timeout=10)
+        catalog = endpoint.command("catalog", timeout=10)
         tracks = catalog.get("tracks", [])
         if len(tracks) >= expected_tracks:
             return tracks
@@ -251,8 +226,8 @@ def seed_library(endpoint, music, expected_tracks):
 def prepare_track(endpoint, tracks):
     media_ids = [track["media_id"] for track in tracks]
     target = media_ids[0]
-    endpoint.request(
-        "/domain/library/queue_from_media_ids",
+    endpoint.command(
+        "queue",
         {"media_ids": media_ids, "start_media_id": target},
         timeout=15,
     )
@@ -260,10 +235,10 @@ def prepare_track(endpoint, tracks):
     while time.monotonic() < deadline:
         state = endpoint.state()
         if state.get("media_id") == target and not state.get("is_loading"):
-            endpoint.request("/domain/playback/pause", {}, timeout=10)
+            endpoint.command("pause", timeout=10)
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
-                lyrics = endpoint.request("/domain/current_lyrics", timeout=10)
+                lyrics = endpoint.command("lyrics", timeout=10)
                 if any("路灯" in line.get("text", "") for line in lyrics.get("lyrics", [])):
                     return endpoint.state()
                 time.sleep(0.1)
@@ -273,7 +248,7 @@ def prepare_track(endpoint, tracks):
 
 
 def visual_action(endpoint, action):
-    return endpoint.request("/ui/visual", {"action": action}, timeout=10)
+    return endpoint.command("visual", {"action": action}, timeout=10)
 
 
 def inspect_scene(endpoint, route=None):
@@ -316,7 +291,7 @@ def activate_scene(endpoint, window, scenario, tracks=None):
         elif operation == "full_player":
             visual_action(endpoint, {"kind": "full_player", "open": True})
     elif operation == "playlist":
-        endpoint.request("/domain/visual-playlist")
+        endpoint.command("visual_playlist")
         visual_action(endpoint, {"kind": "navigate_playlist"})
     action = scenario.get("action")
     if action is not None:
@@ -377,7 +352,7 @@ def readiness_state(endpoint, window, scenario, account, timeout=20):
             )
         elif operation == "desktop_lyrics":
             playback = endpoint.state()
-            lyrics = endpoint.request("/domain/current_lyrics", timeout=10)
+            lyrics = endpoint.command("lyrics", timeout=10)
             state["playback_position"] = playback.get("current_time")
             state["lyrics_ready"] = any(
                 "路灯" in line.get("text", "") for line in lyrics.get("lyrics", [])
@@ -444,6 +419,7 @@ def parser():
     capture.add_argument("--out", type=Path, required=True)
     capture.add_argument("--catalog", type=Path, default=CATALOG)
     capture.add_argument("--scenarios", nargs="+")
+    capture.add_argument("--empty-library", action="store_true")
     capture.add_argument("--width", type=int, default=1280)
     capture.add_argument("--height", type=int, default=800)
     capture.add_argument("--settle", type=float, default=1.0)
@@ -457,6 +433,8 @@ def capture(args):
     reference_manifest_path = same_project_drive(ROOT / catalog["reference_manifest"])
     reference_manifest = json.loads(reference_manifest_path.read_text(encoding="utf-8"))
     scenarios = selected_scenarios(catalog, args.scenarios)
+    if args.empty_library and any(scenario.get("requires_track") for scenario in scenarios):
+        raise ValueError("--empty-library cannot capture scenarios that require a track")
     out = fresh_output(args.out)
     images = out / "screenshots"
     images.mkdir()
@@ -526,12 +504,12 @@ def capture(args):
     try:
         fixture_directory.mkdir()
         music = fixture_directory / "AudioPlayer Fixture"
-        fixture_files = write_fixture(music)
+        fixture_files = [] if args.empty_library else write_fixture(music)
         manifest["fixture"] = dict(
-            status="generated",
+            status="empty" if args.empty_library else "generated",
             track_count=len(fixture_files),
-            artist_count=3,
-            album_count=4,
+            artist_count=0 if args.empty_library else 3,
+            album_count=0 if args.empty_library else 4,
             files={path.name: fixture_sha256(path) for path in fixture_files},
         )
         write_json(out / "manifest.json", manifest)
@@ -540,12 +518,16 @@ def capture(args):
         window = NativeWindow(app.process, args.width, args.height, background=True)
         manifest["window"] = window.metadata()
 
-        try:
-            tracks = seed_library(endpoint, music, len(fixture_files))
-            manifest["fixture"].update(status="ready", indexed_tracks=len(tracks))
-        except Exception as error:
-            manifest["fixture"].update(status="failed", error=f"{type(error).__name__}: {error}")
-            raise
+        if args.empty_library:
+            tracks = []
+            manifest["fixture"].update(status="ready", indexed_tracks=0)
+        else:
+            try:
+                tracks = seed_library(endpoint, music, len(fixture_files))
+                manifest["fixture"].update(status="ready", indexed_tracks=len(tracks))
+            except Exception as error:
+                manifest["fixture"].update(status="failed", error=f"{type(error).__name__}: {error}")
+                raise
         manifest["fixture"]["playback"] = "not_started"
         result_positions = {
             (item["id"], item["account"]): index
@@ -558,7 +540,7 @@ def capture(args):
                 for scenario in scenarios
             ):
                 continue
-            endpoint.request("/ui/visual-account", {"signed_in": account == "signed-in"}, timeout=20)
+            endpoint.command("visual_account", {"signed_in": account == "signed-in"}, timeout=20)
             account_deadline = time.monotonic() + 20
             while time.monotonic() < account_deadline:
                 account_state = inspect_scene(endpoint, "home")
@@ -663,7 +645,7 @@ def capture(args):
     finally:
         if app is not None:
             try:
-                app.close(lambda: endpoint.request("/ui/quit", timeout=10))
+                app.close(lambda: endpoint.command("quit", timeout=10))
                 manifest["app_exit"] = app.exit
             except Exception as error:
                 manifest["app_exit_error"] = f"{type(error).__name__}: {error}"

@@ -9,6 +9,7 @@ import time
 import uuid
 
 import psutil
+import pywintypes
 import win32api
 import win32con
 import win32gui
@@ -262,6 +263,15 @@ def process_sample(pid):
     )
 
 
+def cursor_position():
+    try:
+        return list(win32gui.GetCursorPos())
+    except pywintypes.error as error:
+        if not error.args or error.args[0] != 5:
+            raise
+        return "unavailable on inactive desktop"
+
+
 class NativeWindow:
     @classmethod
     def from_owned_handle(cls, process, hwnd):
@@ -343,7 +353,7 @@ class NativeWindow:
             window_rect=list(win32gui.GetWindowRect(self.hwnd)),
             foreground=win32gui.GetForegroundWindow() == self.hwnd,
             minimized=bool(win32gui.IsIconic(self.hwnd)),
-            cursor=list(win32gui.GetCursorPos()),
+            cursor=cursor_position(),
         )
 
     def click(self, x, y):
