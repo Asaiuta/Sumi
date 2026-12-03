@@ -1,8 +1,15 @@
 //! MCP is only a typed-service adapter. It never receives paths or arbitrary URLs.
-use rmcp::{model::*, service::RequestContext, ErrorData, RoleServer, ServerHandler};
+use rmcp::{
+    handler::server::tool::schema_for_input,
+    model::*,
+    schemars::{self, JsonSchema},
+    service::RequestContext,
+    ErrorData, RoleServer, ServerHandler,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
+    any::Any,
     sync::{Arc, LazyLock, Mutex},
     time::Instant,
 };
@@ -15,29 +22,61 @@ pub(super) struct Tools {
     pub work: Arc<Mutex<tokio::task::JoinSet<()>>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Empty {}
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Search {
+    #[schemars(length(min = 1, max = 200))]
     query: String,
     #[serde(default = "default_limit")]
+    #[schemars(range(min = 1, max = 100))]
     limit: usize,
 }
 fn default_limit() -> usize {
     20
 }
-#[derive(Deserialize)]
+impl Search {
+    fn validate(&self) -> Result<(), AppError> {
+        let query_length = self.query.chars().count();
+        if !(1..=200).contains(&query_length) || !(1..=100).contains(&self.limit) {
+            return Err(AppError::InvalidInput("Invalid tool arguments".into()));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Track {
+    #[schemars(length(min = 1, max = 128))]
     id: String,
 }
-#[derive(Deserialize)]
+impl Track {
+    fn validate(&self) -> Result<(), AppError> {
+        let id_length = self.id.chars().count();
+        if !(1..=128).contains(&id_length) {
+            return Err(AppError::InvalidInput("Invalid tool arguments".into()));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Seek {
     #[serde(rename = "positionMs")]
+    #[schemars(range(min = 0.0))]
     position_ms: f64,
+}
+impl Seek {
+    fn validate(&self) -> Result<(), AppError> {
+        if !self.position_ms.is_finite() || self.position_ms < 0. {
+            return Err(AppError::InvalidInput("Invalid position".into()));
+        }
+        Ok(())
+    }
 }
 
 fn parameters<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, AppError> {
@@ -79,19 +118,12 @@ struct ToolSpec {
     read_only: bool,
     destructive: bool,
     idempotent: bool,
-    properties: Value,
-    required: &'static [&'static str],
+    input_schema: Arc<JsonObject>,
 }
 
 impl ToolSpec {
     fn definition(&self) -> Tool {
-        let mut schema = JsonObject::new();
-        schema.insert("type".into(), json!("object"));
-        schema.insert("properties".into(), self.properties.clone());
-        schema.insert("required".into(), json!(self.required));
-        schema.insert("additionalProperties".into(), json!(false));
-
-        Tool::new(self.name, self.description, schema).with_annotations(
+        Tool::new(self.name, self.description, Arc::clone(&self.input_schema)).with_annotations(
             ToolAnnotations::new()
                 .read_only(self.read_only)
                 .destructive(self.destructive)
@@ -99,6 +131,10 @@ impl ToolSpec {
                 .open_world(false),
         )
     }
+}
+
+fn input_schema<T: JsonSchema + Any>() -> Arc<JsonObject> {
+    schema_for_input::<T>().expect("MCP tool parameters must be JSON objects")
 }
 
 static TOOL_SPECS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
@@ -110,8 +146,7 @@ static TOOL_SPECS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
             read_only: true,
             destructive: false,
             idempotent: true,
-            properties: json!({}),
-            required: &[],
+            input_schema: input_schema::<Empty>(),
         },
         ToolSpec {
             name: "get_now_playing",
@@ -120,8 +155,7 @@ static TOOL_SPECS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
             read_only: true,
             destructive: false,
             idempotent: true,
-            properties: json!({}),
-            required: &[],
+            input_schema: input_schema::<Empty>(),
         },
         ToolSpec {
             name: "play",
@@ -130,8 +164,7 @@ static TOOL_SPECS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
             read_only: false,
             destructive: false,
             idempotent: true,
-            properties: json!({}),
-            required: &[],
+            input_schema: input_schema::<Empty>(),
         },
         ToolSpec {
             name: "pause",
@@ -140,8 +173,7 @@ static TOOL_SPECS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
             read_only: false,
             destructive: false,
             idempotent: true,
-            properties: json!({}),
-            required: &[],
+            input_schema: input_schema::<Empty>(),
         },
         ToolSpec {
             name: "stop",
@@ -150,8 +182,7 @@ static TOOL_SPECS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
             read_only: false,
             destructive: false,
             idempotent: true,
-            properties: json!({}),
-            required: &[],
+            input_schema: input_schema::<Empty>(),
         },
         ToolSpec {
             name: "next_track",
@@ -160,8 +191,7 @@ static TOOL_SPECS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
             read_only: false,
             destructive: false,
             idempotent: false,
-            properties: json!({}),
-            required: &[],
+            input_schema: input_schema::<Empty>(),
         },
         ToolSpec {
             name: "previous_track",
@@ -170,8 +200,7 @@ static TOOL_SPECS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
             read_only: false,
             destructive: false,
             idempotent: false,
-            properties: json!({}),
-            required: &[],
+            input_schema: input_schema::<Empty>(),
         },
         ToolSpec {
             name: "seek",
@@ -180,8 +209,7 @@ static TOOL_SPECS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
             read_only: false,
             destructive: false,
             idempotent: true,
-            properties: json!({"positionMs":{"type":"number","minimum":0}}),
-            required: &["positionMs"],
+            input_schema: input_schema::<Seek>(),
         },
         ToolSpec {
             name: "search_library",
@@ -190,11 +218,7 @@ static TOOL_SPECS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
             read_only: true,
             destructive: false,
             idempotent: true,
-            properties: json!({
-                "query":{"type":"string","minLength":1,"maxLength":200},
-                "limit":{"type":"integer","minimum":1,"maximum":100,"default":20}
-            }),
-            required: &["query"],
+            input_schema: input_schema::<Search>(),
         },
         ToolSpec {
             name: "play_track",
@@ -203,8 +227,7 @@ static TOOL_SPECS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
             read_only: false,
             destructive: true,
             idempotent: false,
-            properties: json!({"id":{"type":"string","minLength":1,"maxLength":128}}),
-            required: &["id"],
+            input_schema: input_schema::<Track>(),
         },
     ]
 });
@@ -222,7 +245,9 @@ impl Tools {
         let playback = self.services.playback();
         match action {
             ToolAction::SearchLibrary => {
-                let Search { query, limit } = parameters(arguments)?;
+                let input: Search = parameters(arguments)?;
+                input.validate()?;
+                let Search { query, limit } = input;
                 let tracks = self
                     .services
                     .library()
@@ -232,7 +257,9 @@ impl Tools {
                 Ok(json!({"tracks":tracks}))
             }
             ToolAction::PlayTrack => {
-                let Track { id } = parameters(arguments)?;
+                let input: Track = parameters(arguments)?;
+                input.validate()?;
+                let Track { id } = input;
                 let id = self
                     .services
                     .library()
@@ -249,10 +276,9 @@ impl Tools {
                 ))
             }
             ToolAction::Seek => {
-                let Seek { position_ms } = parameters(arguments)?;
-                if !position_ms.is_finite() || position_ms < 0. {
-                    return Err(AppError::InvalidInput("Invalid position".into()));
-                }
+                let input: Seek = parameters(arguments)?;
+                input.validate()?;
+                let position_ms = input.position_ms;
                 Ok(snapshot(
                     playback.seek(position_ms / 1000.)?.result().await?,
                 ))
@@ -284,6 +310,68 @@ impl Tools {
                 Ok(snapshot(self.services.queue().previous()?.result().await?))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_schemas_come_from_the_runtime_parameter_types() {
+        let definitions = definitions();
+        let search = definitions
+            .iter()
+            .find(|tool| tool.name == "search_library")
+            .unwrap();
+        let search_schema = &search.input_schema;
+        assert_eq!(search_schema["additionalProperties"], false);
+        assert_eq!(search_schema["required"], json!(["query"]));
+        assert_eq!(search_schema["properties"]["query"]["minLength"], 1);
+        assert_eq!(search_schema["properties"]["query"]["maxLength"], 200);
+        assert_eq!(search_schema["properties"]["limit"]["minimum"], 1);
+        assert_eq!(search_schema["properties"]["limit"]["maximum"], 100);
+        assert_eq!(search_schema["properties"]["limit"]["default"], 20);
+
+        let track = definitions
+            .iter()
+            .find(|tool| tool.name == "play_track")
+            .unwrap();
+        assert_eq!(track.input_schema["additionalProperties"], false);
+        assert_eq!(track.input_schema["required"], json!(["id"]));
+        assert_eq!(track.input_schema["properties"]["id"]["minLength"], 1);
+        assert_eq!(track.input_schema["properties"]["id"]["maxLength"], 128);
+
+        let seek = definitions.iter().find(|tool| tool.name == "seek").unwrap();
+        assert_eq!(seek.input_schema["required"], json!(["positionMs"]));
+        assert_eq!(
+            seek.input_schema["properties"]["positionMs"]["minimum"],
+            json!(0.0)
+        );
+    }
+
+    #[test]
+    fn parameter_types_reject_values_outside_the_published_schema() {
+        assert!(parameters::<Empty>(json!({ "extra": true })).is_err());
+        assert!(Search {
+            query: "".into(),
+            limit: 20,
+        }
+        .validate()
+        .is_err());
+        assert!(Search {
+            query: "valid".into(),
+            limit: 101,
+        }
+        .validate()
+        .is_err());
+        assert!(Track { id: String::new() }.validate().is_err());
+        assert!(Seek { position_ms: -1. }.validate().is_err());
+        assert!(Seek {
+            position_ms: f64::NAN,
+        }
+        .validate()
+        .is_err());
     }
 }
 
