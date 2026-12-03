@@ -1,20 +1,14 @@
 use super::{DownloadJob, FileName, FolderScheme, Overwrite};
 use crate::application::{jobs::Cancellation, AppError};
-use serde::{Deserialize, Serialize};
+use crate::download::{OwnedFile, Publication, Published};
 use std::{
     fs::{self, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
-    time::SystemTime,
 };
 
 /// Fingerprint prevents an old history row from deleting a subsequently replaced file.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct OwnedFile {
-    path: PathBuf,
-    size: u64,
-    modified: SystemTime,
-}
+
 impl OwnedFile {
     fn capture(path: PathBuf) -> Result<Self, AppError> {
         let meta = fs::symlink_metadata(&path).map_err(io)?;
@@ -23,20 +17,6 @@ impl OwnedFile {
             size: meta.len(),
             modified: meta.modified().map_err(io)?,
         })
-    }
-    pub(super) fn matches_path(&self, path: &Path) -> Result<bool, AppError> {
-        Ok(self.path == path && self.matches()?)
-    }
-    pub(crate) fn matches(&self) -> Result<bool, AppError> {
-        let meta = match fs::symlink_metadata(&self.path) {
-            Ok(meta) => meta,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(io(e)),
-        };
-        Ok(meta.is_file()
-            && !meta.file_type().is_symlink()
-            && meta.len() == self.size
-            && meta.modified().map_err(io)? == self.modified)
     }
     pub(super) fn remove(&self) -> Result<(), AppError> {
         if !self.removable()? {
@@ -50,9 +30,9 @@ impl OwnedFile {
             Err(e) => return Err(io(e)),
             Ok(_) => {}
         }
-        if !self.matches()? {
+        if !self.matches().map_err(io)? {
             return Err(AppError::Conflict(
-                "下载文件已被修改，未删除，请在文件管理器中处理".into(),
+                "The downloaded file has changed and was kept. Manage it in File Explorer".into(),
             ));
         }
         Ok(true)
@@ -112,7 +92,7 @@ pub(super) fn directory(job: &DownloadJob) -> Result<PathBuf, AppError> {
         .settings
         .dir
         .as_ref()
-        .ok_or_else(|| AppError::InvalidInput("请选择下载目录".into()))?;
+        .ok_or_else(|| AppError::InvalidInput("Choose a download folder".into()))?;
     let mut dir = root.clone();
     if matches!(
         job.settings.folder_scheme,
@@ -140,26 +120,12 @@ impl Drop for Temporary {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct Published {
-    pub path: PathBuf,
-    pub owned: Vec<OwnedFile>,
-    pub warning: Option<String>,
-}
-
 /// Written to the queue before the atomic audio publication. Recovery can tell
 /// a committed file from the old target without resolving or downloading again.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct Publication {
-    expected: OwnedFile,
-    previous: Option<OwnedFile>,
-    temporary: OwnedFile,
-    sidecars: Vec<(String, String)>,
-    warning: Option<String>,
-}
+
 impl Publication {
     pub(super) fn recover(&self) -> Result<Option<Published>, AppError> {
-        if self.expected.matches()? {
+        if self.expected.matches().map_err(io)? {
             let mut result = Published {
                 path: self.expected.path.clone(),
                 owned: vec![self.expected.clone()],
@@ -179,7 +145,8 @@ impl Publication {
             return Ok(None);
         }
         Err(AppError::Conflict(
-            "落盘期间目标文件发生变化，请检查文件后删除此任务".into(),
+            "The destination changed during publication. Check the file before deleting this task"
+                .into(),
         ))
     }
 }
@@ -201,7 +168,7 @@ pub(super) fn publish(
     let destination = dir.join(format!("{stem}.{extension}"));
     if destination.as_os_str().len() > 240 {
         return Err(AppError::InvalidInput(
-            "下载路径过长，请选择较短的目录".into(),
+            "The download path is too long. Choose a shorter folder path".into(),
         ));
     }
     if job.settings.overwrite == Overwrite::Skip && destination.exists() {
@@ -210,7 +177,10 @@ pub(super) fn publish(
         return Ok(Published {
             path: destination,
             owned: vec![],
-            warning: Some("同名文件已存在，已跳过；该文件不归此任务删除".into()),
+            warning: Some(
+                "A file with this name already exists and was skipped; this task cannot delete it"
+                    .into(),
+            ),
         });
     }
     let temporary = Temporary(dir.join(format!(
@@ -246,7 +216,7 @@ pub(super) fn publish(
             .and_then(|prepared| prepared.replace());
         if let Err(error) = tagged {
             cancel.check()?;
-            warnings.push(format!("标签未完整写入：{error}"));
+            warnings.push(format!("Some tags could not be written: {error}"));
         }
     }
     cancel.check()?;
@@ -274,7 +244,9 @@ pub(super) fn publish(
             if fs::symlink_metadata(&destination)
                 .is_ok_and(|meta| !meta.is_file() || meta.file_type().is_symlink())
             {
-                return Err(AppError::Conflict("目标不是普通文件".into()));
+                return Err(AppError::Conflict(
+                    "The destination is not a regular file".into(),
+                ));
             }
             checkpoint(&destination, &mut begin_commit)?;
             crate::atomic_file::replace(&temporary.0, &destination).map_err(io)?;
@@ -300,14 +272,16 @@ pub(super) fn publish(
                             return Ok(Published {
                                 path,
                                 owned: vec![],
-                                warning: Some("同名文件已存在，已跳过".into()),
+                                warning: Some(
+                                    "A file with this name already exists and was skipped".into(),
+                                ),
                             });
                         }
                     }
                     Err(e) => return Err(io(e)),
                 }
             }
-            published.ok_or_else(|| AppError::Conflict("同名文件过多".into()))?
+            published.ok_or_else(|| AppError::Conflict("Too many files share this name".into()))?
         }
     };
     let mut result = Published {
@@ -358,7 +332,7 @@ fn write_sidecars(result: &mut Published, sidecars: &[(String, String)]) {
                 {
                     drop(file);
                     let _ = fs::remove_file(&path);
-                    warnings.push(format!("歌词文件写入失败：{error}"));
+                    warnings.push(format!("Could not write the lyrics file: {error}"));
                 } else {
                     match OwnedFile::capture(path) {
                         Ok(owned) => result.owned.push(owned),
@@ -366,7 +340,7 @@ fn write_sidecars(result: &mut Published, sidecars: &[(String, String)]) {
                     }
                 }
             }
-            Err(error) => warnings.push(format!("歌词文件未写入：{error}")),
+            Err(error) => warnings.push(format!("Lyrics file was not written: {error}")),
         }
     }
     result.warning = if warnings.is_empty() {
@@ -376,7 +350,7 @@ fn write_sidecars(result: &mut Published, sidecars: &[(String, String)]) {
     };
 }
 fn io(error: std::io::Error) -> AppError {
-    AppError::Failed(format!("下载文件操作失败：{error}"))
+    AppError::Failed(format!("Download file operation failed: {error}"))
 }
 
 #[cfg(test)]
@@ -490,7 +464,7 @@ mod tests {
         );
         db.clear_completed_downloads().unwrap();
         assert_eq!(
-            crate::application::downloads::local_files::find_file(
+            crate::application::downloaded_files::find_file(
                 &db,
                 job.track.track_id,
                 QualityPreference::Lossless
@@ -513,25 +487,23 @@ mod tests {
             1
         );
         fs::write(&saved_path, b"a different file replaced the download").unwrap();
-        assert!(crate::application::downloads::local_files::find_file(
+        assert!(crate::application::downloaded_files::find_file(
             &db,
             job.track.track_id,
             QualityPreference::Lossless
         )
         .unwrap()
         .is_none());
-        assert!(
-            crate::application::downloads::local_files::available_files(&db)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(crate::application::downloaded_files::available_files(&db)
+            .unwrap()
+            .is_empty());
         drop(db);
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn reuse_checks_quality_and_fingerprint_even_when_completed_history_remains() {
-        use super::super::{enqueue_downloads, local_files};
+        use super::super::{downloaded_files, enqueue_downloads};
         let (directory, fixture_job) = fixture();
         let database = crate::app_database::AppDatabase::in_memory().unwrap();
         let mut saved_paths = Vec::new();
@@ -553,7 +525,7 @@ mod tests {
             saved_paths.push(path);
         }
         let id = fixture_job.track.track_id;
-        let find = |quality| local_files::find_file(&database, id, quality).unwrap();
+        let find = |quality| downloaded_files::find_file(&database, id, quality).unwrap();
         assert_eq!(
             find(QualityPreference::Lossless).unwrap().quality,
             StreamQuality::Ncm(NcmQuality::Hires)
@@ -565,7 +537,10 @@ mod tests {
         );
         fs::remove_file(&saved_paths[1]).unwrap();
         assert!(find(QualityPreference::Lossless).is_none());
-        assert_eq!(local_files::available_files(&database).unwrap().len(), 1);
+        assert_eq!(
+            downloaded_files::available_files(&database).unwrap().len(),
+            1
+        );
         let result = enqueue_downloads(
             &database,
             vec![fixture_job.track],
@@ -584,7 +559,7 @@ mod tests {
 
     #[test]
     fn qq_download_quality_survives_reopen_and_drives_reuse_without_aliases() {
-        use super::super::{enqueue_downloads, local_files};
+        use super::super::{downloaded_files, enqueue_downloads};
         let (directory, fixture_job) = fixture();
         let path = directory.join("qq-jobs.sqlite3");
         let database = crate::app_database::AppDatabase::open(&path).unwrap();
@@ -621,25 +596,28 @@ mod tests {
         drop(database);
 
         let database = crate::app_database::AppDatabase::open(&path).unwrap();
-        let hires = local_files::find_file(&database, track.track_id, QualityPreference::Hires)
-            .unwrap()
-            .unwrap();
+        let hires =
+            downloaded_files::find_file(&database, track.track_id, QualityPreference::Hires)
+                .unwrap()
+                .unwrap();
         assert_eq!(hires.quality, StreamQuality::Qq(QqQuality::HiRes));
         fs::remove_file(hires.path).unwrap();
         assert!(
-            local_files::find_file(&database, track.track_id, QualityPreference::Hires)
+            downloaded_files::find_file(&database, track.track_id, QualityPreference::Hires)
                 .unwrap()
                 .is_none()
         );
-        let hq = local_files::find_file(&database, track.track_id, QualityPreference::Exhigh)
+        let hq = downloaded_files::find_file(&database, track.track_id, QualityPreference::Exhigh)
             .unwrap()
             .unwrap();
         assert_eq!(hq.quality, StreamQuality::Qq(QqQuality::Mp3_320));
-        assert!(
-            local_files::find_file(&database, track.track_id, QualityPreference::NcmMaster)
-                .unwrap()
-                .is_none()
-        );
+        assert!(downloaded_files::find_file(
+            &database,
+            track.track_id,
+            QualityPreference::NcmMaster
+        )
+        .unwrap()
+        .is_none());
         let reused = enqueue_downloads(
             &database,
             vec![track],

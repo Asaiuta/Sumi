@@ -45,7 +45,6 @@ impl AnalysisService {
                 .control
                 .submit_wait(move || {
                     resolve_media_source(&db_state.app_db, &input.path, input.source_key.as_deref())
-                        .map_err(AppError::InvalidInput)
                 })
                 .await?
                 .result()

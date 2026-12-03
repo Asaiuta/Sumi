@@ -1,6 +1,18 @@
 //! Account-scoped daily snapshots. The local calendar changes at 06:00.
-use super::AppDatabase;
+use super::{AppDatabase, DbError, DbResult};
 use rusqlite::{params, OptionalExtension};
+
+const MAX_DAILY_ARCHIVE_BYTES: usize = 262_144;
+
+#[derive(Debug, thiserror::Error)]
+pub enum DailyArchiveError {
+    #[error("daily recommendation history for {day} is missing or expired")]
+    HistoryNotFound { day: String },
+    #[error("daily recommendation data exceeds the 262144-byte storage limit")]
+    PayloadTooLarge,
+    #[error(transparent)]
+    Database(#[from] DbError),
+}
 
 pub(crate) struct DailyArchive {
     pub today: String,
@@ -15,31 +27,34 @@ impl AppDatabase {
         user: u64,
         selected: Option<&str>,
         now: i64,
-    ) -> Result<DailyArchive, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> Result<DailyArchive, DailyArchiveError> {
+        let conn = self.read_snapshot("reading daily recommendation archive")?;
         let today: String = conn
             .query_row(
                 "SELECT date(?1, 'unixepoch', 'localtime', '-6 hours')",
                 [now],
                 |row| row.get(0),
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|source| DbError::sqlite("read daily recommendation day", source))?;
         conn.execute(
             "DELETE FROM ncm_daily_archive WHERE day < date(?1, '-13 days')",
             [&today],
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|source| DbError::sqlite("prune daily recommendation archives", source))?;
         let mut statement = conn.prepare(
             "SELECT day FROM ncm_daily_archive WHERE user_id=?1 AND day<=?2 ORDER BY day DESC LIMIT 14",
-        ).map_err(|e| e.to_string())?;
+        )
+        .map_err(|source| DbError::sqlite("prepare daily recommendation archive list", source))?;
         let days = statement
             .query_map(params![user, today], |row| row.get::<_, String>(0))
-            .map_err(|e| e.to_string())?
+            .map_err(|source| DbError::sqlite("query daily recommendation archive list", source))?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
+            .map_err(|source| {
+                DbError::sqlite("decode daily recommendation archive list", source)
+            })?;
         let day = selected.unwrap_or(&today).to_owned();
         if day != today && !days.contains(&day) {
-            return Err("每日推荐历史不存在或已过期".into());
+            return Err(DailyArchiveError::HistoryNotFound { day });
         }
         let tracks = conn
             .query_row(
@@ -48,7 +63,7 @@ impl AppDatabase {
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|e| e.to_string())?;
+            .map_err(|source| DbError::sqlite("read daily recommendation archive", source))?;
         Ok(DailyArchive {
             today,
             day,
@@ -62,24 +77,24 @@ impl AppDatabase {
         user: u64,
         day: &str,
         tracks: &str,
-    ) -> Result<(), String> {
-        if tracks.len() > 262144 {
-            return Err("每日推荐数据超过存储上限".into());
+    ) -> Result<(), DailyArchiveError> {
+        if tracks.len() > MAX_DAILY_ARCHIVE_BYTES {
+            return Err(DailyArchiveError::PayloadTooLarge);
         }
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.connection("saving daily recommendation archive")?;
         conn.execute(
             "INSERT INTO ncm_daily_archive(user_id, day, tracks_json) VALUES (?1,?2,?3)
              ON CONFLICT(user_id,day) DO UPDATE SET tracks_json=excluded.tracks_json",
             params![user, day, tracks],
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|source| DbError::sqlite("save daily recommendation archive", source))?;
         Ok(())
     }
 
-    pub(crate) fn prune_daily_archive(&self) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub(crate) fn prune_daily_archive(&self) -> DbResult<()> {
+        let conn = self.connection("pruning daily recommendation archives")?;
         conn.execute("DELETE FROM ncm_daily_archive WHERE day < date('now','localtime','-6 hours','-13 days')", [])
-            .map_err(|e| e.to_string())?;
+            .map_err(|source| DbError::sqlite("prune daily recommendation archives", source))?;
         Ok(())
     }
 }
@@ -127,7 +142,10 @@ mod tests {
         assert!(today.tracks.is_none());
         assert_eq!(today.days, ["2026-11-18", "2026-11-06"]);
         assert!(db.daily_archive(8, None, after).unwrap().days.is_empty());
-        assert!(db.daily_archive(7, Some("2026-11-05"), after).is_err());
+        assert!(matches!(
+            db.daily_archive(7, Some("2026-11-05"), after),
+            Err(DailyArchiveError::HistoryNotFound { day }) if day == "2026-11-05"
+        ));
         assert_eq!(
             db.daily_archive(7, Some("2026-11-18"), after)
                 .unwrap()
@@ -135,8 +153,28 @@ mod tests {
                 .as_deref(),
             Some("[]")
         );
-        assert!(db
-            .save_daily_archive(7, "2026-11-19", &"x".repeat(262145))
-            .is_err());
+        assert!(matches!(
+            db.save_daily_archive(7, "2026-11-19", &"x".repeat(MAX_DAILY_ARCHIVE_BYTES + 1)),
+            Err(DailyArchiveError::PayloadTooLarge)
+        ));
+    }
+
+    #[test]
+    fn archive_write_preserves_database_failure_source() {
+        let db = AppDatabase::in_memory().unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TABLE ncm_daily_archive")
+            .unwrap();
+
+        let error = db.save_daily_archive(7, "2026-11-19", "[]").unwrap_err();
+        assert!(matches!(
+            error,
+            DailyArchiveError::Database(crate::app_database::DbError::Sqlite {
+                context: "save daily recommendation archive",
+                ..
+            })
+        ));
     }
 }

@@ -266,7 +266,7 @@ pub(super) fn cancel_scan(state: &AppState, id: u64, root_id: i64) -> Result<(),
             None,
             (status == LibraryRootScanStatus::Canceled).then(now_epoch_secs),
         )
-        .map_err(AppError::Failed)?;
+        .map_err(AppError::Database)?;
     dispatch(state);
     Ok(())
 }
@@ -277,7 +277,7 @@ pub(crate) fn prepare_root_removal(state: &AppState, root_id: i64) -> Result<(),
         let scheduler = state.library_scans.scheduler.lock();
         if scheduler.running(root_id) {
             return Err(AppError::Conflict(
-                crate::app_database::LIBRARY_ROOT_SCAN_IN_PROGRESS_ERROR.into(),
+                "Library root cannot be deleted while a scan is in progress".into(),
             ));
         }
         scheduler
@@ -369,7 +369,7 @@ pub(super) async fn finish(
                         )
                         .then(now_epoch_secs),
                     )
-                    .map_err(AppError::Failed)
+                    .map_err(AppError::Database)
             });
             // TaskOwner also resolves a worker that returned without a terminal record.
             drop(owner);

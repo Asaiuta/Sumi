@@ -64,7 +64,7 @@ impl Configuration for Audio {
     const TOPIC: u16 = crate::updates::SETTINGS;
     async fn load(app: &AppServices) -> Result<Self> {
         let snapshot = app.settings().snapshot()?.result().await?;
-        let devices = app.effects().devices()?.result().await?;
+        let devices = app.playback().devices()?.result().await?;
         Ok(Self { snapshot, devices })
     }
     async fn commit(&self, app: &AppServices, change: Change) -> Result<Self> {

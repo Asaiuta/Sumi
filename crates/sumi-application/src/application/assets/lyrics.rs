@@ -1,4 +1,4 @@
-//! One current-track lyric pipeline for native and HTTP clients.
+//! One current-track lyric pipeline for application clients.
 use super::{local, CurrentLyrics, CurrentLyricsRequest};
 use crate::application::{
     jobs::{Cancellation, Ticket},
@@ -34,12 +34,9 @@ impl CurrentTrack {
         let (generation, path, lyrics, title, artist, entry_id) = {
             let player = state.player.lock();
             let shared = player.shared_state();
-            let metadata = shared.track_metadata.read();
-            let path = shared
-                .current_track_path
-                .read()
-                .clone()
-                .or_else(|| shared.file_path.read().clone());
+            let identity = shared.track_identity();
+            let metadata = &identity.metadata;
+            let path = identity.path().map(str::to_owned);
             (
                 shared.loading.load_generation.load(Ordering::Acquire),
                 path,
@@ -73,11 +70,7 @@ impl CurrentTrack {
         state.closing.check()?;
         let player = state.player.lock();
         let shared = player.shared_state();
-        let path = shared
-            .current_track_path
-            .read()
-            .clone()
-            .or_else(|| shared.file_path.read().clone());
+        let path = shared.track_identity().path().map(str::to_owned);
         if self.generation != shared.loading.load_generation.load(Ordering::Acquire)
             || self.path != path
         {
@@ -108,7 +101,7 @@ fn prepare(
     let stored_id = state
         .app_db
         .online_track_source_for_path(path)
-        .map_err(AppError::Failed)?
+        .map_err(AppError::Database)?
         .map(|source| source.track_id);
     if stored_id
         .zip(input.song_id)
@@ -119,8 +112,7 @@ fn prepare(
         ));
     }
     let song_id = stored_id.or(input.song_id);
-    let is_local =
-        song_id.is_none() && !crate::application::analysis::library_root::is_http_url(path);
+    let is_local = song_id.is_none() && !crate::source_policy::looks_like_http_url(path);
     // Restored playback can expose the path before decoder tags are populated.
     // Match the same persisted metadata used by the playback projection, without
     // reopening the audio file or depending on a later UI refresh.
@@ -157,11 +149,11 @@ fn prepare(
     let cue = state
         .app_db
         .cue_playback_source(path)
-        .map_err(AppError::Failed)?;
+        .map_err(AppError::from)?;
     let lyric_path = cue
         .as_ref()
         .map_or(path, |source| source.physical_path.as_str());
-    let remote = crate::application::analysis::library_root::is_http_url(lyric_path);
+    let remote = crate::source_policy::looks_like_http_url(lyric_path);
     let local = if remote {
         track
             .lyrics

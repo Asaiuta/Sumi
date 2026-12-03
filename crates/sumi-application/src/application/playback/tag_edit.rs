@@ -88,8 +88,7 @@ pub(crate) async fn restore(state: &Arc<AppState>, resume: Resume) -> Result<(),
                 None,
                 false,
                 "tag_edit",
-            )
-            .map_err(AppError::Failed)?;
+            )?;
             shared.set_current_queue_entry_id(resume.queue_entry);
             let intent = owned.playback.intent.load(Ordering::Acquire);
             Ok(Some((resume, shared, intent)))

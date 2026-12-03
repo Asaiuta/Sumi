@@ -2,6 +2,7 @@ use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use sumi_bench::bench_gate;
 
 use sumi_application::processor::{
     AtomicCrossfeedParams, AtomicDynamicLoudnessParams, AtomicIirEqParams, AtomicNoiseShaperParams,
@@ -15,7 +16,13 @@ const LOUDNESS_BANDS: usize = 7;
 fn main() {
     let args = std::env::args().collect::<Vec<_>>();
     let quick = args.iter().any(|arg| arg == "--quick");
-    let enforce = args.iter().any(|arg| arg == "--enforce");
+    let bench_args = bench_gate::parse_report_check_args_or_exit(&args);
+    let candidate_regression_check = bench_args.candidate_regression_check;
+    if bench_args.gate_self_test {
+        bench_gate::gate_self_test().expect("gate self-test failed");
+        println!("bench_gate self_test=passed");
+        return;
+    }
     let iterations = if quick { 250_000 } else { 2_000_000 };
     let update_interval = if quick { 2_048 } else { 8_192 };
 
@@ -32,7 +39,7 @@ fn main() {
     let arc_guard = benchmark_arc_guard_steady_state(iterations);
     print_pair_report("lockfree_params_arc_guard_steady_state", &arc_guard);
 
-    if enforce {
+    if candidate_regression_check {
         assert!(
             steady.improvement_percent >= 3.0,
             "steady-state lockfree param read improvement below 3%: {:.2}%",

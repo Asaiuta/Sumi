@@ -21,7 +21,6 @@ const NODE_ORDER: &str =
 enum Scenario {
     BypassDefault,
     ActiveDspNoConvolver,
-    ActiveDspWithConvolver,
 }
 
 impl Scenario {
@@ -29,16 +28,11 @@ impl Scenario {
         match self {
             Self::BypassDefault => "bypass_default",
             Self::ActiveDspNoConvolver => "active_dsp_no_convolver",
-            Self::ActiveDspWithConvolver => "active_dsp_with_convolver",
         }
     }
 
     fn all() -> &'static [Self] {
-        &[
-            Self::BypassDefault,
-            Self::ActiveDspNoConvolver,
-            Self::ActiveDspWithConvolver,
-        ]
+        &[Self::BypassDefault, Self::ActiveDspNoConvolver]
     }
 }
 
@@ -61,11 +55,13 @@ fn main() {
     let args = std::env::args().collect::<Vec<_>>();
     let quick = args.iter().any(|arg| arg == "--quick");
     let heavy = args.iter().any(|arg| arg == "--heavy");
-    let (gate_mode, gate_spec, gate_self_test) =
-        bench_gate::parse_args(&args).unwrap_or_else(|error| {
-            eprintln!("{error}");
-            std::process::exit(2);
-        });
+    let gate_args = bench_gate::parse_args(&args).unwrap_or_else(|error| {
+        eprintln!("{error}");
+        std::process::exit(2);
+    });
+    let gate_mode = gate_args.mode;
+    let gate_spec = gate_args.gate_spec;
+    let gate_self_test = gate_args.gate_self_test;
     if gate_self_test {
         bench_gate::gate_self_test().expect("gate self-test failed");
         println!("bench_gate self_test=passed");
@@ -180,10 +176,6 @@ fn original_baseline(scenario: Scenario, frames: usize) -> Option<OriginalBaseli
         (Scenario::ActiveDspNoConvolver, 128) => (984.294, 251979.250),
         (Scenario::ActiveDspNoConvolver, 256) => (954.195, 488547.900),
         (Scenario::ActiveDspNoConvolver, 512) => (961.706, 984787.050),
-        (Scenario::ActiveDspWithConvolver, 64) => (1017.469, 130236.050),
-        (Scenario::ActiveDspWithConvolver, 128) => (986.650, 252582.500),
-        (Scenario::ActiveDspWithConvolver, 256) => (994.073, 508965.400),
-        (Scenario::ActiveDspWithConvolver, 512) => (988.404, 1012125.600),
         _ => return None,
     };
 
@@ -239,7 +231,7 @@ fn build_chain_bundle(scenario: Scenario) -> ChainBundle {
         &dynamic_loudness_params,
     );
 
-    let (ctx, chain) = LockfreeDspContext::new(
+    let (_ctx, chain) = LockfreeDspContext::new(
         sumi_application::player::DspContextParameters {
             eq_params,
             saturation_params,
@@ -254,14 +246,6 @@ fn build_chain_bundle(scenario: Scenario) -> ChainBundle {
         SAMPLE_RATE,
     )
     .expect("valid benchmark DSP context");
-
-    if matches!(scenario, Scenario::ActiveDspWithConvolver) {
-        // The core owns the kernel hand-off: publishing through the context
-        // reaches the chain's registered `ConvolverControl`, and the chain's
-        // consumer adopts it on its first process call during warm-up.
-        ctx.set_external_ir_convolver(&synthetic_ir(256, CHANNELS), CHANNELS)
-            .expect("publish benchmark convolver kernel");
-    }
 
     ChainBundle { chain }
 }
@@ -314,18 +298,6 @@ fn configure_params(
             dynamic_loudness_params.set_enabled(true);
             dynamic_loudness_params.set_volume(0.72);
             dynamic_loudness_params.set_strength(0.65);
-        }
-        Scenario::ActiveDspWithConvolver => {
-            configure_params(
-                Scenario::ActiveDspNoConvolver,
-                eq_params,
-                saturation_params,
-                crossfeed_params,
-                limiter_params,
-                volume_params,
-                noise_shaper_params,
-                dynamic_loudness_params,
-            );
         }
     }
 }
@@ -392,20 +364,4 @@ fn synthetic_buffer(frames: usize, channels: usize) -> Vec<f64> {
     }
 
     out
-}
-
-fn synthetic_ir(taps_per_channel: usize, channels: usize) -> Vec<f64> {
-    let mut ir = Vec::with_capacity(taps_per_channel * channels);
-
-    for tap in 0..taps_per_channel {
-        let decay = (-(tap as f64) / 48.0).exp();
-        for ch in 0..channels {
-            let impulse = if tap == 0 { 0.72 } else { 0.0 };
-            let early = if tap == 17 + ch * 3 { 0.12 } else { 0.0 };
-            let tail = ((tap + ch * 11) as f64 * 0.37).sin() * 0.025 * decay;
-            ir.push(impulse + early + tail);
-        }
-    }
-
-    ir
 }

@@ -310,7 +310,7 @@ mod tests {
                 profile: Some("release".to_owned()),
                 toolchain: Some("rustc 1.85.0 (windows-x86_64)".to_owned()),
                 binary: Some(BinaryIdentity {
-                    path: "target/release/audio_server.exe".to_owned(),
+                    path: "target/release/sumi-desktop-gpui.exe".to_owned(),
                     sha256: "ab".repeat(32),
                 }),
             },

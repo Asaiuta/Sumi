@@ -106,7 +106,7 @@ fn refresh_failed_queue_source_with<F, Fut>(
     let Some(entry_id) = shared.current_queue_entry_id() else {
         return;
     };
-    let Some(source_path) = shared.current_track_path.read().clone() else {
+    let Some(source_path) = shared.track_identity().current_path.clone() else {
         return;
     };
     let generation = shared.loading.load_generation.load(Ordering::Acquire);
@@ -187,7 +187,7 @@ fn refresh_failed_queue_source_with<F, Fut>(
                 if !commit
                     .app_db
                     .refresh_queue_entry_source("active", entry_id, Some(&source_path), &fresh_path)
-                    .map_err(super::AppError::Failed)?
+                    .map_err(super::AppError::from)?
                 {
                     return Err(super::AppError::Conflict(
                         "Queue entry changed while refreshing an expired URL".into(),
@@ -204,7 +204,7 @@ fn refresh_failed_queue_source_with<F, Fut>(
                 *commit.playback.queue_source_refresh_attempt.lock() = Some(retry_attempt);
                 if let Err(error) = load_queue_entry(&commit, refreshed, autoplay) {
                     clear_queue_source_refresh_attempt(&commit, retry_attempt);
-                    return Err(super::AppError::Failed(error));
+                    return Err(error);
                 }
                 Ok(())
             })
@@ -242,7 +242,7 @@ fn queue_source_refresh_is_current(
     data.playback.intent.load(Ordering::Acquire) == intent
         && shared.loading.load_generation.load(Ordering::Acquire) == attempt.load_generation
         && shared.current_queue_entry_id() == Some(attempt.entry_id)
-        && shared.current_track_path.read().as_deref() == Some(source_path)
+        && shared.track_identity().current_path.as_deref() == Some(source_path)
         && *data.playback.queue_source_refresh_attempt.lock() == Some(attempt)
 }
 
@@ -265,7 +265,7 @@ pub(super) fn schedule_online_entry(
     data: &Arc<AppState>,
     entry: QueueEntryRecord,
     playback_state: Option<PlayerState>,
-) -> Result<(), String> {
+) -> Result<(), super::AppError> {
     let intent = data.playback.intent.load(Ordering::Acquire);
     let shared = Arc::clone(&data.player_shared);
     let generation = shared.loading.load_generation.load(Ordering::Acquire);
@@ -287,43 +287,38 @@ pub(super) fn schedule_online_entry(
     };
     let owned = data.clone();
     let service = crate::application::AppServices::from_state(data).queue();
-    data.playback
-        .jobs
-        .spawn_drain(async move {
-            let _lease = lease;
-            let result = async {
-                let entry = service.prepare_queue_entry(entry, intent).await?;
-                let commit = owned.clone();
-                owned
-                    .control
-                    .submit_wait(move || {
-                        if commit.playback.intent.load(Ordering::Acquire) != intent
-                            || shared.loading.load_generation.load(Ordering::Acquire) != generation
-                        {
-                            return Err(super::AppError::Conflict(
-                                "Playback changed while preparing online entry".into(),
-                            ));
-                        }
-                        if let Some(playback_state) = playback_state {
-                            load_queue_entry_with_state(&commit, entry, playback_state)
-                                .map_err(super::AppError::Failed)?;
-                        } else {
-                            queue_next_from_persistent_queue(&commit)
-                                .map_err(super::AppError::Failed)?;
-                        }
-                        Ok(())
-                    })
-                    .await?
-                    .result()
-                    .await
-            }
-            .await;
-            if let Err(error) = result {
-                log::warn!("Online queue preparation failed: {error}");
-            }
-            Ok(())
-        })
-        .map_err(|error| error.to_string())?;
+    data.playback.jobs.spawn_drain(async move {
+        let _lease = lease;
+        let result = async {
+            let entry = service.prepare_queue_entry(entry, intent).await?;
+            let commit = owned.clone();
+            owned
+                .control
+                .submit_wait(move || {
+                    if commit.playback.intent.load(Ordering::Acquire) != intent
+                        || shared.loading.load_generation.load(Ordering::Acquire) != generation
+                    {
+                        return Err(super::AppError::Conflict(
+                            "Playback changed while preparing online entry".into(),
+                        ));
+                    }
+                    if let Some(playback_state) = playback_state {
+                        load_queue_entry_with_state(&commit, entry, playback_state)?;
+                    } else {
+                        queue_next_from_persistent_queue(&commit)?;
+                    }
+                    Ok(())
+                })
+                .await?
+                .result()
+                .await
+        }
+        .await;
+        if let Err(error) = result {
+            log::warn!("Online queue preparation failed: {error}");
+        }
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -401,7 +396,7 @@ mod tests {
         let entry = data.app_db.list_queue_entries("active").unwrap().remove(0);
         let shared = Arc::clone(&data.player_shared);
         shared.set_current_queue_entry_id(Some(entry.entry_id));
-        *shared.current_track_path.write() = Some(expired_path.clone());
+        shared.test_track_identity().current_path = Some(expired_path.clone());
         shared.loading.load_generation.store(4, Ordering::Release);
         data.playback.intent.store(10, Ordering::Release);
         data.playback
@@ -422,7 +417,8 @@ mod tests {
         let (data, temp_dir) = playback_test_state("stale-source-refresh");
         let shared = Arc::clone(&data.player_shared);
         shared.set_current_queue_entry_id(Some(7));
-        *shared.current_track_path.write() = Some("https://music.example.test/old.mp3".into());
+        shared.test_track_identity().current_path =
+            Some("https://music.example.test/old.mp3".into());
         shared.loading.load_generation.store(4, Ordering::Release);
         data.playback.intent.store(10, Ordering::Release);
         *data.playback.queue_source_refresh_attempt.lock() = Some(QueueSourceRefreshId {
@@ -509,7 +505,7 @@ mod tests {
         assert_eq!(entry.status, QueueEntryStatus::Playing);
         assert_eq!(shared.current_queue_entry_id(), Some(entry_id));
         assert_eq!(
-            shared.current_track_path.read().as_deref(),
+            shared.track_identity().current_path.as_deref(),
             Some(fresh_path.as_str())
         );
         assert_eq!(shared.state.load(), PlayerState::Playing);
@@ -613,7 +609,7 @@ mod tests {
         assert_eq!(entry.source.path(), Some(expired_path.as_str()));
         assert_eq!(shared.current_queue_entry_id(), Some(entry_id));
         assert_eq!(
-            shared.current_track_path.read().as_deref(),
+            shared.track_identity().current_path.as_deref(),
             Some(expired_path.as_str())
         );
         assert_eq!(*data.playback.queue_source_refresh_attempt.lock(), None);

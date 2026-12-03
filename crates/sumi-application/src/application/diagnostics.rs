@@ -1,4 +1,4 @@
-//! Runtime diagnostics shared by embedded and optional HTTP clients.
+//! Runtime diagnostics for the embedded application.
 use super::{jobs::Ticket, state::AppState, AppError, AppServices};
 use serde::Serialize;
 use std::sync::{atomic::Ordering, Arc};
@@ -11,13 +11,6 @@ pub use playback::{PlaybackDiagnostics, WindowedStreamingDiagnostics};
 
 #[cfg(test)]
 use std::time::Duration;
-
-/// WebSocket cadence contract. The server's socket loop implements these and
-/// the diagnostics payload reports them, so both must read one definition.
-pub const WS_TICK_INTERVAL_MS: u64 = 50;
-pub const WS_IDLE_AFTER_TICKS: u32 = 40;
-pub const WS_IDLE_SLEEP_MS: u64 = 200;
-pub const WS_POSITION_EVERY_TICKS: u32 = 20;
 
 #[derive(Clone)]
 pub struct DiagnosticsService(AppServices);
@@ -46,7 +39,6 @@ pub struct RuntimeDiagnosticsSnapshot {
     pub decode: DecodeDiagnostics,
     pub playback_phases: PlaybackPhaseDiagnostics,
     pub playback: PlaybackDiagnostics,
-    pub websocket: WebSocketDiagnostics,
     pub policies: DiagnosticsPolicies,
 }
 
@@ -98,11 +90,6 @@ pub struct StorageDiagnostics {
 pub struct DecodeDiagnostics {
     pub memory_budget: crate::diagnostics::DecodeMemoryBudget,
     pub memory_ledger: DecodedMemoryLedgerDiagnostics,
-    pub last_duration_ms: Option<u64>,
-    pub last_input_frames: Option<u64>,
-    pub last_output_samples: Option<u64>,
-    pub last_chunk_count: Option<u64>,
-    pub last_throughput_frames_per_sec: Option<u64>,
     pub budget_rejection_count: u64,
 }
 
@@ -119,17 +106,6 @@ pub struct DecodedMemoryLedgerDiagnostics {
 pub struct DecodedMemoryOwnerDiagnostics {
     pub owner: &'static str,
     pub reserved_bytes: usize,
-}
-
-#[derive(Debug, Serialize)]
-pub struct WebSocketDiagnostics {
-    pub tick_interval_ms: u64,
-    pub idle_after_ticks: u32,
-    pub idle_sleep_ms: u64,
-    pub position_event_every_ticks: u32,
-    pub spectrum_suppresses_unchanged_when_idle: bool,
-    pub spectrum_event_count: u64,
-    pub position_event_count: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -156,7 +132,6 @@ fn build_runtime_diagnostics(data: &AppState) -> RuntimeDiagnosticsSnapshot {
         decode: build_decode_diagnostics(data),
         playback_phases: PlaybackPhaseTimestamps::capture(&data.player_shared).into(),
         playback: playback::build_playback_diagnostics(data),
-        websocket: build_websocket_diagnostics(data),
         policies: DiagnosticsPolicies {
             sensitive_paths_redacted: true,
             cache_cleanup_policy:
@@ -168,28 +143,8 @@ fn build_runtime_diagnostics(data: &AppState) -> RuntimeDiagnosticsSnapshot {
             scan_degradation_policy:
                 "scan task records are bounded by max entries and terminal-record TTL",
             spectrum_degradation_policy:
-                "idle WebSocket loop sleeps and suppresses unchanged idle spectrum frames",
+                "spectrum production follows a bounded demand lease refreshed by visible consumers",
         },
-    }
-}
-
-fn build_websocket_diagnostics(data: &AppState) -> WebSocketDiagnostics {
-    let shared_state = &data.player_shared;
-
-    WebSocketDiagnostics {
-        tick_interval_ms: WS_TICK_INTERVAL_MS,
-        idle_after_ticks: WS_IDLE_AFTER_TICKS,
-        idle_sleep_ms: WS_IDLE_SLEEP_MS,
-        position_event_every_ticks: WS_POSITION_EVERY_TICKS,
-        spectrum_suppresses_unchanged_when_idle: true,
-        spectrum_event_count: shared_state
-            .realtime_metrics
-            .ws_spectrum_event_count
-            .load(Ordering::Relaxed),
-        position_event_count: shared_state
-            .realtime_metrics
-            .ws_position_event_count
-            .load(Ordering::Relaxed),
     }
 }
 
@@ -219,36 +174,6 @@ fn build_decode_diagnostics(data: &AppState) -> DecodeDiagnostics {
             rejection_count: ledger_snapshot.rejection_count,
             reserved_by_owner,
         },
-        last_duration_ms: non_zero_u64(
-            shared_state
-                .diagnostics
-                .last_decode_duration_ms
-                .load(Ordering::Relaxed),
-        ),
-        last_input_frames: non_zero_u64(
-            shared_state
-                .diagnostics
-                .last_decode_input_frames
-                .load(Ordering::Relaxed),
-        ),
-        last_output_samples: non_zero_u64(
-            shared_state
-                .diagnostics
-                .last_decode_output_samples
-                .load(Ordering::Relaxed),
-        ),
-        last_chunk_count: non_zero_u64(
-            shared_state
-                .diagnostics
-                .last_decode_chunk_count
-                .load(Ordering::Relaxed),
-        ),
-        last_throughput_frames_per_sec: non_zero_u64(
-            shared_state
-                .diagnostics
-                .last_decode_throughput_frames_per_sec
-                .load(Ordering::Relaxed),
-        ),
         budget_rejection_count: shared_state
             .diagnostics
             .decode_budget_rejection_count
@@ -334,12 +259,8 @@ mod tests {
         assert!(json.contains("\"output_prepare_ms\""));
         assert!(json.contains("\"streaming_ready\""));
         assert!(json.contains("\"streaming_ready_sent\""));
-        assert!(json.contains("\"streaming_ready_play_requested\""));
-        assert!(json.contains("\"streaming_ready_play_start_playback\""));
         assert!(json.contains("\"windowed_streaming\":null"));
         assert!(json.contains("\"audio_command_streaming_ready_received\""));
-        assert!(json.contains("\"audio_command_ensure_progress_received\""));
-        assert!(json.contains("\"playback_recovery_count\""));
         assert!(json.contains("\"audio_command_completed_count\""));
         assert!(json.contains("\"streaming_output_shortfall_count\""));
         assert!(json.contains("\"stream_play_generation\""));
@@ -354,9 +275,6 @@ mod tests {
         assert!(json.contains("\"seek_request_started\""));
         assert!(json.contains("\"seek_request_returned\""));
         assert!(json.contains("\"seek_generation_applied\""));
-        assert!(json.contains("\"seek_decoder_open_started\""));
-        assert!(json.contains("\"seek_decoder_open_ms\""));
-        assert!(json.contains("\"seek_decoder_seek_ms\""));
         assert!(json.contains("\"seek_first_chunk\""));
         assert!(json.contains("\"seek_ready_sent\""));
         assert!(json.contains("\"seek_ready\""));

@@ -63,14 +63,12 @@ impl DailyView {
                 }
                 match action {
                     crate::track_menu::Action::AddToPlaylist => {
-                        this.picker.update(cx, |picker, cx| {
-                            picker.open(
-                                vec![TrackRef::Online(track_id)],
-                                snapshot.identity.user_id,
-                                window,
-                                cx,
-                            )
-                        });
+                        this.add_to_playlist(
+                            vec![TrackRef::Online(track_id)],
+                            snapshot.identity.user_id,
+                            window,
+                            cx,
+                        );
                     }
                     crate::track_menu::Action::CopyTitle
                     | crate::track_menu::Action::CopyId
@@ -330,7 +328,7 @@ impl Render for DailyView {
             .flex()
             .flex_col()
             .child(self.heading(cx))
-            .child(self.picker.clone());
+            .children(self.picker.clone());
         let retry = |cx: &mut Context<Self>| {
             ActionButton::labeled("daily-retry", crate::tr!("cloud.retry"), 30.)
                 .icon(Icon::Refresh)

@@ -1,11 +1,10 @@
-use super::AppDatabase;
 use rusqlite::{params, OptionalExtension};
 
+use super::{AppDatabase, DbError, DbResult};
+
 impl AppDatabase {
-    pub fn heartbeat_user(&self) -> Result<Option<u64>, String> {
-        self.conn
-            .lock()
-            .map_err(|e| e.to_string())?
+    pub fn heartbeat_user(&self) -> DbResult<Option<u64>> {
+        self.read_snapshot("reading online queue account")?
             .query_row(
                 "SELECT heartbeat_user_id FROM playback_queue_state WHERE queue_key = 'active'",
                 [],
@@ -13,35 +12,49 @@ impl AppDatabase {
             )
             .optional()
             .map(Option::flatten)
-            .map_err(|e| e.to_string())
+            .map_err(|error| DbError::sqlite("read online queue account", error))
     }
 
-    pub fn set_heartbeat_user(&self, user: Option<u64>) -> Result<(), String> {
-        self.conn
-            .lock()
-            .map_err(|e| e.to_string())?
+    pub fn set_heartbeat_user(&self, user: Option<u64>) -> DbResult<()> {
+        self.connection("updating online queue account")?
             .execute(
                 "INSERT INTO playback_queue_state (queue_key, updated_at, heartbeat_user_id)
              VALUES ('active', unixepoch(), ?1) ON CONFLICT(queue_key)
              DO UPDATE SET heartbeat_user_id = excluded.heartbeat_user_id",
                 params![user],
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|error| DbError::sqlite("update online queue account", error))?;
         Ok(())
     }
 
     /// One transaction retires foreign online rows and their durable mode/cursor.
     /// Local and guest rows have no account owner and remain in the queue.
-    pub fn reconcile_online_queue_account(&self, user: Option<u64>) -> Result<usize, String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
+    pub fn reconcile_online_queue_account(&self, user: Option<u64>) -> DbResult<usize> {
+        let mut conn = self.connection("reconciling online queue account")?;
+        let tx = conn
+            .transaction()
+            .map_err(|error| DbError::sqlite("begin online queue account reconciliation", error))?;
         let removed = tx.execute(
-            "DELETE FROM playback_queue_entries WHERE online_user_id IS NOT NULL AND online_user_id IS NOT ?1", params![user],
-        ).map_err(|e| e.to_string())?;
-        tx.execute("UPDATE playback_queue_state SET heartbeat_user_id = NULL WHERE heartbeat_user_id IS NOT ?1", params![user]).map_err(|e| e.to_string())?;
-        tx.execute("UPDATE playback_queue_state SET current_entry_id = NULL, current_track_path = NULL
-            WHERE current_entry_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM playback_queue_entries q WHERE q.entry_id = current_entry_id)", []).map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())?;
+            "DELETE FROM playback_queue_entries WHERE online_user_id IS NOT NULL AND online_user_id IS NOT ?1",
+            params![user],
+        )
+        .map_err(|error| DbError::sqlite("remove foreign online queue entries", error))?;
+        tx.execute(
+            "UPDATE playback_queue_state SET heartbeat_user_id = NULL WHERE heartbeat_user_id IS NOT ?1",
+            params![user],
+        )
+        .map_err(|error| DbError::sqlite("reconcile online queue heartbeat", error))?;
+        tx.execute(
+            "UPDATE playback_queue_state SET current_entry_id = NULL, current_track_path = NULL
+             WHERE current_entry_id IS NOT NULL AND NOT EXISTS (
+                 SELECT 1 FROM playback_queue_entries q WHERE q.entry_id = current_entry_id
+             )",
+            [],
+        )
+        .map_err(|error| DbError::sqlite("reconcile online queue cursor", error))?;
+        tx.commit().map_err(|error| {
+            DbError::sqlite("commit online queue account reconciliation", error)
+        })?;
         Ok(removed)
     }
 }

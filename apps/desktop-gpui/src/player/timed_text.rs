@@ -13,13 +13,14 @@ pub(super) struct OpenSpeed;
 
 pub(super) struct TimedText {
     playback: Arc<Playback>,
-    lyrics: Arc<Vec<crate::model::LyricLine>>,
+    lyrics: Arc<Vec<crate::lyric_content::LyricLine>>,
     kind: Kind,
     active: bool,
     visible: bool,
     compact: bool,
     ink: u32,
     text: [String; 2],
+    highlighted_bytes: usize,
     wake: Option<(Instant, Task<()>)>,
     _updates: Task<()>,
     _visibility: Vec<Subscription>,
@@ -78,6 +79,7 @@ impl TimedText {
             compact: false,
             ink: 0,
             text: Default::default(),
+            highlighted_bytes: 0,
             wake: None,
             _updates: task,
             _visibility: crate::visibility::observe(window, cx, |this, visible, cx| {
@@ -132,21 +134,35 @@ impl TimedText {
         let now = Instant::now();
         let preferences = cx.global::<crate::preferences::Preferences>();
         let position = self.playback.at(now);
+        let mut highlighted_bytes = 0;
         let (text, next) = if self.kind == Kind::Subtitle {
             if self.playback.playing && preferences.bar_lyrics {
                 let offset = preferences.lyric_offsets.get(&self.playback);
                 let clock = crate::lyric_clock::LyricClock::new(&self.playback, offset);
                 let lyric_position = clock.at(now);
                 let index = active_line(&self.lyrics, lyric_position);
-                let text = index
-                    .and_then(|i| self.lyrics.get(i))
-                    .map_or_else(|| self.playback.artist.clone(), |line| line.text.clone());
-                let next = self
+                let mut next_word = None;
+                let text = index.and_then(|i| self.lyrics.get(i)).map_or_else(
+                    || self.playback.artist.clone(),
+                    |line| {
+                        let (text, highlight, deadline) =
+                            subtitle(line, preferences.bar_lyric_mode, lyric_position);
+                        highlighted_bytes = highlight;
+                        next_word = deadline
+                            .filter(|t| *t < clock.end())
+                            .and_then(|time| clock.deadline(time));
+                        text
+                    },
+                );
+                let next_line = self
                     .lyrics
                     .get(index.map_or(0, |i| i + 1))
                     .filter(|line| line.time < clock.end())
                     .and_then(|line| clock.deadline(line.time));
-                ([text, String::new()], next)
+                (
+                    [text, String::new()],
+                    next_line.into_iter().chain(next_word).min(),
+                )
             } else {
                 ([self.playback.artist.clone(), String::new()], None)
             }
@@ -157,7 +173,8 @@ impl TimedText {
                 next_second(&self.playback, format, now),
             )
         };
-        if text != self.text {
+        if text != self.text || highlighted_bytes != self.highlighted_bytes {
+            self.highlighted_bytes = highlighted_bytes;
             self.text = text;
             if self.active && self.visible {
                 cx.notify();
@@ -184,8 +201,41 @@ impl TimedText {
     }
 }
 
+/// Word spans are UTF-8 byte ranges in the normalized display text.
+fn subtitle(
+    line: &crate::lyric_content::LyricLine,
+    mode: crate::preferences::BarLyricMode,
+    position: f64,
+) -> (String, usize, Option<f64>) {
+    use crate::preferences::BarLyricMode;
+    if mode == BarLyricMode::Translation
+        && let Some(translation) = line.translated.as_deref().filter(|s| !s.is_empty())
+    {
+        return (format!("{} · {translation}", line.text), 0, None);
+    }
+    let mut highlight = 0;
+    let mut next = None;
+    if mode == BarLyricMode::Word {
+        for (bytes, word) in crate::lyric_content::word_spans(line) {
+            if word.start_time > position {
+                next = Some(word.start_time);
+                break;
+            }
+            highlight = bytes.end;
+        }
+    }
+    (line.text.clone(), highlight, next)
+}
+
 impl Render for TimedText {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let apple = self.kind == Kind::FullTime
+            && cx.global::<crate::preferences::Preferences>().player_layout == PlayerLayout::Apple;
+        let time_size = if apple {
+            (f32::from(window.viewport_size().height) * 0.015).max(13.)
+        } else {
+            12.
+        };
         let cycle = |_: &ClickEvent, _: &mut Window, cx: &mut App| {
             crate::preferences::change(cx, |p| p.time_format = p.time_format.next());
         };
@@ -195,7 +245,17 @@ impl Render for TimedText {
                 .line_height(px(if self.compact { 15. } else { 20. }))
                 .text_color(rgb(self.ink))
                 .truncate()
-                .child(self.text[0].clone())
+                .child(StyledText::new(self.text[0].clone()).with_highlights(
+                    (self.highlighted_bytes > 0).then(|| {
+                        (
+                            0..self.highlighted_bytes,
+                            HighlightStyle {
+                                color: Some(rgb(crate::theme::colors(cx).accent).into()),
+                                ..Default::default()
+                            },
+                        )
+                    }),
+                ))
                 .into_any_element(),
             Kind::BarTime => div()
                 .flex()
@@ -269,10 +329,9 @@ impl Render for TimedText {
                         .absolute()
                         .when(index == 0, |el| el.left_0())
                         .when(index == 1, |el| el.right_0())
-                        .w(px(36.))
-                        .text_center()
-                        .text_size(px(12.))
-                        .line_height(px(20.))
+                        .when(!apple, |el| el.w(px(36.)).text_center())
+                        .text_size(px(time_size))
+                        .line_height(px(if apple { time_size * 1.5 } else { 20. }))
                         .text_color(tint(self.ink, 0.5))
                         .cursor_pointer()
                         .on_click(cycle)
@@ -336,9 +395,63 @@ fn next_second(
 #[cfg(test)]
 mod tests {
     use super::next_second;
-    use crate::model::Playback;
     use crate::preferences::TimeFormat;
+    use crate::service_adapter::state::Playback;
     use std::time::Duration;
+    #[test]
+    fn subtitle_word_boundaries_use_utf8_offsets_and_translation_falls_back() {
+        use crate::{
+            lyric_content::{LyricLine, Word},
+            preferences::BarLyricMode,
+        };
+        let line = LyricLine {
+            time: 1.,
+            end_time: Some(3.),
+            text: "你好".into(),
+            translated: Some("Hello".into()),
+            roman: None,
+            words: vec![
+                Word {
+                    text: "你".into(),
+                    start_time: 1.,
+                    end_time: 2.,
+                },
+                Word {
+                    text: "好".into(),
+                    start_time: 2.,
+                    end_time: 3.,
+                },
+            ],
+        };
+        assert_eq!(
+            super::subtitle(&line, BarLyricMode::Word, 1.),
+            ("你好".into(), 3, Some(2.))
+        );
+        assert_eq!(
+            super::subtitle(&line, BarLyricMode::Word, 2.),
+            ("你好".into(), 6, None)
+        );
+        assert_eq!(
+            super::subtitle(&line, BarLyricMode::Translation, 1.).0,
+            "你好 · Hello"
+        );
+        let untimed = LyricLine {
+            words: vec![],
+            translated: None,
+            ..line
+        };
+        assert_eq!(
+            super::subtitle(&untimed, BarLyricMode::Translation, 1.).0,
+            "你好"
+        );
+        assert_eq!(
+            crate::lyric_content::estimated_word(&untimed, 5.)
+                .unwrap()
+                .end_time,
+            3.
+        );
+    }
+
     #[test]
     fn fractional_remaining_and_seek_use_the_displayed_boundary() {
         let p = Playback {

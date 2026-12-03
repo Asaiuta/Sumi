@@ -1,13 +1,14 @@
+use super::parsers::common::first_normalized_text as first_text;
 use super::{
+    catalog_error,
     collections::ParsedCollectionPage,
     parsers::{
         kugou_cover, qq_album_cover, read_count, read_kugou_playlist_track,
         read_kugou_resource_track, read_qq_playlist_track, read_qq_track, secure_url,
     },
-};
-use super::{
-    types::CollectionReference, CatalogCollection, CatalogEntry, CatalogError, CollectionId,
-    CollectionKind, CollectionPageRequest, CollectionSection, Provider,
+    types::CollectionReference,
+    CatalogCollection, CatalogEntry, CollectionId, CollectionKind, CollectionPageRequest,
+    CollectionSection, Provider,
 };
 use crate::application::{
     providers::{
@@ -616,16 +617,6 @@ fn collection_offset(request: &CollectionPageRequest) -> Result<usize, AppError>
         .ok_or_else(|| AppError::InvalidInput("Collection page position overflowed".into()))
 }
 
-fn first_text(value: &Value, fields: &[&str]) -> Option<String> {
-    fields.iter().find_map(|field| {
-        value
-            .get(*field)
-            .and_then(Value::as_str)
-            .map(super::parsers::normalize_provider_text)
-            .filter(|text| !text.is_empty())
-    })
-}
-
 fn read_text_or_number(value: Option<&Value>) -> Option<String> {
     value.and_then(|value| {
         value
@@ -671,19 +662,9 @@ fn verify_kugou_id(actual: Option<&Value>, expected: &str) -> Result<(), AppErro
     Ok(())
 }
 
-fn catalog_error(error: CatalogError) -> AppError {
-    match error {
-        CatalogError::ContinuationMismatch => AppError::Conflict(error.to_string()),
-        CatalogError::InvalidPageSize | CatalogError::EmptyKeywords => {
-            AppError::InvalidInput(error.to_string())
-        }
-        _ => AppError::Upstream(error.to_string()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::super::parsers::normalize_provider_text;
+    use super::super::parsers::common::normalize_provider_text;
     use super::*;
     use crate::track_metadata::ProviderTrackMetadata;
     use serde_json::json;

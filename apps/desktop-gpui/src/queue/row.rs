@@ -10,14 +10,15 @@ impl QueueView {
         let entry = self.snapshot.catalog.queue.get(index)?;
         let id = entry.entry_id;
         let element_key = crate::local_track::element_key(id);
+        let label = super::entry_label(entry);
         let drag = QueueDrag {
             source: cx.entity_id(),
             entry_id: id,
-            label: entry.label(),
+            label: label.clone(),
         };
         let next_client = self.client.clone();
         let menu_client = next_client.clone();
-        let active = entry.is_current(&self.snapshot.playback);
+        let active = super::entry_is_current(entry, &self.snapshot.playback);
         let colors = crate::theme::colors(cx);
         let ink = if self.full {
             self.ink
@@ -132,7 +133,7 @@ impl QueueView {
                                         .line_height(relative(if self.full { 1.375 } else { 1.25 }))
                                         .font_weight(FontWeight::MEDIUM)
                                         .truncate()
-                                        .child(crate::typography::label(entry.label())),
+                                        .child(crate::typography::label(label)),
                                 )
                                 .child(
                                     div()

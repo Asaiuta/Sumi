@@ -209,6 +209,36 @@ impl SettingsView {
             cx,
             window,
         );
+        let modes = [
+            preferences::BarLyricMode::Original,
+            preferences::BarLyricMode::Translation,
+            preferences::BarLyricMode::Word,
+        ];
+        let mode = self.row(
+            settings::BAR_MODE,
+            |_, cx| {
+                let selected = cx.global::<Preferences>().bar_lyric_mode;
+                crate::select_field::SelectField::new(
+                    "bar-lyric-mode",
+                    crate::i18n::text(settings::BAR_MODE.key),
+                    &[
+                        crate::tr!("settings.bar_original"),
+                        crate::tr!("settings.bar_translation"),
+                        crate::tr!("settings.bar_words"),
+                    ],
+                    modes
+                        .iter()
+                        .position(|mode| *mode == selected)
+                        .unwrap_or_default(),
+                )
+                .scaled(self.scale)
+                .on_change(move |index, _, cx| {
+                    preferences::change(cx, |prefs| prefs.bar_lyric_mode = modes[index])
+                })
+            },
+            cx,
+            window,
+        );
         let progress_lyrics = self.toggle(
             "progress-lyrics",
             settings::SHOW_LYRIC_IN_TOOLTIP,
@@ -233,6 +263,15 @@ impl SettingsView {
                     settings::SHOW_PROGRESS_TOOLTIP,
                     |p| p.progress_tooltip,
                     |p, v| p.progress_tooltip = v,
+                    window,
+                    cx,
+                ),
+                mode,
+                self.toggle(
+                    "bar-show-quality",
+                    settings::BAR_QUALITY,
+                    |p| p.show_bar_quality_switch,
+                    |p, v| p.show_bar_quality_switch = v,
                     window,
                     cx,
                 ),
@@ -288,27 +327,71 @@ impl SettingsView {
                     cx,
                     window,
                 ),
+                #[cfg(windows)]
                 self.row(
-                    settings::ARTWORK_LAYOUT,
+                    settings::MOTION_COVER,
+                    |_, cx| {
+                        use preferences::MotionCoverSource::*;
+                        let options = [Off, Ncm, AppleMusic, AppleMusicFirst];
+                        let labels = [
+                            crate::tr!("settings.motion_source_off"),
+                            crate::tr!("settings.motion_source_ncm"),
+                            "Apple Music",
+                            crate::tr!("settings.motion_source_apple_first"),
+                        ];
+                        crate::select_field::SelectField::new(
+                            "motion-cover-source",
+                            crate::i18n::text(settings::MOTION_COVER.key),
+                            &labels,
+                            options
+                                .iter()
+                                .position(|&s| s == cx.global::<Preferences>().motion_cover_source)
+                                .unwrap_or(0),
+                        )
+                        .scaled(self.scale)
+                        .on_change(move |index, _, cx| {
+                            preferences::change(cx, |p| p.motion_cover_source = options[index])
+                        })
+                    },
+                    cx,
+                    window,
+                ),
+                self.row(
+                    settings::PLAYER_LAYOUT,
                     |_window, cx| {
                         crate::select_field::SelectField::new(
                             "cover-layout",
-                            crate::i18n::text(settings::ARTWORK_LAYOUT.key),
-                            &[
-                                crate::tr!("collections.default"),
-                                crate::tr!("settings.fullscreen_cover"),
-                            ],
-                            usize::from(cx.global::<Preferences>().fullscreen_cover),
+                            crate::i18n::text(settings::PLAYER_LAYOUT.key),
+                            &preferences::PlayerLayout::ALL.map(preferences::PlayerLayout::label),
+                            cx.global::<Preferences>().player_layout as usize,
                         )
                         .scaled(self.scale)
                         .on_change(|index, _, cx| {
-                            preferences::change(cx, |p| p.fullscreen_cover = index == 1)
+                            preferences::change(cx, |p| {
+                                p.player_layout = preferences::PlayerLayout::ALL[index]
+                            })
                         })
                     },
                     cx,
                     window,
                 ),
                 ratio,
+                self.toggle(
+                    "show-playback-source",
+                    settings::SOURCE_BADGE,
+                    |p| p.show_playback_source,
+                    |p, v| p.show_playback_source = v,
+                    window,
+                    cx,
+                ),
+                self.toggle(
+                    "keep-screen-awake",
+                    settings::SCREEN_AWAKE,
+                    |p| p.keep_screen_awake,
+                    |p, v| p.keep_screen_awake = v,
+                    window,
+                    cx,
+                ),
                 self.toggle(
                     "auto-center",
                     settings::AUTO_CENTER_COVER,
@@ -340,6 +423,11 @@ impl SettingsView {
 }
 
 describe_settings! {
+    BAR_MODE = Setting::text(Category::Appearance, "settings.bar_mode", "settings.bar_mode_help").with_status(Status::Beta).child_of(SHOW_LYRIC_WHILE_PLAYING, SettingVisibility::BarLyrics);
+    BAR_QUALITY = Setting::text(Category::Appearance, "settings.bar_quality", "settings.bar_quality_help").with_status(Status::Beta);
+    SOURCE_BADGE = Setting::text(Category::Appearance, "settings.source_badge", "settings.source_badge_help").with_status(Status::Beta);
+    SCREEN_AWAKE = Setting::text(Category::Appearance, "settings.screen_awake", "settings.screen_awake_help").with_status(Status::Beta).when(|_, _| cfg!(windows));
+
     THEME_MODE = Setting::text(
         Category::Appearance,
         "settings.theme_mode",
@@ -420,11 +508,12 @@ describe_settings! {
         "settings.player_background",
         "settings.background_type_of_the_full_screen_player",
     );
-    ARTWORK_LAYOUT = Setting::text(
+    MOTION_COVER = Setting::text(Category::Appearance, "settings.option_motion_cover", "settings.motion_source_help").with_status(Status::Beta);
+    PLAYER_LAYOUT = Setting::text(
         Category::Appearance,
-        "settings.artwork_layout",
-        "settings.how_artwork_appears_in_the_full_player",
-    );
+        "settings.player_layout",
+        "settings.player_layout_help",
+    ).with_status(Status::Beta);
     COVER_LYRICS_RATIO = Setting::text(
         Category::Appearance,
         "settings.cover_lyrics_ratio",

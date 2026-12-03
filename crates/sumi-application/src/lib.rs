@@ -8,6 +8,7 @@ pub mod audio_settings;
 pub mod config;
 pub mod cue_sheet;
 pub mod diagnostics;
+pub mod download;
 pub mod eq_preamp;
 pub mod library_catalog;
 pub mod metadata;
@@ -47,3 +48,5 @@ pub use track_id::TrackId;
 #[cfg(all(test, debug_assertions))]
 #[global_allocator]
 static CALLBACK_TEST_ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
+
+mod http_policy;

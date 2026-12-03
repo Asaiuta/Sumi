@@ -201,7 +201,8 @@ impl CommentsDialog {
         if let Some(work) = &self.work {
             work.cancel.cancel();
         }
-        self.restore_focus.restore(window, cx);
+        self.restore_focus
+            .restore_if_owned_by(&self.focus, window, cx);
         cx.notify();
     }
 

@@ -1,5 +1,6 @@
 //! Next menu presentation over native positioning and focus primitives.
 use crate::controls::{reveal, tint};
+use crate::modal::FocusRestore;
 use gpui_kit::{
     base::{Align, Button, Placement, Positioner, Root, RootPlugin, motion::Presence},
     component::Selectable,
@@ -243,7 +244,7 @@ struct Host {
     menu: Rc<Menu>,
     navigation: Navigation,
     focus: FocusHandle,
-    restore: Option<FocusHandle>,
+    restore: FocusRestore,
     origin: Origin,
     _subscriptions: Vec<Subscription>,
 }
@@ -261,14 +262,14 @@ impl Host {
             menu: Rc::default(),
             navigation: Navigation::default(),
             focus,
-            restore: None,
+            restore: FocusRestore::default(),
             origin: Origin::Pointer(Point::default()),
             _subscriptions: vec![blur, activation],
         }
     }
     fn show(&mut self, menu: Menu, origin: Origin, window: &mut Window, cx: &mut Context<Self>) {
         if !self.open {
-            self.restore = window.focused(cx);
+            self.restore.capture(window, cx);
         }
         self.menu = Rc::new(menu);
         self.origin = origin;
@@ -285,8 +286,9 @@ impl Host {
         }
         self.open = false;
         window.refresh();
-        let restore = self.restore.take();
-        if self.focus.contains_focused(window, cx) {
+        let owns_focus = self.focus.contains_focused(window, cx);
+        let restore = self.restore.take_if(owns_focus);
+        if owns_focus {
             if let Some(focus) = restore {
                 window.focus(&focus, cx);
             } else {

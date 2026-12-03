@@ -7,8 +7,10 @@ use crate::controls::{standard, tint};
 use crate::theme::tokens;
 use crate::{
     menu::{ContextMenuExt, MenuItem},
-    model::QueueEntryPresentation,
-    service_adapter::{Client, Command, state::Snapshot},
+    service_adapter::{
+        Client, Command,
+        state::{Playback, Snapshot},
+    },
     theme::circle,
 };
 use gpui_kit::base::{
@@ -18,6 +20,27 @@ use gpui_kit::base::{
 };
 use gpui_kit::{prelude::FluentBuilder, *};
 use std::{rc::Rc, sync::Arc};
+use sumi_application::app_database::QueueEntryRecord;
+
+fn entry_label(entry: &QueueEntryRecord) -> String {
+    entry
+        .title
+        .as_ref()
+        .filter(|title| !title.trim().is_empty())
+        .cloned()
+        .unwrap_or_else(|| match &entry.source {
+            sumi_application::app_database::QueueEntrySource::Path { path, .. } => {
+                path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned()
+            }
+            sumi_application::app_database::QueueEntrySource::OnlinePending { online } => {
+                online.track_id.to_string()
+            }
+        })
+}
+
+pub(crate) fn entry_is_current(entry: &QueueEntryRecord, playback: &Playback) -> bool {
+    playback.current_queue_entry_id == Some(entry.entry_id)
+}
 
 #[derive(Clone, Debug)]
 struct QueueDrag {
@@ -60,6 +83,9 @@ impl QueueView {
             .updates
             .subscribe(crate::updates::QUEUE | crate::updates::TRACK | crate::updates::COVERS);
         let updates_task = crate::updates::observe(updates, cx, |this, cx| {
+            if !this.open {
+                return;
+            }
             let snapshot = this.client.state.snapshot();
             let revision = this.client.covers.revision();
             let mut changed = revision != this.cover_revision;
@@ -97,12 +123,14 @@ impl QueueView {
                 self.drag.finish();
             }
             if open && !self.open {
+                self.snapshot = self.client.state.snapshot();
+                self.cover_revision = self.client.covers.revision();
                 let current = self
                     .snapshot
                     .catalog
                     .queue
                     .iter()
-                    .position(|entry| entry.is_current(&self.snapshot.playback))
+                    .position(|entry| entry_is_current(entry, &self.snapshot.playback))
                     .unwrap_or(0);
                 self.scroll
                     .scroll_to_item(current + usize::from(full), ScrollStrategy::Center);
@@ -194,5 +222,52 @@ impl QueueView {
             placement,
         });
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::entry_is_current;
+    use crate::service_adapter::state::Playback;
+    use sumi_application::app_database::{
+        QueueEntryRecord, QueueEntrySource, QueueEntryStatus, QueueSourceAccess,
+    };
+
+    #[test]
+    fn current_queue_row_uses_the_accepted_occurrence_identity() {
+        let row = |entry_id| QueueEntryRecord {
+            source: QueueEntrySource::Path {
+                path: "same.wav".into(),
+                access: QueueSourceAccess::Public,
+                online: None,
+            },
+            queue_id: "active".into(),
+            entry_id,
+            position_index: entry_id,
+            shuffle_index: None,
+            media_id: Some("same".into()),
+            status: QueueEntryStatus::Playing,
+            added_at_epoch_secs: 0,
+            updated_at_epoch_secs: 0,
+            title: None,
+            artist: None,
+            album: None,
+            duration_secs: None,
+            has_cover_art: false,
+            external_artwork_url: None,
+        };
+        let first = row(11);
+        let second = row(12);
+        let mut playback = Playback {
+            current_queue_entry_id: Some(11),
+            ..Playback::default()
+        };
+
+        assert!(entry_is_current(&first, &playback));
+        assert!(!entry_is_current(&second, &playback));
+
+        playback.current_queue_entry_id = Some(12);
+        assert!(!entry_is_current(&first, &playback));
+        assert!(entry_is_current(&second, &playback));
     }
 }

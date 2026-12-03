@@ -7,6 +7,7 @@ pub(in crate::application) mod local_cover;
 
 mod local;
 mod lyrics;
+pub mod motion;
 pub use lyrics::LyricsRequestControl;
 pub(crate) mod remote;
 
@@ -104,7 +105,7 @@ impl AssetService {
                         .source_path_for_media_id(&media_id)
                         .map_err(AppError::Database)?
                         .ok_or_else(|| AppError::NotFound("Cover art not found".into()))?;
-                    if super::analysis::library_root::is_http_url(&path) {
+                    if crate::source_policy::looks_like_http_url(&path) {
                         return Err(AppError::NotFound("Cover art not found".into()));
                     }
                     let (mime_type, bytes, metadata, duration_secs) =
@@ -219,7 +220,7 @@ mod tests {
             .record_media_metadata(&source, &metadata, None, None, None)
             .unwrap();
         let shared = &state.player_shared;
-        *shared.current_track_path.write() = Some(source);
+        shared.test_track_identity().current_path = Some(source);
         let cover = services
             .assets()
             .cover(media_id)
@@ -289,7 +290,7 @@ mod tests {
             .control
             .submit(move || {
                 shared.next_load_generation();
-                *shared.current_track_path.write() = Some("replacement.wav".into());
+                shared.test_track_identity().current_path = Some("replacement.wav".into());
                 Ok(())
             })
             .unwrap();

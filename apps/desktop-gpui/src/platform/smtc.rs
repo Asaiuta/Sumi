@@ -24,8 +24,8 @@ use windows::{
 
 use super::{Message, native::Event};
 use crate::{
-    model::{Playback, RepeatMode, ShuffleMode},
     service_adapter::Artwork,
+    service_adapter::state::{Playback, RepeatMode, ShuffleMode},
 };
 
 #[derive(PartialEq)]

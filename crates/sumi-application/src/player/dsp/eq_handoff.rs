@@ -211,7 +211,6 @@ impl RegisteredConvolver {
             self.control.set_enabled(false);
             (self.control.status().latest_published_generation, true)
         };
-        self.fir_active = fir;
         self.eq_gate.release(epoch, generation, drain, !fir);
         self.pending_eq = Some(PendingEq::Receipt { epoch });
         Ok(())

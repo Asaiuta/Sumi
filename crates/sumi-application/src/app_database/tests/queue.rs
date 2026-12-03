@@ -285,7 +285,7 @@ fn sparse_queue_insert_rebalances_exhausted_gap_and_rejects_missing_anchor_atomi
             QueuePlacement::Before(i64::MAX),
         )
         .unwrap_err();
-    assert!(error.contains("anchor"));
+    assert!(error.to_string().contains("anchor"));
     assert_eq!(
         db.list_queue_entries("active").unwrap().len(),
         before_invalid.len()

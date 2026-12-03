@@ -29,7 +29,7 @@ pub(super) struct Ai {
     plan: Option<Plan>,
     focus: FocusHandle,
     confirm_focus: FocusHandle,
-    restore_focus: Option<FocusHandle>,
+    restore_focus: crate::modal::FocusRestore,
     visible: bool,
     _input: Subscription,
 }
@@ -68,7 +68,7 @@ impl Ai {
             plan: None,
             focus: cx.focus_handle(),
             confirm_focus: cx.focus_handle(),
-            restore_focus: None,
+            restore_focus: crate::modal::FocusRestore::default(),
             visible: false,
             _input: subscription,
         }
@@ -144,7 +144,7 @@ impl Ai {
                             this.config = Some(config);
                             this.config_open = true;
                             this.agents = agents;
-                            this.restore_focus = window.focused(cx);
+                            this.restore_focus.capture(window, cx);
                             this.focus.focus(window, cx);
                         }
                         Err(error) => crate::feedback::show(
@@ -241,9 +241,13 @@ impl Ai {
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.config_open = false;
         self.plan = None;
-        if let Some(focus) = self.restore_focus.take() {
-            focus.focus(window, cx);
-        }
+        self.restore_focus.restore_if(
+            self.focus.contains_focused(window, cx)
+                || self.confirm_focus.contains_focused(window, cx)
+                || self.port.focus_handle(cx).contains_focused(window, cx),
+            window,
+            cx,
+        );
         cx.notify();
     }
     pub fn suspend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -443,6 +447,7 @@ impl SettingsView {
         vec![Section {
             title: "MCP",
             beta: true,
+            note: None,
             rows,
         }]
     }

@@ -167,14 +167,6 @@ pub(crate) struct RealtimePlaybackMetrics {
     pub streaming_output_shortfall_count: AtomicU64,
 
     pub streaming_output_shortfall_frames: AtomicU64,
-
-    pub ws_spectrum_event_count: AtomicU64,
-
-    pub ws_position_event_count: AtomicU64,
-
-    /// Diagnostics: times the graveyard was full and a resource had to be dropped
-    /// on the realtime thread as a last resort.
-    pub retired_resource_drop_in_rt_count: AtomicU64,
 }
 
 #[repr(C, align(64))]
@@ -200,33 +192,13 @@ pub(crate) struct PlaybackDiagnostics {
 
     pub load_error_count: AtomicU64,
 
-    pub last_decode_duration_ms: AtomicU64,
-
-    pub last_decode_input_frames: AtomicU64,
-
-    pub last_decode_output_samples: AtomicU64,
-
-    pub last_decode_chunk_count: AtomicU64,
-
-    pub last_decode_throughput_frames_per_sec: AtomicU64,
-
     pub load_request_started_ms: AtomicU64,
 
     pub load_request_returned_ms: AtomicU64,
 
-    pub decode_started_ms: AtomicU64,
-
-    pub decode_finished_ms: AtomicU64,
-
     pub loudness_started_ms: AtomicU64,
 
     pub loudness_finished_ms: AtomicU64,
-
-    pub background_loudness_started_ms: AtomicU64,
-
-    pub background_loudness_finished_ms: AtomicU64,
-
-    pub background_loudness_applied_ms: AtomicU64,
 
     pub load_complete_applied_ms: AtomicU64,
 
@@ -253,14 +225,6 @@ pub(crate) struct PlaybackDiagnostics {
 
     pub seek_generation_applied_ms: AtomicU64,
 
-    pub seek_decoder_open_started_ms: AtomicU64,
-
-    pub seek_decoder_open_finished_ms: AtomicU64,
-
-    pub seek_decoder_seek_started_ms: AtomicU64,
-
-    pub seek_decoder_seek_finished_ms: AtomicU64,
-
     pub seek_first_chunk_ms: AtomicU64,
 
     pub seek_ready_sent_ms: AtomicU64,
@@ -268,14 +232,6 @@ pub(crate) struct PlaybackDiagnostics {
     pub seek_ready_ms: AtomicU64,
 
     pub seek_first_position_advanced_ms: AtomicU64,
-
-    pub streaming_ready_play_requested_ms: AtomicU64,
-
-    pub streaming_ready_play_completed_ms: AtomicU64,
-
-    pub streaming_ready_play_start_playback_ms: AtomicU64,
-
-    pub streaming_ready_play_skipped_ms: AtomicU64,
 
     pub audio_command_stop_received_ms: AtomicU64,
 
@@ -288,14 +244,6 @@ pub(crate) struct PlaybackDiagnostics {
     pub audio_command_streaming_ready_received_ms: AtomicU64,
 
     pub audio_command_streaming_ready_completed_ms: AtomicU64,
-
-    pub audio_command_ensure_progress_received_ms: AtomicU64,
-
-    pub audio_command_ensure_progress_completed_ms: AtomicU64,
-
-    pub playback_recovery_requested_ms: AtomicU64,
-
-    pub playback_recovery_count: AtomicU64,
 
     pub audio_command_received_count: AtomicU64,
 
@@ -329,10 +277,6 @@ pub(crate) struct DspState {
     pub eq_type: RwLock<crate::config::EqType>,
 
     pub noise_shaper_curve: RwLock<NoiseShaperCurve>,
-
-    pub dsp_needs_rebuild: AtomicBool,
-
-    pub pending_dsp_chain: ArrayQueue<DspChain>,
 }
 
 pub(crate) struct RetiredAudioState {

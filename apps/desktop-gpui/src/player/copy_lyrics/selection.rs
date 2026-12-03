@@ -1,4 +1,4 @@
-use crate::model::{LyricLine, Playback};
+use crate::{lyric_content::LyricLine, service_adapter::state::Playback};
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]

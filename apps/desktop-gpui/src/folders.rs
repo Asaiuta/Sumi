@@ -1,5 +1,5 @@
 //! Folder ancestry is derived once with each catalog snapshot, off the UI thread.
-use crate::model::Library;
+use crate::local_catalog::Library;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
@@ -264,17 +264,17 @@ mod tests {
     use super::*;
     #[test]
     fn keyboard_focus_expansion_and_selection_are_separate() {
-        let mut first = crate::model::test_support::track(1, "a", "a.wav");
+        let mut first = crate::local_catalog::test_support::track(1, "a", "a.wav");
         first.folder_key = "a".into();
-        let mut second = crate::model::test_support::track(2, "b", "b.wav");
+        let mut second = crate::local_catalog::test_support::track(2, "b", "b.wav");
         second.folder_key = "b".into();
-        let library = crate::model::test_support::library(
+        let library = crate::local_catalog::test_support::library(
             vec![first, second],
             vec![
-                crate::model::test_support::folder("a", "D:/Music/Evening/Session 1"),
-                crate::model::test_support::folder("b", "D:/Music/Morning"),
+                crate::local_catalog::test_support::folder("a", "D:/Music/Evening/Session 1"),
+                crate::local_catalog::test_support::folder("b", "D:/Music/Morning"),
             ],
-            vec![crate::model::test_support::root(
+            vec![crate::local_catalog::test_support::root(
                 LibraryRootSourceKind::Local,
                 "D:/Music",
             )],
@@ -312,22 +312,28 @@ mod tests {
     }
     #[test]
     fn longest_root_and_segment_boundaries_keep_sibling_folders_separate() {
-        let mut first = crate::model::test_support::track(1, "a", "a.wav");
+        let mut first = crate::local_catalog::test_support::track(1, "a", "a.wav");
         first.folder_key = "a".into();
-        let mut second = crate::model::test_support::track(2, "b", "b.wav");
+        let mut second = crate::local_catalog::test_support::track(2, "b", "b.wav");
         second.folder_key = "b".into();
-        let mut third = crate::model::test_support::track(3, "c", "c.wav");
+        let mut third = crate::local_catalog::test_support::track(3, "c", "c.wav");
         third.folder_key = "c".into();
-        let library = crate::model::test_support::library(
+        let library = crate::local_catalog::test_support::library(
             vec![first, second, third],
             vec![
-                crate::model::test_support::folder("a", "D:/Music/Album"),
-                crate::model::test_support::folder("b", "D:/Music/Live/Set"),
-                crate::model::test_support::folder("c", "D:/Music2"),
+                crate::local_catalog::test_support::folder("a", "D:/Music/Album"),
+                crate::local_catalog::test_support::folder("b", "D:/Music/Live/Set"),
+                crate::local_catalog::test_support::folder("c", "D:/Music2"),
             ],
             vec![
-                crate::model::test_support::root(LibraryRootSourceKind::Local, r"\\?\D:\Music"),
-                crate::model::test_support::root(LibraryRootSourceKind::Local, "D:/Music/Live"),
+                crate::local_catalog::test_support::root(
+                    LibraryRootSourceKind::Local,
+                    r"\\?\D:\Music",
+                ),
+                crate::local_catalog::test_support::root(
+                    LibraryRootSourceKind::Local,
+                    "D:/Music/Live",
+                ),
             ],
         );
         let folders = Folders::build(&library);
@@ -338,13 +344,12 @@ mod tests {
         assert_eq!(folders.get("/").expect("unmatched root").count, 1);
         assert!(!contains("D:/Music", "D:/Music2"));
         assert!(contains("D:/Music", "d:/music/Album"));
-        let filter = crate::local_catalog::TrackFilter {
+        let filter = crate::local_catalog::TrackScope {
             route: crate::navigation::Route::Folders,
             folder_path: Some("D:/Music".into()),
-            ..Default::default()
         };
         assert_eq!(filter.indices(&library), vec![0]);
-        let unmatched = crate::local_catalog::TrackFilter {
+        let unmatched = crate::local_catalog::TrackScope {
             folder_path: Some("/D:/Music2".into()),
             ..filter
         };

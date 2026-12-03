@@ -33,7 +33,6 @@ const STREAMING_SESSION_STATE_POLL_INTERVAL: Duration = Duration::from_millis(10
 
 pub(super) struct AudioThreadStartup {
     pub streaming_reaper: ProducerReaper,
-    pub workers: Arc<super::workers::Workers>,
     pub cmd_rx: Receiver<AudioCommand>,
     pub shared_state: Arc<SharedState>,
     pub eq_params: Arc<AtomicIirEqParams>,
@@ -58,7 +57,6 @@ enum ThreadControl {
 }
 
 struct AudioThreadRuntime {
-    workers: Arc<super::workers::Workers>,
     cmd_rx: Receiver<AudioCommand>,
     output: OutputController,
     sessions: StreamingSessions,
@@ -98,7 +96,7 @@ impl AudioThreadRuntime {
                 .dsp_ctx
                 .maintain_eq_transition(&self.shared_state.settings_runtime);
             self.output.maintain_health();
-            // Callback-retired buffers and DSP chains are freed off-RT.
+            // Callback-retired buffers and streaming views are freed off-RT.
             self.shared_state.drain_retired_audio_resources();
             self.shared_state.stretch.reap(false);
             if self.sessions.maintain(|frame| {
@@ -148,7 +146,6 @@ impl AudioThreadRuntime {
         let replacing_track = matches!(command, AudioCommand::StopForLoad);
         let target_lufs = Cell::new(self.target_lufs);
         let context = SharedAudioCommandContext {
-            workers: &self.workers,
             shared_state: &self.shared_state,
             dsp_ctx: &self.dsp_ctx,
             loudness_state: &self.loudness_state,
@@ -180,7 +177,6 @@ impl AudioThreadRuntime {
 /// - WASAPI exclusive mode (Windows only)
 pub fn audio_thread_main(startup: AudioThreadStartup) {
     let AudioThreadStartup {
-        workers,
         streaming_reaper,
         cmd_rx,
         shared_state,
@@ -238,13 +234,11 @@ pub fn audio_thread_main(startup: AudioThreadStartup) {
     );
     let sessions = StreamingSessions::new(
         Arc::clone(&shared_state),
-        Arc::clone(&workers),
         Arc::clone(&loudness_state),
         replaygain_reference_lufs,
         streaming_reaper,
     );
     let mut runtime = AudioThreadRuntime {
-        workers,
         cmd_rx,
         output,
         sessions,

@@ -1,6 +1,9 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
+use sumi_application::processor::{DynamicLoudness, IirEqualizer};
+use sumi_bench::bench_gate;
+
 const CHANNELS: usize = 2;
 const SAMPLE_RATE: f64 = 48_000.0;
 const BLOCK_SIZE: usize = 64;
@@ -21,7 +24,13 @@ const LOUDNESS_BANDS: [(f64, f64, f64); LOUDNESS_BANDS_N] = [
 fn main() {
     let args = std::env::args().collect::<Vec<_>>();
     let quick = args.iter().any(|arg| arg == "--quick");
-    let enforce = args.iter().any(|arg| arg == "--enforce");
+    let bench_args = bench_gate::parse_report_check_args_or_exit(&args);
+    let candidate_regression_check = bench_args.candidate_regression_check;
+    if bench_args.gate_self_test {
+        bench_gate::gate_self_test().expect("gate self-test failed");
+        println!("bench_gate self_test=passed");
+        return;
+    }
     let iterations = if quick { 12 } else { 80 };
     let coeff_iterations = if quick { 80_000 } else { 600_000 };
     let frames = if quick { 12_000 } else { 48_000 };
@@ -31,31 +40,32 @@ fn main() {
 
     let eq_report = benchmark_eq(&corpus, iterations);
     println!(
-        "eq_flatten current={:.3} ns/sample legacy_vec_vec={:.3} ns/sample improvement={:.2}%",
-        eq_report.current_ns_per_sample,
+        "eq_flatten production={:.3} ns/sample flat_candidate={:.3} ns/sample legacy_reference={:.3} ns/sample candidate_improvement={:.2}%",
+        eq_report.production_ns_per_sample,
+        eq_report.candidate_ns_per_sample,
         eq_report.legacy_ns_per_sample,
-        eq_report.improvement_percent
+        eq_report.candidate_improvement_percent
     );
     println!(
-        "eq_settled_stereo_fast_delta current={:.3} ns/sample previous_flat={:.3} ns/sample improvement={:.2}%",
-        eq_report.current_ns_per_sample,
+        "eq_settled_stereo_fast_delta flat_candidate={:.3} ns/sample previous_flat_candidate={:.3} ns/sample improvement={:.2}%",
+        eq_report.candidate_ns_per_sample,
         eq_report.previous_flat_ns_per_sample,
         eq_report.previous_flat_improvement_percent
     );
-    if enforce {
+    if candidate_regression_check {
         assert!(
-            eq_report.improvement_percent >= 10.0,
+            eq_report.candidate_improvement_percent >= 10.0,
             "EQ flatten improvement below 10%: {:.2}%",
-            eq_report.improvement_percent
+            eq_report.candidate_improvement_percent
         );
     }
 
     let coeff_report = benchmark_coefficients(coeff_iterations);
     println!(
-        "dynamic_coeff_cache cached={:.3} ns/update legacy_trig={:.3} ns/update speedup={:.2}x",
+        "dynamic_coeff_cache cached_candidate={:.3} ns/update legacy_reference={:.3} ns/update candidate_speedup={:.2}x",
         coeff_report.cached_ns_per_update, coeff_report.legacy_ns_per_update, coeff_report.speedup
     );
-    if enforce {
+    if candidate_regression_check {
         assert!(
             coeff_report.speedup >= 4.0,
             "coefficient cache speedup below 4x: {:.2}x",
@@ -69,16 +79,17 @@ fn main() {
         DynamicLoudnessScenario::TransitioningLowVolume,
     );
     println!(
-        "dynamic_loudness_process_transitioning current={:.3} ns/sample legacy_trig={:.3} ns/sample improvement={:.2}%",
-        dl_transitioning_report.current_ns_per_sample,
+        "dynamic_loudness_process_transitioning production={:.3} ns/sample cached_candidate={:.3} ns/sample legacy_reference={:.3} ns/sample candidate_improvement={:.2}%",
+        dl_transitioning_report.production_ns_per_sample,
+        dl_transitioning_report.candidate_ns_per_sample,
         dl_transitioning_report.legacy_ns_per_sample,
-        dl_transitioning_report.improvement_percent
+        dl_transitioning_report.candidate_improvement_percent
     );
     println!(
-        "dynamic_loudness_active_index_transitioning candidate={:.3} ns/sample current={:.3} ns/sample improvement={:.2}%",
+        "dynamic_loudness_active_index_transitioning active_index_candidate={:.3} ns/sample cached_candidate={:.3} ns/sample improvement={:.2}%",
+        dl_transitioning_report.active_index_candidate_ns_per_sample,
         dl_transitioning_report.candidate_ns_per_sample,
-        dl_transitioning_report.current_ns_per_sample,
-        dl_transitioning_report.candidate_improvement_percent
+        dl_transitioning_report.active_index_improvement_percent
     );
 
     let dl_max_active_report = benchmark_dynamic_loudness(
@@ -87,16 +98,17 @@ fn main() {
         DynamicLoudnessScenario::MaxActiveSettled,
     );
     println!(
-        "dynamic_loudness_process_max_active current={:.3} ns/sample legacy_trig={:.3} ns/sample improvement={:.2}%",
-        dl_max_active_report.current_ns_per_sample,
+        "dynamic_loudness_process_max_active production={:.3} ns/sample cached_candidate={:.3} ns/sample legacy_reference={:.3} ns/sample candidate_improvement={:.2}%",
+        dl_max_active_report.production_ns_per_sample,
+        dl_max_active_report.candidate_ns_per_sample,
         dl_max_active_report.legacy_ns_per_sample,
-        dl_max_active_report.improvement_percent
+        dl_max_active_report.candidate_improvement_percent
     );
     println!(
-        "dynamic_loudness_active_index_max_active candidate={:.3} ns/sample current={:.3} ns/sample improvement={:.2}%",
+        "dynamic_loudness_active_index_max_active active_index_candidate={:.3} ns/sample cached_candidate={:.3} ns/sample improvement={:.2}%",
+        dl_max_active_report.active_index_candidate_ns_per_sample,
         dl_max_active_report.candidate_ns_per_sample,
-        dl_max_active_report.current_ns_per_sample,
-        dl_max_active_report.candidate_improvement_percent
+        dl_max_active_report.active_index_improvement_percent
     );
 
     let dl_identity_report = benchmark_dynamic_loudness(
@@ -105,32 +117,34 @@ fn main() {
         DynamicLoudnessScenario::IdentitySettled,
     );
     println!(
-        "dynamic_loudness_process_identity current={:.3} ns/sample legacy_trig={:.3} ns/sample improvement={:.2}%",
-        dl_identity_report.current_ns_per_sample,
-        dl_identity_report.legacy_ns_per_sample,
-        dl_identity_report.improvement_percent
-    );
-    println!(
-        "dynamic_loudness_active_index_identity candidate={:.3} ns/sample current={:.3} ns/sample improvement={:.2}%",
+        "dynamic_loudness_process_identity production={:.3} ns/sample cached_candidate={:.3} ns/sample legacy_reference={:.3} ns/sample candidate_improvement={:.2}%",
+        dl_identity_report.production_ns_per_sample,
         dl_identity_report.candidate_ns_per_sample,
-        dl_identity_report.current_ns_per_sample,
+        dl_identity_report.legacy_ns_per_sample,
         dl_identity_report.candidate_improvement_percent
     );
-    if enforce {
+    println!(
+        "dynamic_loudness_active_index_identity active_index_candidate={:.3} ns/sample cached_candidate={:.3} ns/sample improvement={:.2}%",
+        dl_identity_report.active_index_candidate_ns_per_sample,
+        dl_identity_report.candidate_ns_per_sample,
+        dl_identity_report.active_index_improvement_percent
+    );
+    if candidate_regression_check {
         assert!(
-            dl_max_active_report.improvement_percent >= 3.0,
+            dl_max_active_report.candidate_improvement_percent >= 3.0,
             "DynamicLoudness process improvement below 3%: {:.2}%",
-            dl_max_active_report.improvement_percent
+            dl_max_active_report.candidate_improvement_percent
         );
     }
 }
 
 #[derive(Debug)]
 struct EqReport {
-    current_ns_per_sample: f64,
+    production_ns_per_sample: f64,
+    candidate_ns_per_sample: f64,
     legacy_ns_per_sample: f64,
     previous_flat_ns_per_sample: f64,
-    improvement_percent: f64,
+    candidate_improvement_percent: f64,
     previous_flat_improvement_percent: f64,
 }
 
@@ -143,11 +157,12 @@ struct CoeffReport {
 
 #[derive(Debug)]
 struct ProcessReport {
-    current_ns_per_sample: f64,
-    legacy_ns_per_sample: f64,
+    production_ns_per_sample: f64,
     candidate_ns_per_sample: f64,
-    improvement_percent: f64,
+    legacy_ns_per_sample: f64,
+    active_index_candidate_ns_per_sample: f64,
     candidate_improvement_percent: f64,
+    active_index_improvement_percent: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -172,9 +187,23 @@ fn benchmark_eq(corpus: &[f64], iterations: usize) -> EqReport {
         corpus,
     );
 
+    let mut production = IirEqualizer::new(CHANNELS, SAMPLE_RATE);
+    production.set_all_bands(&gains, SAMPLE_RATE).unwrap();
+    production.set_enabled(true);
+    let mut silence = vec![0.0; CHANNELS * 2048];
+    production.process(&mut silence);
     let mut current = prepared_flat_eq(&gains);
     let mut legacy = prepared_legacy_eq(&gains);
     let mut previous_flat = prepared_flat_eq(&gains);
+
+    let production_duration = measure(
+        || {
+            let mut buffer = corpus.to_vec();
+            production.process(black_box(&mut buffer));
+            black_box(buffer[0])
+        },
+        iterations,
+    );
 
     let current_duration = measure(
         || {
@@ -208,10 +237,12 @@ fn benchmark_eq(corpus: &[f64], iterations: usize) -> EqReport {
     let legacy_ns_per_sample = nanos_per_unit(legacy_duration, samples);
     let previous_flat_ns_per_sample = nanos_per_unit(previous_flat_duration, samples);
     EqReport {
-        current_ns_per_sample,
+        production_ns_per_sample: nanos_per_unit(production_duration, samples),
+        candidate_ns_per_sample: current_ns_per_sample,
         legacy_ns_per_sample,
         previous_flat_ns_per_sample,
-        improvement_percent: (legacy_ns_per_sample - current_ns_per_sample) / legacy_ns_per_sample
+        candidate_improvement_percent: (legacy_ns_per_sample - current_ns_per_sample)
+            / legacy_ns_per_sample
             * 100.0,
         previous_flat_improvement_percent: (previous_flat_ns_per_sample - current_ns_per_sample)
             / previous_flat_ns_per_sample
@@ -281,6 +312,18 @@ fn benchmark_dynamic_loudness(
     configure_legacy_dynamic_scenario(&mut legacy, scenario);
     let mut candidate = CachedDynamicLoudness::new(CHANNELS, SAMPLE_RATE);
     configure_cached_dynamic_scenario(&mut candidate, scenario);
+    let mut production = prepared_production_dynamic_loudness(scenario);
+
+    let production_duration = measure(
+        || {
+            let mut buffer = corpus.to_vec();
+            production
+                .process(black_box(&mut buffer), CHANNELS)
+                .unwrap();
+            black_box(buffer[0])
+        },
+        iterations,
+    );
 
     let current_duration = measure(
         || {
@@ -310,11 +353,26 @@ fn benchmark_dynamic_loudness(
     );
 
     report_process_with_candidate(
+        production_duration,
         current_duration,
         legacy_duration,
         candidate_duration,
         corpus.len() * iterations,
     )
+}
+
+fn prepared_production_dynamic_loudness(scenario: DynamicLoudnessScenario) -> DynamicLoudness {
+    let mut processor = DynamicLoudness::new(CHANNELS, SAMPLE_RATE).unwrap();
+    processor.set_volume_db(match scenario {
+        DynamicLoudnessScenario::TransitioningLowVolume
+        | DynamicLoudnessScenario::MaxActiveSettled => -40.0,
+        DynamicLoudnessScenario::IdentitySettled => -15.0,
+    });
+    if !matches!(scenario, DynamicLoudnessScenario::TransitioningLowVolume) {
+        let mut silence = vec![0.0; CHANNELS * 48_000];
+        processor.process(&mut silence, CHANNELS).unwrap();
+    }
+    processor
 }
 
 fn configure_dynamic_scenario(
@@ -393,12 +451,8 @@ fn measure<T>(mut run: impl FnMut() -> T, iterations: usize) -> Duration {
     start.elapsed()
 }
 
-#[allow(dead_code)]
-fn report_process(current: Duration, legacy: Duration, samples: usize) -> ProcessReport {
-    report_process_with_candidate(current, legacy, current, samples)
-}
-
 fn report_process_with_candidate(
+    production: Duration,
     current: Duration,
     legacy: Duration,
     candidate: Duration,
@@ -408,12 +462,14 @@ fn report_process_with_candidate(
     let legacy_ns_per_sample = nanos_per_unit(legacy, samples);
     let candidate_ns_per_sample = nanos_per_unit(candidate, samples);
     ProcessReport {
-        current_ns_per_sample,
+        production_ns_per_sample: nanos_per_unit(production, samples),
+        candidate_ns_per_sample: current_ns_per_sample,
         legacy_ns_per_sample,
-        candidate_ns_per_sample,
-        improvement_percent: (legacy_ns_per_sample - current_ns_per_sample) / legacy_ns_per_sample
+        active_index_candidate_ns_per_sample: candidate_ns_per_sample,
+        candidate_improvement_percent: (legacy_ns_per_sample - current_ns_per_sample)
+            / legacy_ns_per_sample
             * 100.0,
-        candidate_improvement_percent: (current_ns_per_sample - candidate_ns_per_sample)
+        active_index_improvement_percent: (current_ns_per_sample - candidate_ns_per_sample)
             / current_ns_per_sample
             * 100.0,
     }

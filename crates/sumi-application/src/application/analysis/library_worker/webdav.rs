@@ -48,7 +48,7 @@ pub(in crate::application::analysis) fn scan_webdav_library(
     let webdav_cfg = data
         .app_db
         .load_webdav_source_config(source_key)
-        .map_err(AppError::Failed)?
+        .map_err(AppError::Database)?
         .map(|source| source.config)
         .ok_or_else(|| AppError::NotFound(format!("WebDAV source '{}' not found", source_key)))?;
 

@@ -17,36 +17,27 @@ impl QueueSession {
         intent: Option<u64>,
         deadline: Instant,
     ) -> Result<Self, AppError> {
-        let account = state
-            .app_db
-            .active_ncm_account()
-            .map_err(AppError::Failed)?;
-        let user_id = account.as_ref().map(|account| account.user_id);
+        let mut context = RequestContext::capture_account(state.clone(), deadline, false)?;
         let identity = NcmAccountIdentity {
-            user_id: user_id.and_then(|user| u64::try_from(user).ok()),
-            revision: state.online.account_revision.load(Ordering::Acquire),
+            user_id: context.user_id.and_then(|user| u64::try_from(user).ok()),
+            revision: context.revision,
         };
         if expected.is_some_and(|expected| expected != identity)
             || owner.is_some_and(|owner| Some(owner) != identity.user_id)
         {
-            return Err(AppError::Conflict("播放账号已变更".into()));
+            return Err(AppError::Conflict(
+                "The playback account has changed".into(),
+            ));
         }
-        Ok(Self(RequestContext {
-            state: state.clone(),
-            client: state.online.ncm_client.clone(),
-            cookie: account
-                .map(|account| account.cookie)
-                .filter(|cookie| !cookie.trim().is_empty()),
-            user_id,
-            revision: identity.revision,
-            playback_intent: intent,
-            deadline,
-        }))
+        context.playback_intent = intent;
+        Ok(Self(context))
     }
 
     pub(crate) fn check_current(&self) -> Result<(), AppError> {
         if self.0.state.online.account_revision.load(Ordering::Acquire) != self.0.revision {
-            return Err(AppError::Conflict("播放账号已变更".into()));
+            return Err(AppError::Conflict(
+                "The playback account has changed".into(),
+            ));
         }
         Ok(())
     }
@@ -70,4 +61,28 @@ pub(super) fn request(track: &OnlineQueueTrack) -> super::types::ResolveNcmTrack
         duration_secs: Some(track.duration_secs),
         artwork_url: track.artwork_url.clone(),
     }
+}
+
+pub(in crate::application) async fn resolve_catalog_track(
+    context: &RequestContext,
+    entry: &crate::application::catalog::CatalogTrack,
+) -> Result<super::types::ResolvedNcmTrack, AppError> {
+    let song_id = entry.id;
+    super::ncm_id(song_id)?;
+    resolution::resolve(
+        context,
+        super::types::ResolveNcmTrackRequest {
+            song_id,
+            level: None,
+            failed_source: None,
+            source_page_url: format!("https://music.163.com/song?id={}", song_id.local()),
+            title: Some(entry.title.clone()),
+            artist: Some(entry.artist_names()),
+            album: Some(entry.album_name().to_owned()),
+            duration_secs: entry.duration_secs,
+            artwork_url: entry.artwork_url.clone(),
+        },
+        false,
+    )
+    .await
 }

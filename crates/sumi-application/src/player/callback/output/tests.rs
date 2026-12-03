@@ -4,8 +4,8 @@ use crate::player::callback::{audio_callback_lockfree, CallbackScratch};
 use crate::player::callback::{
     AUDIO_PROCESS_BUFFER_FRAMES, AUDIO_RESAMPLE_BUFFER_FRAMES, MIN_RESAMPLE_SOURCE_FRAMES,
 };
-use crate::player::{DspContextParameters, LockfreeDspContext};
 use crate::processor::*;
+use std::sync::atomic::Ordering;
 
 #[test]
 fn callback_scratch_preallocates_hot_path_buffers() {
@@ -332,51 +332,6 @@ fn disabled_final_shaper_with_resampler_skips_final_buffer() {
 
     assert_eq!(out, vec![0.1, 0.2, 0.3, 0.4]);
     assert_eq!(scratch.output.final_output.len(), 0);
-}
-
-#[test]
-fn test_dsp_rebuild_swaps_prebuilt_chain() {
-    let shared = SharedState::new();
-    let dsp_context = LockfreeDspContext::from_params(DspContextParameters::default());
-    let (initial, _initial_control) = dsp_context
-        .build_dsp_chain(2, 44100)
-        .expect("initial dsp chain");
-    let (rebuilt, _rebuilt_control) = dsp_context
-        .build_dsp_chain(1, 48000)
-        .expect("rebuilt dsp chain");
-    shared
-        .dsp
-        .pending_dsp_chain
-        .push(rebuilt)
-        .unwrap_or_else(|_| panic!("pending DSP chain slot should be empty"));
-    shared.dsp.dsp_needs_rebuild.store(true, Ordering::Relaxed);
-
-    let loudness = Arc::new(AtomicLoudnessState::default());
-    let (tx, _rx) = crossbeam::channel::bounded(16);
-    let mut out = vec![0.0f32; 8];
-    let mut chain = initial;
-    let mut scratch = CallbackScratch::new(1);
-    let mut final_noise_shaper =
-        FinalNoiseShaper::new(1, 44100, Arc::new(AtomicNoiseShaperParams::new()))
-            .expect("final noise shaper");
-
-    audio_callback_lockfree(
-        &mut out,
-        crate::player::CallbackContext {
-            shared: &shared,
-            dsp_chain: &mut chain,
-            final_noise_shaper: Some(&mut final_noise_shaper),
-            loudness_state: &loudness,
-            spectrum_tx: &tx,
-            channels: 1,
-            resampler: &mut None,
-            scratch: &mut scratch,
-        },
-    );
-
-    assert_eq!(chain.len(), 8);
-    assert!(!shared.dsp.dsp_needs_rebuild.load(Ordering::Relaxed));
-    assert!(shared.dsp.pending_dsp_chain.is_empty());
 }
 
 fn run_capacity_probe(

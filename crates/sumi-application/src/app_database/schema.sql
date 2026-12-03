@@ -63,14 +63,6 @@ CREATE TABLE cue_tracks (
     UNIQUE (cue_id, track_number)
 );
 
-CREATE TABLE device_configs (
-    profile_key     TEXT PRIMARY KEY,
-    device_id        INTEGER,
-    exclusive_mode   INTEGER NOT NULL DEFAULT 0,
-    updated_at       INTEGER NOT NULL,
-    last_seen_at     INTEGER NOT NULL
-);
-
 CREATE TABLE download_jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     track_id TEXT NOT NULL,
@@ -88,12 +80,6 @@ CREATE TABLE downloaded_files (
     track_id TEXT NOT NULL,
     quality TEXT NOT NULL,
     fingerprint TEXT NOT NULL
-);
-
-CREATE TABLE dsp_configs (
-    config_key    TEXT PRIMARY KEY,
-    payload_json  TEXT NOT NULL,
-    updated_at    INTEGER NOT NULL
 );
 
 CREATE TABLE library_root_memberships (

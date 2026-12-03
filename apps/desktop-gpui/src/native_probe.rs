@@ -2,12 +2,14 @@
 //! there is no socket, polling timer, fake player, or production transport path.
 mod arguments;
 mod commands;
+pub(crate) mod fixtures;
 pub use arguments::{arguments, no_activate_requested};
 
 use anyhow::{Context, Result, bail, ensure};
 use gpui_kit::{App, WeakEntity, Window};
 use serde::Deserialize;
 use serde_json::{Value, json};
+
 use std::{
     io::Read,
     path::PathBuf,
@@ -144,20 +146,20 @@ enum Command {
         settings: Box<sumi_application::config::EngineSettingsUpdate>,
     },
     DownloadSettings {
-        change: sumi_application::application::downloads::SettingsChange,
+        change: sumi_application::download::SettingsChange,
     },
     DownloadEnqueue {
-        tracks: Vec<sumi_application::application::downloads::DownloadTrack>,
+        tracks: Vec<sumi_application::download::DownloadTrack>,
         quality: Option<sumi_application::stream_quality::QualityPreference>,
     },
     DownloadPage {
-        filter: sumi_application::application::downloads::Filter,
+        filter: sumi_application::download::Filter,
         offset: usize,
         limit: usize,
     },
     DownloadAction {
         id: i64,
-        action: sumi_application::application::downloads::Action,
+        action: sumi_application::download::Action,
     },
     DownloadClear,
     DownloadProgress,
@@ -196,6 +198,9 @@ enum Command {
     Lyrics,
     Scan {
         path: String,
+    },
+    ScanStatus {
+        task_id: u64,
     },
     Queue {
         media_ids: Vec<String>,
@@ -331,7 +336,7 @@ static PLAYLIST: Mutex<Option<String>> = Mutex::new(None);
 const PLAYLIST_NAME: &str = "本地探针歌单";
 
 /// A routed view's data state, reported by `Inspect` so captures wait for settled content.
-/// Views implement it through `probe_content!`.
+/// Implemented only by feature-gated view adapters.
 pub(crate) trait Content {
     /// `(loading, failed, populated)`
     fn content(&self, cx: &App) -> (bool, bool, bool);
@@ -380,17 +385,17 @@ fn visual(
     if !matches!(&action, VisualAction::Inspect { .. }) {
         player.update(cx, |view, cx| view.dismiss_toolbox(window, cx));
     }
-    let crate::shell::ProbeViews {
+    let crate::shell::probe::ProbeViews {
         account,
         cloud,
         liked,
         search,
         online,
-    } = shell.read(cx).probe_views();
+    } = crate::shell::probe::views(shell.read(cx));
     match action {
-        VisualAction::PlaybackSpeed { open } => {
-            player.update(cx, |view, cx| view.probe_speed(open, window, cx))
-        }
+        VisualAction::PlaybackSpeed { open } => player.update(cx, |view, cx| {
+            crate::player::probe::speed(view, open, window, cx)
+        }),
         VisualAction::RowMenuFixture {
             route,
             artwork_key,
@@ -401,35 +406,53 @@ fn visual(
                 "row fixtures require offline proxy"
             );
             match route.as_str() {
-                "cloud" => cloud.update(cx, |view, cx| view.probe_row_menu(artwork_key, cx)),
-                "liked" => liked.update(cx, |view, cx| view.probe_row_menu(artwork_key, cx)),
-                "online" => {
-                    online.update(cx, |view, cx| view.probe_row_menu(artwork_key, owned, cx))
-                }
+                "cloud" => cloud
+                    .context("cloud page has not been opened")?
+                    .update(cx, |view, cx| {
+                        crate::cloud::probe::row_menu(view, artwork_key, window, cx)
+                    }),
+                "liked" => liked
+                    .context("liked page has not been opened")?
+                    .update(cx, |view, cx| {
+                        crate::liked::probe::row_menu(view, artwork_key, window, cx)
+                    }),
+                "online" => online
+                    .context("online page has not been opened")?
+                    .update(cx, |view, cx| {
+                        crate::online::probe::row_menu(view, artwork_key, owned, window, cx)
+                    }),
                 _ => bail!("Unsupported row fixture route"),
             }
         }
         VisualAction::SearchResultsFixture { artwork_cache_keys } => search
+            .context("search page has not been opened")?
             .update(cx, |view, cx| {
-                view.probe_results_fixture(artwork_cache_keys, cx)
+                crate::search::probe::results_fixture(view, artwork_cache_keys, cx)
             }),
-        VisualAction::LoadMore => search.update(cx, |view, cx| view.probe_load_more(cx)),
-        VisualAction::ScrollResultsToEnd => {
-            search.update(cx, |view, cx| view.probe_scroll_results_to_end(window, cx))
-        }
-        VisualAction::OnlineLoadMore => online.update(cx, |view, cx| view.probe_load_more(cx)),
+        VisualAction::LoadMore => search
+            .context("search page has not been opened")?
+            .update(cx, crate::search::probe::load_more),
+        VisualAction::ScrollResultsToEnd => search
+            .context("search page has not been opened")?
+            .update(cx, |view, cx| {
+                crate::search::probe::scroll_results_to_end(view, window, cx)
+            }),
+        VisualAction::OnlineLoadMore => online
+            .context("online page has not been opened")?
+            .update(cx, crate::online::probe::load_more),
         VisualAction::Inspect { route } => {
-            let mut state = shell.read(cx).probe_state(route, cx);
+            let mut state = crate::shell::probe::state(shell.read(cx), route, cx);
             if state["route"]
                 .as_str()
                 .is_some_and(|route| route.starts_with("Search("))
             {
-                state["search"] = search.read(cx).probe_results();
+                state["search"] = search.as_ref().map_or(Value::Null, |view| {
+                    crate::search::probe::results(view.read(cx))
+                });
             }
-            state["online"] = shell.read(cx).probe_online(cx);
-            let (full, queue) = player.read(cx).probe_surfaces();
-            state["settings_category"] = settings.read(cx).probe_category().into();
-            state["settings_cache"] = settings.read(cx).probe_cache(cx);
+            let (full, queue) = crate::player::probe::surfaces(player.read(cx));
+            state["settings_category"] = crate::settings::probe::category(settings.read(cx)).into();
+            state["settings_cache"] = crate::settings::probe::cache(settings.read(cx), cx);
             state["menu"] = crate::menu::probe::snapshot(window, cx);
             state["scale_factor"] = window.scale_factor().into();
             state["image_effects"] = window.image_effect_stats().map(|s| json!({
@@ -440,10 +463,10 @@ fn visual(
                 "kernel_builds": s.kernel_builds,
                 "live_working_bytes": s.live_working_bytes,
             })).unwrap_or(Value::Null);
-            state["feedback"] = crate::feedback::probe_snapshot(cx);
+            state["feedback"] = crate::feedback::probe::snapshot(cx);
             state["full_player"] = full.into();
             state["queue"] = queue.into();
-            state["desktop_lyrics_hwnd"] = crate::desktop_lyrics::probe_window(cx).into();
+            state["desktop_lyrics_hwnd"] = crate::desktop_lyrics::probe::window(cx).into();
             return Ok(state);
         }
         VisualAction::Navigate { route } => {
@@ -525,21 +548,21 @@ fn visual(
             let route = crate::navigation::Route::Playlist(playlist);
             shell.update(cx, |shell, cx| shell.navigate(route, window, cx))
         }
-        VisualAction::Account { open } => {
-            account.update(cx, |view, cx| view.probe_open(open, window, cx))
-        }
-        VisualAction::CloudUpload { open } => {
-            cloud.update(cx, |view, cx| view.probe_upload(open, window, cx))
-        }
-        VisualAction::LikedOnline => {
-            liked.update(cx, |view, cx| view.probe_select_online(window, cx))
-        }
+        VisualAction::Account { open } => account.update(cx, |view, cx| {
+            crate::account::probe::open(view, open, window, cx)
+        }),
+        VisualAction::CloudUpload { open } => cloud
+            .context("cloud page has not been opened")?
+            .update(cx, |view, cx| {
+                crate::cloud::probe::upload(view, open, window, cx)
+            }),
+        VisualAction::LikedOnline => liked
+            .context("liked page has not been opened")?
+            .update(cx, |view, cx| {
+                crate::liked::probe::select_online(view, window, cx)
+            }),
         VisualAction::Settings { category } => {
-            ensure!(
-                category < crate::settings::category_count(),
-                "Unknown settings category"
-            );
-            let category = crate::settings::Category::from_index(category)
+            let category = crate::settings::probe::category_from_index(category)
                 .context("Unknown settings category")?;
             settings.update(cx, |view, cx| view.open_category(category, window, cx))
         }
@@ -547,7 +570,7 @@ fn visual(
             crate::preferences::change(cx, |preferences| preferences.locale = locale);
         }
         VisualAction::MenuFixture { x, y } => crate::menu::probe::open(x, y, window, cx),
-        VisualAction::FeedbackFixture { index } => crate::feedback::probe_report(index, cx),
+        VisualAction::FeedbackFixture { index } => crate::feedback::probe::report(index, cx),
         VisualAction::WindowVisibility { shown } => crate::actions::dispatch(
             if shown {
                 crate::actions::Action::ShowWindow
@@ -557,12 +580,12 @@ fn visual(
             cx,
         ),
         VisualAction::Queue { open } => player.update(cx, |view, cx| {
-            if view.probe_surfaces().1 != open {
+            if crate::player::probe::surfaces(view).1 != open {
                 view.toggle_queue(window, cx);
             }
         }),
         VisualAction::FullPlayer { open } => player.update(cx, |view, cx| {
-            if view.probe_surfaces().0 != open {
+            if crate::player::probe::surfaces(view).0 != open {
                 view.show_player(open, window, cx);
             }
         }),
@@ -670,4 +693,23 @@ pub fn start(
         }))?,
     )?;
     Ok(())
+}
+
+/// Own the UI receiver for the application lifetime, outside product views/client state.
+struct UiDriver {
+    _task: gpui_kit::Task<()>,
+}
+impl gpui_kit::Global for UiDriver {}
+
+pub(crate) fn connect(
+    receiver: Option<async_channel::Receiver<crate::actions::Action>>,
+    cx: &mut App,
+) {
+    let Some(receiver) = receiver else { return };
+    let task = cx.spawn(async move |cx| {
+        while let Ok(action) = receiver.recv().await {
+            cx.update(|cx| crate::actions::dispatch(action, cx));
+        }
+    });
+    cx.set_global(UiDriver { _task: task });
 }

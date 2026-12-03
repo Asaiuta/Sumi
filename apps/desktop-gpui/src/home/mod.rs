@@ -5,7 +5,7 @@ mod view;
 
 use crate::{
     latest_request::LatestRequest,
-    model::Library,
+    local_catalog::Library,
     navigation::Navigate,
     service_adapter::{Client, Command},
 };
@@ -14,6 +14,7 @@ use rand::seq::SliceRandom;
 use std::sync::Arc;
 
 pub struct HomeView {
+    account: Entity<crate::account::AccountView>,
     client: Arc<Client>,
     active: bool,
     library: Arc<Library>,
@@ -33,12 +34,16 @@ pub struct HomeView {
     scroll: ScrollHandle,
     _updates: Task<()>,
     _summary_updates: Task<()>,
-    _accounts: Task<()>,
+    _accounts: Subscription,
 }
 impl EventEmitter<Navigate> for HomeView {}
 
 impl HomeView {
-    pub fn new(client: Arc<Client>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        client: Arc<Client>,
+        account: Entity<crate::account::AccountView>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let updates = client
             .updates
             .subscribe(crate::updates::CATALOG | crate::updates::COVERS);
@@ -57,17 +62,19 @@ impl HomeView {
                 this.load_stats(cx);
             }
         });
-        let accounts = client.updates.subscribe(crate::updates::ACCOUNTS);
-        let accounts_task = crate::updates::observe(accounts, cx, |this, cx| {
-            this.sync_account();
-            this.load_feed(cx);
-            this.load_hero(cx);
-            cx.notify();
+        let accounts_task = cx.subscribe(&account, |this, _, _: &crate::account::Changed, cx| {
+            this.sync_account(cx);
+            if this.active {
+                this.load_feed(cx);
+                this.load_hero(cx);
+                cx.notify();
+            }
         });
         Self {
+            account,
             client,
             active: false,
-            library: Arc::new(crate::model::empty_library()),
+            library: Arc::new(crate::local_catalog::empty_library()),
             hero: vec![],
             online_hero: None,
             hero_lane: Default::default(),
@@ -98,14 +105,14 @@ impl HomeView {
             }
             self.stats_lane.replace(());
             self.load_stats(cx);
-            self.sync_account();
+            self.sync_account(cx);
             self.hero_lane.replace(());
             self.load_hero(cx);
             self.feed.activate();
             self.load_feed(cx);
             cx.notify();
         } else {
-            self.library = Arc::new(crate::model::empty_library());
+            self.library = Arc::new(crate::local_catalog::empty_library());
             self.hero.clear();
             self.online_hero = None;
             self.hero_lane.invalidate();
@@ -208,14 +215,8 @@ impl HomeView {
             });
         }));
     }
-    fn sync_account(&mut self) {
-        // Read only the coalesced domain revision; no account/database I/O on UI.
-        let revision = self
-            .client
-            .services
-            .subscribe()
-            .ok()
-            .map(|s| s.initial.accounts);
+    fn sync_account(&mut self, cx: &App) {
+        let revision = Some(self.account.read(cx).revision());
         if revision != self.account_revision {
             self.account_revision = revision;
             self.feed.account_changed(self.active);
@@ -241,7 +242,7 @@ impl HomeView {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.feed_task = None;
-                this.sync_account();
+                this.sync_account(cx);
                 if this.feed.finish(generation, result) {
                     cx.notify();
                 }

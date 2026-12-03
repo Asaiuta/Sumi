@@ -1,7 +1,7 @@
 use super::{
-    CatalogCollectionPage, CatalogError, CatalogKind, CatalogPage, CatalogPageRequest,
-    CatalogPosition, CatalogQuery, CollectionContinuation, CollectionQuery, Continuation, Provider,
-    ResolvedCatalogStream,
+    catalog_error, CatalogCollectionPage, CatalogError, CatalogKind, CatalogPage,
+    CatalogPageRequest, CatalogPosition, CatalogQuery, CollectionContinuation, CollectionQuery,
+    Continuation, Provider, ResolvedCatalogStream,
 };
 use crate::application::{
     jobs::{Cancellation, Ticket},
@@ -70,7 +70,12 @@ impl CatalogService {
             ));
         }
 
-        self.search_provider_page(request, cancel, Endpoints::production())
+        self.search_provider_page(
+            request,
+            cancel,
+            Endpoints::production(),
+            http::http_client().clone(),
+        )
     }
 
     pub fn collection_page(
@@ -90,27 +95,13 @@ impl CatalogService {
         let deadline = std::time::Instant::now() + REQUEST_DEADLINE;
         let client = http::http_client().clone();
         state.online.jobs.spawn_drain(async move {
-            let result = run_catalog_fetch(
+            run_catalog_fetch(
                 &owned.closing,
                 &cancel,
                 deadline,
                 super::collection_service::fetch_page(&client, request),
             )
-            .await;
-            let commit_state = Arc::clone(&owned);
-            owned
-                .control
-                .submit_wait(move || {
-                    commit_state.closing.check()?;
-                    cancel.check()?;
-                    if std::time::Instant::now() >= deadline {
-                        return Err(AppError::Timeout("Catalog request timed out".into()));
-                    }
-                    result
-                })
-                .await?
-                .result()
-                .await
+            .await
         })
     }
 
@@ -190,41 +181,19 @@ impl CatalogService {
         request: CatalogPageRequest,
         cancel: Cancellation,
         endpoints: Endpoints,
+        client: Client,
     ) -> Result<Ticket<CatalogPage>, AppError> {
         let state = self.0.state()?;
         let owned = Arc::clone(&state);
         let deadline = std::time::Instant::now() + REQUEST_DEADLINE;
-        let client = http::http_client().clone();
-        let query = request.query().clone();
         state.online.jobs.spawn_drain(async move {
-            let result = run_catalog_fetch(
+            run_catalog_fetch(
                 &owned.closing,
                 &cancel,
                 deadline,
                 fetch_page(&client, request, &endpoints),
             )
-            .await;
-
-            let submit_state = Arc::clone(&owned);
-            let commit_state = Arc::clone(&owned);
-            submit_state
-                .control
-                .submit_wait(move || {
-                    commit_state.closing.check()?;
-                    cancel.check()?;
-                    if std::time::Instant::now() >= deadline {
-                        return Err(AppError::Timeout("Catalog request timed out".into()));
-                    }
-                    if query.account_revision().is_some() {
-                        return Err(AppError::Conflict(
-                            "Provider account state changed during catalog request".into(),
-                        ));
-                    }
-                    result
-                })
-                .await?
-                .result()
-                .await
+            .await
         })
     }
 }
@@ -240,6 +209,11 @@ async fn run_catalog_fetch<T>(
         _ = closing.cancelled() => Err(AppError::Cancelled),
         _ = cancel.cancelled() => Err(AppError::Cancelled),
         result = tokio::time::timeout_at(deadline.into(), request) => {
+            closing.check()?;
+            cancel.check()?;
+            if std::time::Instant::now() >= deadline {
+                return Err(AppError::Timeout("Catalog request timed out".into()));
+            }
             result.map_err(|_| AppError::Timeout("Catalog request timed out".into()))?
         }
     }
@@ -434,17 +408,6 @@ async fn fetch_kugou_collection_search(
     super::parsers::parse_kugou_page(request, &payload).map_err(catalog_error)
 }
 
-fn catalog_error(error: CatalogError) -> AppError {
-    let message = error.to_string();
-    match error {
-        CatalogError::EmptyKeywords | CatalogError::InvalidPageSize => {
-            AppError::InvalidInput(message)
-        }
-        CatalogError::ContinuationMismatch => AppError::Conflict(message),
-        _ => AppError::Upstream(message),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,9 +426,13 @@ mod tests {
             crate::application::test_support::serve_http_once(200, response_body);
         let query =
             CatalogQuery::new(Provider::Qq, CatalogKind::Track, "周杰伦", 50, 1, None).unwrap();
-        let page = fetch_qq_page(http::http_client(), query.first_page(), &endpoint)
-            .await
-            .unwrap();
+        let page = fetch_qq_page(
+            &Client::builder().no_proxy().build().unwrap(),
+            query.first_page(),
+            &endpoint,
+        )
+        .await
+        .unwrap();
         let request = String::from_utf8(server.join().unwrap()).unwrap();
         let (headers, body) = request.split_once("\r\n\r\n").unwrap();
 
@@ -498,9 +465,13 @@ mod tests {
         };
         let query =
             CatalogQuery::new(Provider::Kugou, CatalogKind::Track, "empty", 20, 1, None).unwrap();
-        let page = fetch_page(http::http_client(), query.first_page(), &endpoints)
-            .await
-            .unwrap();
+        let page = fetch_page(
+            &Client::builder().no_proxy().build().unwrap(),
+            query.first_page(),
+            &endpoints,
+        )
+        .await
+        .unwrap();
         server.join().unwrap();
         assert!(page.entries.is_empty());
         assert!(page.continuation.is_none());
@@ -521,9 +492,13 @@ mod tests {
         };
         let query =
             CatalogQuery::new(Provider::Kugou, CatalogKind::Track, "song", 20, 1, None).unwrap();
-        let page = fetch_page(http::http_client(), query.first_page(), &endpoints)
-            .await
-            .unwrap();
+        let page = fetch_page(
+            &Client::builder().no_proxy().build().unwrap(),
+            query.first_page(),
+            &endpoints,
+        )
+        .await
+        .unwrap();
         mobile_server.join().unwrap();
         legacy_server.join().unwrap();
         assert_eq!(page.entries.len(), 1);
@@ -542,7 +517,12 @@ mod tests {
         let query =
             CatalogQuery::new(Provider::Kugou, CatalogKind::Track, "song", 20, 1, None).unwrap();
         assert!(matches!(
-            fetch_page(http::http_client(), query.first_page(), &endpoints).await,
+            fetch_page(
+                &Client::builder().no_proxy().build().unwrap(),
+                query.first_page(),
+                &endpoints
+            )
+            .await,
             Err(AppError::RateLimited(_))
         ));
         server.join().unwrap();
@@ -608,7 +588,12 @@ mod tests {
             ("429 Too Many Requests", false),
         ] {
             let (endpoint, server) = serve_one("", status);
-            let result = fetch_qq_page(http::http_client(), query.first_page(), &endpoint).await;
+            let result = fetch_qq_page(
+                &Client::builder().no_proxy().build().unwrap(),
+                query.first_page(),
+                &endpoint,
+            )
+            .await;
             server.join().unwrap();
             if unauthorized {
                 assert!(matches!(result, Err(AppError::Unauthorized(_))));
@@ -616,6 +601,76 @@ mod tests {
                 assert!(matches!(result, Err(AppError::RateLimited(_))));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn ready_fetch_still_observes_cancellation_and_deadline() {
+        let closing = Cancellation::default();
+        let cancel = Cancellation::default();
+        let result = run_catalog_fetch(
+            &closing,
+            &cancel,
+            std::time::Instant::now() + Duration::from_secs(1),
+            async {
+                cancel.cancel();
+                Ok(())
+            },
+        )
+        .await;
+        assert!(matches!(result, Err(AppError::Cancelled)));
+        let result = run_catalog_fetch(
+            &closing,
+            &Cancellation::default(),
+            std::time::Instant::now(),
+            async { Ok(()) },
+        )
+        .await;
+        assert!(matches!(result, Err(AppError::Timeout(_))));
+    }
+
+    #[test]
+    fn anonymous_search_finishes_while_control_lane_is_occupied() {
+        use crate::application::{AppOptions, AppRuntime};
+        let root =
+            std::env::temp_dir().join(format!("sumi-catalog-control-{}", rand::random::<u64>()));
+        let (owner, app) = AppRuntime::start(AppOptions::in_directory(&root)).unwrap();
+        let state = app.state().unwrap();
+        let (release, proceed) = std::sync::mpsc::channel();
+        let held = state
+            .control
+            .submit(move || {
+                proceed.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let (endpoint, server) = serve_one("{\"data\":{\"total\":0,\"info\":[]}}", "200 OK");
+        let endpoints = Endpoints {
+            qq_search: String::new(),
+            kugou_mobile_search: endpoint,
+            kugou_legacy_search: String::new(),
+            kugou_gateway: String::new(),
+        };
+        let query =
+            CatalogQuery::new(Provider::Kugou, CatalogKind::Track, "empty", 20, 1, None).unwrap();
+        let ticket = CatalogService::new(app.clone())
+            .search_provider_page(
+                query.first_page(),
+                Cancellation::default(),
+                endpoints,
+                Client::builder().no_proxy().build().unwrap(),
+            )
+            .unwrap();
+        let (done, result) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn(move || done.send(ticket.blocking_result()).unwrap());
+        let completed = result.recv_timeout(Duration::from_secs(3));
+        release.send(()).unwrap();
+        assert!(completed.unwrap().unwrap().entries.is_empty());
+        waiter.join().unwrap();
+        held.blocking_result().unwrap();
+        server.join().unwrap();
+        drop(state);
+        owner.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn serve_one(body: &str, status: &str) -> (String, thread::JoinHandle<()>) {

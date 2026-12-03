@@ -40,6 +40,7 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> SettingsFile<T> {
         self.value.lock().clone()
     }
 
+    #[cfg(test)]
     pub(crate) fn update(&self, next: T, apply: impl FnOnce(&T)) -> Result<T, String> {
         self.change(
             |value| {

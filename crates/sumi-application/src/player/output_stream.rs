@@ -1086,19 +1086,24 @@ mod tests {
                     spectrum_tx: &spectrum_tx,
                 };
                 // No chain exists yet, as at runtime startup. The first stream
-                // must adopt both control parameters and the merged IR/FIR.
+                // must adopt its control parameters and FIR EQ kernel.
                 // Isolate the known linear gains from other effects' defaults.
                 dsp_ctx.saturation_params.set_enabled(false);
                 dsp_ctx.crossfeed_params.set_enabled(false);
                 dsp_ctx.dynamic_loudness_params.set_enabled(false);
                 dsp_ctx.limiter_params.set_enabled(false);
                 dsp_ctx.volume_params.set_volume(0.5);
-                dsp_ctx
-                    .set_external_ir_convolver(&vec![0.25; channels], channels)
-                    .expect("pre-play IR");
-                dsp_ctx
-                    .set_fir_convolver(&vec![0.5; channels], channels)
-                    .expect("pre-play FIR");
+                dsp_ctx.begin_eq_transition(
+                    super::super::dsp::EqTransitionRequest {
+                        request_id: 1,
+                        ir_data: Some(vec![0.25; channels]),
+                        channels,
+                        gains: [0.; 10],
+                        iir_enabled: false,
+                        preamp_gain: 1.,
+                    },
+                    &shared.settings_runtime,
+                );
                 let mut chain =
                     build_dsp_chain(channels, source_rate, &context).expect("first stream chain");
                 let mut samples = vec![0.5; 512 * channels];
@@ -1107,11 +1112,11 @@ mod tests {
                     let progress = chain.process(&mut samples, channels).expect("DSP process");
                     assert_eq!(progress.produced_frames(), 512);
                 }
-                // 0.5 input * 0.5 volume * 0.25 IR * 0.5 FIR. Checking the
+                // 0.5 input * 0.5 volume * 0.25 IR. Checking the
                 // signal catches a missing registration or wrong rate domain,
                 // both of which can silently bypass convolution without errors.
                 assert!(
-                    samples.iter().all(|sample| (sample - 0.03125).abs() < 1e-6),
+                    samples.iter().all(|sample| (sample - 0.0625).abs() < 1e-6),
                     "{channels} channels at {source_rate} Hz: {}",
                     samples[0]
                 );

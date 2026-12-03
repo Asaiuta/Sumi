@@ -68,7 +68,7 @@ impl AnalysisService {
             let root = owned
                 .app_db
                 .library_root(root_id)
-                .map_err(AppError::Failed)?
+                .map_err(AppError::Database)?
                 .ok_or_else(|| AppError::NotFound("Library root not found".into()))?;
             // Persisted identity is authoritative: reclassifying a stored DAV
             // path could normalize an older spelling into a different root ID.
@@ -101,7 +101,7 @@ fn admit_scan(
         let source = owned
             .app_db
             .load_webdav_source_config(key)
-            .map_err(AppError::Failed)?
+            .map_err(AppError::Database)?
             .ok_or_else(|| {
                 AppError::InvalidInput(format!("WebDAV source '{key}' was not found"))
             })?;
@@ -127,7 +127,7 @@ fn admit_scan(
     let existing = owned
         .app_db
         .library_root_by_identity(root.source_kind(), root.source_key(), root.path())
-        .map_err(AppError::Failed)?;
+        .map_err(AppError::Database)?;
     let scanning = existing
         .as_ref()
         .is_some_and(|existing| owned.library_scans.running(existing.root_id));
@@ -144,7 +144,7 @@ fn admit_scan(
                 LibraryRootScanStatus::Queued
             },
         )
-        .map_err(AppError::Failed)?;
+        .map_err(AppError::Database)?;
     if existing.is_none() {
         owned.library_watch.changed.notify_one();
     }
@@ -179,7 +179,7 @@ fn admit_scan(
                         None,
                         None,
                     )
-                    .map_err(AppError::Failed)?;
+                    .map_err(AppError::Database)?;
             }
             return Err(error);
         }
@@ -241,7 +241,7 @@ fn admit_scan(
                     None,
                     None,
                 )
-                .map_err(AppError::Failed)?;
+                .map_err(AppError::Database)?;
         }
         return Err(error);
     }
@@ -282,7 +282,7 @@ fn run_scan(
                         Some(started_at),
                         None,
                     )
-                    .map_err(AppError::Failed)?;
+                    .map_err(AppError::Database)?;
                 owned
                     .analysis_tasks
                     .update(id, TaskStatus::Scanning, None, None)?;
@@ -296,7 +296,7 @@ fn run_scan(
     let cue_encoding = state
         .app_db
         .library_root(root_id)
-        .map_err(AppError::Failed)?
+        .map_err(AppError::Database)?
         .and_then(|root| crate::cue_sheet::CueTextEncoding::parse(&root.cue_encoding))
         .unwrap_or_default();
     match root {
@@ -362,7 +362,7 @@ pub(super) fn finalize_scan(
                         .app_db
                         .finalize_library_root_scan(root_id, id, now_epoch_secs())
                 }
-                .map_err(AppError::Failed)?;
+                .map_err(AppError::Database)?;
                 crate::application::playback::queue_order::reconcile_runtime_after_library_cleanup(
                     &owned,
                     &finalize.cleanup,

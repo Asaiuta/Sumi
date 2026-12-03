@@ -6,14 +6,12 @@ mod subscription;
 mod view;
 use crate::{
     latest_request::LatestRequest,
+    modal::FocusRestore,
     navigation::{Navigate, Route},
     service_adapter::Client,
 };
 use data::{CollectionKind, CollectionRoute, Detail, DetailRoute, PageRequest};
-use gpui_kit::{
-    component::input::{InputEvent, InputState},
-    *,
-};
+use gpui_kit::{component::input::InputState, *};
 use std::sync::Arc;
 
 enum Request {
@@ -36,7 +34,6 @@ pub struct OnlineView {
     row_actions: Entity<crate::list_actions::ListActions>,
     active: bool,
     selection: crate::selection::Selection<sumi_application::TrackId>,
-    picker: Entity<crate::playlist_picker::PlaylistPicker>,
     editor: Entity<editor::Editor>,
     _editor: Subscription,
     client: Arc<Client>,
@@ -44,7 +41,6 @@ pub struct OnlineView {
     collection_generation: u64,
     detail: Option<Detail>,
     input: Entity<InputState>,
-    query: String,
     visible: Arc<Vec<usize>>,
     filter: Entity<crate::track_filter::TrackFilter>,
     album_layout: Arc<crate::track_filter::album::Layout>,
@@ -58,7 +54,7 @@ pub struct OnlineView {
     fetch: Option<Task<()>>,
     description_open: bool,
     description_focus: FocusHandle,
-    description_restore: Option<FocusHandle>,
+    description_restore: FocusRestore,
     play_all_after_load: Option<PendingCatalogPlayback>,
     prepare: Option<Task<()>>,
     subscription: Option<Task<()>>,
@@ -70,77 +66,8 @@ pub struct OnlineView {
     _accounts: Task<()>,
 }
 impl EventEmitter<Navigate> for OnlineView {}
-probe_content!(OnlineView, |view| (
-    view.loading,
-    view.error.is_some(),
-    view.detail.is_some()
-));
+
 impl OnlineView {
-    #[cfg(all(windows, feature = "native-probe"))]
-    pub(crate) fn probe_load_more(&mut self, cx: &mut Context<Self>) {
-        self.load_more(cx);
-    }
-
-    #[cfg(all(windows, feature = "native-probe"))]
-    pub(crate) fn probe_detail(&self) -> serde_json::Value {
-        let route = self.route.as_ref().map(|route| {
-            let (provider, native_id) = route
-                .catalog_collection()
-                .map(|collection| {
-                    (
-                        match collection.id.provider() {
-                            sumi_application::application::catalog::Provider::Ncm => "ncm",
-                            sumi_application::application::catalog::Provider::Qq => "qq",
-                            sumi_application::application::catalog::Provider::Kugou => "kugou",
-                        },
-                        collection.id.native_id().to_owned(),
-                    )
-                })
-                .or_else(|| route.ncm_route().map(|route| ("ncm", route.id.to_string())))
-                .unwrap_or(("unknown", String::new()));
-            serde_json::json!({
-                "provider": provider,
-                "native_id": native_id,
-                "kind": match route.kind() {
-                    CollectionKind::Album => "album",
-                    CollectionKind::Artist => "artist",
-                    CollectionKind::Playlist => "playlist",
-                },
-                "albums": route.albums(),
-            })
-        });
-        let detail = self.detail.as_ref().map(|detail| {
-            serde_json::json!({
-                "title": detail.collection.title,
-                "artwork_url": detail.collection.artwork_url,
-                "track_count": detail.tracks.len(),
-                "album_count": detail.albums.len(),
-                "album_total": detail.collection.album_count,
-                "track_ids": detail.tracks.iter().take(8)
-                    .map(|track| track.id.to_string())
-                    .collect::<Vec<_>>(),
-                "album_ids": detail.albums.iter().take(8)
-                    .map(|album| album.id.native_id())
-                    .collect::<Vec<_>>(),
-                "album_artworks": detail.albums.iter().map(|album| {
-                    serde_json::json!({
-                        "id": album.id.native_id(),
-                        "title": album.title,
-                        "url": album.artwork_url,
-                    })
-                }).collect::<Vec<_>>(),
-                "tracks_more": detail.has_more(sumi_application::application::catalog::CollectionSection::Tracks),
-                "albums_more": detail.has_more(sumi_application::application::catalog::CollectionSection::Albums),
-            })
-        });
-        serde_json::json!({
-            "route": route,
-            "loading": self.loading,
-            "error": self.error.as_ref().map(ToString::to_string),
-            "detail": detail,
-        })
-    }
-
     pub(crate) fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.active != active {
             self.active = active;
@@ -151,8 +78,17 @@ impl OnlineView {
         }
     }
 
+    pub(crate) fn page_filter(&self) -> Option<&Entity<InputState>> {
+        self.detail.as_ref()?;
+        self.route
+            .as_ref()
+            .filter(|route| !route.albums())
+            .map(|_| &self.input)
+    }
+
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|_| crate::track_filter::TrackFilter::default());
+        let filter = cx.new(|cx| crate::track_filter::TrackFilter::new(window, cx));
+        let input = filter.read(cx).input.clone();
         let filter_subscription = cx.subscribe(
             &filter,
             |this, filter, _: &crate::track_filter::Changed, cx| {
@@ -162,19 +98,21 @@ impl OnlineView {
                 cx.notify();
             },
         );
-        let input = cx.new(|cx| crate::text_input::localized_state("assets.search", window, cx));
-        let sub = cx.subscribe(&input, |this, input, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.query = input.read(cx).value().trim().to_lowercase();
-                this.filter(cx);
+        let sub = cx.subscribe(
+            &filter,
+            |this, _, _: &crate::track_filter::QueryChanged, cx| {
                 this.scroll.reset();
                 cx.notify();
-            }
-        });
+            },
+        );
         let updates = client
             .updates
             .subscribe(crate::updates::TRACK | crate::updates::COVERS | crate::updates::LIKES);
-        let updates_task = crate::updates::observe(updates, cx, |_, cx| cx.notify());
+        let updates_task = crate::updates::observe(updates, cx, |this, cx| {
+            if this.active {
+                cx.notify();
+            }
+        });
         let accounts = client.updates.subscribe(crate::updates::ACCOUNTS);
         let _ = accounts.try_recv();
         let accounts_task = crate::updates::observe(accounts, cx, |this, cx| {
@@ -205,12 +143,13 @@ impl OnlineView {
             this.editor_finished(event, cx);
         });
         Self {
-            _downloads: cx.observe(&crate::downloads::owner(cx), |_, _, cx| cx.notify()),
-            row_actions: cx
-                .new(|cx| crate::list_actions::ListActions::new(client.clone(), window, cx)),
+            _downloads: cx.observe(&crate::downloads::owner(cx), |this, _, cx| {
+                if this.active {
+                    cx.notify();
+                }
+            }),
+            row_actions: cx.new(|cx| crate::list_actions::ListActions::new(client.clone(), cx)),
             selection: Default::default(),
-            picker: cx
-                .new(|cx| crate::playlist_picker::PlaylistPicker::new(client.clone(), window, cx)),
             editor,
             _editor: editor_subscription,
             active: false,
@@ -219,7 +158,6 @@ impl OnlineView {
             collection_generation: 0,
             detail: None,
             input,
-            query: String::new(),
             visible: Arc::default(),
             filter,
             album_layout: Arc::default(),
@@ -233,7 +171,7 @@ impl OnlineView {
             fetch: None,
             description_open: false,
             description_focus: cx.focus_handle(),
-            description_restore: None,
+            description_restore: FocusRestore::default(),
             play_all_after_load: None,
             prepare: None,
             subscription: None,
@@ -288,7 +226,6 @@ impl OnlineView {
         self.scroll.reset();
         self.input
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.query.clear();
         if !same || self.detail.is_none() || !section_loaded {
             self.detail = None;
             self.search = Arc::default();
@@ -304,10 +241,10 @@ impl OnlineView {
     fn invalidate_collection(&mut self, cx: &mut Context<Self>) {
         self.requests.invalidate();
         // Ownership is hidden until refreshed account-bound detail arrives.
-        if let Some(detail) = &mut self.detail {
-            if let Some(ncm) = &mut detail.ncm {
-                ncm.account = None;
-            }
+        if let Some(detail) = &mut self.detail
+            && let Some(ncm) = &mut detail.ncm
+        {
+            ncm.account = None;
         }
         self.editor.update(cx, |editor, cx| editor.invalidate(cx));
         self.selection.exit();
@@ -333,7 +270,7 @@ impl OnlineView {
     fn filter(&mut self, cx: &mut Context<Self>) {
         let sort = crate::track_sort::preference(self.sort_scope(), true, cx);
         self.filter.update(cx, |filter, cx| {
-            filter.configure_sorted(self.search.clone(), &self.query, sort, cx)
+            filter.configure_sorted(self.search.clone(), sort, cx)
         });
     }
     fn request(&mut self, request: Request, cx: &mut Context<Self>) {
@@ -431,17 +368,16 @@ impl OnlineView {
                                 .route
                                 .as_ref()
                                 .is_some_and(|r| r.kind() == CollectionKind::Album)
+                                && let Some(ncm) = &detail.ncm
                             {
-                                if let Some(ncm) = &detail.ncm {
-                                    index = index.with_album_discs(
-                                        detail
-                                            .tracks
-                                            .iter()
-                                            .enumerate()
-                                            .filter_map(|(i, t)| Some((i, *ncm.discs.get(&t.id)?)))
-                                            .collect(),
-                                    );
-                                }
+                                index = index.with_album_discs(
+                                    detail
+                                        .tracks
+                                        .iter()
+                                        .enumerate()
+                                        .filter_map(|(i, t)| Some((i, *ncm.discs.get(&t.id)?)))
+                                        .collect(),
+                                );
                             }
                             this.search = Arc::new(index);
                         }
@@ -606,53 +542,4 @@ impl OnlineView {
 }
 
 #[cfg(all(windows, feature = "native-probe"))]
-impl OnlineView {
-    pub(crate) fn probe_row_menu(
-        &mut self,
-        artwork_key: String,
-        owned: bool,
-        cx: &mut Context<Self>,
-    ) {
-        use sumi_application::application::catalog::{
-            CatalogCollection, CollectionId, CollectionKind as Kind, Provider,
-        };
-        self.requests.invalidate();
-        self.loading = false;
-        self.error = None;
-        let tracks = vec![crate::list_actions::probe::track(artwork_key.clone())];
-        self.search = crate::list_actions::probe::index(&tracks);
-        self.route = Some(CollectionRoute::Ncm(DetailRoute::new(
-            CollectionKind::Playlist,
-            78,
-        )));
-        self.detail = Some(Detail {
-            collection: CatalogCollection {
-                id: CollectionId::new(Provider::Ncm, Kind::Playlist, "78").expect("fixture id"),
-                title: "Offline menu fixture".into(),
-                related_artists: vec![],
-                artwork_url: Some(artwork_key),
-                track_count: Some(1),
-                album_count: None,
-            },
-            description: String::new(),
-            tracks,
-            ncm: Some(data::NcmDetailState {
-                discs: Default::default(),
-                creator_id: Some(if owned { 7 } else { 8 }),
-                favorite: false,
-                account: Some(data::NcmAccountIdentity {
-                    user_id: 7,
-                    revision: 0,
-                }),
-                subscribed: None,
-            }),
-            albums: vec![],
-            track_pages: data::Pager::Complete,
-            album_pages: data::Pager::Complete,
-        });
-        self.query.clear();
-        self.scroll.reset();
-        self.filter(cx);
-        cx.notify();
-    }
-}
+pub(crate) mod probe;

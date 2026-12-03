@@ -81,10 +81,11 @@ fn personalized_business_failures_never_publish_mutation_success() {
         let before = app.subscribe().unwrap().initial.providers;
         let result = app
             .ncm()
+            .0
             .perform(true, move |context| async move {
-                account_response(&context, 7, Query::new(), |query| async move {
+                account_response(&context, 7, NcmQuery::new(), |query| async move {
                     assert_eq!(query.cookie.as_deref(), Some("fixture-7"));
-                    Ok(ncm_api_rs::ApiResponse {
+                    Ok(sumi_ncm_api::NcmApiResponse {
                         status: 200,
                         body,
                         cookie: vec![],

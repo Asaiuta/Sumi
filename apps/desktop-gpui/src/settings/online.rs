@@ -1,15 +1,16 @@
 use crate::service_config::{Configuration, ServiceConfig};
 use anyhow::Result;
 use sumi_application::application::{AppServices, online::OnlineSettings as DomainSettings};
+use sumi_application::stream_quality::QualityPreference;
 pub(super) type Values = DomainSettings;
 pub(super) type OnlineSettings = ServiceConfig<Values>;
 pub(crate) enum Change {
     Quality(&'static str),
     Trial(bool),
+    Scrobble(bool),
     Cache(bool),
     CacheBudget(u64),
 }
-pub(super) const LEVELS: [&str; 5] = ["standard", "higher", "exhigh", "lossless", "hires"];
 pub(super) fn labels() -> [&'static str; 5] {
     [
         crate::tr!("settings.standard_lq"),
@@ -27,13 +28,45 @@ impl Configuration for Values {
         Ok(app.online().settings()?.result().await?)
     }
     async fn commit(&self, app: &AppServices, change: Change) -> Result<Self> {
-        let mut latest = Self::load(app).await?;
-        match change {
-            Change::Quality(v) => latest.default_level = v.into(),
-            Change::Trial(v) => latest.allow_trial_playback = v,
-            Change::Cache(v) => latest.cache_enabled = v,
-            Change::CacheBudget(v) => latest.cache_max_bytes = v,
-        }
-        Ok(app.online().save_settings(latest)?.result().await?)
+        change.save(app).await
     }
+}
+
+impl Change {
+    async fn save(self, app: &AppServices) -> Result<Values> {
+        Ok(app
+            .online()
+            .change_settings(move |latest| match self {
+                Change::Quality(v) => latest.default_level = v.into(),
+                Change::Trial(v) => latest.allow_trial_playback = v,
+                Change::Scrobble(v) => latest.ncm_scrobble_enabled = v,
+                Change::Cache(v) => latest.cache_enabled = v,
+                Change::CacheBudget(v) => latest.cache_max_bytes = v,
+            })?
+            .result()
+            .await?)
+    }
+}
+
+pub(crate) fn playback_quality_menu(app: AppServices) -> crate::menu::Menu {
+    let mut menu = crate::menu::Menu::default().label(crate::tr!("settings.online_audio_quality"));
+    for (quality, label) in QualityPreference::COMMON.into_iter().zip(labels()) {
+        let app = app.clone();
+        menu = menu.item(crate::menu::MenuItem::new(label).on_click(move |_, _, cx| {
+            let app = app.clone();
+            cx.spawn(async move |cx| {
+                let result = Change::Quality(quality.ncm().code()).save(&app).await;
+                cx.update(|cx| match result {
+                    Ok(_) => crate::feedback::show(
+                        crate::tf!("settings.quality_saved", quality = label),
+                        false,
+                        cx,
+                    ),
+                    Err(error) => crate::feedback::show(crate::i18n::error(&error), true, cx),
+                });
+            })
+            .detach();
+        }));
+    }
+    menu
 }

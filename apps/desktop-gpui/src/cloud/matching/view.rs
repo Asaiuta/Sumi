@@ -231,7 +231,7 @@ impl CloudView {
                 div()
                     .text_size(unit(12.))
                     .text_color(rgb(colors.muted))
-                    .child(crate::model::timestamp(
+                    .child(crate::formatting::timestamp(
                         entry.duration_secs.unwrap_or_default(),
                     )),
             )

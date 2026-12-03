@@ -5,7 +5,7 @@ use super::{
     types::*,
     AppError, RequestContext,
 };
-use ncm_api_rs::{ApiResponse, NcmError, Query, RequestOption};
+use sumi_ncm_api::{NcmApiError, NcmApiResponse, NcmQuery, NcmRequestOptions};
 
 const RADAR_IDS: [i64; 7] = [
     3136952023, 8402996200, 5320167908, 5327906368, 5362359247, 5300458264, 5341776086,
@@ -35,7 +35,7 @@ pub(super) async fn get_ncm_home_feed(
                     .request(
                         "/api/v6/playlist/detail",
                         serde_json::json!({"id": id.to_string(), "n": 0, "s": 0}),
-                        RequestOption {
+                        NcmRequestOptions {
                             cookie: query.cookie,
                             ..Default::default()
                         },
@@ -55,8 +55,8 @@ async fn feed_with<F, Fut>(
     send: F,
 ) -> Result<NcmHomeFeed, AppError>
 where
-    F: Fn(Section, Query) -> Fut + Sync,
-    Fut: std::future::Future<Output = Result<ApiResponse, NcmError>> + Send,
+    F: Fn(Section, NcmQuery) -> Fut + Sync,
+    Fut: std::future::Future<Output = Result<NcmApiResponse, NcmApiError>> + Send,
 {
     if request.user_id != data.user_id || request.account_revision != data.revision {
         return Err(AppError::Conflict("Home feed account changed".into()));
@@ -109,10 +109,10 @@ async fn fetch_section<F, Fut>(
     send: &F,
 ) -> Result<Vec<NcmHomeFeedCard>, AppError>
 where
-    F: Fn(Section, Query) -> Fut + Sync,
-    Fut: std::future::Future<Output = Result<ApiResponse, NcmError>> + Send,
+    F: Fn(Section, NcmQuery) -> Fut + Sync,
+    Fut: std::future::Future<Output = Result<NcmApiResponse, NcmApiError>> + Send,
 {
-    let mut query = Query::new();
+    let mut query = NcmQuery::new();
     query.cookie = data.cookie.clone();
     query = match section {
         Section::Recommended(false) => query.param("limit", "20"),

@@ -31,6 +31,7 @@ impl Sort {
 }
 
 pub struct CollectionsView {
+    active: bool,
     client: Arc<Client>,
     collections: Arc<crate::local_catalog::Collections>,
     status: crate::service_adapter::CatalogStatus,
@@ -46,11 +47,7 @@ pub struct CollectionsView {
     _updates: Task<()>,
 }
 impl EventEmitter<Navigate> for CollectionsView {}
-probe_content!(CollectionsView, |view| (
-    view.status.loading(),
-    view.status.error.is_some(),
-    !view.indices.is_empty()
-));
+
 impl CollectionsView {
     pub fn new(client: Arc<Client>, cx: &mut Context<Self>) -> Self {
         let updates = client
@@ -61,26 +58,12 @@ impl CollectionsView {
             (catalog.collections.clone(), catalog.status.clone())
         };
         let updates_task = crate::updates::observe(updates, cx, |this, cx| {
-            let catalog = this.client.state.snapshot().catalog.clone();
-            let next = (catalog.collections.clone(), catalog.status.clone());
-            let revision = this.client.covers.revision();
-            let mut changed = revision != this.cover_revision;
-            this.cover_revision = revision;
-            {
-                let (collections, status) = next;
-                if !Arc::ptr_eq(&collections, &this.collections) {
-                    this.collections = collections;
-                    this.reindex(cx);
-                    changed = true;
-                }
-                changed |= status != this.status;
-                this.status = status;
-            }
-            if changed {
-                cx.notify();
+            if this.active {
+                this.refresh(cx);
             }
         });
         let mut this = Self {
+            active: false,
             client,
             collections,
             status,
@@ -96,6 +79,34 @@ impl CollectionsView {
         };
         this.reindex(cx);
         this
+    }
+    pub fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
+        self.active = active;
+        if active {
+            self.refresh(cx);
+            self.pump(cx);
+            cx.notify();
+        }
+    }
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let catalog = self.client.state.snapshot().catalog.clone();
+        let next = (catalog.collections.clone(), catalog.status.clone());
+        let revision = self.client.covers.revision();
+        let mut changed = revision != self.cover_revision;
+        self.cover_revision = revision;
+        {
+            let (collections, status) = next;
+            if !Arc::ptr_eq(&collections, &self.collections) {
+                self.collections = collections;
+                self.reindex(cx);
+                changed = true;
+            }
+            changed |= status != self.status;
+            self.status = status;
+        }
+        if changed {
+            cx.notify();
+        }
     }
     pub fn configure(&mut self, route: Route, cx: &mut Context<Self>) {
         if self.route == route {
@@ -124,6 +135,9 @@ impl CollectionsView {
         self.pump(cx);
     }
     fn pump(&mut self, cx: &mut Context<Self>) {
+        if !self.active {
+            return;
+        }
         let Some((generation, (collections, route, sort))) = self.requests.start() else {
             return;
         };
@@ -159,7 +173,9 @@ impl CollectionsView {
                 this.work = None;
                 if this.requests.finish(generation) {
                     this.indices = indices;
-                    cx.notify();
+                    if this.active {
+                        cx.notify();
+                    }
                 }
                 this.pump(cx);
             });
@@ -398,3 +414,6 @@ impl Render for CollectionsView {
             })
     }
 }
+
+#[cfg(all(windows, feature = "native-probe"))]
+pub(crate) mod probe;

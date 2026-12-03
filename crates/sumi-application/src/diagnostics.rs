@@ -1,9 +1,6 @@
 use serde::Serialize;
 
 const BYTES_PER_MIB: u64 = 1024 * 1024;
-// Canonical declaration lives in the shared runtime-paths crate.
-pub use audio_runtime_paths::ENV_AUDIO_APP_ROOT_PID;
-
 pub use audio_engine_core::decode_budget::{
     decode_memory_budget, DecodeMemoryBudget, DEFAULT_DECODE_MAX_MEMORY_MB,
     ENV_DECODE_MAX_MEMORY_MB, MAX_DECODE_MAX_MEMORY_MB, MIN_DECODE_MAX_MEMORY_MB,
@@ -73,21 +70,9 @@ struct ProcessTreeRoot {
 }
 
 fn resolve_process_tree_root() -> ProcessTreeRoot {
-    let self_pid = std::process::id();
-    let configured_pid = std::env::var(ENV_AUDIO_APP_ROOT_PID)
-        .ok()
-        .and_then(|value| value.parse::<u32>().ok())
-        .filter(|pid| *pid > 0);
-
-    match configured_pid {
-        Some(pid) => ProcessTreeRoot {
-            pid,
-            source: ENV_AUDIO_APP_ROOT_PID,
-        },
-        None => ProcessTreeRoot {
-            pid: self_pid,
-            source: "current_process",
-        },
+    ProcessTreeRoot {
+        pid: std::process::id(),
+        source: "current_process",
     }
 }
 

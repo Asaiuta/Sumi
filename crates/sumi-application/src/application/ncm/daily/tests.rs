@@ -30,10 +30,10 @@ fn daily_archive_is_reused_and_failure_does_not_replace_it() {
         refresh: false,
     };
     let first_request = request.clone();
-    let first = app.ncm().perform(false, move |context| async move {
+    let first = app.ncm().0.perform(false, move |context| async move {
         load(&context, first_request, |query| async move {
             assert_eq!(query.cookie.as_deref(), Some("fixture"));
-            Ok(ncm_api_rs::ApiResponse { status: 200, cookie: vec![], body: json!({"code":200,"data":{"dailySongs":[{"id":10,"name":"One"},{"id":10,"name":"Duplicate"},{"id":11,"name":"Two","h":{"br":320000}}]}}) })
+            Ok(sumi_ncm_api::NcmApiResponse { status: 200, cookie: vec![], body: json!({"code":200,"data":{"dailySongs":[{"id":10,"name":"One"},{"id":10,"name":"Duplicate"},{"id":11,"name":"Two","h":{"br":320000}}]}}) })
         }).await
     }).unwrap().blocking_result().unwrap();
     assert_eq!(first.tracks.len(), 2);
@@ -43,10 +43,11 @@ fn daily_archive_is_reused_and_failure_does_not_replace_it() {
         request.refresh = refresh;
         let result = app
             .ncm()
+            .0
             .perform(false, move |context| async move {
                 load(&context, request, |_| async move {
                     assert!(refresh, "cached read dispatched upstream");
-                    Err(NcmError::Unknown("offline".into()))
+                    Err(NcmApiError::InvalidRequest("offline fixture".into()))
                 })
                 .await
             })
@@ -115,11 +116,12 @@ fn concurrent_refresh_is_coalesced_and_account_round_trip_cannot_write_archive()
     let first_request = request.clone();
     let first = app
         .ncm()
+        .0
         .perform(false, move |context| async move {
             load(&context, first_request, move |_| async move {
                 entered.send(()).unwrap();
                 held.await.unwrap();
-                Ok(ncm_api_rs::ApiResponse {
+                Ok(sumi_ncm_api::NcmApiResponse {
                     status: 200,
                     cookie: vec![],
                     body: json!({"code":200,"data":{"dailySongs":[{"id":10,"name":"One"}]}}),
@@ -135,6 +137,7 @@ fn concurrent_refresh_is_coalesced_and_account_round_trip_cannot_write_archive()
     let second_request = request.clone();
     let second = app
         .ncm()
+        .0
         .perform(false, move |context| async move {
             let pending = load(&context, second_request, |_| async {
                 panic!("refresh dispatched twice")
@@ -160,11 +163,12 @@ fn concurrent_refresh_is_coalesced_and_account_round_trip_cannot_write_archive()
     let (release, held) = tokio::sync::oneshot::channel();
     let stale = app
         .ncm()
+        .0
         .perform(false, move |context| async move {
             load(&context, request, move |_| async move {
                 entered.send(()).unwrap();
                 held.await.unwrap();
-                Ok(ncm_api_rs::ApiResponse {
+                Ok(sumi_ncm_api::NcmApiResponse {
                     status: 200,
                     cookie: vec![],
                     body: json!({"code":200,"data":{"dailySongs":[{"id":99,"name":"Stale"}]}}),

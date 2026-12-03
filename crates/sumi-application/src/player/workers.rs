@@ -13,7 +13,6 @@ use parking_lot::{Mutex, MutexGuard};
 pub(super) enum Kind {
     Decode,
     Preload,
-    Loudness,
 }
 
 struct Worker {
@@ -211,10 +210,10 @@ mod tests {
 
         let workers = Workers::default();
         workers
-            .reserve(Kind::Loudness)
+            .reserve(Kind::Preload)
             .unwrap()
             .spawn(|| panic!("test worker"))
             .unwrap();
-        assert!(workers.join().unwrap_err().contains("Loudness"));
+        assert!(workers.join().unwrap_err().contains("Preload"));
     }
 }

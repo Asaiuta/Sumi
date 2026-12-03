@@ -1,5 +1,5 @@
 //! State-only tray presentation and embedded artwork for one immutable popup snapshot.
-use crate::model::{RepeatMode, ShuffleMode};
+use crate::service_adapter::state::{RepeatMode, ShuffleMode};
 
 #[derive(Clone, Debug)]
 pub struct TrayState {
@@ -188,7 +188,7 @@ pub(super) fn menu_model(state: &TrayState) -> Vec<MenuEntry> {
             ),
         ],
         ..item(
-            crate::i18n::Message::Key(crate::model::repeat_label_key(state.repeat)),
+            crate::i18n::Message::Key(crate::player::repeat_label_key(state.repeat)),
             repeat_icon,
             MenuAction::Show,
         )

@@ -1,4 +1,5 @@
 //! Kugou catalog payload parsing.
+use super::common::first_normalized_text as first_resource_text;
 
 use super::super::{
     kugou_variants::{KugouVariant, KugouVariants},
@@ -352,15 +353,6 @@ fn read_kugou_resource_artists(values: Option<&Value>) -> Vec<CollectionReferenc
             Some(CollectionReference { id, name })
         })
         .collect()
-}
-fn first_resource_text(value: &Value, fields: &[&str]) -> Option<String> {
-    fields.iter().find_map(|field| {
-        value
-            .get(*field)
-            .and_then(Value::as_str)
-            .map(normalize_provider_text)
-            .filter(|text| !text.is_empty())
-    })
 }
 fn first_resource_number(value: &Value, fields: &[&str]) -> Option<f64> {
     fields.iter().find_map(|field| {

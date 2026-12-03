@@ -17,10 +17,9 @@ impl Projection {
         if read_revision != self.revision
             && let Some((written, selected)) = self.confirmed
             && written.same_collection(route)
+            && let Some(ncm) = &mut detail.ncm
         {
-            if let Some(ncm) = &mut detail.ncm {
-                ncm.subscribed = Some(selected);
-            }
+            ncm.subscribed = Some(selected);
         }
     }
 }

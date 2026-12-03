@@ -1,11 +1,11 @@
 //! Shared path and URL policy for playback, library and transport inputs.
 //!
-//! - Local paths must canonicalize successfully (rejects path probing, symlink
-//!   escape, parent-dir traversal, UNC injection, Windows reserved device names).
-//! - HTTP(S) URLs go through SSRF filtering: private / loopback / link-local
-//!   ranges, ambiguous numeric encodings, and embedded credentials are blocked.
+//! - Local paths must exist and reject traversal, UNC injection and reserved
+//!   device names. Each operation owns root authorization and race protection.
+//! - HTTP(S) admission rejects non-public literals and embedded credentials.
+//!   DNS and redirect validation belong to the transport that opens the URL.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 
 /// Validate file paths to prevent traversal and probing.
 ///
@@ -14,7 +14,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 /// - Local paths MUST exist and be accessible (canonicalize must succeed)
 /// - Returns Ok(validated_path) or Err(error_message)
 pub(crate) fn validate_path(path: &str) -> Result<String, String> {
-    // Allow HTTP(S) URLs - they have their own security (TLS, authentication)
+    // HTTP(S) inputs use URL admission here and destination checks at connection time.
     if looks_like_http_url(path) {
         if path.contains("..") || path.contains('\\') {
             return Err("Invalid URL: path traversal characters not allowed".into());
@@ -76,10 +76,8 @@ pub(crate) fn validate_path(path: &str) -> Result<String, String> {
         }
     }
 
-    // Require canonicalization to succeed for local paths. This prevents:
-    // 1. Path probing attacks (determining if arbitrary paths exist)
-    // 2. Symlink attacks (following symlinks outside intended directories)
-    // 3. Race conditions (TOCTOU)
+    // Resolve an existing local path. Authorization and replacement-time race
+    // protection belong to the operation; canonicalization alone supplies neither.
     match path.canonicalize() {
         Ok(canonical) => {
             // Path exists and is accessible - return canonical path
@@ -96,7 +94,7 @@ pub(crate) fn validate_path(path: &str) -> Result<String, String> {
     }
 }
 
-fn looks_like_http_url(path: &str) -> bool {
+pub(crate) fn looks_like_http_url(path: &str) -> bool {
     path.get(..7)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
         || path
@@ -147,28 +145,7 @@ fn is_private_host(host: &str) -> bool {
 }
 
 fn is_private_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => is_private_ipv4(ip),
-        IpAddr::V6(ip) => is_private_ipv6(ip),
-    }
-}
-
-fn is_private_ipv4(ip: Ipv4Addr) -> bool {
-    ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_unspecified()
-        || ip.is_broadcast()
-        || ip.is_multicast()
-}
-
-fn is_private_ipv6(ip: Ipv6Addr) -> bool {
-    ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_unique_local()
-        || ip.is_unicast_link_local()
-        || ip.is_multicast()
-        || ip.to_ipv4_mapped().is_some_and(is_private_ipv4)
+    !crate::http_policy::public_address(ip)
 }
 
 fn is_ambiguous_numeric_host(host: &str) -> bool {

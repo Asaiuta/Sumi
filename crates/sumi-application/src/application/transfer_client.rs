@@ -1,12 +1,7 @@
-use reqwest::{
-    dns::{Addrs, Name, Resolve, Resolving},
-    Url,
-};
-use std::{
-    net::IpAddr,
-    sync::{Arc, OnceLock},
-    time::Duration,
-};
+use crate::http_policy;
+pub(super) use http_policy::builder;
+use reqwest::Url;
+use std::sync::OnceLock;
 
 pub(super) fn host(url: &Url) -> String {
     url.host_str()
@@ -27,25 +22,7 @@ pub(super) fn validate_stream_cdn_url(url: &Url) -> Result<(), String> {
 }
 
 pub(super) fn validate_remote_artwork(url: &Url) -> Result<(), String> {
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return Err("Artwork URL must use HTTP(S) without credentials".into());
-    }
-    if let Some(host) = url.host_str() {
-        let address = host
-            .strip_prefix('[')
-            .and_then(|host| host.strip_suffix(']'))
-            .unwrap_or(host)
-            .parse::<IpAddr>();
-        if let Ok(address) = address {
-            if !public(address) {
-                return Err("Artwork URL must use a public address".into());
-            }
-        }
-    }
-    Ok(())
+    http_policy::validate_public_url(url)
 }
 
 pub(super) fn remote_artwork_client() -> Result<reqwest::Client, String> {
@@ -54,6 +31,7 @@ pub(super) fn remote_artwork_client() -> Result<reqwest::Client, String> {
         .get_or_init(|| {
             builder()
                 .no_proxy()
+                .timeout(std::time::Duration::from_secs(12))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(|error| format!("Create artwork client: {error}"))
@@ -79,58 +57,6 @@ pub(super) fn validate_upload_body(url: &Url) -> Result<(), String> {
         return Err(format!("Upload destination is not allowed: {host}"));
     }
     Ok(())
-}
-
-pub(super) fn public(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(ip) => {
-            let [a, b, _, _] = ip.octets();
-            !ip.is_private()
-                && !ip.is_loopback()
-                && !ip.is_link_local()
-                && !ip.is_broadcast()
-                && !ip.is_documentation()
-                && !ip.is_multicast()
-                && !ip.is_unspecified()
-                && a != 0
-                && a < 224
-                && !(a == 100 && (64..=127).contains(&b))
-                && !(a == 192 && b == 0)
-                && !(a == 198 && (b == 18 || b == 19))
-        }
-        IpAddr::V6(ip) => {
-            if let Some(ip) = ip.to_ipv4() {
-                return public(ip.into());
-            }
-            let segments = ip.segments();
-            !ip.is_loopback()
-                && !ip.is_unspecified()
-                && !ip.is_multicast()
-                && (segments[0] & 0xe000) == 0x2000
-                && !(segments[0] == 0x2001 && matches!(segments[1], 0 | 2 | 0xdb8))
-        }
-    }
-}
-
-struct PublicResolver;
-impl Resolve for PublicResolver {
-    fn resolve(&self, name: Name) -> Resolving {
-        Box::pin(async move {
-            let addresses: Vec<_> = tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
-            if addresses.is_empty() || addresses.iter().any(|address| !public(address.ip())) {
-                return Err(
-                    std::io::Error::other("Transfer destination is not a public address").into(),
-                );
-            }
-            Ok(Box::new(addresses.into_iter()) as Addrs)
-        })
-    }
-}
-
-pub(super) fn builder() -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(5))
-        .dns_resolver(Arc::new(PublicResolver))
 }
 
 #[cfg(test)]
@@ -185,4 +111,16 @@ mod tests {
             );
         }
     }
+}
+
+pub(super) fn cdn_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("Too many download redirects");
+        }
+        match validate_stream_cdn_url(attempt.url()) {
+            Ok(()) => attempt.follow(),
+            Err(error) => attempt.error(error),
+        }
+    })
 }

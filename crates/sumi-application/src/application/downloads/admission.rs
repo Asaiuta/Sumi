@@ -1,17 +1,9 @@
 //! Validate an enqueue request and decide local reuse before the queue transaction.
-use super::{local_files, AppError, DownloadSettings, DownloadTrack, Enqueued, MAX_BATCH};
+use super::{
+    downloaded_files, AdmissionTrack, AppError, DownloadBatch, DownloadSettings, DownloadTrack,
+    Enqueued, MAX_BATCH,
+};
 use crate::app_database::AppDatabase;
-
-pub(crate) enum AdmissionTrack {
-    Available,
-    Download(DownloadTrack),
-}
-
-pub(crate) struct DownloadBatch {
-    pub tracks: Vec<AdmissionTrack>,
-    pub settings: DownloadSettings,
-    pub user_id: Option<i64>,
-}
 
 pub(crate) fn enqueue_downloads(
     database: &AppDatabase,
@@ -36,7 +28,7 @@ pub(crate) fn enqueue_downloads(
     let tracks = tracks
         .into_iter()
         .map(|track| {
-            if local_files::find_file(database, track.track_id, settings.quality)?.is_some() {
+            if downloaded_files::find_file(database, track.track_id, settings.quality)?.is_some() {
                 Ok(AdmissionTrack::Available)
             } else {
                 Ok(AdmissionTrack::Download(track))

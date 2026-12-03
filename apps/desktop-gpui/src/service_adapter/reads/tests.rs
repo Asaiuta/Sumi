@@ -32,7 +32,7 @@ fn queue_record(
     }
 }
 
-fn queue_projection(entries: &[(i64, i64)]) -> Vec<Arc<QueueEntry>> {
+fn queue_projection(entries: &[(i64, i64)]) -> Vec<Arc<QueueEntryRecord>> {
     entries
         .iter()
         .map(|(entry_id, order_index)| Arc::new(queue_record(*entry_id, *order_index)))
@@ -119,16 +119,9 @@ fn queue_projection_preserves_extreme_identity_and_duplicate_track_order() {
             ),
         ],
     );
-    let playback = Playback {
-        current_queue_entry_id: Some(i64::MIN),
-        ..Default::default()
-    };
-
     assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0].order_index(), -3);
-    assert_eq!(entries[1].order_index(), 7);
-    assert!(entries[1].is_current(&playback));
-    assert!(!entries[0].is_current(&playback));
+    assert_eq!(super::queue_order_index(&entries[0]), -3);
+    assert_eq!(super::queue_order_index(&entries[1]), 7);
     assert_eq!(
         entries[0].track_id(),
         Some(sumi_application::TrackId::Ncm(42))
@@ -161,6 +154,27 @@ fn metadata_request_replacement_cancels_only_the_obsolete_generation() {
 }
 
 #[test]
+fn artwork_url_refresh_does_not_invalidate_lyrics() {
+    let mut request = MetadataRequest::default();
+    request.replace(TrackIdentity {
+        path: Some("https://media.example.test/song.mp3".into()),
+        ..Default::default()
+    });
+    let generation = request.generation;
+    let lyric_revision = request.lyric_revision;
+    let lyrics = request.lyrics.clone();
+
+    request.replace_artwork_url(Some("https://p1.music.126.net/first.jpg".into()));
+    let first_artwork_revision = request.artwork_revision;
+    request.replace_artwork_url(Some("https://p1.music.126.net/second.jpg".into()));
+
+    assert_eq!(request.generation, generation);
+    assert_eq!(request.lyric_revision, lyric_revision);
+    assert_eq!(request.artwork_revision, first_artwork_revision + 1);
+    assert!(!lyrics.is_cancelled());
+}
+
+#[test]
 fn account_change_keeps_independent_assets_and_shutdown_prevents_new_metadata_work() {
     let directory =
         std::env::temp_dir().join(format!("sumi-lyric-projection-{}", rand::random::<u64>()));
@@ -168,12 +182,17 @@ fn account_change_keeps_independent_assets_and_shutdown_prevents_new_metadata_wo
     let client = Client::new(services).unwrap();
     let reads = &client.reads;
     let request = reads.0.track.lock().unwrap().clone();
-    client.state.update(|snapshot| {
-        Arc::make_mut(&mut snapshot.artwork).bytes = vec![1, 2, 3].into();
-        let lyrics = Arc::make_mut(&mut snapshot.lyrics);
-        lyrics.source = Some("embedded".into());
-        lyrics.revision += 1;
-    });
+    client
+        .state
+        .update_track_if(
+            |_| true,
+            |lyrics, artwork| {
+                artwork.bytes = vec![1, 2, 3].into();
+                lyrics.source = Some("embedded".into());
+                lyrics.revision += 1;
+            },
+        )
+        .expect("unconditional projection update");
     let assets = client.state.snapshot();
     client
         .services
@@ -198,8 +217,8 @@ fn account_change_keeps_independent_assets_and_shutdown_prevents_new_metadata_wo
     let retained = client.state.snapshot();
     assert!(Arc::ptr_eq(&assets.artwork, &retained.artwork));
     assert!(Arc::ptr_eq(&assets.lyrics, &retained.lyrics));
-    assert!(reads.publish_current(&request.identity, request.generation, None, |_| {}));
-    assert!(reads.publish_current(&replaced.identity, replaced.generation, None, |_| {}));
+    assert!(reads.publish_current(&request.identity, request.generation, None, |_, _| {}));
+    assert!(reads.publish_current(&replaced.identity, replaced.generation, None, |_, _| {}));
     // A tag write keeps the same media ID and can keep has_cover_art=true;
     // these edits must still retire the old artwork/lyrics publication token.
     reads.tags_changed();
@@ -207,11 +226,12 @@ fn account_change_keeps_independent_assets_and_shutdown_prevents_new_metadata_wo
     let edited = reads.0.track.lock().unwrap().clone();
     assert_eq!(edited.identity, replaced.identity);
     assert_eq!(edited.generation, replaced.generation + 1);
-    assert!(
-        !reads.publish_current(&replaced.identity, replaced.generation, None, |_| panic!(
-            "old tags"
-        ))
-    );
+    assert!(!reads.publish_current(
+        &replaced.identity,
+        replaced.generation,
+        None,
+        |_, _| panic!("old tags")
+    ));
     reads.shutdown();
     assert!(replaced.lyrics.is_cancelled());
     reads.account_changed();
@@ -220,7 +240,7 @@ fn account_change_keeps_independent_assets_and_shutdown_prevents_new_metadata_wo
     assert_eq!(closed.generation, edited.generation);
     assert!(closed.lyrics.is_cancelled());
     assert!(
-        !reads.publish_current(&closed.identity, closed.generation, None, |_| panic!(
+        !reads.publish_current(&closed.identity, closed.generation, None, |_, _| panic!(
             "publication after shutdown"
         ))
     );
@@ -247,9 +267,9 @@ fn repository_refresh_rejects_stale_lyrics_without_replacing_artwork() {
         &original.identity,
         original.generation,
         Some(original.lyric_revision),
-        |_| panic!("stale lyrics or error")
+        |_, _| panic!("stale lyrics or error")
     ));
-    assert!(reads.publish_current(&original.identity, original.generation, None, |_| {}));
+    assert!(reads.publish_current(&original.identity, original.generation, None, |_, _| {}));
     assert_eq!(
         client.state.snapshot().artwork.clone().revision,
         artwork.revision

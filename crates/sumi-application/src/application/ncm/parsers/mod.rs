@@ -30,3 +30,17 @@ fn read_artists(value: Option<&Value>) -> Option<String> {
         Some(names.join(", "))
     }
 }
+
+pub(crate) fn download_ceiling(
+    value: &serde_json::Value,
+) -> Option<crate::stream_quality::NcmQuality> {
+    let privilege = value.get("privilege").unwrap_or(value);
+    ["downloadMaxBrLevel", "dlLevel"]
+        .iter()
+        .filter_map(|key| privilege.get(key)?.as_str())
+        .filter_map(|level| {
+            crate::stream_quality::NcmQuality::parse(level).map(|quality| (quality.rank(), quality))
+        })
+        .max_by_key(|(rank, _)| *rank)
+        .map(|(_, quality)| quality)
+}

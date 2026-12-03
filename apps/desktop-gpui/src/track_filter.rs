@@ -4,29 +4,32 @@ use crate::{
     latest_request::LatestRequest,
     track_sort::{Field, Key, Sort, Values},
 };
-use gpui_kit::{Context, EventEmitter, Task};
+use gpui_kit::{
+    component::input::{InputEvent, InputState},
+    *,
+};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering as AtomicOrdering},
 };
+
+pub(crate) type IndexRestriction = Arc<dyn Fn(&AtomicBool) -> Option<Vec<usize>> + Send + Sync>;
 
 #[derive(Default, Clone)]
 pub struct SearchIndex {
     // Appending a provider page shares earlier normalized text with an in-flight filter.
     pages: Vec<Arc<Vec<(usize, String, Values)>>>,
     all_words: bool,
-    local: Option<(
-        Arc<crate::model::Library>,
-        crate::local_catalog::TrackFilter,
-    )>,
     order: Option<Arc<Vec<usize>>>,
     album_discs: Option<Arc<std::collections::HashMap<usize, u32>>>,
 }
 impl SearchIndex {
-    pub fn build<S: AsRef<str>>(rows: impl Iterator<Item = (usize, [S; 3])>) -> Self {
+    /// The first three fields drive sorting; every field participates in search.
+    pub fn build<S: AsRef<str>, const FIELD_COUNT: usize>(
+        rows: impl Iterator<Item = (usize, [S; FIELD_COUNT])>,
+    ) -> Self {
         Self {
             all_words: false,
-            local: None,
             order: None,
             album_discs: None,
             pages: vec![Arc::new(
@@ -55,11 +58,19 @@ impl SearchIndex {
     }
     #[cfg(test)]
     pub fn sorted_order(&self, sort: Sort) -> Vec<usize> {
-        self.sorted_order_cancellable(sort, &AtomicBool::new(false))
+        self.sorted_order_cancellable(sort, &AtomicBool::new(false), None)
             .unwrap_or_default()
     }
-    fn sorted_order_cancellable(&self, sort: Sort, cancelled: &AtomicBool) -> Option<Vec<usize>> {
-        let base = self.matching_inner("", cancelled)?;
+    fn sorted_order_cancellable(
+        &self,
+        sort: Sort,
+        cancelled: &AtomicBool,
+        restriction: Option<&IndexRestriction>,
+    ) -> Option<Vec<usize>> {
+        let base = match restriction {
+            Some(restrict) => restrict(cancelled)?,
+            None => self.matching_inner("", cancelled)?,
+        };
         if sort.field == Field::Default {
             let mut result = base;
             if let Some(discs) = &self.album_discs {
@@ -140,7 +151,6 @@ impl SearchIndex {
     pub fn remap(self, mut index: impl FnMut(usize) -> Option<usize>) -> Self {
         Self {
             all_words: self.all_words,
-            local: self.local,
             order: None,
             album_discs: self.album_discs,
             pages: self
@@ -166,6 +176,25 @@ impl SearchIndex {
         self.album_discs = Some(Arc::new(discs));
         self
     }
+    fn disc_numbers_cancellable(
+        &self,
+        indices: &[usize],
+        cancelled: &AtomicBool,
+    ) -> Option<std::collections::HashMap<usize, u32>> {
+        let wanted: std::collections::HashSet<_> = indices.iter().copied().collect();
+        let mut discs = std::collections::HashMap::with_capacity(indices.len());
+        for page in &self.pages {
+            for (index, _, values) in page.iter() {
+                if is_cancelled(cancelled) {
+                    return None;
+                }
+                if wanted.contains(index) {
+                    discs.insert(*index, values.disc.unwrap_or(1).max(1));
+                }
+            }
+        }
+        Some(discs)
+    }
     pub fn all_words(mut self) -> Self {
         self.all_words = true;
         self
@@ -174,16 +203,6 @@ impl SearchIndex {
     pub fn in_order(&self, order: Vec<usize>) -> Self {
         Self {
             order: Some(Arc::new(order)),
-            ..self.clone()
-        }
-    }
-    pub fn scoped(
-        &self,
-        library: Arc<crate::model::Library>,
-        scope: crate::local_catalog::TrackFilter,
-    ) -> Self {
-        Self {
-            local: Some((library, scope)),
             ..self.clone()
         }
     }
@@ -197,10 +216,6 @@ impl SearchIndex {
             return self.matching_order_cancellable(query, order, cancelled);
         }
         let rows = self.collect_matches(query, cancelled)?;
-        let rows = match &self.local {
-            Some((library, scope)) => scope.restrict(library, rows),
-            None => rows,
-        };
         (!is_cancelled(cancelled)).then_some(rows)
     }
     fn collect_matches(&self, query: &str, cancelled: &AtomicBool) -> Option<Vec<usize>> {
@@ -229,11 +244,16 @@ fn is_cancelled(cancelled: &AtomicBool) -> bool {
 }
 
 pub struct Changed;
-#[derive(Default)]
+pub struct QueryChanged;
 pub struct TrackFilter {
+    pub input: Entity<InputState>,
+    _input: Subscription,
     source: Arc<SearchIndex>,
     query: String,
     sort: Sort,
+    restriction: Option<IndexRestriction>,
+    scope_revision: Option<u64>,
+    local_album: bool,
     ordered: Option<Arc<Vec<usize>>>,
     pub visible: Arc<Vec<usize>>,
     pub album: Arc<album::Layout>,
@@ -242,33 +262,102 @@ pub struct TrackFilter {
     cancel: Option<Arc<AtomicBool>>,
 }
 impl EventEmitter<Changed> for TrackFilter {}
+impl EventEmitter<QueryChanged> for TrackFilter {}
 impl TrackFilter {
-    pub fn configure(&mut self, source: Arc<SearchIndex>, query: &str, cx: &mut Context<Self>) {
-        self.configure_sorted(source, query, Sort::default(), cx);
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| crate::text_input::localized_state("assets.search", window, cx));
+        let subscription = cx.subscribe(&input, |this, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                let query = this.input.read(cx).value().trim().to_lowercase();
+                if query != this.query {
+                    this.query = query;
+                    this.request(cx);
+                }
+                cx.emit(QueryChanged);
+            }
+        });
+        Self {
+            input,
+            _input: subscription,
+            source: Arc::default(),
+            query: String::new(),
+            sort: Sort::default(),
+            restriction: None,
+            scope_revision: None,
+            local_album: false,
+            ordered: None,
+            visible: Arc::default(),
+            album: Arc::default(),
+            requests: LatestRequest::default(),
+            task: None,
+            cancel: None,
+        }
+    }
+
+    pub fn configure(&mut self, source: Arc<SearchIndex>, cx: &mut Context<Self>) {
+        self.configure_sorted(source, Sort::default(), cx);
     }
     pub fn configure_sorted(
         &mut self,
         source: Arc<SearchIndex>,
-        query: &str,
         sort: Sort,
         cx: &mut Context<Self>,
     ) {
+        self.configure_with_restriction(source, sort, None, None, false, cx);
+    }
+
+    pub(crate) fn configure_sorted_with_restriction(
+        &mut self,
+        source: Arc<SearchIndex>,
+        sort: Sort,
+        restriction: IndexRestriction,
+        scope_revision: Option<u64>,
+        local_album: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.configure_with_restriction(
+            source,
+            sort,
+            Some(restriction),
+            scope_revision,
+            local_album,
+            cx,
+        );
+    }
+
+    fn configure_with_restriction(
+        &mut self,
+        source: Arc<SearchIndex>,
+        sort: Sort,
+        restriction: Option<IndexRestriction>,
+        scope_revision: Option<u64>,
+        local_album: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let query = self.input.read(cx).value().trim().to_lowercase();
         let replaced = !Arc::ptr_eq(&self.source, &source);
-        if !replaced && self.query == query && self.sort == sort {
+        let restriction_changed = self.scope_revision != scope_revision
+            || self.local_album != local_album
+            || self.restriction.is_some() != restriction.is_some();
+        if !replaced && !restriction_changed && self.query == query && self.sort == sort {
             return;
         }
-        if replaced || self.sort != sort {
+        if replaced || restriction_changed || self.sort != sort {
             self.ordered = None;
         }
         // Keep the lane occupied until the synchronous CPU work acknowledges cancellation.
-        if replaced && let Some(cancel) = &self.cancel {
+        if (replaced || restriction_changed)
+            && let Some(cancel) = &self.cancel
+        {
             cancel.store(true, AtomicOrdering::Release);
         }
         self.sort = sort;
         self.source = source;
-        self.query.clear();
-        self.query.push_str(query);
-        if replaced {
+        self.restriction = restriction;
+        self.scope_revision = scope_revision;
+        self.local_album = local_album;
+        self.query = query;
+        if replaced || restriction_changed {
             // Old indices must never be interpreted against a replacement catalog.
             self.visible = Arc::default();
             self.album = Arc::default();
@@ -286,20 +375,46 @@ impl TrackFilter {
             return;
         };
         let cached = self.ordered.clone();
+        let restriction = self.restriction.clone();
+        let scope_revision = self.scope_revision;
+        let local_album = self.local_album;
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
         let work = cx.background_executor().spawn(async move {
             let ordered = match cached {
                 Some(ordered) => ordered,
-                None => Arc::new(index.sorted_order_cancellable(sort, &worker_cancel)?),
+                None => Arc::new(index.sorted_order_cancellable(
+                    sort,
+                    &worker_cancel,
+                    restriction.as_ref(),
+                )?),
             };
             let visible = index.matching_order_cancellable(&query, &ordered, &worker_cancel)?;
             if worker_cancel.load(AtomicOrdering::Acquire) {
                 return None;
             }
-            let album =
-                album::Layout::build_cancellable(&index, sort, &ordered, &visible, &worker_cancel)?;
-            Some((index, sort, ordered, visible, album))
+            let local_album_discs = if local_album {
+                Some(index.disc_numbers_cancellable(&ordered, &worker_cancel)?)
+            } else {
+                None
+            };
+            let album = album::Layout::build_cancellable(
+                &index,
+                sort,
+                &ordered,
+                &visible,
+                local_album_discs.as_ref(),
+                &worker_cancel,
+            )?;
+            Some((
+                index,
+                sort,
+                scope_revision,
+                local_album,
+                ordered,
+                visible,
+                album,
+            ))
         });
         self.cancel = Some(cancel);
         self.task = Some(cx.spawn(async move |this, cx| {
@@ -308,9 +423,15 @@ impl TrackFilter {
                 this.task = None;
                 this.cancel = None;
                 let current = this.requests.finish(generation);
-                if let Some((index, sort, ordered, visible, album)) = result {
+                if let Some((index, sort, scope_revision, local_album, ordered, visible, album)) =
+                    result
+                {
                     // Even an obsolete query may warm the order for the next keystroke.
-                    if Arc::ptr_eq(&this.source, &index) && this.sort == sort {
+                    if Arc::ptr_eq(&this.source, &index)
+                        && this.sort == sort
+                        && this.scope_revision == scope_revision
+                        && this.local_album == local_album
+                    {
                         this.ordered = Some(ordered);
                     }
                     if current {
@@ -327,7 +448,7 @@ impl TrackFilter {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Arc, Field, LatestRequest, SearchIndex, Sort, Values};
     #[test]
     fn pinyin_numeric_sort_all_fields_preserves_default_and_filter_order() {
         let titles = ["中国10", "阿尔法", "中国2", "北京"];
@@ -340,6 +461,7 @@ mod tests {
                 modified: Some([40., 10., 30., 20.][i]),
                 created: Some([40., 10., 30., 20.][i]),
                 track: Some([40, 10, 30, 20][i]),
+                disc: None,
             });
         for field in Field::ALL.into_iter().filter(|f| *f != Field::Default) {
             let ascending = index.sorted_order(Sort {

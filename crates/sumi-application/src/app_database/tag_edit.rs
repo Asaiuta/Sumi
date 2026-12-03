@@ -1,11 +1,35 @@
-//! File replacement and scan publication share the existing database writer gate.
+//! File replacement and scan publication share a gate independent of SQLite reads.
 use super::{
-    now_epoch_secs_i64, AppDatabase, LibraryRootSourceKind, MediaCodecUpdate,
+    now_epoch_secs_i64, AppDatabase, DbError, LibraryRootSourceKind, MediaCodecUpdate,
     MediaMetadataScanInput,
 };
 use crate::{decoder::TrackMetadata, metadata::editor::Snapshot};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
+
+#[derive(Debug, thiserror::Error)]
+pub enum TagEditError {
+    #[error(transparent)]
+    Database(#[from] DbError),
+    #[error("Only files in an authorized local library can be edited")]
+    NotEditable,
+    #[error("CUE virtual tracks cannot write physical file tags")]
+    CueVirtualTrack,
+    #[error("File is outside its authorized library root")]
+    InvalidPath,
+    #[error("Linked or reparse paths cannot be edited")]
+    LinkedPath,
+    #[error("File escaped its library root")]
+    OutsideRoot,
+    #[error("File metadata operation failed: {0}")]
+    FileIo(#[from] std::io::Error),
+    #[error("File authorization changed")]
+    AuthorizationChanged,
+    #[error("File verification failed: {0}")]
+    FileVerification(String),
+    #[error("File operation failed: {0}")]
+    FileOperation(String),
+}
 
 pub(crate) struct TagTarget {
     pub path: String,
@@ -13,40 +37,40 @@ pub(crate) struct TagTarget {
 }
 
 impl TagTarget {
-    pub(crate) fn regular_path(&self) -> Result<PathBuf, String> {
+    pub(crate) fn regular_path(&self) -> Result<PathBuf, TagEditError> {
         if self.path.contains(crate::cue_sheet::VIRTUAL_SOURCE_MARKER) {
-            return Err("CUE virtual tracks cannot write physical file tags".into());
+            return Err(TagEditError::CueVirtualTrack);
         }
         let path = Path::new(&self.path);
         let root = Path::new(&self.root);
         // Playback stores canonical Windows paths (including the verbatim prefix),
         // while roots can retain their original spelling. Compare resolved paths.
         if !path.is_absolute() || !root.is_absolute() {
-            return Err("File is outside its authorized library root".into());
+            return Err(TagEditError::InvalidPath);
         }
         for ancestor in path.ancestors() {
-            let meta = std::fs::symlink_metadata(ancestor).map_err(|e| e.to_string())?;
+            let meta = std::fs::symlink_metadata(ancestor)?;
             if meta.file_type().is_symlink() {
-                return Err("Linked paths cannot be edited".into());
+                return Err(TagEditError::LinkedPath);
             }
             #[cfg(windows)]
             {
                 use std::os::windows::fs::MetadataExt;
                 if meta.file_attributes() & 0x400 != 0 {
-                    return Err("Reparse paths cannot be edited".into());
+                    return Err(TagEditError::LinkedPath);
                 }
             }
         }
-        let canonical = path.canonicalize().map_err(|e| e.to_string())?;
-        let root = root.canonicalize().map_err(|e| e.to_string())?;
+        let canonical = path.canonicalize()?;
+        let root = root.canonicalize()?;
         if !canonical.starts_with(root) {
-            return Err("File escaped its library root".into());
+            return Err(TagEditError::OutsideRoot);
         }
         Ok(canonical)
     }
 }
 
-fn target(conn: &Connection, id: &str) -> Result<TagTarget, String> {
+fn target(conn: &Connection, id: &str) -> Result<TagTarget, TagEditError> {
     conn.query_row(
         "SELECT m.source_path, r.source_path FROM media_items m
          JOIN library_root_memberships x ON x.media_id = m.media_id
@@ -62,8 +86,8 @@ fn target(conn: &Connection, id: &str) -> Result<TagTarget, String> {
         },
     )
     .optional()
-    .map_err(|e| format!("Resolve editable library item: {e}"))?
-    .ok_or_else(|| "Only files in an authorized local library can be edited".into())
+    .map_err(|source| DbError::sqlite("resolve editable library item", source))?
+    .ok_or(TagEditError::NotEditable)
 }
 
 impl AppDatabase {
@@ -72,16 +96,18 @@ impl AppDatabase {
         original: &Snapshot,
         saved: &crate::metadata::editor::Version,
         metadata: &TrackMetadata,
-    ) -> Result<(), String> {
+    ) -> Result<(), TagEditError> {
         self.commit_tag_edit(original, metadata, |target| {
             if target.regular_path()? != original.path {
-                return Err("File authorization changed".into());
+                return Err(TagEditError::AuthorizationChanged);
             }
-            saved.verify(&original.path)
+            saved
+                .verify(&original.path)
+                .map_err(TagEditError::FileVerification)
         })?
     }
-    pub(crate) fn tag_target(&self, id: &str) -> Result<TagTarget, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub(crate) fn tag_target(&self, id: &str) -> Result<TagTarget, TagEditError> {
+        let conn = self.read_snapshot("resolving editable library item")?;
         target(&conn, id)
     }
 
@@ -92,27 +118,29 @@ impl AppDatabase {
         &self,
         original: &Snapshot,
         metadata: &TrackMetadata,
-        replace: impl FnOnce(TagTarget) -> Result<(), String>,
-    ) -> Result<Result<(), String>, String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        replace: impl FnOnce(TagTarget) -> Result<(), TagEditError>,
+    ) -> Result<Result<(), TagEditError>, TagEditError> {
+        let _publication = self.media_publication()?;
+        let mut conn = self.connection("committing tag edit")?;
         let authorized = target(&conn, &original.media_id)?;
         let tx = conn
             .transaction()
-            .map_err(|e| format!("Begin metadata update: {e}"))?;
+            .map_err(|source| DbError::sqlite("begin tag edit metadata transaction", source))?;
         replace(authorized)?;
-        let indexed = (|| {
-            let version = crate::metadata::editor::Version::read(&original.path)?;
+        let indexed = (|| -> Result<(), TagEditError> {
+            let version = crate::metadata::editor::Version::read(&original.path)
+                .map_err(TagEditError::FileVerification)?;
             let mtime = version
                 .modified
                 .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|e| e.to_string())?
+                .map_err(|error| TagEditError::FileVerification(error.to_string()))?
                 .as_millis() as f64;
             // Explicit cover removal must also retire the previous cached bytes.
             tx.execute(
                 "DELETE FROM cover_art_cache WHERE media_id = ?1",
                 [&original.media_id],
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|source| DbError::sqlite("remove edited cover art cache", source))?;
             super::media_items::update_media_metadata_in_conn(
                 &tx,
                 &original.media_id,
@@ -131,8 +159,7 @@ impl AppDatabase {
                     cover_art_file: None,
                 },
                 now_epoch_secs_i64(),
-            )
-            .map_err(|error| error.to_string())?;
+            )?;
             // Normal playback reads preserve empty online metadata. User edits
             // instead need authoritative clears, without changing that policy.
             tx.execute(
@@ -144,9 +171,10 @@ impl AppDatabase {
                     metadata.album
                 ],
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|source| DbError::sqlite("update edited media metadata", source))?;
             tx.commit()
-                .map_err(|e| format!("Commit edited metadata: {e}"))
+                .map_err(|source| DbError::sqlite("commit tag edit metadata", source))?;
+            Ok(())
         })();
         Ok(indexed)
     }

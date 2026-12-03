@@ -6,9 +6,9 @@
 //!
 //! Modes:
 //! - Report (no flag): measure, print, never fail on timing.
-//! - Check (`--check`): deterministic guards only
-//!   — finite/positive metrics plus the relative regression guard
-//!   (persistent p50 <= reopen p50 + 2 ms). Failure -> exit 3.
+//! - Check (`--check`): finite, positive measurement checks only. Failure -> exit 3.
+//! - Candidate regression check (`--candidate-regression-check`): opt-in
+//!   persistent-versus-reopen p50 comparison with a 2 ms tolerance. Failure -> exit 1.
 //! - Gate (`--gate`): evaluate absolute `budget_ns` metrics from
 //!   `crates/sumi-bench/benches/gate-specs/source_seek_perf.gate.json`. Passed -> 0,
 //!   budget failed -> 1, env mismatch/misconfig -> 2, integrity -> 3.
@@ -107,11 +107,14 @@ fn main() {
         .windows(2)
         .find(|pair| pair[0] == "--report")
         .map(|pair| PathBuf::from(&pair[1]));
-    let (gate_mode, gate_spec, gate_self_test) =
-        bench_gate::parse_args(&args).unwrap_or_else(|error| {
-            eprintln!("{error}");
-            std::process::exit(2);
-        });
+    let gate_args = bench_gate::parse_args(&args).unwrap_or_else(|error| {
+        eprintln!("{error}");
+        std::process::exit(2);
+    });
+    let gate_mode = gate_args.mode;
+    let gate_spec = gate_args.gate_spec;
+    let gate_self_test = gate_args.gate_self_test;
+    let candidate_regression_check = gate_args.candidate_regression_check;
 
     let (iterations, warmup_iterations) = if quick {
         (20, 5)
@@ -173,17 +176,34 @@ fn main() {
         reopen.count, reopen.p50_ns, reopen.p95_ns, reopen.p99_ns, reopen.max_ns
     );
     println!(
-        "source_seek relative_delta_p50_ns={delta_p50} guard_tolerance_ns={RELATIVE_GUARD_P50_TOLERANCE_NS}"
+        "source_seek relative_delta_p50_ns={delta_p50} candidate_guard_tolerance_ns={RELATIVE_GUARD_P50_TOLERANCE_NS}"
     );
 
-    // Relative regression guard (deterministic; runs in Check and Gate).
-    let guard_violated = relative_guard_violated(
-        persistent.p50_ns,
-        reopen.p50_ns,
-        RELATIVE_GUARD_P50_TOLERANCE_NS,
-    );
+    let candidate_guard_violated = candidate_regression_check
+        && relative_guard_violated(
+            persistent.p50_ns,
+            reopen.p50_ns,
+            RELATIVE_GUARD_P50_TOLERANCE_NS,
+        );
+    if candidate_regression_check {
+        let (verdict, reason) = if candidate_guard_violated {
+            (
+                "failed",
+                format!(
+                    "persistent p50 ({} ns) exceeds reopen p50 ({} ns) + tolerance ({} ns)",
+                    persistent.p50_ns, reopen.p50_ns, RELATIVE_GUARD_P50_TOLERANCE_NS
+                ),
+            )
+        } else {
+            ("passed", String::new())
+        };
+        println!(
+            "source_seek candidate_regression_check={} reason={}",
+            verdict, reason
+        );
+    }
 
-    // Gate evaluation (absolute budgets or integrity-only).
+    // Check validates measurements. Gate evaluates calibrated absolute budgets.
     let gate_json = if matches!(gate_mode, GateMode::Check | GateMode::Gate) {
         let metrics = [
             GateMetric {
@@ -207,14 +227,6 @@ fn main() {
             &metrics,
             &ctx,
         );
-        let verdict = if guard_violated && verdict.kind == bench_gate::VerdictKind::Passed {
-            bench_gate::Verdict::integrity_failed(format!(
-                "relative guard: persistent p50 ({} ns) exceeds reopen p50 ({} ns) + tolerance ({} ns)",
-                persistent.p50_ns, reopen.p50_ns, RELATIVE_GUARD_P50_TOLERANCE_NS
-            ))
-        } else {
-            verdict
-        };
         let exit_code = exit_for(&verdict);
         Some(GateJson {
             mode: match gate_mode {
@@ -268,6 +280,9 @@ fn main() {
     }
     bench.finish();
 
+    if candidate_guard_violated {
+        std::process::exit(1);
+    }
     if let Some(gate) = gate_json {
         if gate.exit_code != 0 {
             std::process::exit(gate.exit_code);

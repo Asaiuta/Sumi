@@ -5,29 +5,6 @@ use crate::theme::tokens;
 rust_i18n::i18n!("locales", fallback = "en-US");
 mod i18n;
 
-/// Declares the `(loading, failed, populated)` state a routed view reports to the
-/// native probe. Expands to nothing outside `native-probe` builds.
-macro_rules! probe_content {
-    ($view:ty, |$this:ident| $state:expr) => {
-        #[cfg(all(windows, feature = "native-probe"))]
-        impl crate::native_probe::Content for $view {
-            fn content(&self, _: &gpui_kit::App) -> (bool, bool, bool) {
-                let $this = self;
-                $state
-            }
-        }
-    };
-    ($view:ty, |$this:ident, $cx:ident| $state:expr) => {
-        #[cfg(all(windows, feature = "native-probe"))]
-        impl crate::native_probe::Content for $view {
-            fn content(&self, $cx: &gpui_kit::App) -> (bool, bool, bool) {
-                let $this = self;
-                $state
-            }
-        }
-    };
-}
-
 mod account;
 mod actions;
 mod assets;
@@ -49,6 +26,7 @@ mod favorites;
 mod feedback;
 mod filter_input;
 mod folders;
+mod formatting;
 mod home;
 mod image_decode;
 #[cfg(test)]
@@ -71,7 +49,6 @@ mod media_sources;
 mod menu;
 mod metadata_editor;
 mod modal;
-mod model;
 #[cfg(all(windows, feature = "native-probe"))]
 mod native_probe;
 mod navigation;
@@ -140,8 +117,6 @@ struct Desktop {
     focus: FocusHandle,
     _bounds: Subscription,
     _placement_errors: Task<()>,
-    #[cfg(all(windows, feature = "native-probe"))]
-    _probe_actions: Option<Task<()>>,
 }
 impl Desktop {
     fn new(
@@ -208,14 +183,6 @@ impl Desktop {
                 }
             }
         });
-        #[cfg(all(windows, feature = "native-probe"))]
-        let probe_actions = client.probe_actions.clone().map(|receiver| {
-            cx.spawn(async move |_, cx| {
-                while let Ok(action) = receiver.recv().await {
-                    cx.update(|cx| actions::dispatch(action, cx));
-                }
-            })
-        });
         Self {
             covers: client.covers.clone(),
             shell,
@@ -238,8 +205,6 @@ impl Desktop {
                 window_state::WindowState::capture(window, cx)
             }),
             _placement_errors: placement_errors,
-            #[cfg(all(windows, feature = "native-probe"))]
-            _probe_actions: probe_actions,
         }
     }
 }
@@ -319,8 +284,10 @@ impl Startup {
             let _ = window.update(cx, |_, window, cx| {
                 this.update(cx, |this, cx| {
                     match result {
-                        Ok(client) => {
-                            let desktop = cx.new(|cx| Desktop::new(client, window, cx));
+                        Ok(ready) => {
+                            let desktop = cx.new(|cx| Desktop::new(ready.client, window, cx));
+                            #[cfg(all(windows, feature = "native-probe"))]
+                            native_probe::connect(ready.probe, cx);
                             desktop.read(cx).focus.clone().focus(window, cx);
                             this.desktop = Some(desktop);
                         }

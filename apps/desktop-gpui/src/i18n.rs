@@ -493,6 +493,23 @@ mod tests {
                 .render(Locale::Chinese)
                 .contains("下载任务已发生变化")
         );
+        let current = error(&AppError::Conflict("The download task has changed".into()));
+        assert!(
+            current
+                .render(Locale::Chinese)
+                .contains("下载任务已发生变化")
+        );
+        assert!(
+            current
+                .render(Locale::English)
+                .contains("The download task has changed")
+        );
+        let detail = super::diagnostic("Could not write the lyrics file: disk full");
+        assert!(
+            detail
+                .render(Locale::Chinese)
+                .contains("歌词文件写入失败：disk full")
+        );
         let saved =
             super::diagnostic("Provider failed: 下载文件为空或不完整；歌词文件写入失败：disk full");
         assert_eq!(

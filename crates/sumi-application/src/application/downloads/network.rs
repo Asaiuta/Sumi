@@ -7,15 +7,7 @@ pub(crate) fn validate_url(url: &Url) -> Result<(), String> {
 
 pub(crate) fn client() -> Result<reqwest::Client, String> {
     super::super::transfer_client::builder()
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= 5 {
-                return attempt.error("Too many download redirects");
-            }
-            match validate_url(attempt.url()) {
-                Ok(()) => attempt.follow(),
-                Err(error) => attempt.error(error),
-            }
-        }))
+        .redirect(super::super::transfer_client::cdn_redirects())
         .build()
         .map_err(|error| format!("Create download client: {error}"))
 }
@@ -23,7 +15,7 @@ pub(crate) fn client() -> Result<reqwest::Client, String> {
 #[cfg(test)]
 mod tests {
     use super::validate_url;
-    use crate::application::transfer_client::public;
+    use crate::http_policy::public_address as public;
     #[test]
     fn every_hop_requires_https_label_boundary_and_public_connection_address() {
         for url in [

@@ -33,9 +33,10 @@ pub enum Action {
     Queue,
     Search,
     Settings,
+    FindInPage,
 }
 impl Action {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::TogglePlay,
         Self::Previous,
         Self::Next,
@@ -51,6 +52,7 @@ impl Action {
         Self::Queue,
         Self::Search,
         Self::Settings,
+        Self::FindInPage,
     ];
     pub(crate) const fn group(self) -> ActionGroup {
         match self {
@@ -64,9 +66,12 @@ impl Action {
             | Self::Repeat
             | Self::Shuffle => ActionGroup::Playback,
             Self::DesktopLyrics => ActionGroup::Windows,
-            Self::OpenPlayer | Self::ClosePlayer | Self::Queue | Self::Search | Self::Settings => {
-                ActionGroup::Views
-            }
+            Self::OpenPlayer
+            | Self::ClosePlayer
+            | Self::Queue
+            | Self::Search
+            | Self::Settings
+            | Self::FindInPage => ActionGroup::Views,
         }
     }
     pub fn label(self) -> &'static str {
@@ -84,6 +89,7 @@ impl Action {
             Self::OpenPlayer => crate::tr!("shortcuts.open_player_view"),
             Self::ClosePlayer => crate::tr!("shortcuts.close_player_view"),
             Self::Queue => crate::tr!("shortcuts.show_hide_playlist"),
+            Self::FindInPage => crate::tr!("settings.option_search_in_page"),
             Self::Search => crate::tr!("shortcuts.open_search"),
             Self::Settings => crate::tr!("shortcuts.open_settings"),
         }
@@ -91,7 +97,12 @@ impl Action {
     pub fn allows_global(self) -> bool {
         !matches!(
             self,
-            Self::OpenPlayer | Self::ClosePlayer | Self::Queue | Self::Search | Self::Settings
+            Self::OpenPlayer
+                | Self::ClosePlayer
+                | Self::Queue
+                | Self::Search
+                | Self::Settings
+                | Self::FindInPage
         )
     }
     pub fn repeats(self) -> bool {
@@ -131,12 +142,16 @@ impl Action {
             Self::ClosePlayer => "escape",
             Self::Queue => "p",
             Self::Search => "f",
+            Self::FindInPage => "/",
             Self::Settings => ",",
         };
         Binding {
             key: key.into(),
             modifiers: Modifiers {
-                control: !matches!(self, Self::TogglePlay | Self::SeekBack | Self::SeekForward),
+                control: !matches!(
+                    self,
+                    Self::TogglePlay | Self::SeekBack | Self::SeekForward | Self::FindInPage
+                ),
                 shift: matches!(self, Self::SeekBack | Self::SeekForward),
                 ..Default::default()
             },
@@ -513,6 +528,7 @@ mod tests {
                 Action::Queue,
                 Action::Search,
                 Action::Settings,
+                Action::FindInPage,
             ]
         );
     }

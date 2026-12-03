@@ -22,12 +22,11 @@ use std::{
 /// cache, and app-level online settings.
 pub struct OnlineDomainState {
     pub(super) uploads: super::cloud_upload::Queue,
-    pub(crate) radio: super::ncm::radio::Radio,
     pub(crate) daily: super::ncm::daily::DailyRequests,
     pub(crate) account_revision: AtomicU64,
     pub(crate) jobs: Arc<super::jobs::Jobs>,
     pub(crate) cache_jobs: Arc<super::jobs::Jobs>,
-    pub ncm_client: Arc<ncm_api_rs::ApiClient>,
+    pub ncm_client: Arc<sumi_ncm_api::NcmApiClient>,
     /// On-disk cache for resolved NCM audio streams (background download +
     /// LRU eviction). Independent of the decoder frame cache.
     pub ncm_audio_cache: Arc<crate::application::online::audio_cache::NcmAudioCache>,
@@ -65,7 +64,7 @@ pub struct AppState {
     /// NetEase Cloud Music integration state.
     pub online: OnlineDomainState,
     pub(crate) download_settings:
-        super::settings_file::SettingsFile<super::downloads::DownloadSettings>,
+        super::settings_file::SettingsFile<crate::download::DownloadSettings>,
     pub(crate) downloads: super::downloads::DownloadState,
     /// Runtime directories and files, retained for local diagnostics without
     /// exposing their absolute paths.
@@ -84,6 +83,7 @@ pub(crate) struct AnalysisState {
 
 /// Playback-domain state that is shared by handlers and the playback supervisor.
 pub struct PlaybackDomainState {
+    pub(crate) radio: playback::radio::Radio,
     pub(crate) heartbeat_user: AtomicU64,
     pub(crate) ab_loop: playback::ab_loop::AbLoopSupervisor,
     pub(crate) sleep_timer: playback::sleep_timer::SleepTimer,
@@ -91,13 +91,10 @@ pub struct PlaybackDomainState {
     pub(crate) queue_source_refresh_attempt:
         Mutex<Option<playback::queue_source::QueueSourceRefreshId>>,
     pub(crate) queue_load_autoplay: std::sync::atomic::AtomicBool,
-    pub(crate) ir_intent: AtomicU64,
     pub(crate) jobs: super::jobs::Jobs,
     pub(crate) intent: AtomicU64,
     /// Active playback session id in the domain database
     pub active_session_id: Mutex<Option<i64>>,
-    /// Prebuilt playback control events fanned out to all WebSocket sessions.
-    pub events: tokio::sync::broadcast::Sender<super::messages::Event>,
     /// Backend-owned NCM scrobble session accumulator
     pub ncm_scrobble: Mutex<NcmScrobbleState>,
     pub(crate) listening: Mutex<playback::listening::ListeningState>,
@@ -106,6 +103,14 @@ pub struct PlaybackDomainState {
 #[derive(Default)]
 pub struct NcmScrobbleState {
     pub sessions: HashMap<i64, NcmScrobbleSession>,
+    pub generation: u64,
+}
+
+impl NcmScrobbleState {
+    pub(crate) fn discard_sessions(&mut self) {
+        self.sessions.clear();
+        self.generation = self.generation.wrapping_add(1);
+    }
 }
 
 pub struct NcmScrobbleSession {

@@ -9,8 +9,9 @@ impl NcmService {
         artist: String,
         cancel: Cancellation,
     ) -> Result<Ticket<Option<crate::TrackId>>, AppError> {
-        self.perform_cancellable(cancel, move |context| async move {
-            resolution::search_ncm_song_for_metadata(&context, &title, Some(&artist), 20).await
-        })
+        self.0
+            .perform_cancellable(cancel, move |context| async move {
+                resolution::search_ncm_song_for_metadata(&context, &title, Some(&artist), 20).await
+            })
     }
 }

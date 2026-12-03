@@ -5,13 +5,10 @@ mod matching;
 mod upload;
 mod view;
 use crate::{
-    account::AccountView, latest_request::LatestRequest, navigation::Navigate,
+    account::AccountView, latest_request::LatestRequest, modal::FocusRestore, navigation::Navigate,
     paged_list::PagedList, service_adapter::Client,
 };
-use gpui_kit::{
-    component::input::{InputEvent, InputState},
-    *,
-};
+use gpui_kit::{component::input::InputState, *};
 use std::{collections::HashSet, sync::Arc};
 use sumi_application::application::catalog::CatalogTrack;
 type AccountIdentity = (u64, u64);
@@ -20,26 +17,17 @@ fn account_matches(current: Option<AccountIdentity>, expected: AccountIdentity) 
     current == Some(expected)
 }
 
-fn take_focus_if_owned<T>(restore: &mut Option<T>, owner_is_focused: bool) -> Option<T> {
-    let restore = restore.take()?;
-    if owner_is_focused {
-        Some(restore)
-    } else {
-        None
-    }
-}
-
 #[derive(Default)]
 struct MatchExit {
     owner: Option<FocusHandle>,
-    restore: Option<FocusHandle>,
+    restore: FocusRestore,
 }
 impl MatchExit {
     fn remember_owner(&mut self, owner: FocusHandle) {
         self.owner = Some(owner);
     }
 
-    fn retain(&mut self, restore: Option<FocusHandle>) {
+    fn retain(&mut self, restore: FocusRestore) {
         self.restore = restore;
     }
 
@@ -48,7 +36,7 @@ impl MatchExit {
             .owner
             .take()
             .is_some_and(|owner| owner.contains_focused(window, cx));
-        take_focus_if_owned(&mut self.restore, owner_is_focused)
+        self.restore.take_if(owner_is_focused)
     }
 }
 
@@ -63,16 +51,14 @@ struct MatchState {
 struct DeleteConfirmation {
     targets: Vec<(sumi_application::TrackId, String)>,
     focus: FocusHandle,
-    restore: Option<FocusHandle>,
-    pending_restore: Option<FocusHandle>,
+    restore: FocusRestore,
 }
 impl DeleteConfirmation {
     fn new(cx: &mut Context<CloudView>) -> Self {
         Self {
             targets: Vec::new(),
             focus: cx.focus_handle(),
-            restore: None,
-            pending_restore: None,
+            restore: FocusRestore::default(),
         }
     }
 
@@ -87,17 +73,13 @@ impl DeleteConfirmation {
         }
         self.restore_pending_focus(window, cx);
         self.targets = targets;
-        self.restore = window.focused(cx);
+        self.restore.capture(window, cx);
         window.focus(&self.focus, cx);
     }
 
     fn cancel(&mut self, window: &mut Window, cx: &mut App) {
-        let restore =
-            take_focus_if_owned(&mut self.restore, self.focus.contains_focused(window, cx));
         self.targets.clear();
-        if let Some(focus) = restore {
-            window.focus(&focus, cx);
-        }
+        self.restore.restore_if_owned_by(&self.focus, window, cx);
     }
 
     fn complete(&mut self, window: &mut Window, cx: &mut App) {
@@ -106,19 +88,12 @@ impl DeleteConfirmation {
 
     fn discard(&mut self) {
         self.targets.clear();
-        if let Some(restore) = self.restore.take() {
-            self.pending_restore = Some(restore);
-        }
+        self.restore.defer();
     }
 
     fn restore_pending_focus(&mut self, window: &mut Window, cx: &mut App) {
-        let restore = take_focus_if_owned(
-            &mut self.pending_restore,
-            self.focus.contains_focused(window, cx),
-        );
-        if let Some(focus) = restore {
-            window.focus(&focus, cx);
-        }
+        self.restore
+            .restore_pending_if_owned_by(&self.focus, window, cx);
     }
 }
 
@@ -135,8 +110,7 @@ pub struct CloudView {
     index: Arc<crate::track_filter::SearchIndex>,
     filter: Entity<crate::track_filter::TrackFilter>,
     _filter: Subscription,
-    query: String,
-    input: Entity<InputState>,
+    pub(super) input: Entity<InputState>,
     offset: usize,
     count: usize,
     used: u64,
@@ -149,7 +123,6 @@ pub struct CloudView {
     task: Option<Task<()>>,
     prepare: Option<Task<()>>,
     selection: crate::selection::Selection<sumi_application::TrackId>,
-    picker: Entity<crate::playlist_picker::PlaylistPicker>,
     deletion: DeleteConfirmation,
     mutation: Option<Task<()>>,
     matching: MatchState,
@@ -162,11 +135,7 @@ pub struct CloudView {
     _downloads: Subscription,
 }
 impl EventEmitter<Navigate> for CloudView {}
-probe_content!(CloudView, |view| (
-    view.loading,
-    view.error.is_some(),
-    !view.tracks.is_empty()
-));
+
 impl CloudView {
     pub fn new(
         client: Arc<Client>,
@@ -174,10 +143,8 @@ impl CloudView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| crate::text_input::localized_state("assets.search", window, cx));
-        let picker =
-            cx.new(|cx| crate::playlist_picker::PlaylistPicker::new(client.clone(), window, cx));
-        let filter = cx.new(|_| crate::track_filter::TrackFilter::default());
+        let filter = cx.new(|cx| crate::track_filter::TrackFilter::new(window, cx));
+        let input = filter.read(cx).input.clone();
         let filter_sub = cx.subscribe(
             &filter,
             |this, filter, _: &crate::track_filter::Changed, cx| {
@@ -187,14 +154,13 @@ impl CloudView {
                 }
             },
         );
-        let input_sub = cx.subscribe(&input, |this, state, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.query = state.read(cx).value().trim().to_lowercase();
-                this.filter(cx);
+        let input_sub = cx.subscribe(
+            &filter,
+            |this, _, _: &crate::track_filter::QueryChanged, cx| {
                 this.scroll.reset();
                 cx.notify();
-            }
-        });
+            },
+        );
         let account_sub = cx.subscribe(&account, |this, _, _: &crate::account::Changed, cx| {
             this.sync_account(cx)
         });
@@ -213,9 +179,12 @@ impl CloudView {
             this.refresh_providers(cx);
         });
         Self {
-            _downloads: cx.observe(&crate::downloads::owner(cx), |_, _, cx| cx.notify()),
-            row_actions: cx
-                .new(|cx| crate::list_actions::ListActions::new(client.clone(), window, cx)),
+            _downloads: cx.observe(&crate::downloads::owner(cx), |this, _, cx| {
+                if this.active {
+                    cx.notify();
+                }
+            }),
+            row_actions: cx.new(|cx| crate::list_actions::ListActions::new(client.clone(), cx)),
             upload: cx.new(|cx| upload::UploadDialog::new(client.services.cloud_upload(), cx)),
             client,
             account,
@@ -228,7 +197,6 @@ impl CloudView {
             index: Arc::default(),
             filter,
             _filter: filter_sub,
-            query: String::new(),
             input,
             offset: 0,
             count: 0,
@@ -242,7 +210,6 @@ impl CloudView {
             task: None,
             prepare: None,
             selection: crate::selection::Selection::default(),
-            picker,
             deletion: DeleteConfirmation::new(cx),
             mutation: None,
             matching: MatchState::default(),
@@ -256,19 +223,6 @@ impl CloudView {
     fn open_upload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_account(cx);
         self.upload.update(cx, |upload, cx| upload.open(window, cx));
-    }
-    #[cfg(all(windows, feature = "native-probe"))]
-    pub(crate) fn probe_upload_open(&self, cx: &App) -> bool {
-        self.upload.read(cx).is_open()
-    }
-    #[cfg(all(windows, feature = "native-probe"))]
-    pub(crate) fn probe_upload(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if open {
-            self.open_upload(window, cx);
-        } else {
-            self.upload
-                .update(cx, |upload, cx| upload.close(window, cx));
-        }
     }
     pub fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
         self.active = active;
@@ -354,7 +308,7 @@ impl CloudView {
     fn filter(&mut self, cx: &mut Context<Self>) {
         let sort = crate::track_sort::preference("cloud", true, cx);
         let visible = self.filter.update(cx, |filter, cx| {
-            filter.configure_sorted(self.index.clone(), &self.query, sort, cx);
+            filter.configure_sorted(self.index.clone(), sort, cx);
             filter.visible.clone()
         });
         self.accept_visible(visible);
@@ -467,29 +421,9 @@ impl CloudView {
     }
 }
 
-#[cfg(all(windows, feature = "native-probe"))]
-impl CloudView {
-    pub(crate) fn probe_row_menu(&mut self, artwork_key: String, cx: &mut Context<Self>) {
-        self.lane.invalidate();
-        self.loading = false;
-        self.error = None;
-        self.more = false;
-        self.user = Some(7);
-        self.account_revision = self.account.read(cx).revision();
-        self.tracks = vec![crate::list_actions::probe::track(artwork_key)];
-        self.identities = self.tracks.iter().map(|t| t.id).collect();
-        self.count = self.tracks.len();
-        self.index = crate::list_actions::probe::index(&self.tracks);
-        self.query.clear();
-        self.scroll.reset();
-        self.filter(cx);
-        cx.notify();
-    }
-}
-
 #[cfg(test)]
 mod state_tests {
-    use super::{AccountIdentity, account_matches, take_focus_if_owned};
+    use super::{AccountIdentity, account_matches};
 
     #[test]
     fn account_identity_includes_revision() {
@@ -499,18 +433,7 @@ mod state_tests {
         assert!(!account_matches(Some((99, 7)), current));
         assert!(!account_matches(None, current));
     }
-
-    #[test]
-    fn deferred_focus_restore_requires_current_ownership() {
-        let mut restore = Some("previous focus");
-        assert_eq!(take_focus_if_owned(&mut restore, false), None);
-        assert_eq!(restore, None);
-
-        let mut restore = Some("previous focus");
-        assert_eq!(
-            take_focus_if_owned(&mut restore, true),
-            Some("previous focus")
-        );
-        assert_eq!(restore, None);
-    }
 }
+
+#[cfg(all(windows, feature = "native-probe"))]
+pub(crate) mod probe;

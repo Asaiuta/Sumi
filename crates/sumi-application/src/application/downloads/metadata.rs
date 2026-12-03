@@ -21,7 +21,7 @@ pub(super) async fn prepare(
     let mut sidecars = vec![];
     let mut cover_url = job.track.cover_url.clone();
     if job.settings.embed_cover && cover_url.is_none() && job.track.track_id.ncm().is_some() {
-        let mut query = ncm_api_rs::Query::new().param("ids", &job.track.track_id.local());
+        let mut query = sumi_ncm_api::NcmQuery::new().param("ids", &job.track.track_id.local());
         query.cookie = cookie.map(str::to_owned);
         let response = tokio::select! {
             _ = cancel.cancelled() => return Err(AppError::Cancelled),
@@ -33,12 +33,12 @@ pub(super) async fn prepare(
                     .and_then(|detail| detail.cover_url);
             }
         } else {
-            warnings.push("封面信息获取失败，音频已保留".into());
+            warnings.push("Could not retrieve cover information; the audio was kept".into());
         }
     }
     if job.settings.embed_lyric || job.settings.write_lrc || job.settings.save_ttml {
         let lyric_result = if job.track.track_id.ncm().is_some() {
-            let mut query = ncm_api_rs::Query::new().param("id", &job.track.track_id.local());
+            let mut query = sumi_ncm_api::NcmQuery::new().param("id", &job.track.track_id.local());
             query.cookie = cookie.map(str::to_owned);
             let response = tokio::select! {
                 _ = cancel.cancelled() => return Err(AppError::Cancelled),
@@ -46,7 +46,7 @@ pub(super) async fn prepare(
                     Duration::from_secs(12),
                     state.online.ncm_client.lyric_new(&query),
                 ) => value
-                    .map_err(|_| AppError::Timeout("获取歌词超时".into()))?
+                    .map_err(|_| AppError::Timeout("Lyrics request timed out".into()))?
                     .map_err(|error| AppError::Upstream(error.to_string()))?,
             };
             crate::application::lyrics::read_lyric_lines_from_payload(&response.body)
@@ -79,12 +79,12 @@ pub(super) async fn prepare(
                         sidecars.push(("ttml".into(), ttml));
                     }
                 } else {
-                    warnings.push("歌词超过大小上限".to_string());
+                    warnings.push("Lyrics exceed the size limit".to_string());
                 }
             }
             Ok(_) => {}
             Err(AppError::Cancelled) => return Err(AppError::Cancelled),
-            Err(_) => warnings.push("歌词获取失败，音频已保留".into()),
+            Err(_) => warnings.push("Could not retrieve lyrics; the audio was kept".into()),
         }
     }
     if job.settings.embed_cover {
@@ -92,7 +92,7 @@ pub(super) async fn prepare(
             match cover(url, cancel).await {
                 Ok(bytes) => patch.cover = CoverChange::Replace(bytes.into()),
                 Err(AppError::Cancelled) => return Err(AppError::Cancelled),
-                Err(_) => warnings.push("封面获取失败，音频已保留".into()),
+                Err(_) => warnings.push("Could not retrieve the cover; the audio was kept".into()),
             }
         }
     }
@@ -108,13 +108,13 @@ pub(super) async fn prepare(
 }
 async fn cover(url: &str, cancel: &Cancellation) -> Result<Vec<u8>, AppError> {
     let parsed =
-        reqwest::Url::parse(url).map_err(|_| AppError::InvalidInput("封面地址无效".into()))?;
+        reqwest::Url::parse(url).map_err(|_| AppError::InvalidInput("Invalid cover URL".into()))?;
     network::validate_url(&parsed).map_err(AppError::InvalidInput)?;
     let client = network::client().map_err(AppError::Failed)?;
     let cover =
         super::super::assets::remote::fetch_with_client(url, MAX_COVER_BYTES, cancel, client)
             .await?
-            .ok_or_else(|| AppError::Upstream("封面不可用".into()))?;
+            .ok_or_else(|| AppError::Upstream("Cover is unavailable".into()))?;
     crate::metadata::editor::validate_cover(&cover.bytes).map_err(AppError::Upstream)?;
     Ok(cover.bytes.to_vec())
 }

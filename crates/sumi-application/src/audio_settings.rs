@@ -2,7 +2,7 @@
 //!
 //! The coordinator owns committed intent (`desired`), verified/applied runtime
 //! state (`effective`), per-field revisions, and temporary preview overlays.
-//! HTTP handlers must submit commands here instead of independently mutating
+//! Application services submit commands here instead of independently mutating
 //! the settings file and `AudioPlayer`.
 
 use std::collections::{BTreeMap, HashMap};
@@ -14,8 +14,6 @@ use serde::Serialize;
 use crate::config::{EngineSettings, EngineSettingsUpdate, EqType, SettingField};
 use crate::player::AudioPlayer;
 use crate::settings::SharedSettingsManager;
-mod values;
-pub use values::AudioSettingsValues;
 
 const DEFAULT_PREVIEW_TTL: Duration = Duration::from_secs(10);
 const CLOSED_PREVIEW_TTL: Duration = Duration::from_secs(60);
@@ -59,8 +57,8 @@ pub struct AudioSettingsSnapshot {
     /// Monotonic version for every observable control-plane mutation,
     /// including preview/cancel/expiry changes that do not commit settings.
     pub state_revision: u64,
-    pub desired: AudioSettingsValues,
-    pub effective: AudioSettingsValues,
+    pub desired: EngineSettings,
+    pub effective: EngineSettings,
     pub apply_status: BTreeMap<String, AudioSettingApplyStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_preview: Option<ActiveAudioSettingsPreview>,
@@ -212,8 +210,8 @@ impl CoordinatorState {
         AudioSettingsSnapshot {
             revision: self.revision,
             state_revision: self.state_revision,
-            desired: self.desired.clone().into(),
-            effective: self.effective.clone().into(),
+            desired: self.desired.clone(),
+            effective: self.effective.clone(),
             apply_status: self
                 .apply_status
                 .iter()
@@ -422,13 +420,13 @@ impl AudioSettingsCoordinator {
         }
 
         // Apply the complete EQ winner exactly once below, after closing the committing overlay.
-        let mut runtime_update = update.clone();
-        runtime_update.eq_type = None;
-        runtime_update.eq_bands = None;
-        runtime_update.eq_enabled = None;
-        runtime_update.eq_preamp_db = None;
-        runtime_update.fir_taps = None;
-        match player.apply_engine_settings_update(&runtime_update, &desired) {
+        match player.apply_settings_fields(
+            changed_fields
+                .iter()
+                .copied()
+                .filter(|field| !field.is_eq()),
+            &desired,
+        ) {
             Ok(()) => {
                 player.publish_settings_revision(
                     revision,
@@ -666,35 +664,11 @@ fn validate_preview_session_id(session_id: &str) -> Result<(), String> {
 }
 
 fn apply_state_for_field(field: SettingField) -> AudioSettingsApplyState {
-    match field {
-        SettingField::DeviceId | SettingField::ExclusiveMode => {
-            AudioSettingsApplyState::RestartOutput
-        }
-        SettingField::TargetSamplerate
-        | SettingField::ResampleQuality
-        | SettingField::PreemptiveResample
-        | SettingField::StreamingPcmWindowLimitMib
-        | SettingField::UseNextPrefetch => AudioSettingsApplyState::NextTrack,
-        SettingField::Volume
-        | SettingField::EqType
-        | SettingField::EqBands
-        | SettingField::EqEnabled
-        | SettingField::EqPreampDb
-        | SettingField::FirTaps
-        | SettingField::DitherEnabled
-        | SettingField::OutputBits
-        | SettingField::NoiseShaperCurve
-        | SettingField::LoudnessEnabled
-        | SettingField::LoudnessMode
-        | SettingField::TargetLufs
-        | SettingField::PreampDb
-        | SettingField::SaturationEnabled
-        | SettingField::SaturationDrive
-        | SettingField::SaturationMix
-        | SettingField::CrossfeedEnabled
-        | SettingField::CrossfeedMix
-        | SettingField::DynamicLoudnessEnabled
-        | SettingField::DynamicLoudnessStrength => AudioSettingsApplyState::Applied,
+    use crate::config::SettingBoundary;
+    match field.boundary() {
+        SettingBoundary::Live | SettingBoundary::Eq => AudioSettingsApplyState::Applied,
+        SettingBoundary::NextTrack => AudioSettingsApplyState::NextTrack,
+        SettingBoundary::Output => AudioSettingsApplyState::RestartOutput,
     }
 }
 
@@ -703,54 +677,12 @@ fn apply_effective_field(
     desired: &EngineSettings,
     field: SettingField,
 ) {
-    match field {
-        SettingField::Volume => effective.volume = desired.volume,
-        SettingField::DeviceId => effective.device_id = desired.device_id,
-        SettingField::ExclusiveMode => effective.exclusive_mode = desired.exclusive_mode,
-        SettingField::TargetSamplerate => effective.target_samplerate = desired.target_samplerate,
-        SettingField::ResampleQuality => effective.resample_quality = desired.resample_quality,
-        SettingField::PreemptiveResample => {
-            effective.preemptive_resample = desired.preemptive_resample;
+    if field.is_eq() {
+        for field in SettingField::ALL.into_iter().filter(|field| field.is_eq()) {
+            field.copy_value(desired, effective);
         }
-        SettingField::StreamingPcmWindowLimitMib => {
-            effective.streaming_pcm_window_limit_mib = desired.streaming_pcm_window_limit_mib;
-        }
-        SettingField::UseNextPrefetch => effective.use_next_prefetch = desired.use_next_prefetch,
-        SettingField::EqType
-        | SettingField::EqBands
-        | SettingField::EqEnabled
-        | SettingField::EqPreampDb
-        | SettingField::FirTaps => {
-            effective.eq_type = desired.eq_type;
-            effective.eq_enabled = desired.eq_enabled;
-            effective.eq_preamp_db = desired.eq_preamp_db;
-            effective.eq_bands = desired.eq_bands.clone();
-            effective.fir_taps = desired.fir_taps;
-        }
-        SettingField::DitherEnabled => effective.dither.enabled = desired.dither.enabled,
-        SettingField::OutputBits => effective.output_bits = desired.output_bits,
-        SettingField::NoiseShaperCurve => {
-            effective.dither.noise_shaper_curve = desired.dither.noise_shaper_curve;
-        }
-        SettingField::LoudnessEnabled => effective.loudness.enabled = desired.loudness.enabled,
-        SettingField::LoudnessMode => effective.loudness.mode = desired.loudness.mode,
-        SettingField::TargetLufs => effective.loudness.target_lufs = desired.loudness.target_lufs,
-        SettingField::PreampDb => {
-            effective.dynamic_loudness.pre_gain_db = desired.dynamic_loudness.pre_gain_db;
-        }
-        SettingField::SaturationEnabled => {
-            effective.saturation.enabled = desired.saturation.enabled;
-        }
-        SettingField::SaturationDrive => effective.saturation.drive = desired.saturation.drive,
-        SettingField::SaturationMix => effective.saturation.mix = desired.saturation.mix,
-        SettingField::CrossfeedEnabled => effective.crossfeed.enabled = desired.crossfeed.enabled,
-        SettingField::CrossfeedMix => effective.crossfeed.mix = desired.crossfeed.mix,
-        SettingField::DynamicLoudnessEnabled => {
-            effective.dynamic_loudness.enabled = desired.dynamic_loudness.enabled;
-        }
-        SettingField::DynamicLoudnessStrength => {
-            effective.dynamic_loudness.strength = desired.dynamic_loudness.strength;
-        }
+    } else {
+        field.copy_value(desired, effective);
     }
 }
 

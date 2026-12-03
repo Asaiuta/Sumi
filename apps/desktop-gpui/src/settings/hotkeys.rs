@@ -381,7 +381,13 @@ impl Hotkeys {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(crate::typography::label(action.label())),
+                            .flex()
+                            .items_center()
+                            .gap(px(6. * s))
+                            .child(crate::typography::label(action.label()))
+                            .when(action == Action::FindInPage, |row| {
+                                row.children(Status::Beta.badge(s, cx))
+                            }),
                     )
                     .child(application)
                     .child(global)
@@ -581,6 +587,8 @@ impl SettingsView {
 }
 
 describe_settings! {
+    FIND_IN_PAGE = Setting::text(Category::Hotkeys, "settings.option_search_in_page", "settings.page_filter_help")
+        .with_status(Status::Beta).located_at(HOTKEY_SETTINGS);
     HOTKEY_SETTINGS = Setting::text(
         Category::Hotkeys,
         "settings.hotkey_settings",

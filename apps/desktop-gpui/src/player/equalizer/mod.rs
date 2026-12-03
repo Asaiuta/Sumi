@@ -3,6 +3,7 @@ mod data;
 mod view;
 use crate::{
     latest_request::LatestRequest,
+    modal::FocusRestore,
     service_adapter::Client,
     service_config::ServiceConfig,
     value_slider::{NumericSlider, NumericSliderEvent},
@@ -17,7 +18,7 @@ pub(super) struct EqualizerDialog {
     open: bool,
     dismissed: bool,
     focus: FocusHandle,
-    restore: Option<FocusHandle>,
+    restore: FocusRestore,
     service_config: Option<Entity<ServiceConfig<Settings>>>,
     observation: Option<Subscription>,
     snapshot: Option<AudioSettingsSnapshot>,
@@ -68,7 +69,7 @@ impl EqualizerDialog {
             open: false,
             dismissed: false,
             focus: cx.focus_handle(),
-            restore: None,
+            restore: FocusRestore::default(),
             service_config: None,
             observation: None,
             snapshot: None,
@@ -89,7 +90,7 @@ impl EqualizerDialog {
         }
         self.open = true;
         self.dismissed = false;
-        self.restore = window.focused(cx);
+        self.restore.capture(window, cx);
         self.focus.focus(window, cx);
         for slider in &self.sliders {
             slider.update(cx, |slider, cx| slider.set_active(true, cx));
@@ -126,9 +127,7 @@ impl EqualizerDialog {
             slider.update(cx, |slider, cx| slider.set_active(false, cx));
         }
         self.stop_reading();
-        if let Some(restore) = self.restore.take() {
-            restore.focus(window, cx);
-        }
+        self.restore.restore_if_owned_by(&self.focus, window, cx);
         cx.notify();
     }
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -728,7 +728,7 @@ fn deleting_scanning_library_root_is_rejected_without_mutation() {
 
     let error = db.delete_library_root(root_id).unwrap_err();
 
-    assert_eq!(error, LIBRARY_ROOT_SCAN_IN_PROGRESS_ERROR);
+    assert!(matches!(error, LibraryRootDeleteError::ScanInProgress));
     assert_eq!(db.list_library_roots().unwrap().len(), 1);
     assert_eq!(catalog::tracks(&db).unwrap().len(), 1);
 }

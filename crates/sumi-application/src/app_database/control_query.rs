@@ -1,7 +1,15 @@
 //! Bounded, path-free local catalog projection for external controllers.
-use super::AppDatabase;
+use super::{AppDatabase, DbError, DbResult};
 use rusqlite::{params, OptionalExtension};
 use sha2::{Digest, Sha256};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ControlQueryError {
+    #[error("Search requires 1–200 characters and a limit of 1–100")]
+    InvalidSearchBounds,
+    #[error(transparent)]
+    Database(#[from] DbError),
+}
 
 #[derive(Debug, serde::Serialize)]
 pub struct ControlTrack {
@@ -17,11 +25,11 @@ impl AppDatabase {
         &self,
         query: &str,
         limit: usize,
-    ) -> Result<Vec<ControlTrack>, String> {
+    ) -> Result<Vec<ControlTrack>, ControlQueryError> {
         if query.trim().is_empty() || query.chars().count() > 200 || !(1..=100).contains(&limit) {
-            return Err("Search requires 1–200 characters and a limit of 1–100".into());
+            return Err(ControlQueryError::InvalidSearchBounds);
         }
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.read_snapshot("searching the bounded local catalog")?;
         let mut statement = conn
             .prepare_cached(
                 "SELECT rowid, media_id, substr(title, 1, 128), substr(artist, 1, 128),
@@ -35,7 +43,7 @@ impl AppDatabase {
                  OR instr(lower(COALESCE(album, '')), lower(?1)) > 0)
              ORDER BY media_id LIMIT ?2",
             )
-            .map_err(|e| format!("Prepare bounded catalog search: {e}"))?;
+            .map_err(|error| DbError::sqlite("prepare bounded catalog search", error))?;
         let rows = statement
             .query_map(params![query.trim(), limit as i64], |row| {
                 Ok(ControlTrack {
@@ -46,12 +54,12 @@ impl AppDatabase {
                     duration_secs: row.get(5)?,
                 })
             })
-            .map_err(|e| format!("Search catalog: {e}"))?;
+            .map_err(|error| DbError::sqlite("search local catalog", error))?;
         rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("Read catalog search: {e}"))
+            .map_err(|error| DbError::sqlite("decode local catalog search", error).into())
     }
 
-    pub(crate) fn resolve_control_track(&self, id: &str) -> Result<Option<String>, String> {
+    pub(crate) fn resolve_control_track(&self, id: &str) -> DbResult<Option<String>> {
         let Some((key, digest)) = id.strip_prefix("local:").and_then(|s| s.split_once(':')) else {
             return Ok(None);
         };
@@ -61,7 +69,7 @@ impl AppDatabase {
         if key <= 0 || digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Ok(None);
         }
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.read_snapshot("resolving a bounded local catalog identity")?;
         let media: Option<String> = conn
             .query_row(
                 "SELECT media_id FROM media_items WHERE rowid = ?1
@@ -71,7 +79,7 @@ impl AppDatabase {
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|e| format!("Resolve local catalog identity: {e}"))?;
+            .map_err(|error| DbError::sqlite("resolve local catalog identity", error))?;
         Ok(media.filter(|media| control_id(key, media) == id))
     }
 }

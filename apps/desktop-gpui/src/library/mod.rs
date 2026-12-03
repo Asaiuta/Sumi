@@ -3,8 +3,8 @@ use crate::menu::MenuItem;
 use crate::{
     assets::{Icon, icon},
     controls::{standard, tint},
-    local_catalog::TrackFilter,
-    model::timestamp,
+    formatting::timestamp,
+    local_catalog::TrackScope,
     navigation::{Navigate, Route},
     service_adapter::{Client, Command, state::Snapshot},
     theme::*,
@@ -36,25 +36,7 @@ pub struct LibraryView {
     _playlist_updates: Task<()>,
 }
 impl EventEmitter<Navigate> for LibraryView {}
-probe_content!(LibraryView, |view, cx| {
-    if matches!(view.route, Route::Playlist(_)) {
-        let snapshot = view.playlist_source.read(cx).snapshot();
-        (
-            snapshot.loading,
-            snapshot.error.is_some(),
-            snapshot
-                .detail
-                .as_ref()
-                .is_some_and(|detail| !detail.ids.is_empty()),
-        )
-    } else {
-        (
-            view.snapshot.catalog.status.loading(),
-            view.snapshot.catalog.status.error.is_some(),
-            !view.snapshot.catalog.library.tracks.is_empty(),
-        )
-    }
-});
+
 impl LibraryView {
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tracks = cx.new(|cx| tracks::Tracks::new(client.clone(), window, cx));
@@ -174,33 +156,38 @@ impl LibraryView {
     }
 
     fn project_tracks(&mut self, cx: &mut Context<Self>) {
-        let (index, playlist) = if matches!(self.route, Route::Playlist(_)) {
+        let (index, scope, restriction, playlist) = if matches!(self.route, Route::Playlist(_)) {
             self.playlist_source.update(cx, |source, _| {
                 source.set_catalog(self.snapshot.catalog.clone())
             });
             let playlist = self.playlist_source.read(cx).snapshot().clone();
-            (playlist.index.clone(), playlist)
+            (playlist.index.clone(), None, None, playlist)
         } else {
-            let filter = TrackFilter {
+            let scope = TrackScope {
                 route: self.route.clone(),
-                query: String::new(),
                 folder_path: if self.route == Route::Folders {
                     self.folders.read(cx).path()
                 } else {
                     None
                 },
             };
-            let index = Arc::new(
-                self.snapshot
-                    .catalog
-                    .collections
-                    .search
-                    .scoped(self.snapshot.catalog.library.clone(), filter),
-            );
-            (index, Arc::default())
+            let library = self.snapshot.catalog.library.clone();
+            let restriction_scope = scope.clone();
+            let restriction: crate::track_filter::IndexRestriction = Arc::new(move |cancelled| {
+                restriction_scope.indices_cancellable(&library, cancelled)
+            });
+            let index = Arc::new(self.snapshot.catalog.collections.search.clone());
+            (index, Some(scope), Some(restriction), Arc::default())
         };
         self.tracks.update(cx, |tracks, cx| {
-            tracks.accept(self.snapshot.clone(), index, playlist, cx)
+            tracks.accept(
+                self.snapshot.clone(),
+                index,
+                scope,
+                restriction,
+                playlist,
+                cx,
+            )
         });
     }
 
@@ -209,6 +196,8 @@ impl LibraryView {
             return;
         }
         self.active = false;
+        self.albums
+            .update(cx, |albums, cx| albums.activate(false, cx));
         self.roots.update(cx, |roots, cx| roots.dismiss(cx));
         self.tracks.update(cx, |tracks, cx| tracks.deactivate(cx));
         self.playlist_source.update(cx, |source, _| source.reset());
@@ -252,6 +241,8 @@ impl LibraryView {
     /// Reacquire released data while retaining this route's query and scroll.
     fn activate(&mut self, cx: &mut Context<Self>) {
         self.active = true;
+        self.albums
+            .update(cx, |albums, cx| albums.activate(self.show_albums(), cx));
         self.snapshot = self.client.state.snapshot();
         self.tracks.update(cx, |tracks, _| tracks.activate());
         if self.route == Route::Folders {
@@ -266,6 +257,13 @@ impl LibraryView {
         cx.notify();
     }
 
+    pub(crate) fn page_filter(
+        &self,
+        cx: &App,
+    ) -> Option<Entity<gpui_kit::component::input::InputState>> {
+        (self.route != Route::Folders && !self.show_albums()).then(|| self.tracks.read(cx).search())
+    }
+
     fn show_albums(&self) -> bool {
         matches!(self.route, Route::ArtistAlbums(_))
     }
@@ -274,7 +272,8 @@ impl LibraryView {
     }
     fn heading(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let count = self.snapshot.catalog.library.stats.total_count;
-        let size = crate::model::format_bytes(self.snapshot.catalog.library.stats.total_size_bytes);
+        let size =
+            crate::formatting::format_bytes(self.snapshot.catalog.library.stats.total_size_bytes);
         div()
             .px(px(20.))
             .pt(px(8.))
@@ -513,3 +512,6 @@ impl Render for LibraryView {
             .child(self.roots.clone())
     }
 }
+
+#[cfg(all(windows, feature = "native-probe"))]
+pub(crate) mod probe;

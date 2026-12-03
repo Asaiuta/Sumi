@@ -1,5 +1,6 @@
 //! Durable bookkeeping after file publication. Call only on the ordered control lane.
-use super::{files::Published, DownloadJob};
+use super::DownloadJob;
+use crate::download::Published;
 use crate::{app_database::AppDatabase, application::AppError};
 
 pub(super) fn complete_publication(
@@ -10,9 +11,9 @@ pub(super) fn complete_publication(
     let current = database
         .download_job(job.id)
         .map_err(AppError::from)?
-        .ok_or_else(|| AppError::Conflict("下载任务已发生变化".into()))?;
+        .ok_or_else(|| AppError::Conflict("The download task has changed".into()))?;
     if current.generation != job.generation {
-        return Err(AppError::Conflict("下载任务已发生变化".into()));
+        return Err(AppError::Conflict("The download task has changed".into()));
     }
 
     // A skipped existing file belongs to someone else. It gets neither a source
@@ -28,13 +29,15 @@ pub(super) fn complete_publication(
         ) {
             append_warning(
                 &mut job.warning,
-                Some(format!("音频已保存，来源登记失败：{error}")),
+                Some(format!(
+                    "Audio saved, but source registration failed: {error}"
+                )),
             );
         }
     }
     job.complete();
     if !database.store_download(job).map_err(AppError::from)? {
-        return Err(AppError::Conflict("下载任务已发生变化".into()));
+        return Err(AppError::Conflict("The download task has changed".into()));
     }
     Ok(())
 }
@@ -54,10 +57,9 @@ fn append_warning(warning: &mut Option<String>, next: Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::downloads::{
-        files, DownloadSettings, DownloadTrack, FileName, Overwrite, Status,
-    };
+    use crate::application::downloads::files;
     use crate::application::jobs::Cancellation;
+    use crate::download::{DownloadSettings, DownloadTrack, FileName, Overwrite, Status};
     use crate::stream_quality::{NcmQuality, StreamQuality};
 
     #[test]
@@ -122,7 +124,7 @@ mod tests {
         let warning = saved.warning.unwrap();
         assert!(warning.contains("metadata warning"));
         assert!(warning.contains(&sidecar_warning));
-        assert!(warning.contains("来源登记失败"));
+        assert!(warning.contains("source registration failed"));
         assert_eq!(std::fs::read(&output).unwrap(), b"ID3audio");
         assert_eq!(
             std::fs::read_to_string(directory.join("Song.lrc")).unwrap(),
@@ -133,7 +135,7 @@ mod tests {
             .unwrap()
             .is_none());
         assert_eq!(
-            crate::application::downloads::local_files::available_files(&database)
+            crate::application::downloaded_files::available_files(&database)
                 .unwrap()
                 .len(),
             1
@@ -185,7 +187,7 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(
-            crate::application::downloads::local_files::available_files(&database)
+            crate::application::downloaded_files::available_files(&database)
                 .unwrap()
                 .is_empty()
         );

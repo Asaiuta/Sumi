@@ -21,7 +21,7 @@ pub(crate) async fn fetch_with_client(
     client: reqwest::Client,
 ) -> Result<Option<CoverArt>, AppError> {
     let url =
-        reqwest::Url::parse(url).map_err(|_| AppError::InvalidInput("封面地址无效".into()))?;
+        reqwest::Url::parse(url).map_err(|_| AppError::InvalidInput("Invalid cover URL".into()))?;
     super::super::transfer_client::validate_remote_artwork(&url).map_err(AppError::InvalidInput)?;
     let mut response = tokio::select! {
         _ = cancellation.cancelled() => return Err(AppError::Cancelled),
@@ -37,7 +37,9 @@ pub(crate) async fn fetch_with_client(
             .content_length()
             .is_some_and(|size| size > max_bytes as u64)
     {
-        return Err(AppError::Upstream("封面响应无效或过大".into()));
+        return Err(AppError::Upstream(
+            "Invalid or oversized cover response".into(),
+        ));
     }
     let mime_type = response
         .headers()
@@ -60,7 +62,7 @@ pub(crate) async fn fetch_with_client(
             break;
         };
         if chunk.len() > max_bytes.saturating_sub(bytes.len()) {
-            return Err(AppError::Upstream("封面过大".into()));
+            return Err(AppError::Upstream("Cover exceeds the size limit".into()));
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -74,8 +76,8 @@ pub(crate) async fn fetch_with_client(
 
 fn request_error(error: reqwest::Error) -> AppError {
     if error.is_timeout() {
-        AppError::Timeout("封面超时".into())
+        AppError::Timeout("Cover request timed out".into())
     } else {
-        AppError::Upstream("封面请求失败".into())
+        AppError::Upstream("Cover request failed".into())
     }
 }

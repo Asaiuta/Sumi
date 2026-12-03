@@ -1,4 +1,4 @@
-//! Typed settings operations shared by native and HTTP clients. The existing
+//! Typed settings operations shared by application clients. The existing
 //! coordinator remains the only writer of desired/effective settings.
 
 use super::{jobs::Ticket, AppError, AppServices};

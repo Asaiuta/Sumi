@@ -11,9 +11,9 @@ use crate::{
     },
     TrackId,
 };
-use ncm_api_rs::Query;
 use serde_json::Value;
-use std::{sync::atomic::Ordering, time::Instant};
+use std::time::Instant;
+use sumi_ncm_api::NcmQuery;
 
 async fn capture(services: &AppServices, deadline: Instant) -> Result<RequestContext, AppError> {
     let state = services.state()?;
@@ -25,21 +25,7 @@ async fn capture(services: &AppServices, deadline: Instant) -> Result<RequestCon
             if Instant::now() >= deadline {
                 return Err(AppError::Timeout("Comment request timed out".into()));
             }
-            let account = owned
-                .app_db
-                .active_ncm_account()
-                .map_err(AppError::Failed)?;
-            Ok(RequestContext {
-                state: owned.clone(),
-                client: owned.online.ncm_client.clone(),
-                user_id: account.as_ref().map(|account| account.user_id),
-                cookie: account
-                    .map(|account| account.cookie)
-                    .filter(|cookie| !cookie.trim().is_empty()),
-                revision: owned.online.account_revision.load(Ordering::Acquire),
-                playback_intent: None,
-                deadline,
-            })
+            RequestContext::capture_account(owned, deadline, false)
         })?
         .result()
         .await
@@ -59,7 +45,7 @@ pub(crate) async fn page(
         request.artist.as_deref(),
     )
     .await?;
-    let mut query = Query::new()
+    let mut query = NcmQuery::new()
         .param("id", &song_id.to_string())
         .param("limit", &window.limit.to_string())
         .param("offset", &window.offset.to_string());
@@ -97,7 +83,7 @@ pub(crate) async fn set_liked(
         request.artist.as_deref(),
     )
     .await?;
-    let mut query = Query::new()
+    let mut query = NcmQuery::new()
         .param("type", "0")
         .param("id", &song_id.to_string())
         .param("cid", comment_id)

@@ -1,7 +1,7 @@
 //! Local listening ledger. This is independent of provider scrobble submission.
 use std::time::{Duration, Instant};
 
-use crate::app_database::AppDatabase;
+use crate::app_database::{AppDatabase, ListeningError};
 
 #[derive(Default)]
 pub(crate) struct ListeningState {
@@ -49,7 +49,7 @@ impl ListeningState {
         playing: bool,
         now: Instant,
         wall: u64,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, ListeningError> {
         let mut changed = false;
         if self
             .active
@@ -84,7 +84,11 @@ impl ListeningState {
         Ok(changed)
     }
 
-    pub(crate) fn finish(&mut self, db: &AppDatabase, now: Instant) -> Result<bool, String> {
+    pub(crate) fn finish(
+        &mut self,
+        db: &AppDatabase,
+        now: Instant,
+    ) -> Result<bool, ListeningError> {
         let changed = self.active.is_some();
         if let Some(session) = self.active.as_mut() {
             session.clock.sync(false, now);
@@ -124,7 +128,7 @@ pub(crate) fn sync_from_shared(
     }
 }
 
-pub(crate) fn finish(data: &crate::application::state::AppState) -> Result<(), String> {
+pub(crate) fn finish(data: &crate::application::state::AppState) -> Result<(), ListeningError> {
     let changed = data
         .playback
         .listening

@@ -1,5 +1,5 @@
 //! Track-specific display timing, kept separate from the service playback clock.
-use crate::model::Playback;
+use crate::service_adapter::state::Playback;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]

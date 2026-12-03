@@ -2,27 +2,10 @@ use super::*;
 use crate::assets::Icon;
 use crate::theme::tokens;
 
-/// Responsive rules from the reference ClassicLayout; all geometry stays in logical pixels.
-struct FullLayout {
-    width: f32,
-    panel: f32,
-    edge: f32,
-    center_x: f32,
-    center_y: f32,
-}
-impl FullLayout {
-    fn new(width: f32, height: f32, centered: bool, ratio: f32) -> Self {
-        let panel = width * ratio;
-        let edge = ((panel - 96.) * 0.85).clamp(200., height * 0.5);
-        Self {
-            width,
-            panel,
-            edge,
-            center_x: if centered { width / 2. } else { panel / 2. },
-            center_y: 56. + (height - 136.) / 2. - height * 0.11,
-        }
-    }
-}
+mod apple;
+mod layout;
+pub(super) use layout::AppleColumn;
+use layout::{Cover, FullLayout, LyricVisibility};
 
 impl PlayerView {
     pub(super) fn full_player(
@@ -33,27 +16,36 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let preferences = cx.global::<crate::preferences::Preferences>();
-        let fullscreen_cover = preferences.fullscreen_cover;
+        let mode = preferences.player_layout;
+        let fullscreen_cover = mode == PlayerLayout::FullCover;
+        let show_playback_source = preferences.show_playback_source;
         let blur = preferences.player_background == crate::preferences::PlayerBackground::Blur;
-        let centered = (self.pure
-            || (self.snapshot.lyrics.lines.is_empty() && preferences.auto_center_cover))
-            && !self.queue
-            && !fullscreen_cover;
         let layout = FullLayout::new(
+            mode,
             width,
             height,
-            centered,
-            if fullscreen_cover {
-                0.5
-            } else {
-                preferences.cover_ratio
+            preferences.cover_ratio,
+            LyricVisibility {
+                hidden: self.pure,
+                available: !self.snapshot.lyrics.lines.is_empty(),
+                auto_center: preferences.auto_center_cover,
+                queue_open: self.queue,
             },
         );
+        let lyric_bottom = if mode == PlayerLayout::Apple {
+            64.
+        } else {
+            80.
+        };
         let lyric_font = preferences.lyrics.sizes(height).0;
         let ink = self.ink;
         let lyric_alpha = motion::transition(
             "lyrics-visible",
-            if centered || self.queue { 0. } else { 1. },
+            if layout.centered || self.queue {
+                0.
+            } else {
+                1.
+            },
             crate::controls::standard(600),
             window,
             cx,
@@ -75,31 +67,62 @@ impl PlayerView {
         if scene_alpha < 1. {
             window.request_animation_frame();
         }
-        let center = motion::transition(
-            "cover-center",
-            layout.center_x,
-            crate::controls::standard(600),
-            window,
-            cx,
-        );
-        let scale = motion::transition(
-            "cover-play-scale",
-            if self.snapshot.playback.playing {
-                1.
-            } else {
-                0.9
-            },
-            spring_cover(),
-            window,
-            cx,
-        );
-        let edge = layout.edge * scale;
-        let info_size = (14. * height / 1080.).clamp(12., 16.);
-        let info_height = window.use_keyed_state("full-player-info-height", cx, |_, _| px(0.));
-        let lyric_top = if fullscreen_cover {
-            64. + f32::from(*info_height.read(cx)) + 24.
-        } else {
-            56.
+        let cover = layout.cover.map(|mut cover| {
+            cover.center_x = motion::transition(
+                "cover-center",
+                cover.center_x,
+                crate::controls::standard(600),
+                window,
+                cx,
+            );
+            cover
+        });
+        let painted_cover = cover.map(|mut cover| {
+            if mode != PlayerLayout::Classic {
+                return cover;
+            }
+            let scale = motion::transition(
+                "cover-play-scale",
+                if self.snapshot.playback.playing {
+                    1.
+                } else {
+                    0.9
+                },
+                spring_cover(),
+                window,
+                cx,
+            );
+            cover.edge *= scale;
+            cover.radius *= scale;
+            cover
+        });
+        let info_style = TrackInfoStyle::new(height, window, cx);
+        let lyric_top = match mode {
+            PlayerLayout::FullCover | PlayerLayout::FullLyric => {
+                64. + info_style.height(!self.snapshot.playback.album.is_empty()) + 24.
+            }
+            _ => 56.,
+        };
+        let info = match mode {
+            PlayerLayout::Classic => cover.map(|cover| InfoPlacement {
+                x: cover.center_x - cover.edge / 2. + 8.,
+                y: cover.center_y + cover.edge / 2. + 24.,
+                width: cover.edge - 16.,
+                alpha: 1.,
+            }),
+            PlayerLayout::FullLyric => Some(InfoPlacement {
+                x: 80.,
+                y: 64.,
+                width: width - 160.,
+                alpha: lyric_alpha,
+            }),
+            PlayerLayout::FullCover => Some(InfoPlacement {
+                x: layout.lyric_left + lyric_font,
+                y: 64.,
+                width: width - layout.lyric_left - 80. - lyric_font,
+                alpha: lyric_alpha,
+            }),
+            PlayerLayout::Apple => None,
         };
         let solid = motion::transition(
             "solid-background",
@@ -114,50 +137,33 @@ impl PlayerView {
             view.configure(
                 VisualFrame {
                     key: VisualKey {
-                        geometry: [
-                            width,
-                            height,
-                            center,
-                            layout.center_y,
-                            edge,
-                            32. * scale,
-                            scene_alpha,
-                            controls_alpha,
-                            info_size,
-                            if fullscreen_cover {
-                                width * 0.5 + lyric_font
-                            } else {
-                                center - layout.edge / 2. + 8.
-                            },
-                            if fullscreen_cover {
-                                64.
-                            } else {
-                                layout.center_y + layout.edge / 2. + 24.
-                            },
-                            if fullscreen_cover {
-                                width * 0.5 - 80. - lyric_font - 8.
-                            } else {
-                                layout.edge - 16.
-                            },
-                            if fullscreen_cover { lyric_alpha } else { 1. },
-                        ],
+                        width,
+                        height,
+                        cover: painted_cover,
+                        info,
+                        info_style,
+                        scene_alpha,
+                        controls_alpha,
                         solid: solid.0,
                         blur,
-                        fullscreen_cover,
+                        mode,
                         ink,
-                        source: if self.snapshot.playback.track_id.is_some() {
-                            "ONLINE"
-                        } else {
-                            "LOCAL"
-                        },
+                        source: show_playback_source.then_some(
+                            if self.snapshot.playback.track_id.is_some() {
+                                "ONLINE"
+                            } else {
+                                "LOCAL"
+                            },
+                        ),
                         title: self.snapshot.playback.title.clone(),
                         artist: self.snapshot.playback.artist.clone(),
                         album: self.snapshot.playback.album.clone(),
-                        quality: self.quality(),
+                        quality: self.full_quality(),
                         lyric_format: self.snapshot.lyrics.format,
                     },
+                    #[cfg(windows)]
+                    motion_cover: self.motion_cover.clone(),
                     images: images.images,
-                    info_height: info_height.clone(),
                 },
                 cx,
             )
@@ -177,9 +183,10 @@ impl PlayerView {
                 }
             }))
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
-                let hovered = event.position.x >= px(layout.panel)
+                let hovered = (mode == PlayerLayout::FullLyric
+                    || event.position.x >= px(layout.lyric_left))
                     && event.position.y >= px(56.)
-                    && event.position.y < px(height - 80.);
+                    && event.position.y < px(height - lyric_bottom);
                 if this.full_hovered != hovered {
                     this.full_hovered = hovered;
                     cx.notify();
@@ -212,37 +219,25 @@ impl PlayerView {
                     .w_full()
                     .h(px(56.)),
             )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(12.))
-                    .top(px(8.))
-                    .occlude()
-                    .opacity(controls_alpha)
-                    .when(controls_alpha < 0.001, |el| el.invisible())
-                    .child(
-                        circle(
-                            "lyric-toggle",
-                            if self.pure {
-                                "player.show_lyrics"
-                            } else {
-                                "player.center_cover"
-                            },
-                            Icon::TextQuote,
-                            40.,
-                            ink,
-                        )
-                        .glyph(20.)
-                        .hover_fill(0.1)
-                        .disabled(fullscreen_cover || self.snapshot.lyrics.lines.is_empty())
-                        .opacity(if self.pure { 0.4 } else { 1. })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.pure = !this.pure;
-                            this.set_queue(false, window, cx);
-                            cx.notify();
-                        })),
-                    ),
-            )
+            .when(mode == PlayerLayout::Classic || fullscreen_cover, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .left(px(12.))
+                        .top(px(8.))
+                        .occlude()
+                        .opacity(controls_alpha)
+                        .when(controls_alpha < 0.001, |el| el.invisible())
+                        .child(self.lyric_toggle(mode, cx)),
+                )
+            })
+            .when(mode == PlayerLayout::Apple, |el| {
+                el.child(
+                    self.collapse_handle(width, cx)
+                        .opacity(controls_alpha)
+                        .when(controls_alpha < 0.001, |el| el.invisible()),
+                )
+            })
             .child(
                 div()
                     .absolute()
@@ -253,6 +248,31 @@ impl PlayerView {
                     .when(controls_alpha < 0.001, |el| el.invisible())
                     .flex()
                     .gap(px(12.))
+                    .child(
+                        circle(
+                            "full-layout",
+                            "settings.player_layout",
+                            Icon::LayoutTemplate,
+                            40.,
+                            ink,
+                        )
+                        .glyph(20.)
+                        .dropdown_menu(move |menu, _, _| {
+                            PlayerLayout::ALL
+                                .into_iter()
+                                .fold(menu.cover(ink), |menu, choice| {
+                                    let item = MenuItem::new(choice.label());
+                                    let item = if choice == mode {
+                                        item.icon(Icon::Check)
+                                    } else {
+                                        item
+                                    };
+                                    menu.item(item.on_click(move |_, _, cx| {
+                                        crate::preferences::change(cx, |p| p.player_layout = choice)
+                                    }))
+                                })
+                        }),
+                    )
                     .child(
                         circle(
                             "full-fullscreen",
@@ -292,29 +312,100 @@ impl PlayerView {
             );
         if lyric_alpha > 0. {
             view = view.child(
-                self.lyric_panel(layout.panel, width, height, lyric_top, window, cx)
-                    .opacity(lyric_alpha),
+                self.lyric_panel(
+                    layout.lyric_left,
+                    width,
+                    height,
+                    lyric_top,
+                    lyric_bottom,
+                    cx,
+                )
+                .opacity(lyric_alpha),
             );
         } else {
             self.lyric_view.update(cx, |view, _| view.deactivate());
         }
-        view.child(self.lyric_actions(height, window, cx)).child(
-            self.bottom_bar(&layout, window, cx)
-                .id("immersive-bottom-bar")
+        if !layout.centered && !self.queue {
+            view = view.child(self.lyric_actions(height, window, cx));
+        }
+        let controls = if let Some((column, cover)) = layout.apple.zip(cover) {
+            self.apple_controls(column, cover, window, cx)
+                .into_any_element()
+        } else {
+            self.immersive_controls(
+                self.bottom_bar(&layout, window, cx),
+                "immersive-bottom-bar",
+                cx,
+            )
+            .into_any_element()
+        };
+        view.child(
+            div()
+                .absolute()
+                .inset_0()
                 .opacity(controls_alpha)
                 .when(controls_alpha < 0.001, |el| el.invisible())
-                .on_hover(cx.listener(|this, hovered, _, cx| {
-                    this.bar_hovered = *hovered;
-                    this.reset_immersive(cx);
-                    this.immersive.update(cx, |mode, cx| mode.reveal(cx));
-                    this.sync_spectrum(cx);
-                    cx.notify();
-                })),
+                .child(controls),
         )
     }
 
-    fn quality(&self) -> &'static str {
-        super::current_quality(&self.snapshot)
+    fn immersive_controls(
+        &self,
+        controls: Div,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        controls.id(id).on_hover(cx.listener(|this, _, _, cx| {
+            this.reset_immersive(cx);
+            this.immersive.update(cx, |mode, cx| mode.reveal(cx));
+            this.sync_spectrum(cx);
+            cx.notify();
+        }))
+    }
+
+    fn lyric_toggle(
+        &self,
+        mode: PlayerLayout,
+        cx: &mut Context<Self>,
+    ) -> crate::controls::ActionButton {
+        let apple = mode == PlayerLayout::Apple;
+        let visible = !self.pure && !self.queue && !self.snapshot.lyrics.lines.is_empty();
+        circle(
+            "lyric-toggle",
+            if self.pure || self.queue {
+                "player.show_lyrics"
+            } else {
+                "player.center_cover"
+            },
+            if apple {
+                if visible {
+                    Icon::AmLyricsActive
+                } else {
+                    Icon::AmLyrics
+                }
+            } else {
+                Icon::TextQuote
+            },
+            if apple { 36. } else { 40. },
+            self.ink,
+        )
+        .glyph(if apple { 36. } else { 20. })
+        .content_opacity(if apple { 0.45 } else { 1. })
+        .hover_fill(0.1)
+        .disabled(mode == PlayerLayout::FullCover || self.snapshot.lyrics.lines.is_empty())
+        .opacity(if !apple && (self.pure || self.queue) {
+            0.4
+        } else {
+            1.
+        })
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.pure = !this.queue && !this.pure;
+            this.set_queue(false, window, cx);
+        }))
+    }
+    fn full_quality(&self) -> Option<&'static str> {
+        super::known_quality(&self.snapshot)
+            .map(|quality| if quality == "SQ" { "Lossless" } else { quality })
     }
 
     fn bottom_bar(&self, layout: &FullLayout, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -408,9 +499,7 @@ impl PlayerView {
                                 move |this, _, window, cx| {
                                     this.dismiss_toolbox(window, cx);
                                     let user = this.client.online_likes.snapshot().user;
-                                    this.playlist_picker.update(cx, |picker, cx| {
-                                        picker.open(vec![target.clone()], user, window, cx);
-                                    });
+                                    this.add_to_playlist(vec![target.clone()], user, window, cx);
                                 },
                             )),
                         )
@@ -575,23 +664,74 @@ pub(super) struct SeekRail {
 // Static artwork/text are siblings of timed lyrics and controls, so a lyric
 // animation cannot invalidate their cached GPUI subtree.
 #[derive(PartialEq)]
+struct InfoPlacement {
+    x: f32,
+    y: f32,
+    width: f32,
+    alpha: f32,
+}
+#[derive(Clone, Copy, PartialEq)]
+struct TrackInfoStyle {
+    font_size: f32,
+    metadata_line: Pixels,
+}
+
+impl TrackInfoStyle {
+    const BADGE_PADDING_Y: f32 = 4.8;
+    const BADGE_MARGIN_Y: f32 = 4.;
+
+    fn new(height: f32, window: &Window, cx: &App) -> Self {
+        let font_size = (14. * height / 1080.).clamp(12., 16.);
+        let metadata_line =
+            crate::typography::normal_line_height(&app_font(cx), font_size * 1.2, window);
+        Self {
+            font_size,
+            metadata_line,
+        }
+    }
+
+    fn gap(self) -> f32 {
+        self.font_size * 0.5
+    }
+    fn title_line(self) -> f32 {
+        self.font_size * 2.5
+    }
+
+    fn height(self, has_album: bool) -> f32 {
+        let metadata_rows = if has_album { 2. } else { 1. };
+        let badge_row = self.font_size + 2. * (1. + Self::BADGE_PADDING_Y + Self::BADGE_MARGIN_Y);
+        self.title_line()
+            + badge_row
+            + metadata_rows * f32::from(self.metadata_line)
+            + (metadata_rows + 1.) * self.gap()
+    }
+}
+
+#[derive(PartialEq)]
 struct VisualKey {
-    geometry: [f32; 13],
+    width: f32,
+    height: f32,
+    cover: Option<Cover>,
+    info: Option<InfoPlacement>,
+    info_style: TrackInfoStyle,
+    scene_alpha: f32,
+    controls_alpha: f32,
     solid: Rgba,
     blur: bool,
-    fullscreen_cover: bool,
+    mode: PlayerLayout,
     ink: u32,
     title: String,
     artist: String,
     album: String,
-    source: &'static str,
-    quality: &'static str,
+    source: Option<&'static str>,
+    quality: Option<&'static str>,
     lyric_format: Option<&'static str>,
 }
 struct VisualFrame {
+    #[cfg(windows)]
+    motion_cover: Entity<super::motion_cover::MotionCover>,
     key: VisualKey,
     images: [Option<Arc<RenderImage>>; 4],
-    info_height: Entity<Pixels>,
 }
 impl VisualFrame {
     fn same(&self, other: &Self) -> bool {
@@ -606,45 +746,66 @@ impl VisualFrame {
                     _ => false,
                 })
     }
-    fn track_info(&self, info_size: f32, window: &Window, cx: &App) -> Div {
+    fn track_info(&self) -> Div {
+        let style = self.key.info_style;
+        let info_size = style.font_size;
         let ink = self.key.ink;
-        let metadata_height =
-            crate::typography::normal_line_height(&app_font(cx), info_size * 1.2, window);
         div()
             .flex()
             .flex_col()
-            .gap(px(info_size * 0.5))
+            .gap(px(style.gap()))
+            .when(self.key.mode == PlayerLayout::FullLyric, |el| {
+                el.items_center().text_center()
+            })
             .child(
                 div()
                     .text_size(px(info_size * 2.))
-                    .line_height(px(info_size * 2.5))
+                    .line_height(px(style.title_line()))
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate()
                     .child(crate::typography::label(self.key.title.clone())),
             )
             .child(
-                div().my(px(4.)).flex().gap(px(6.)).children(
-                    [
-                        self.key.source,
-                        self.key.quality,
-                        self.key.lyric_format.unwrap_or("NO-LRC"),
-                    ]
-                    .map(|label| {
-                        div()
-                            .px(px(6.))
-                            .py(px(4.8))
-                            .border_1()
-                            .border_color(tint(ink, 0.3))
-                            .rounded(px(6.))
-                            .text_color(tint(ink, 0.6))
-                            .text_size(px(info_size))
-                            .line_height(px(info_size))
-                            .child(label)
-                    }),
-                ),
+                div()
+                    .my(px(TrackInfoStyle::BADGE_MARGIN_Y))
+                    .flex()
+                    .gap(px(6.))
+                    .children(
+                        [
+                            self.key.source,
+                            Some(self.key.quality.unwrap_or("—")),
+                            Some(self.key.lyric_format.unwrap_or("NO-LRC")),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .map(|label| {
+                            div()
+                                .px(px(6.))
+                                .py(px(TrackInfoStyle::BADGE_PADDING_Y))
+                                .border_1()
+                                .border_color(tint(ink, 0.3))
+                                .rounded(px(6.))
+                                .text_color(tint(ink, 0.6))
+                                .text_size(px(info_size))
+                                .line_height(px(info_size))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .when(matches!(label, "Lossless" | "Hi-Res"), |el| {
+                                    el.child(
+                                        icon(Icon::Lossless, info_size * 1.4, ink)
+                                            .h(px(info_size))
+                                            .opacity(0.6),
+                                    )
+                                })
+                                .child(label)
+                        }),
+                    ),
             )
-            .child(self.metadata(Icon::Mic, &self.key.artist, info_size, metadata_height))
-            .child(self.metadata(Icon::Disc, &self.key.album, info_size, metadata_height))
+            .child(self.metadata(Icon::Mic, &self.key.artist, info_size, style.metadata_line))
+            .when(!self.key.album.is_empty(), |el| {
+                el.child(self.metadata(Icon::Disc, &self.key.album, info_size, style.metadata_line))
+            })
     }
 
     fn metadata(&self, glyph: Icon, text: &str, font: f32, line_height: Pixels) -> Div {
@@ -678,25 +839,17 @@ impl FullVisuals {
     }
 }
 impl Render for FullVisuals {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let Some(frame) = &self.frame else {
             return div();
         };
-        let [
+        let VisualKey {
             width,
             height,
-            center,
-            center_y,
-            edge,
-            radius,
             scene_alpha,
             controls_alpha,
-            info_size,
-            info_x,
-            info_y,
-            info_width,
-            info_alpha,
-        ] = frame.key.geometry;
+            ..
+        } = frame.key;
         let mut view = div()
             .size_full()
             .absolute()
@@ -724,7 +877,7 @@ impl Render for FullVisuals {
             }
             view = view.child(div().absolute().inset_0().bg(tint(tokens::BLACK, 0.5)));
         }
-        if frame.key.fullscreen_cover {
+        if frame.key.mode == PlayerLayout::FullCover {
             if let Some(image) = &frame.images[2] {
                 view = view.child(
                     img(image.clone())
@@ -738,7 +891,13 @@ impl Render for FullVisuals {
             view = view
                 .child(edge_shade(true).opacity(controls_alpha))
                 .child(edge_shade(false).opacity(controls_alpha));
-        } else {
+        } else if let Some(Cover {
+            center_x: center,
+            center_y,
+            edge,
+            radius,
+        }) = frame.key.cover
+        {
             let artwork = match &frame.images[3] {
                 Some(image) => div()
                     .size(px(edge))
@@ -758,44 +917,44 @@ impl Render for FullVisuals {
                     .left(px(center - edge / 2.))
                     .top(px(center_y - edge / 2.))
                     .rounded(px(radius))
-                    .shadow(vec![BoxShadow {
-                        inset: false,
-                        color: tint(tokens::BLACK, 0.1),
-                        offset: point(px(0.), px(0.)),
-                        blur_radius: px(20.),
-                        spread_radius: px(10.),
-                    }])
-                    .child(artwork),
-            );
-        }
-        let mut info = frame
-            .track_info(info_size, window, cx)
-            .absolute()
-            .left(px(info_x))
-            .top(px(info_y))
-            .w(px(info_width))
-            .opacity(info_alpha);
-        if frame.key.fullscreen_cover {
-            let info_height = frame.info_height.clone();
-            info = info.child(
-                canvas(
-                    move |bounds, _, cx| {
-                        if *info_height.read(cx) != bounds.size.height {
-                            let target = info_height.clone();
-                            cx.defer(move |cx| {
-                                target.update(cx, |value, cx| {
-                                    *value = bounds.size.height;
-                                    cx.notify();
-                                })
-                            });
+                    .shadow(vec![if frame.key.mode == PlayerLayout::Apple {
+                        BoxShadow {
+                            inset: false,
+                            color: tint(tokens::BLACK, 0.3),
+                            offset: point(px(0.), px(16.)),
+                            blur_radius: px(40.),
+                            spread_radius: px(0.),
                         }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
+                    } else {
+                        BoxShadow {
+                            inset: false,
+                            color: tint(tokens::BLACK, 0.1),
+                            offset: point(px(0.), px(0.)),
+                            blur_radius: px(20.),
+                            spread_radius: px(10.),
+                        }
+                    }])
+                    .child({
+                        #[cfg(windows)]
+                        let artwork = artwork
+                            .relative()
+                            .rounded(px(radius))
+                            .overflow_hidden()
+                            .child(div().absolute().inset_0().child(frame.motion_cover.clone()));
+                        artwork
+                    }),
             );
         }
+        let Some(placement) = &frame.key.info else {
+            return view;
+        };
+        let info = frame
+            .track_info()
+            .absolute()
+            .left(px(placement.x))
+            .top(px(placement.y))
+            .w(px(placement.width))
+            .opacity(placement.alpha);
         view.child(info)
     }
 }

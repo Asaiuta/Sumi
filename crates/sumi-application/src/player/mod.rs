@@ -16,6 +16,7 @@ mod gapless;
 mod loading;
 mod output_stream;
 mod playback_config;
+mod preload;
 pub(crate) mod resample_stream;
 pub(crate) mod settings_runtime;
 mod source_access;
@@ -35,7 +36,7 @@ pub use ab_loop::{AbLoopAction, AbLoopError, AbLoopMode, AbLoopSnapshot};
 pub use callback::{audio_callback_lockfree, CallbackContext, CallbackScratch, FinalNoiseShaper};
 pub use dsp::{DspContextParameters, LockfreeDspContext};
 pub use gapless::GaplessManager;
-pub(crate) use playback_config::{
+pub(crate) use preload::{
     current_preload_readiness, pending_promotion_readiness, PendingPromotionReadiness,
 };
 pub use source_access::MediaSourceAccess;
@@ -113,28 +114,18 @@ pub struct AudioPlayer {
     /// Real-time dynamic loudness telemetry from audio thread
     dynamic_loudness_telemetry: Arc<AtomicDynamicLoudnessTelemetry>,
 
-    // Config
-    pub exclusive_mode: bool,
-    pub dither_enabled: bool,
-    pub loudness_enabled: bool,
-
     // Tracks whether the current settings target uses FIR for EQ handoffs.
     fir_eq_enabled: bool,
-    ir_loaded: bool,
-    ir_path: Option<String>,
 
     config: EngineSettings,
     settings_revision: u64,
-    device_id: Option<usize>,
     current_load_cancel: Option<Arc<AtomicBool>>,
     loudness_db: Option<Arc<LoudnessDatabase>>,
     ab_loop: Mutex<ab_loop::AbLoopState>,
     pub(crate) stop_after_current: bool,
 }
 
-fn is_remote_http_path(path: &str) -> bool {
-    path.starts_with("http://") || path.starts_with("https://")
-}
+use crate::source_policy::looks_like_http_url as is_remote_http_path;
 
 impl AudioPlayer {
     pub fn set_playback_speed(&self, controls: PlaybackSpeed) -> Result<(), String> {
@@ -196,8 +187,6 @@ impl AudioPlayer {
             })
             .map_err(|error| format!("Start spectrum worker: {error}"))?;
 
-        let loudness_enabled = config.loudness.enabled;
-
         // ═══════════════════════════════════════════════════════════════
         // Initialize lock-free parameter structures
         // ═══════════════════════════════════════════════════════════════
@@ -209,60 +198,6 @@ impl AudioPlayer {
         let lockfree_noise_shaper_params = Arc::new(AtomicNoiseShaperParams::new());
         let lockfree_dynamic_loudness_params = Arc::new(AtomicDynamicLoudnessParams::new());
         let dynamic_loudness_telemetry = Arc::new(AtomicDynamicLoudnessTelemetry::new());
-
-        // Sync initial saturation config to lockfree params
-        {
-            lockfree_saturation_params.set_drive(config.saturation.drive);
-            lockfree_saturation_params.set_threshold(config.saturation.threshold);
-            lockfree_saturation_params.set_mix(config.saturation.mix);
-            lockfree_saturation_params.set_enabled(config.saturation.enabled);
-        }
-
-        {
-            lockfree_crossfeed_params.set_enabled(config.crossfeed.enabled);
-            lockfree_crossfeed_params.set_mix(config.crossfeed.mix);
-        }
-
-        // Sync initial dynamic loudness config to lockfree params
-        {
-            lockfree_dynamic_loudness_params.set_enabled(config.dynamic_loudness.enabled);
-            lockfree_dynamic_loudness_params.set_strength(config.dynamic_loudness.strength);
-            lockfree_dynamic_loudness_params
-                .set_ref_volume_db(config.dynamic_loudness.ref_volume_db);
-        }
-
-        shared_state.volume_params.set_volume(config.volume as f64);
-        lockfree_dynamic_loudness_params.set_volume(config.volume as f64);
-
-        {
-            lockfree_noise_shaper_params.set_enabled(config.dither.enabled);
-            lockfree_noise_shaper_params.set_bits(config.output_bits);
-            lockfree_noise_shaper_params.set_curve(config.dither.noise_shaper_curve);
-        }
-
-        shared_state
-            .exclusive_mode
-            .store(config.exclusive_mode, Ordering::Relaxed);
-        shared_state
-            .prefer_default_output_config
-            .store(!config.preemptive_resample, Ordering::Relaxed);
-        shared_state.device_id.store(
-            config.device_id.map(|i| i as i64).unwrap_or(-1),
-            Ordering::Relaxed,
-        );
-        *shared_state.settings_runtime.output_requested.write() =
-            settings_runtime::OutputSettingsRequest {
-                revision: 0,
-                device_id: config.device_id,
-                exclusive_mode: config.exclusive_mode,
-            };
-        shared_state
-            .output_runtime
-            .output_bits
-            .store(config.output_bits, Ordering::Relaxed);
-        shared_state.set_resample_quality(config.resample_quality);
-        *shared_state.dsp.noise_shaper_curve.write() = config.dither.noise_shaper_curve;
-        *shared_state.dsp.eq_type.write() = config.eq_type;
 
         // ═══════════════════════════════════════════════════════════════
         // Spawn audio thread (lock-free only)
@@ -282,12 +217,10 @@ impl AudioPlayer {
         let replaygain_reference_lufs = config.loudness.replaygain_reference_lufs;
 
         let workers = Arc::new(workers::Workers::default());
-        let audio_workers = Arc::clone(&workers);
         let audio_thread = thread::Builder::new()
             .name("sumi-audio".into())
             .spawn(move || {
                 audio_thread_main(AudioThreadStartup {
-                    workers: audio_workers,
                     streaming_reaper,
                     cmd_rx,
                     shared_state: thread_state,
@@ -319,10 +252,6 @@ impl AudioPlayer {
             }
         };
 
-        let exclusive_mode = config.exclusive_mode;
-        let dither_enabled = config.dither.enabled;
-        let device_id = config.device_id;
-
         let mut player = Self {
             shared_state,
             cmd_tx,
@@ -342,21 +271,13 @@ impl AudioPlayer {
             lockfree_noise_shaper_params,
             lockfree_dynamic_loudness_params,
             dynamic_loudness_telemetry,
-            exclusive_mode,
-            dither_enabled,
-            loudness_enabled,
             fir_eq_enabled: false,
-            ir_loaded: false,
-            ir_path: None,
             config,
             settings_revision: 0,
-            device_id,
             current_load_cancel: None,
             loudness_db,
         };
-        if let Err(error) = player.synchronize_engine_settings(&initial_config) {
-            log::error!("Failed to hydrate initial audio settings: {}", error);
-        }
+        player.initialize_settings(&initial_config)?;
         Ok(player)
     }
 
@@ -402,7 +323,6 @@ impl AudioPlayer {
     }
 
     pub fn select_device(&mut self, device_id: Option<usize>) -> Result<(), String> {
-        self.device_id = device_id;
         self.config.device_id = device_id;
         let id_value = device_id.map(|i| i as i64).unwrap_or(-1);
         self.shared_state
@@ -647,10 +567,11 @@ impl AudioPlayer {
             .load_progress
             .store(0, Ordering::Relaxed);
         *self.shared_state.loading.load_error.write() = None;
-        *self.shared_state.file_path.write() = Some(path.to_string());
-        *self.shared_state.current_track_path.write() = Some(path.to_string());
-        *self.shared_state.track_metadata.write() = crate::decoder::TrackMetadata::default();
-        *self.shared_state.current_cached_loudness.write() = None;
+        *self.shared_state.identity.write() = state::track::TrackIdentity {
+            file_path: Some(path.to_owned()),
+            current_path: Some(path.to_owned()),
+            ..Default::default()
+        };
     }
 
     /// Check if a file is currently being loaded
@@ -744,10 +665,7 @@ impl AudioPlayer {
         shared.set_current_queue_entry_id(None);
         shared.total_frames.store(0, Ordering::Relaxed);
         shared.reset_streaming_state();
-        *shared.file_path.write() = None;
-        *shared.current_track_path.write() = None;
-        *shared.track_metadata.write() = Default::default();
-        *shared.current_cached_loudness.write() = None;
+        *shared.identity.write() = Default::default();
         *shared.loading.load_error.write() = None;
         // The audio owner removes its callback-visible slot after reserving
         // retirement capacity; never detach it from this control-side lock path.

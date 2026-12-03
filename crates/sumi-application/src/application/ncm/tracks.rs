@@ -4,7 +4,7 @@ use super::{
     ncm_id,
 };
 
-use ncm_api_rs::Query;
+use sumi_ncm_api::NcmQuery;
 
 use super::{
     inject_active_ncm_cookie, ncm_error, read_artist_tracks, read_daily_dislike_replacement,
@@ -20,7 +20,7 @@ pub(super) async fn list_ncm_daily_song_tracks(
     data: &RequestContext,
     user: u64,
 ) -> Result<Vec<NcmTrackSummary>, AppError> {
-    let body = account_response(data, user, Query::new(), |query| async move {
+    let body = account_response(data, user, NcmQuery::new(), |query| async move {
         data.client.recommend_songs(&query).await
     })
     .await?;
@@ -40,7 +40,7 @@ pub(super) async fn list_ncm_song_detail_tracks(
         return invalid("NCM song ids must include at least one positive id");
     }
 
-    let mut query = Query::new().param(
+    let mut query = NcmQuery::new().param(
         "ids",
         &ids.iter().map(u64::to_string).collect::<Vec<_>>().join(","),
     );
@@ -56,7 +56,7 @@ pub(super) async fn list_ncm_personal_fm_tracks(
     data: &RequestContext,
     user: u64,
 ) -> Result<Vec<NcmTrackSummary>, AppError> {
-    let body = account_response(data, user, Query::new(), |query| async move {
+    let body = account_response(data, user, NcmQuery::new(), |query| async move {
         data.client.personal_fm(&query).await
     })
     .await?;
@@ -79,7 +79,7 @@ pub(super) async fn list_ncm_heartbeat_tracks(
         .unwrap_or(song_id);
     let count = body.count.unwrap_or(1).clamp(1, 50);
 
-    let query = Query::new()
+    let query = NcmQuery::new()
         .param("id", &song_id.to_string())
         .param("pid", &body.playlist_id.to_string())
         .param("sid", &start_song_id.to_string())
@@ -91,7 +91,7 @@ pub(super) async fn list_ncm_heartbeat_tracks(
     Ok(read_heartbeat_tracks(&response))
 }
 
-pub(super) async fn trash_ncm_personal_fm_track(
+pub(in crate::application) async fn trash_ncm_personal_fm_track(
     data: &RequestContext,
     body: PersonalFmTrashRequest,
 ) -> Result<(), AppError> {
@@ -101,7 +101,7 @@ pub(super) async fn trash_ncm_personal_fm_track(
     if !seconds.is_finite() || seconds < 0.0 {
         return invalid("FM playback seconds must be finite and non-negative");
     }
-    let query = Query::new()
+    let query = NcmQuery::new()
         .param("id", &song_id.to_string())
         .param("time", &seconds.floor().to_string());
     account_response(data, body.user_id, query, |query| async move {
@@ -117,7 +117,7 @@ pub(super) async fn dislike_ncm_daily_song(
 ) -> Result<Option<NcmTrackSummary>, AppError> {
     let song_id = ncm_id(body.song_id)?;
 
-    let query = Query::new().param("id", &song_id.to_string());
+    let query = NcmQuery::new().param("id", &song_id.to_string());
     let response = account_response(data, body.user_id, query, |query| async move {
         data.client.recommend_songs_dislike(&query).await
     })
@@ -134,7 +134,7 @@ pub(super) async fn list_ncm_album_tracks(
         return invalid("NCM album id must be positive");
     }
 
-    let mut query = Query::new().param("id", &id.to_string());
+    let mut query = NcmQuery::new().param("id", &id.to_string());
     inject_active_ncm_cookie(data, &mut query);
 
     match data.client.album(&query).await {
@@ -162,7 +162,7 @@ pub(super) async fn list_ncm_artist_tracks(
         _ => "hot",
     };
 
-    let mut query = Query::new()
+    let mut query = NcmQuery::new()
         .param("id", &id.to_string())
         .param("limit", &limit.to_string())
         .param("offset", &offset.to_string())
@@ -184,12 +184,14 @@ pub(super) async fn list_ncm_artist_tracks(
 async fn account_response<F, Fut>(
     data: &RequestContext,
     user: u64,
-    mut query: Query,
+    mut query: NcmQuery,
     send: F,
 ) -> Result<serde_json::Value, AppError>
 where
-    F: FnOnce(Query) -> Fut,
-    Fut: std::future::Future<Output = Result<ncm_api_rs::ApiResponse, ncm_api_rs::NcmError>>,
+    F: FnOnce(NcmQuery) -> Fut,
+    Fut: std::future::Future<
+        Output = Result<sumi_ncm_api::NcmApiResponse, sumi_ncm_api::NcmApiError>,
+    >,
 {
     require_user(data, user)?;
     data.commit(|_| Ok(())).await?;

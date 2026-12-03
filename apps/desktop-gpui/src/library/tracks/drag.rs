@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::TrackPresentation as _;
+use crate::local_catalog::TrackPresentation as _;
 use gpui_kit::base::AutoScroll;
 
 #[derive(Clone)]

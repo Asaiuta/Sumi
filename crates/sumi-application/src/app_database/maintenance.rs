@@ -1,10 +1,10 @@
 use rusqlite::params;
 
-use super::{now_epoch_secs_i64, AppDatabase};
+use super::{now_epoch_secs_i64, AppDatabase, DbError, DbResult};
 
 impl AppDatabase {
-    pub fn gc_on_startup(&self) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn gc_on_startup(&self) -> DbResult<()> {
+        let conn = self.connection("cleaning up the app database on startup")?;
         let now = now_epoch_secs_i64();
         let history_cutoff = now - 30 * 24 * 3600;
         let task_cutoff = now - 30 * 24 * 3600;
@@ -16,14 +16,14 @@ impl AppDatabase {
             "UPDATE listening_sessions SET finalized = 1 WHERE finalized = 0",
             [],
         )
-        .map_err(|e| format!("Failed to finalize recovered listening sessions: {e}"))?;
+        .map_err(|error| DbError::sqlite("finalize recovered listening sessions", error))?;
 
         let removed_history = conn
             .execute(
                 "DELETE FROM playback_history WHERE event_at < ?1",
                 params![history_cutoff],
             )
-            .map_err(|e| format!("Failed to GC old playback history: {}", e))?;
+            .map_err(|error| DbError::sqlite("remove old playback history", error))?;
         if removed_history > 0 {
             log::info!(
                 "GC removed {} old playback history entries",
@@ -40,7 +40,7 @@ impl AppDatabase {
                 "#,
                 params![task_cutoff],
             )
-            .map_err(|e| format!("Failed to GC terminal analysis tasks: {}", e))?;
+            .map_err(|error| DbError::sqlite("remove terminal analysis tasks", error))?;
         if removed_tasks > 0 {
             log::info!("GC removed {} terminal analysis tasks", removed_tasks);
         }
@@ -57,7 +57,7 @@ impl AppDatabase {
                 "#,
                 params![stale_session_cutoff, now],
             )
-            .map_err(|e| format!("Failed to mark stale playback sessions abandoned: {}", e))?;
+            .map_err(|error| DbError::sqlite("mark stale playback sessions abandoned", error))?;
         if abandoned_sessions > 0 {
             log::info!(
                 "GC marked {} stale playback sessions abandoned",
@@ -76,7 +76,7 @@ impl AppDatabase {
                 "#,
                 [],
             )
-            .map_err(|e| format!("Failed to GC orphaned cover art: {}", e))?;
+            .map_err(|error| DbError::sqlite("remove orphaned cover art", error))?;
         if removed_cover_art > 0 {
             log::info!(
                 "GC removed {} orphaned cover art entries",

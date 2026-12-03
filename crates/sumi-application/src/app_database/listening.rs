@@ -1,24 +1,36 @@
 //! Persistent, measured listening time and homepage statistics.
 use rusqlite::params;
 
-use super::{AppDatabase, ListeningSummary, ListeningTopTrack};
+use super::{AppDatabase, DbError, DbResult, ListeningSummary, ListeningTopTrack};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ListeningError {
+    #[error("playback session {playback_session_id} disappeared before listening began")]
+    PlaybackSessionNotFound { playback_session_id: i64 },
+    #[error("listening duration exceeds the database storage range")]
+    DurationOutOfRange,
+    #[error(transparent)]
+    Database(#[from] DbError),
+}
 
 impl AppDatabase {
     pub fn begin_listening_session(
         &self,
         playback_session_id: i64,
         started_at: u64,
-    ) -> Result<i64, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> Result<i64, ListeningError> {
+        let conn = self.connection("beginning listening session")?;
         let inserted = conn
             .execute(
                 "INSERT INTO listening_sessions (playback_session_id, media_id, started_at)
              SELECT session_id, media_id, ?2 FROM playback_sessions WHERE session_id = ?1",
                 params![playback_session_id, started_at as i64],
             )
-            .map_err(|e| format!("Failed to begin listening session: {e}"))?;
+            .map_err(|source| DbError::sqlite("begin listening session", source))?;
         if inserted != 1 {
-            return Err("Playback session disappeared before listening began".into());
+            return Err(ListeningError::PlaybackSessionNotFound {
+                playback_session_id,
+            });
         }
         Ok(conn.last_insert_rowid())
     }
@@ -29,21 +41,20 @@ impl AppDatabase {
         id: i64,
         listened_ms: u64,
         finalized: bool,
-    ) -> Result<(), String> {
-        let millis =
-            i64::try_from(listened_ms).map_err(|_| "Listening duration exceeds storage range")?;
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> Result<(), ListeningError> {
+        let millis = i64::try_from(listened_ms).map_err(|_| ListeningError::DurationOutOfRange)?;
+        let conn = self.connection("checkpointing listening session")?;
         conn.execute(
             "UPDATE listening_sessions SET listened_ms = MAX(listened_ms, ?2),
                 finalized = MAX(finalized, ?3) WHERE id = ?1",
             params![id, millis, finalized],
         )
-        .map_err(|e| format!("Failed to checkpoint listening session: {e}"))?;
+        .map_err(|source| DbError::sqlite("checkpoint listening session", source))?;
         Ok(())
     }
 
-    pub fn listening_summary(&self, now: u64) -> Result<ListeningSummary, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn listening_summary(&self, now: u64) -> DbResult<ListeningSummary> {
+        let conn = self.read_snapshot("reading listening summary")?;
         conn.query_row(
             "WITH clock AS (
                 SELECT date(?1, 'unixepoch', 'localtime') AS today
@@ -79,11 +90,12 @@ impl AppDatabase {
                 streak_days: row.get(3)?,
                 week_favorite_adds: row.get(4)?,
             }),
-        ).map_err(|e| format!("Failed to read listening summary: {e}"))
+        )
+        .map_err(|source| DbError::sqlite("read listening summary", source))
     }
 
-    pub fn top_listened_tracks(&self, limit: usize) -> Result<Vec<ListeningTopTrack>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn top_listened_tracks(&self, limit: usize) -> DbResult<Vec<ListeningTopTrack>> {
+        let conn = self.read_snapshot("reading top listened tracks")?;
         let mut statement = conn.prepare(
             "WITH plays AS (
                 SELECT l.*, CASE WHEN n.track_id IS NOT NULL THEN n.provider || ':' || n.track_id ELSE l.media_id END AS identity
@@ -104,7 +116,8 @@ impl AppDatabase {
              FROM ranked r JOIN media_items m ON m.media_id = r.media_id
              LEFT JOIN online_track_sources n ON n.media_id = r.media_id
              WHERE r.rank = 1 ORDER BY r.play_count DESC, r.started_at DESC, r.id DESC LIMIT ?1"
-        ).map_err(|e| format!("Failed to prepare top listening query: {e}"))?;
+        )
+        .map_err(|source| DbError::sqlite("prepare top listening query", source))?;
         let tracks = statement
             .query_map(params![limit.clamp(1, 100) as i64], |row| {
                 Ok(ListeningTopTrack {
@@ -122,10 +135,10 @@ impl AppDatabase {
                     last_started_at_epoch_secs: row.get(11)?,
                 })
             })
-            .map_err(|e| format!("Failed to query top listening tracks: {e}"))?
+            .map_err(|source| DbError::sqlite("query top listening tracks", source))?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("Failed to decode top listening tracks: {e}"));
-        tracks
+            .map_err(|source| DbError::sqlite("decode top listening tracks", source))?;
+        Ok(tracks)
     }
 }
 
@@ -269,5 +282,33 @@ mod tests {
         assert!(db.top_listened_tracks(6).unwrap().is_empty());
         db.gc_on_startup().unwrap();
         assert_eq!(db.top_listened_tracks(6).unwrap()[0].listened_ms, 6000);
+    }
+
+    #[test]
+    fn listening_mutations_keep_validation_and_database_errors_typed() {
+        let db = AppDatabase::in_memory().unwrap();
+        assert!(matches!(
+            db.begin_listening_session(42, 100),
+            Err(ListeningError::PlaybackSessionNotFound {
+                playback_session_id: 42
+            })
+        ));
+        assert!(matches!(
+            db.checkpoint_listening(1, u64::MAX, false),
+            Err(ListeningError::DurationOutOfRange)
+        ));
+
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TABLE listening_sessions")
+            .unwrap();
+        assert!(matches!(
+            db.listening_summary(0),
+            Err(DbError::Sqlite {
+                context: "read listening summary",
+                ..
+            })
+        ));
     }
 }

@@ -121,66 +121,64 @@ impl QueueService {
         let mut entries = inputs(account.and_then(|account| account.user_id), tracks)?;
         if let QueueAction::Play(index) = action {
             if index >= entries.len() {
-                return Err(AppError::InvalidInput("播放位置超出列表".into()));
+                return Err(AppError::InvalidInput(
+                    "Playback position is outside the list".into(),
+                ));
             }
         }
         let state = self.0.state()?;
         let owned = state.clone();
         let deadline = Instant::now() + PREPARATION_TIMEOUT;
-        let (send, receive) =
-            tokio::sync::oneshot::channel::<Result<Ticket<Preparation>, AppError>>();
-        let ticket = state.playback.jobs.spawn_drain(async move {
-            let prepared = wait_for_admission(&owned, deadline, async {
-                receive
-                    .await
-                    .map_err(|_| AppError::WorkerTerminated("Online queue admission"))??
+        let admission = state.clone();
+        state.playback.jobs.spawn_prepared(
+            &state.control,
+            move || {
+                admission.closing.check()?;
+                if Instant::now() >= deadline {
+                    return Err(AppError::Timeout("Queue preparation timed out".into()));
+                }
+                let intent = matches!(action, QueueAction::Play(_))
+                    .then(|| admission.playback.intent.fetch_add(1, Ordering::AcqRel) + 1);
+                let ncm = if needs_ncm {
+                    Some(QueueSession::capture(
+                        &admission, account, None, intent, deadline,
+                    )?)
+                } else {
+                    None
+                };
+                let prepared = Preparation {
+                    state: admission,
+                    deadline,
+                    intent,
+                    ncm,
+                };
+                prepared.check_current()?;
+                Ok(prepared)
+            },
+            move |receive| async move {
+                let prepared =
+                    wait_for_admission(&owned, deadline, async { receive?.result().await }).await?;
+                if let QueueAction::Play(index) = action {
+                    let online = entries[index]
+                        .online_track()
+                        .ok_or_else(|| {
+                            AppError::InvalidInput("Online track identifier is missing".into())
+                        })?
+                        .clone();
+                    let path = prepared.resolve(&online).await?;
+                    entries[index] = QueueEntryInput::resolved_online(path, online);
+                }
+                owned
+                    .control
+                    .submit_wait(move || {
+                        prepared.check_current()?;
+                        commit_entries(&prepared.state, entries, action)
+                    })
+                    .await?
                     .result()
                     .await
-            })
-            .await?;
-            if let QueueAction::Play(index) = action {
-                let online = entries[index]
-                    .online_track()
-                    .ok_or_else(|| AppError::InvalidInput("缺少在线曲目标识".into()))?
-                    .clone();
-                let path = prepared.resolve(&online).await?;
-                entries[index] = QueueEntryInput::resolved_online(path, online);
-            }
-            owned
-                .control
-                .submit_wait(move || {
-                    prepared.check_current()?;
-                    commit_entries(&prepared.state, entries, action)
-                })
-                .await?
-                .result()
-                .await
-        })?;
-        let admission = state.clone();
-        let _ = send.send(state.control.submit(move || {
-            admission.closing.check()?;
-            if Instant::now() >= deadline {
-                return Err(AppError::Timeout("Queue preparation timed out".into()));
-            }
-            let intent = matches!(action, QueueAction::Play(_))
-                .then(|| admission.playback.intent.fetch_add(1, Ordering::AcqRel) + 1);
-            let ncm = if needs_ncm {
-                Some(QueueSession::capture(
-                    &admission, account, None, intent, deadline,
-                )?)
-            } else {
-                None
-            };
-            let prepared = Preparation {
-                state: admission,
-                deadline,
-                intent,
-                ncm,
-            };
-            prepared.check_current()?;
-            Ok(prepared)
-        }));
-        Ok(ticket)
+            },
+        )
     }
 
     /// The caller's playback supervisor owns admission and lifetime.
@@ -248,15 +246,15 @@ impl QueueService {
                         entry.source.path(),
                         &stream_url,
                     )
-                    .map_err(AppError::Failed)?
+                    .map_err(AppError::from)?
                 {
-                    return Err(AppError::Conflict("队列已变更".into()));
+                    return Err(AppError::Conflict("The queue has changed".into()));
                 }
                 state.changes.publish(&[Domain::Queue]);
                 state
                     .app_db
                     .queue_entry_by_id("active", entry.entry_id)?
-                    .ok_or_else(|| AppError::NotFound("队列项已移除".into()))
+                    .ok_or_else(|| AppError::NotFound("The queue entry was removed".into()))
             })
             .await?
             .result()
@@ -282,28 +280,32 @@ pub(crate) fn inputs(
     tracks: Vec<QueueTrack>,
 ) -> Result<Vec<QueueEntryInput>, AppError> {
     if tracks.is_empty() || tracks.len() > 10_000 {
-        return Err(AppError::InvalidInput("播放列表为空或超过 10000 首".into()));
+        return Err(AppError::InvalidInput(
+            "The playlist is empty or exceeds 10,000 tracks".into(),
+        ));
     }
     tracks
         .into_iter()
-        .map(|track| {
-            if !track.metadata.matches_track(track.id) {
-                return Err(AppError::InvalidInput(
-                    "Queue track metadata belongs to another provider".into(),
-                ));
-            }
-            Ok(QueueEntryInput::online_pending(OnlineQueueTrack {
-                track_id: track.id,
-                user_id: track.id.ncm().and(user_id),
-                provider_metadata: track.metadata,
-                title: track.title,
-                artist: track.artist,
-                album: track.album,
-                duration_secs: track.duration_secs,
-                artwork_url: track.artwork_url,
-            }))
-        })
+        .map(|track| online_track(user_id, track).map(QueueEntryInput::online_pending))
         .collect()
+}
+
+fn online_track(user_id: Option<u64>, track: QueueTrack) -> Result<OnlineQueueTrack, AppError> {
+    if !track.metadata.matches_track(track.id) {
+        return Err(AppError::InvalidInput(
+            "Queue track metadata belongs to another provider".into(),
+        ));
+    }
+    Ok(OnlineQueueTrack {
+        track_id: track.id,
+        user_id: track.id.ncm().and(user_id),
+        provider_metadata: track.metadata,
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        duration_secs: track.duration_secs,
+        artwork_url: track.artwork_url,
+    })
 }
 
 fn commit_entries(
@@ -317,13 +319,13 @@ fn commit_entries(
             let inserted = state
                 .app_db
                 .replace_online_queue("active", &entries, None)
-                .map_err(AppError::Failed)?;
+                .map_err(AppError::from)?;
             queue_order::queue_order_changed(state);
             let entry = state
                 .app_db
                 .queue_entry_by_id("active", inserted[index])?
-                .ok_or_else(|| AppError::NotFound("播放列表为空".into()))?;
-            load::load_queue_entry_for_playback(state, entry, true).map_err(AppError::Failed)?;
+                .ok_or_else(|| AppError::NotFound("The playlist is empty".into()))?;
+            load::load_queue_entry_for_playback(state, entry, true)?;
         }
         QueueAction::Append | QueueAction::Next | QueueAction::BatchNext => {
             let base = state.changes.snapshot().queue;
@@ -340,7 +342,7 @@ fn commit_entries(
                     QueuePlacement::End,
                 )
             }
-            .map_err(AppError::Failed)?;
+            .map_err(AppError::from)?;
             super::queue_order_changed_for_entries(
                 state,
                 base,

@@ -1,6 +1,6 @@
 use super::{invalid, ncm_id, upstream};
 
-use ncm_api_rs::Query;
+use sumi_ncm_api::NcmQuery;
 
 use super::{
     active_ncm_cookie, filter_playlist_summaries, inject_active_ncm_cookie, ncm_error,
@@ -17,7 +17,7 @@ pub(super) async fn list_ncm_user_playlists(
         return invalid("NCM user id must be positive");
     }
 
-    let mut query = Query::new().param("uid", &request.uid.to_string());
+    let mut query = NcmQuery::new().param("uid", &request.uid.to_string());
     if let Some(limit) = request.limit.filter(|value| *value > 0) {
         query = query.param("limit", &limit.to_string());
     }
@@ -51,7 +51,7 @@ pub(super) async fn get_ncm_playlist_detail(
         return invalid("NCM playlist id must be positive");
     }
 
-    let mut query = Query::new().param("id", &request.id.to_string());
+    let mut query = NcmQuery::new().param("id", &request.id.to_string());
     inject_active_ncm_cookie(data, &mut query);
 
     match data.client.playlist_detail(&query).await {
@@ -76,7 +76,7 @@ pub(super) async fn list_ncm_playlist_tracks(
         return invalid("NCM playlist id must be positive");
     }
 
-    let mut query = Query::new().param("id", &request.id.to_string());
+    let mut query = NcmQuery::new().param("id", &request.id.to_string());
     if let Some(limit) = request.limit.filter(|value| *value > 0) {
         query = query.param("limit", &limit.to_string());
     }
@@ -119,7 +119,7 @@ pub(super) async fn update_ncm_playlist_tracks(
         return invalid("NCM playlist track op must be add or del");
     }
 
-    let mut query = Query::new()
+    let mut query = NcmQuery::new()
         .param("pid", &request.playlist_id.to_string())
         .param(
             "tracks",

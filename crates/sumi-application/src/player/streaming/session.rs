@@ -1744,7 +1744,7 @@ mod tests {
         );
         // Published as well as applied: a later target-LUFS edit re-reads this
         // slot, and an empty slot would flat-gain the same track mid-session.
-        assert!(shared.current_cached_loudness.read().is_some());
+        assert!(shared.track_identity().cached_loudness.is_some());
     }
 
     #[test]
@@ -1807,7 +1807,7 @@ mod tests {
             .join()
             .expect("join");
         assert_eq!(
-            shared.track_metadata.read().title,
+            shared.track_identity().metadata.title,
             None,
             "the superseded install published its metadata into the newer load"
         );

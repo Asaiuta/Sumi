@@ -2,8 +2,8 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::Value as JsonValue;
 
 use super::{
-    bool_to_sqlite, media_id_for_path, now_epoch_secs_i64, AppDatabase, PlaybackHistoryEntry,
-    PlaybackRuntimeSnapshot, PlaybackSessionRecord,
+    bool_to_sqlite, media_id_for_path, now_epoch_secs_i64, AppDatabase, DbError, DbResult,
+    PlaybackHistoryEntry, PlaybackRuntimeSnapshot, PlaybackSessionRecord,
 };
 
 const HISTORY_SELECT: &str = r#"
@@ -64,11 +64,9 @@ impl AppDatabase {
         source_path: &str,
         status: &str,
         snapshot: &PlaybackRuntimeSnapshot,
-    ) -> Result<i64, String> {
-        let media_id = self
-            .record_media_stub(source_path)
-            .map_err(|error| error.to_string())?;
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> DbResult<i64> {
+        let media_id = self.record_media_stub(source_path)?;
+        let conn = self.connection("starting playback session")?;
         let now = now_epoch_secs_i64();
         conn.execute(
             r#"
@@ -88,7 +86,7 @@ impl AppDatabase {
                 bool_to_sqlite(snapshot.exclusive_mode),
             ],
         )
-        .map_err(|e| format!("Failed to start playback session: {}", e))?;
+        .map_err(|error| DbError::sqlite("start playback session", error))?;
         Ok(conn.last_insert_rowid())
     }
 
@@ -97,8 +95,8 @@ impl AppDatabase {
         session_id: i64,
         status: &str,
         snapshot: &PlaybackRuntimeSnapshot,
-    ) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> DbResult<()> {
+        let conn = self.connection("updating playback session")?;
         let now = now_epoch_secs_i64();
         conn.execute(
             r#"
@@ -123,7 +121,7 @@ impl AppDatabase {
                 bool_to_sqlite(snapshot.exclusive_mode),
             ],
         )
-        .map_err(|e| format!("Failed to update playback session: {}", e))?;
+        .map_err(|error| DbError::sqlite("update playback session", error))?;
         Ok(())
     }
 
@@ -132,8 +130,8 @@ impl AppDatabase {
         session_id: i64,
         status: &str,
         snapshot: &PlaybackRuntimeSnapshot,
-    ) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> DbResult<()> {
+        let conn = self.connection("finishing playback session")?;
         let now = now_epoch_secs_i64();
         conn.execute(
             r#"
@@ -159,7 +157,7 @@ impl AppDatabase {
                 bool_to_sqlite(snapshot.exclusive_mode),
             ],
         )
-        .map_err(|e| format!("Failed to finish playback session: {}", e))?;
+        .map_err(|error| DbError::sqlite("finish playback session", error))?;
         Ok(())
     }
 
@@ -170,9 +168,9 @@ impl AppDatabase {
         event_type: &str,
         position_secs: Option<f64>,
         payload: Option<&JsonValue>,
-    ) -> Result<(), String> {
+    ) -> DbResult<()> {
         let media_id = media_id_for_path(source_path);
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.connection("appending playback history")?;
         let now = now_epoch_secs_i64();
         let payload_json = payload.map(|value| value.to_string());
         conn.execute(
@@ -191,36 +189,30 @@ impl AppDatabase {
                 payload_json,
             ],
         )
-        .map_err(|e| format!("Failed to append playback history: {}", e))?;
+        .map_err(|error| DbError::sqlite("append playback history", error))?;
         Ok(())
     }
 
-    pub fn recent_playback_history(
-        &self,
-        limit: usize,
-    ) -> Result<Vec<PlaybackHistoryEntry>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn recent_playback_history(&self, limit: usize) -> DbResult<Vec<PlaybackHistoryEntry>> {
+        let conn = self.read_snapshot("reading playback history")?;
         let mut stmt = conn
             .prepare(&format!(
                 "{HISTORY_SELECT} ORDER BY h.event_at DESC, h.id DESC LIMIT ?1"
             ))
-            .map_err(|e| format!("Failed to prepare playback history query: {}", e))?;
+            .map_err(|error| DbError::sqlite("prepare playback history query", error))?;
 
         let rows = stmt
             .query_map(params![limit as i64], history_from_row)
-            .map_err(|e| format!("Failed to query playback history: {}", e))?;
+            .map_err(|error| DbError::sqlite("query playback history", error))?;
 
         rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("Failed to decode playback history: {}", e))
+            .map_err(|error| DbError::sqlite("decode playback history", error))
     }
 
     /// Limit applies to distinct tracks, after selecting their latest start event.
     /// NCM identity survives signed URL changes. Pause/seek events never reorder tracks.
-    pub fn recent_playback_tracks(
-        &self,
-        limit: usize,
-    ) -> Result<Vec<PlaybackHistoryEntry>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn recent_playback_tracks(&self, limit: usize) -> DbResult<Vec<PlaybackHistoryEntry>> {
+        let conn = self.read_snapshot("reading recent playback tracks")?;
         let query = format!(
             r#"
             WITH ranked AS (
@@ -240,27 +232,22 @@ impl AppDatabase {
         );
         let mut statement = conn
             .prepare(&query)
-            .map_err(|e| format!("Failed to prepare recent tracks: {e}"))?;
+            .map_err(|error| DbError::sqlite("prepare recent playback tracks query", error))?;
         let rows = statement
             .query_map(params![limit.clamp(1, 1000) as i64], history_from_row)
-            .map_err(|e| format!("Failed to query recent tracks: {e}"))?;
+            .map_err(|error| DbError::sqlite("query recent playback tracks", error))?;
         rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("Failed to decode recent tracks: {e}"))
+            .map_err(|error| DbError::sqlite("decode recent playback tracks", error))
     }
 
-    pub fn clear_playback_history(&self) -> Result<usize, String> {
-        self.conn
-            .lock()
-            .map_err(|e| e.to_string())?
+    pub fn clear_playback_history(&self) -> DbResult<usize> {
+        self.connection("clearing playback history")?
             .execute("DELETE FROM playback_history", [])
-            .map_err(|e| format!("Failed to clear playback history: {e}"))
+            .map_err(|error| DbError::sqlite("clear playback history", error))
     }
 
-    pub fn recent_playback_sessions(
-        &self,
-        limit: usize,
-    ) -> Result<Vec<PlaybackSessionRecord>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn recent_playback_sessions(&self, limit: usize) -> DbResult<Vec<PlaybackSessionRecord>> {
+        let conn = self.read_snapshot("reading playback sessions")?;
         let mut stmt = conn
             .prepare(
                 r#"
@@ -271,18 +258,18 @@ impl AppDatabase {
                 LIMIT ?1
                 "#,
             )
-            .map_err(|e| format!("Failed to prepare playback sessions query: {}", e))?;
+            .map_err(|error| DbError::sqlite("prepare playback sessions query", error))?;
 
         let rows = stmt
             .query_map(params![limit as i64], playback_session_from_row)
-            .map_err(|e| format!("Failed to query playback sessions: {}", e))?;
+            .map_err(|error| DbError::sqlite("query playback sessions", error))?;
 
         rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("Failed to decode playback sessions: {}", e))
+            .map_err(|error| DbError::sqlite("decode playback sessions", error))
     }
 
-    pub fn latest_open_playback_session(&self) -> Result<Option<PlaybackSessionRecord>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn latest_open_playback_session(&self) -> DbResult<Option<PlaybackSessionRecord>> {
+        let conn = self.read_snapshot("reading latest open playback session")?;
         conn.query_row(
             r#"
             SELECT session_id, media_id, source_path, status, started_at, updated_at, ended_at,
@@ -296,6 +283,6 @@ impl AppDatabase {
             playback_session_from_row,
         )
         .optional()
-        .map_err(|e| format!("Failed to load latest open playback session: {}", e))
+        .map_err(|error| DbError::sqlite("load latest open playback session", error))
     }
 }

@@ -1,12 +1,15 @@
 //! Calendar and ranking views over the measured listening ledger.
-use super::{AppDatabase, ListeningActivity, ListeningDay, ListeningGroup, ListeningHour};
+use super::{
+    AppDatabase, DbError, DbResult, ListeningActivity, ListeningDay, ListeningGroup, ListeningHour,
+};
 use rusqlite::{params, Connection};
 
 impl AppDatabase {
-    pub fn listening_activity(&self, now: u64) -> Result<ListeningActivity, String> {
-        let now = i64::try_from(now).map_err(|_| "Statistics time is outside SQLite range")?;
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        activity(&conn, now).map_err(|e| format!("Failed to read listening activity: {e}"))
+    pub fn listening_activity(&self, now: u64) -> DbResult<ListeningActivity> {
+        let now = i64::try_from(now)
+            .map_err(|_| DbError::Invariant("Statistics time is outside SQLite range"))?;
+        let conn = self.read_snapshot("read listening activity")?;
+        activity(&conn, now).map_err(|source| DbError::sqlite("read listening activity", source))
     }
 }
 

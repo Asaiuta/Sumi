@@ -1,11 +1,11 @@
 //! Account-bound typed provider operations. Upstream JSON stops at the parser.
 use super::{changes::Domain, jobs::Ticket, AppError, AppServices};
-use ncm_api_rs::{ApiClient, NcmError, Query};
 use std::{
     future::Future,
     sync::{atomic::Ordering, Arc},
     time::Duration,
 };
+use sumi_ncm_api::{NcmApiClient, NcmApiError, NcmQuery};
 
 pub mod browse;
 mod cloud;
@@ -15,20 +15,18 @@ pub(crate) mod comments;
 pub mod daily;
 mod discover;
 pub mod favorites_page;
-mod heartbeat;
+pub(crate) mod heartbeat;
 mod home;
 pub mod native_operations;
 pub(crate) mod parsers;
 mod playlists;
 pub(crate) mod queue_resolver;
 pub mod radio;
-#[cfg(any(feature = "api-adapter", test))]
-mod raw;
 mod recognition_mapping;
 mod resolution;
 pub(crate) mod search;
 mod song;
-mod tracks;
+pub(crate) mod tracks;
 pub mod types;
 
 use parsers::*;
@@ -47,17 +45,19 @@ pub struct NcmCloudService(NcmRequestRunner);
 pub struct NcmPlaylistService(NcmRequestRunner);
 
 /// Shared owner for the account snapshot, request deadline, and provider worker.
-/// Service handles dereference to this runner rather than duplicating its methods.
-#[doc(hidden)]
 #[derive(Clone)]
-pub struct NcmRequestRunner(AppServices);
+pub(in crate::application) struct NcmRequestRunner(AppServices);
 
 impl NcmRequestRunner {
-    fn new(services: AppServices) -> Self {
+    pub(in crate::application) fn new(services: AppServices) -> Self {
         Self(services)
     }
 
-    fn perform<T, F, Fut>(&self, mutation: bool, request: F) -> Result<Ticket<T>, AppError>
+    pub(in crate::application) fn perform<T, F, Fut>(
+        &self,
+        mutation: bool,
+        request: F,
+    ) -> Result<Ticket<T>, AppError>
     where
         T: Send + 'static,
         F: FnOnce(RequestContext) -> Fut + Send + 'static,
@@ -66,7 +66,7 @@ impl NcmRequestRunner {
         perform_request(&self.0, mutation, request)
     }
 
-    fn perform_with_intent<T, F, Fut>(
+    pub(in crate::application) fn perform_with_intent<T, F, Fut>(
         &self,
         mutation: bool,
         playback_intent: bool,
@@ -94,46 +94,6 @@ impl NcmRequestRunner {
     }
 }
 
-impl std::ops::Deref for NcmRequestRunner {
-    type Target = AppServices;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl std::ops::Deref for NcmService {
-    type Target = NcmRequestRunner;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl std::ops::Deref for NcmCatalogService {
-    type Target = NcmRequestRunner;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl std::ops::Deref for NcmCloudService {
-    type Target = NcmRequestRunner;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl std::ops::Deref for NcmPlaylistService {
-    type Target = NcmRequestRunner;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
 impl NcmCatalogService {
     pub(crate) fn new(services: AppServices) -> Self {
         Self(NcmRequestRunner::new(services))
@@ -153,18 +113,41 @@ impl NcmPlaylistService {
 }
 
 #[derive(Clone)]
-struct RequestContext {
-    state: Arc<super::state::AppState>,
-    client: Arc<ApiClient>,
+pub(in crate::application) struct RequestContext {
+    pub(in crate::application) state: Arc<super::state::AppState>,
+    client: Arc<NcmApiClient>,
     cookie: Option<String>,
     user_id: Option<i64>,
-    revision: u64,
-    playback_intent: Option<u64>,
+    pub(in crate::application) revision: u64,
+    pub(in crate::application) playback_intent: Option<u64>,
     deadline: std::time::Instant,
 }
 
 impl RequestContext {
-    async fn commit<T: Send + 'static>(
+    /// Capture the selected account and its revision while on the control lane.
+    fn capture_account(
+        state: Arc<super::state::AppState>,
+        deadline: std::time::Instant,
+        advance_playback_intent: bool,
+    ) -> Result<Self, AppError> {
+        // Read identity and credentials under one database lock.
+        let account = state.app_db.active_ncm_account().map_err(AppError::from)?;
+        let playback_intent = advance_playback_intent
+            .then(|| state.playback.intent.fetch_add(1, Ordering::AcqRel) + 1);
+        Ok(Self {
+            client: state.online.ncm_client.clone(),
+            user_id: account.as_ref().map(|account| account.user_id),
+            cookie: account
+                .map(|account| account.cookie)
+                .filter(|cookie| !cookie.trim().is_empty()),
+            revision: state.online.account_revision.load(Ordering::Acquire),
+            state,
+            playback_intent,
+            deadline,
+        })
+    }
+
+    pub(in crate::application) async fn commit<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&Arc<super::state::AppState>) -> Result<T, AppError> + Send + 'static,
     ) -> Result<T, AppError> {
@@ -210,7 +193,7 @@ impl NcmCatalogService {
         &self,
         request: SearchTracksRequest,
     ) -> Result<Ticket<Vec<NcmTrackSummary>>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             search::search_ncm_tracks(&context, request).await
         })
     }
@@ -219,7 +202,7 @@ impl NcmCatalogService {
         &self,
         request: SearchTracksRequest,
     ) -> Result<Ticket<Vec<NcmPlaylistSummary>>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             search::search_ncm_playlists(&context, request).await
         })
     }
@@ -227,7 +210,7 @@ impl NcmCatalogService {
 
 impl NcmService {
     pub fn daily_tracks(&self, user: u64) -> Result<Ticket<Vec<NcmTrackSummary>>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             tracks::list_ncm_daily_song_tracks(&context, user).await
         })
     }
@@ -236,13 +219,13 @@ impl NcmService {
         &self,
         request: SongDetailTracksRequest,
     ) -> Result<Ticket<Vec<NcmTrackSummary>>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             tracks::list_ncm_song_detail_tracks(&context, request).await
         })
     }
 
     pub fn personal_fm(&self, user: u64) -> Result<Ticket<Vec<NcmTrackSummary>>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             tracks::list_ncm_personal_fm_tracks(&context, user).await
         })
     }
@@ -251,7 +234,7 @@ impl NcmService {
         &self,
         request: HeartbeatTracksRequest,
     ) -> Result<Ticket<Vec<NcmTrackSummary>>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             tracks::list_ncm_heartbeat_tracks(&context, request).await
         })
     }
@@ -260,7 +243,7 @@ impl NcmService {
         &self,
         request: PersonalFmTrashRequest,
     ) -> Result<Ticket<()>, AppError> {
-        perform_request(&self.0, true, move |context| async move {
+        self.0.perform(true, move |context| async move {
             tracks::trash_ncm_personal_fm_track(&context, request).await
         })
     }
@@ -269,7 +252,7 @@ impl NcmService {
         &self,
         request: DailySongDislikeRequest,
     ) -> Result<Ticket<Option<NcmTrackSummary>>, AppError> {
-        perform_request(&self.0, true, move |context| async move {
+        self.0.perform(true, move |context| async move {
             tracks::dislike_ncm_daily_song(&context, request).await
         })
     }
@@ -280,7 +263,7 @@ impl NcmCatalogService {
         &self,
         request: EntityTracksRequest,
     ) -> Result<Ticket<Vec<NcmTrackSummary>>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             tracks::list_ncm_album_tracks(&context, request).await
         })
     }
@@ -289,7 +272,7 @@ impl NcmCatalogService {
         &self,
         request: EntityTracksRequest,
     ) -> Result<Ticket<ArtistTracksPage>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             tracks::list_ncm_artist_tracks(&context, request).await
         })
     }
@@ -300,7 +283,7 @@ impl NcmPlaylistService {
         &self,
         request: UserPlaylistsRequest,
     ) -> Result<Ticket<Vec<NcmPlaylistSummary>>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             playlists::list_ncm_user_playlists(&context, request).await
         })
     }
@@ -309,7 +292,7 @@ impl NcmPlaylistService {
         &self,
         request: PlaylistDetailRequest,
     ) -> Result<Ticket<NcmPlaylistSummary>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             playlists::get_ncm_playlist_detail(&context, request).await
         })
     }
@@ -318,7 +301,7 @@ impl NcmPlaylistService {
         &self,
         request: PlaylistTracksRequest,
     ) -> Result<Ticket<Vec<NcmTrackSummary>>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             playlists::list_ncm_playlist_tracks(&context, request).await
         })
     }
@@ -327,7 +310,7 @@ impl NcmPlaylistService {
         &self,
         request: PlaylistTrackUpdateRequest,
     ) -> Result<Ticket<usize>, AppError> {
-        perform_request(&self.0, true, move |context| async move {
+        self.0.perform(true, move |context| async move {
             playlists::update_ncm_playlist_tracks(&context, request).await
         })
     }
@@ -338,7 +321,7 @@ impl NcmCloudService {
         &self,
         request: LikelistRequest,
     ) -> Result<Ticket<Vec<crate::TrackId>>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             cloud::list_ncm_likelist_ids(&context, request).await
         })
     }
@@ -347,19 +330,19 @@ impl NcmCloudService {
         &self,
         request: CloudTracksRequest,
     ) -> Result<Ticket<NcmCloudTracksPage>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             cloud::list_ncm_cloud_tracks(&context, request).await
         })
     }
 
     pub fn delete_cloud_track(&self, request: CloudDeleteRequest) -> Result<Ticket<()>, AppError> {
-        perform_request(&self.0, true, move |context| async move {
+        self.0.perform(true, move |context| async move {
             cloud::delete_ncm_cloud_track(&context, request).await
         })
     }
 
     pub fn match_cloud_track(&self, request: CloudMatchRequest) -> Result<Ticket<()>, AppError> {
-        perform_request(&self.0, true, move |context| async move {
+        self.0.perform(true, move |context| async move {
             cloud::match_ncm_cloud_track(&context, request).await
         })
     }
@@ -367,7 +350,7 @@ impl NcmCloudService {
 
 impl NcmCatalogService {
     pub fn home_feed(&self, request: HomeFeedRequest) -> Result<Ticket<NcmHomeFeed>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             home::get_ncm_home_feed(&context, request).await
         })
     }
@@ -376,7 +359,7 @@ impl NcmCatalogService {
         &self,
         request: DiscoverPlaylistsRequest,
     ) -> Result<Ticket<DiscoverPage>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             discover::list_ncm_discover_playlists(&context, request).await
         })
     }
@@ -385,7 +368,7 @@ impl NcmCatalogService {
         &self,
         request: DiscoverAlbumsRequest,
     ) -> Result<Ticket<DiscoverPage>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             discover::list_ncm_discover_albums(&context, request).await
         })
     }
@@ -394,13 +377,13 @@ impl NcmCatalogService {
         &self,
         request: DiscoverArtistsRequest,
     ) -> Result<Ticket<Vec<NcmDiscoverCard>>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             discover::list_ncm_discover_artists(&context, request).await
         })
     }
 
     pub fn discover_toplists(&self) -> Result<Ticket<Vec<NcmDiscoverToplist>>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             discover::list_ncm_discover_toplists(&context).await
         })
     }
@@ -409,13 +392,13 @@ impl NcmCatalogService {
         &self,
         request: DiscoverSongsRequest,
     ) -> Result<Ticket<Vec<NcmTrackSummary>>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             discover::list_ncm_discover_songs(&context, request).await
         })
     }
 
     pub fn playlist_categories(&self) -> Result<Ticket<NcmDiscoverPlaylistCategories>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             discover::get_ncm_discover_playlist_categories(&context).await
         })
     }
@@ -428,16 +411,18 @@ impl NcmService {
         artist: Option<String>,
         cancel: super::jobs::Cancellation,
     ) -> Result<Ticket<Vec<crate::application::lyrics::LyricLine>>, AppError> {
-        perform_cancellable_request(&self.0, cancel, move |context| async move {
-            resolution::fetch_online_lyrics_for_metadata(&context, &title, artist.as_deref()).await
-        })
+        self.0
+            .perform_cancellable(cancel, move |context| async move {
+                resolution::fetch_online_lyrics_for_metadata(&context, &title, artist.as_deref())
+                    .await
+            })
     }
 
     pub fn resolve_track(
         &self,
         request: ResolveNcmTrackRequest,
     ) -> Result<Ticket<ResolvedNcmTrack>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             let bypass_cache = request.failed_source.is_some();
             resolution::resolve(&context, request, bypass_cache).await
         })
@@ -447,9 +432,18 @@ impl NcmService {
         &self,
         request: ResolveNcmTrackSupplementRequest,
     ) -> Result<Ticket<ResolvedNcmTrackSupplement>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
-            resolution::resolve_ncm_track_supplement(&context, request).await
-        })
+        self.track_supplement_with_cancellation(request, super::jobs::Cancellation::default())
+    }
+
+    pub fn track_supplement_with_cancellation(
+        &self,
+        request: ResolveNcmTrackSupplementRequest,
+        cancel: super::jobs::Cancellation,
+    ) -> Result<Ticket<ResolvedNcmTrackSupplement>, AppError> {
+        self.0
+            .perform_cancellable(cancel, move |context| async move {
+                resolution::resolve_ncm_track_supplement(&context, request).await
+            })
     }
 
     pub fn track_lyrics(
@@ -464,66 +458,10 @@ impl NcmService {
         request: ResolveNcmTrackLyricsRequest,
         cancel: super::jobs::Cancellation,
     ) -> Result<Ticket<ResolvedNcmTrackLyrics>, AppError> {
-        perform_cancellable_request(&self.0, cancel, move |context| async move {
-            resolution::resolve_ncm_track_lyrics(&context, request).await
-        })
-    }
-
-    pub fn enqueue_track(
-        &self,
-        request: ResolveNcmTrackRequest,
-    ) -> Result<Ticket<ResolvedNcmTrack>, AppError> {
-        perform_request_with_intent(&self.0, false, true, move |context| async move {
-            let track = resolution::resolve(&context, request, false).await?;
-            context.commit(move |state| {
-                super::playback::queue_order::append_queue_entries_with_sources_to_persistent_queue(
-                    state, &[crate::app_database::QueueEntryInput::path(
-                        track.stream_url.clone(),
-                        crate::app_database::QueueSourceSelection::Public,
-                    )],
-                ).map_err(AppError::Failed)?;
-                Ok(track)
-            }).await
-        })
-    }
-
-    pub fn play_track(
-        &self,
-        request: ResolveNcmTrackRequest,
-    ) -> Result<Ticket<PlayedNcmTrack>, AppError> {
-        perform_request_with_intent(&self.0, false, true, move |mut context| async move {
-            let mut request = request;
-            let mut track = resolution::resolve(&context, request.clone(), false).await?;
-            for attempt in 0..2 {
-                let path = track.stream_url.clone();
-                let (result, intent) = context
-                    .commit(move |state| {
-                        let result = super::playback::load::load_public_path_for_playback(
-                            state,
-                            &path,
-                            true,
-                            "ncm_autoplay",
-                        )
-                        .map(|(snapshot, _)| snapshot)
-                        .map_err(AppError::Failed);
-                        Ok((result, state.playback.intent.load(Ordering::Acquire)))
-                    })
-                    .await?;
-                // The load itself advances the intent. Only that exact new
-                // generation may authorize its one fresh-resolution retry.
-                context.playback_intent = Some(intent);
-                match result {
-                    Ok(state) => return Ok(PlayedNcmTrack { track, state }),
-                    Err(error) if attempt == 0 => {
-                        log::warn!("NCM load failed, resolving once more: {error}");
-                        request.failed_source = Some(track.stream_url);
-                        track = resolution::resolve(&context, request.clone(), true).await?;
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            unreachable!("two load attempts always terminate")
-        })
+        self.0
+            .perform_cancellable(cancel, move |context| async move {
+                resolution::resolve_ncm_track_lyrics(&context, request).await
+            })
     }
 }
 
@@ -573,14 +511,19 @@ where
     let state = services.state()?;
     let owned = state.clone();
     let deadline = std::time::Instant::now() + Duration::from_secs(12);
-    let (send, receive) =
-        tokio::sync::oneshot::channel::<Result<Ticket<RequestContext>, AppError>>();
-    let ticket = state.online.jobs.spawn_drain(async move {
+    let prepare = state.clone();
+    state.online.jobs.spawn_prepared(&state.control, move || {
+        prepare.closing.check()?;
+        if std::time::Instant::now() >= deadline {
+            return Err(AppError::Timeout("Operation timed out".into()));
+        }
+        RequestContext::capture_account(prepare, deadline, playback_intent)
+    }, move |receive| async move {
         let context = tokio::select! {
             biased;
             _ = owned.closing.cancelled() => return Err(AppError::Cancelled),
             prepared = tokio::time::timeout_at(deadline.into(), async {
-                receive.await.map_err(|_| AppError::Failed("Provider admission terminated".into()))??.result().await
+                receive?.result().await
             }) => prepared.map_err(|_| AppError::Timeout("Operation timed out".into()))??,
         };
         let revision = context.revision;
@@ -600,40 +543,14 @@ where
             if mutation { commit.changes.publish(&[Domain::Providers]); }
             Ok(value)
         }).await?.result().await
-    })?;
-    let prepare = state.clone();
-    let context = state.control.submit(move || {
-        prepare.closing.check()?;
-        if std::time::Instant::now() >= deadline {
-            return Err(AppError::Timeout("Operation timed out".into()));
-        }
-        // active_ncm_account obtains identity and credentials under one DB lock.
-        let account = prepare
-            .app_db
-            .active_ncm_account()
-            .map_err(AppError::Failed)?;
-        Ok(RequestContext {
-            state: prepare.clone(),
-            client: prepare.online.ncm_client.clone(),
-            user_id: account.as_ref().map(|account| account.user_id),
-            cookie: account
-                .map(|account| account.cookie)
-                .filter(|cookie| !cookie.trim().is_empty()),
-            revision: prepare.online.account_revision.load(Ordering::Acquire),
-            playback_intent: playback_intent
-                .then(|| prepare.playback.intent.fetch_add(1, Ordering::AcqRel) + 1),
-            deadline,
-        })
-    });
-    let _ = send.send(context);
-    Ok(ticket)
+    })
 }
 
 fn active_ncm_cookie(context: &RequestContext) -> Option<String> {
     context.cookie.clone()
 }
 
-fn inject_active_ncm_cookie(context: &RequestContext, query: &mut Query) {
+fn inject_active_ncm_cookie(context: &RequestContext, query: &mut NcmQuery) {
     query.cookie = context.cookie.clone();
 }
 
@@ -649,7 +566,7 @@ fn invalid<T>(message: impl Into<String>) -> Result<T, AppError> {
 fn upstream<T>(message: impl Into<String>) -> Result<T, AppError> {
     Err(AppError::Upstream(message.into()))
 }
-fn ncm_error<T>(error: NcmError) -> Result<T, AppError> {
+fn ncm_error<T>(error: NcmApiError) -> Result<T, AppError> {
     Err(error.into())
 }
 
@@ -674,6 +591,7 @@ mod tests {
         let (dropped, drop_observed) = std::sync::mpsc::channel();
         let ticket = services
             .ncm()
+            .0
             .perform_cancellable(cancel.clone(), move |_| async move {
                 let _notify = NotifyDrop(dropped);
                 entered.send(()).unwrap();
@@ -711,6 +629,7 @@ mod tests {
         let (release, wait) = tokio::sync::oneshot::channel();
         let pending = services
             .ncm()
+            .0
             .perform(false, move |context| async move {
                 assert!(context.cookie.is_none());
                 assert!(context.user_id.is_none());
@@ -758,6 +677,7 @@ mod tests {
         let (dropped, observed) = std::sync::mpsc::channel();
         let ticket = services
             .ncm()
+            .0
             .perform(false, move |_| async move {
                 let _drop = NotifyDrop(dropped);
                 entered.send(()).unwrap();
@@ -784,6 +704,7 @@ mod tests {
         let before = revision();
         services
             .ncm()
+            .0
             .perform(false, |_| async { Ok(()) })
             .unwrap()
             .blocking_result()
@@ -791,6 +712,7 @@ mod tests {
         assert_eq!(revision(), before);
         let failed = services
             .ncm()
+            .0
             .perform(true, |_| async {
                 Err::<(), _>(AppError::Upstream("fixture".into()))
             })
@@ -800,6 +722,7 @@ mod tests {
         assert_eq!(revision(), before);
         services
             .ncm()
+            .0
             .perform(true, |_| async { Ok(()) })
             .unwrap()
             .blocking_result()
@@ -820,6 +743,7 @@ mod tests {
         let wrote = committed.clone();
         let ticket = services
             .ncm()
+            .0
             .perform_with_intent(false, true, move |context| async move {
                 entered.send(()).unwrap();
                 wait.await.unwrap();
@@ -878,6 +802,7 @@ mod tests {
         let wrote = committed.clone();
         let ticket = services
             .ncm()
+            .0
             .perform_with_intent(false, true, move |context| async move {
                 entered.send(()).unwrap();
                 wait.await.unwrap();
@@ -916,6 +841,7 @@ mod tests {
         let wrote = committed.clone();
         let ticket = services
             .ncm()
+            .0
             .perform(false, move |mut context| async move {
                 context.deadline = std::time::Instant::now();
                 context

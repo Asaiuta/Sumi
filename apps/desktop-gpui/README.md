@@ -23,11 +23,18 @@ tracks from the service, supports filtering, queue playback and confirmed cleari
 NCM tracks resolve a fresh URL before queue replacement. Unported destinations are not implemented as
 mock pages. Their navigation and related controls remain inactive.
 
+## Settings coverage
+
+The settings dialog and its search results show the same availability labels. Search by a setting name, a group such as “Taskbar lyrics”, or a status such as “Beta”. Read-only entries show their dependency at the group heading.
+
+Appearance → Player layout and the full-player toolbar select Classic, Fullscreen Cover, Full Lyrics or Apple Music. Full Lyrics keeps transport visible when the queue replaces lyrics. Apple Music places playback and volume controls beneath the artwork. The layout setting carries a Beta label pending the multi-DPI and installed-reference checks.
+
+The playback bar supports original, translated and timed-word lyrics. The full player can show the playback source and estimate a highlight for lines without word timing. The quality shortcut changes the preferred tier for subsequent NetEase stream requests. Windows can keep the display awake during playback. These controls, NetEase listening reports, the in-page list filter shortcut and draft WebDAV connection tests carry a Beta label pending broader runtime testing.
+
 ## Build and run on Windows
 
 Requires the root workspace's pinned Rust 1.99.1 toolchain, Visual Studio C++
-tools and PowerShell 7.4+. The desktop links `sumi-application` directly; it neither
-builds nor launches `audio_server.exe`.
+tools and PowerShell 7.4+. The desktop links `sumi-application` directly.
 
 ```powershell
 pwsh -NoProfile -File scripts/build-desktop.ps1 -Check
@@ -35,14 +42,12 @@ pwsh -NoProfile -File apps/desktop-gpui/scripts/run.ps1
 ```
 
 The build script discovers Visual Studio with `vswhere`; a developer prompt or
-`SUMI_VCVARS64` can supply it explicitly. `CARGO_TARGET_DIR` is honored. All
-packages share the root Cargo.lock and target directory. The launcher accepts
-`-DataDir` and `-Binary`; data defaults to `%LOCALAPPDATA%/Sumi/GPUI`.
+`SUMI_VCVARS64` can supply it explicitly. `CARGO_TARGET_DIR` is honored. The
+launcher accepts `-DataDir` and `-Binary`; data defaults to
+`%LOCALAPPDATA%/Sumi`.
 Startup initializes application services off the GPUI thread. Closing signals
 cancellation, then joins owned workers after the window event loop exits.
 There is no runtime dependency on Node, Python, a WebView, or a local listener.
-Legacy `SUMI_AUDIO_ORIGIN`, `SUMI_AUDIO_TOKEN` and `SUMI_AUDIO_SERVER_PATH`
-variables do not select an alternate desktop transport.
 
 ## Validation
 
@@ -68,7 +73,9 @@ remaining routes, settings, OS integrations and packaging remain pending.
 ## Structure
 
 - `runtime.rs`: explicit paths, embedded startup/readiness and joined shutdown.
-- `client.rs`, `client/`, `model.rs`: typed service projections and bounded commands.
+- `service_adapter/`: typed service projections and bounded commands.
+- `service_adapter/state.rs`, `local_catalog.rs`, `lyric_content.rs` and
+  `formatting.rs`: playback snapshot, local catalog, lyric timeline and shared display formatting.
 - `shell.rs`, `navigation.rs`: shell and typed route history.
 - `tooltip.rs`: delayed hints, reference motion and collision-aware placement.
 - `library/`, `collections.rs`, `folders.rs`: local views and directory navigation.

@@ -23,7 +23,16 @@ impl Fixture {
             std::env::temp_dir().join(format!("sumi-tag-service-{:016x}", rand::random::<u64>()));
         let music = dir.join("music");
         fs::create_dir_all(&music).unwrap();
-        let (owner, app) = AppRuntime::start(AppOptions::in_directory(dir.join("data"))).unwrap();
+        let options = AppOptions::in_directory(dir.join("data"));
+        fs::create_dir_all(&options.paths.app_data_dir).unwrap();
+        // This fixture owns scan publication. A startup scan must not replace
+        // its memberships while files and the seen set are still being seeded.
+        fs::write(
+            options.paths.app_data_dir.join("library-scan.json"),
+            br#"{"scan_on_startup":false,"watch_folders":false}"#,
+        )
+        .unwrap();
+        let (owner, app) = AppRuntime::start(options).unwrap();
         let state = app.state().unwrap();
         let root = state
             .app_db

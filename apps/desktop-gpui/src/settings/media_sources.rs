@@ -29,6 +29,24 @@ impl SettingsView {
             cx,
             window,
         )];
+        let editor = self.source_editor.clone();
+        rows.push(self.row(
+            settings::TEST_CONNECTION,
+            |_, _| {
+                ActionButton::labeled(
+                    "source-test-draft",
+                    crate::tr!("settings.option_test_server"),
+                    32.,
+                )
+                .scaled(self.scale)
+                .disabled(busy)
+                .on_click(move |_, window, cx| {
+                    editor.update(cx, |editor, cx| editor.open(window, cx))
+                })
+            },
+            cx,
+            window,
+        ));
         let mut body = div().flex().flex_col().gap(self.unit(12.));
         if items.is_empty() && error.is_none() {
             body = body.child(
@@ -158,6 +176,7 @@ impl SettingsView {
 }
 
 describe_settings! {
+    TEST_CONNECTION = Setting::text(Category::MediaSources, "settings.option_test_server", "media_sources.test_before_save").with_status(Status::Beta);
     ENABLE_STREAMING = Setting::text(
         Category::MediaSources,
         "settings.enable_streaming",

@@ -4,6 +4,7 @@ mod data;
 mod tests;
 mod view;
 
+use crate::modal::FocusRestore;
 use crate::service_adapter::Client;
 use gpui_kit::*;
 use std::sync::Arc;
@@ -20,7 +21,7 @@ pub struct RootManager {
     refresh_pending: bool,
     subscription: Option<Task<()>>,
     focus: FocusHandle,
-    restore: Option<FocusHandle>,
+    restore: FocusRestore,
     remove: Option<i64>,
     confirm_focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -39,7 +40,7 @@ impl RootManager {
             refresh_pending: false,
             subscription: None,
             focus: cx.focus_handle(),
-            restore: None,
+            restore: FocusRestore::default(),
             remove: None,
             confirm_focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -51,7 +52,7 @@ impl RootManager {
         }
         self.open = true;
         self.generation = self.generation.wrapping_add(1);
-        self.restore = window.focused(cx);
+        self.restore.capture(window, cx);
         window.focus(&self.focus, cx);
         self.error = None;
         // Subscribe before the first read. Ignore transport clocks so player ticks
@@ -80,9 +81,12 @@ impl RootManager {
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss(cx);
-        if let Some(focus) = self.restore.take() {
-            window.focus(&focus, cx);
-        }
+        self.restore.restore_if(
+            self.focus.contains_focused(window, cx)
+                || self.confirm_focus.contains_focused(window, cx),
+            window,
+            cx,
+        );
     }
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
         self.open = false;

@@ -2,7 +2,7 @@
 //! native glyphs with a device-pixel alpha ramp; no duplicated dim/bright layer.
 use crate::lyric_timing::{Timeline, Wake};
 use crate::theme::tokens;
-use crate::{controls::tint, model::LyricLine};
+use crate::{controls::tint, lyric_content::LyricLine};
 use gpui_kit::*;
 use std::{ops::Range, rc::Rc};
 
@@ -87,7 +87,14 @@ fn word_for_index(words: &[WordMask], index: usize) -> Option<usize> {
 
 // One active-line entry, owned by Layout (and reset on lyric/style replacement).
 // Color, opacity, fade and clock are deliberately absent from the geometry key.
-type GeometryKey = (usize, f32, f32, f32, crate::preferences::LyricAlignment);
+type GeometryKey = (
+    usize,
+    f32,
+    f32,
+    f32,
+    crate::preferences::LyricAlignment,
+    Option<f64>,
+);
 #[derive(Default)]
 pub(super) struct Cache {
     entry: Option<(GeometryKey, Rc<Geometry>)>,
@@ -314,6 +321,7 @@ pub(super) fn karaoke(
     cache: &mut Cache,
     index: usize,
     line: &LyricLine,
+    estimate_end: Option<f64>,
     position: f64,
     style: TextStyle,
     window: &Window,
@@ -324,8 +332,21 @@ pub(super) fn karaoke(
         style.size,
         style.weight,
         style.alignment,
+        estimate_end,
     );
     if cache.entry.as_ref().is_none_or(|(old, _)| *old != key) {
+        let estimated;
+        let line = if let Some(word) =
+            estimate_end.and_then(|end| crate::lyric_content::estimated_word(line, end))
+        {
+            estimated = LyricLine {
+                words: vec![word],
+                ..line.clone()
+            };
+            &estimated
+        } else {
+            line
+        };
         cache.entry = Geometry::build(line, style, window).map(|geometry| (key, Rc::new(geometry)));
     }
     let Some((_, geometry)) = &cache.entry else {
@@ -433,19 +454,19 @@ mod tests {
     #[test]
     fn full_player_wakes_for_the_actual_preroll_mask_and_sleeps_in_gaps() {
         use crate::lyric_timing::{Timeline, Wake};
-        let line = crate::model::LyricLine {
+        let line = crate::lyric_content::LyricLine {
             time: 1.,
             end_time: Some(12.),
             text: "夜色slowly".into(),
             translated: None,
             roman: None,
             words: vec![
-                crate::model::Word {
+                crate::lyric_content::Word {
                     text: "夜色".into(),
                     start_time: 1.,
                     end_time: 2.,
                 },
-                crate::model::Word {
+                crate::lyric_content::Word {
                     text: "slowly".into(),
                     start_time: 5.,
                     end_time: 6.,
@@ -463,7 +484,7 @@ mod tests {
         assert_eq!(timeline.wake(1.9), Wake::Frame);
     }
     fn word_ranges(
-        line: &crate::model::LyricLine,
+        line: &crate::lyric_content::LyricLine,
         position: f64,
     ) -> Vec<(std::ops::Range<usize>, f32)> {
         super::word_ranges(line)
@@ -471,7 +492,7 @@ mod tests {
             .map(|(r, t)| (r, t.progress(position)))
             .collect()
     }
-    use crate::model::{LyricLine, Word};
+    use crate::lyric_content::{LyricLine, Word};
     #[test]
     fn indexed_positions_match_visual_order_for_rtl_ligatures_and_gaps() {
         for indices in [

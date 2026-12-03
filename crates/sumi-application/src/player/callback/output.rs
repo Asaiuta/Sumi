@@ -6,7 +6,7 @@ use crate::processor::{
     process_checked, AtomicNoiseShaperParams, NoiseShaperProcessor, ProcessBuffers,
     ProcessProgress, StreamingProcessor, StreamingResampler,
 };
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::Arc;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum OutputPath {
     Direct,
@@ -62,13 +62,6 @@ impl FinalNoiseShaper {
         Ok(Self { processor, params })
     }
 
-    pub(super) fn set_sample_rate(
-        &mut self,
-        rate: u32,
-    ) -> Result<(), crate::processor::ProcessError> {
-        self.processor.set_sample_rate(rate)
-    }
-
     pub fn reset(&mut self) -> Result<(), crate::processor::ProcessError> {
         self.processor.reset()
     }
@@ -110,16 +103,6 @@ fn resample_chunk_into_leftover(
     let produced = resample_stream::resample_into(resampler, input, leftover, channels)?;
     leftover.truncate(produced);
     Ok(produced)
-}
-
-pub(super) fn output_sample_rate(
-    shared: &SharedState,
-    resampler: &Option<StreamingResampler>,
-) -> u32 {
-    resampler
-        .as_ref()
-        .map(|rs| rs.to_rate())
-        .unwrap_or_else(|| shared.sample_rate.load(Ordering::Relaxed).max(1) as u32)
 }
 
 pub(super) struct OutputState {

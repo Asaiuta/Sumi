@@ -92,16 +92,22 @@ mod tests {
     use super::*;
     #[test]
     fn layout_preserves_headers_hidden_favorites_and_collapsed_geometry() {
+        let playlist = |playlist_id: &str, name: &str, favorite| crate::playlists::data::Playlist {
+            playlist_id: playlist_id.into(),
+            name: name.into(),
+            track_count: 0,
+            cover_media_id: None,
+            cover_url: None,
+            description: None,
+            favorite,
+            updated_at_epoch_secs: 0,
+        };
         let groups = Groups {
-            owned: serde_json::from_value(serde_json::json!([
-                {"playlist_id":"1","name":"Favorites","favorite":true},
-                {"playlist_id":"2","name":"Mine"}
-            ]))
-            .unwrap(),
-            saved: serde_json::from_value(serde_json::json!([
-                {"playlist_id":"3","name":"Saved"}
-            ]))
-            .unwrap(),
+            owned: vec![
+                playlist("1", "Favorites", true),
+                playlist("2", "Mine", false),
+            ],
+            saved: vec![playlist("3", "Saved", false)],
         };
         let mut layout = Layout::default();
         layout.sync(&groups, true, true, 1., false, (true, false));

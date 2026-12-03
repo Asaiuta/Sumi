@@ -2,14 +2,14 @@
 pub mod login;
 
 use super::{changes::Domain, jobs::Ticket, state::AppState, AppError, AppServices};
-use crate::app_database::{NcmAccountRecord, NcmAccountUpsert};
-use ncm_api_rs::{ApiClient, Query};
+use crate::app_database::{NcmAccountError, NcmAccountRecord, NcmAccountUpsert};
 use serde::Serialize;
 use std::{
     future::Future,
     sync::{atomic::Ordering, Arc},
     time::Duration,
 };
+use sumi_ncm_api::{NcmApiClient, NcmQuery};
 
 // Credentials remain internal even for clients which never serialize the DTO.
 #[derive(Clone, Debug, Serialize)]
@@ -37,6 +37,20 @@ impl From<NcmAccountRecord> for AccountSummary {
             signin_at_ms: value.signin_at_ms,
             added_at_ms: value.added_at_ms,
             refreshed_at_ms: value.refreshed_at_ms,
+        }
+    }
+}
+
+impl From<NcmAccountError> for AppError {
+    fn from(error: NcmAccountError) -> Self {
+        match error {
+            NcmAccountError::InvalidUserId => {
+                Self::InvalidInput("NCM user id must be positive".into())
+            }
+            NcmAccountError::NotFound { user_id } => {
+                Self::NotFound(format!("NCM account {user_id} not found"))
+            }
+            NcmAccountError::Database(error) => Self::Database(error),
         }
     }
 }
@@ -99,7 +113,7 @@ impl AccountService {
             state
                 .app_db
                 .upsert_ncm_account(&input)
-                .map_err(AppError::Failed)?;
+                .map_err(AppError::from)?;
             identity_changed(state)?;
             snapshot(state)
         })
@@ -111,7 +125,7 @@ impl AccountService {
             state
                 .app_db
                 .clear_active_ncm_account()
-                .map_err(AppError::Failed)?;
+                .map_err(AppError::from)?;
             identity_changed(state)?;
             snapshot(state)
         })
@@ -122,7 +136,7 @@ impl AccountService {
             let active = state
                 .app_db
                 .active_ncm_account()
-                .map_err(AppError::Failed)?
+                .map_err(AppError::from)?
                 .is_some_and(|account| account.user_id == user_id);
             if active {
                 guard_pending_foreign_online_entry(state, None)?;
@@ -130,7 +144,7 @@ impl AccountService {
             state
                 .app_db
                 .delete_ncm_account(user_id)
-                .map_err(AppError::Failed)?;
+                .map_err(AppError::from)?;
             if active {
                 identity_changed(state)?;
             } else {
@@ -171,16 +185,50 @@ impl AccountService {
         request: F,
     ) -> Result<Ticket<AccountSnapshot>, AppError>
     where
-        F: FnOnce(Arc<ApiClient>, Option<NcmAccountRecord>, RemoteAction) -> Fut + Send + 'static,
+        F: FnOnce(Arc<NcmApiClient>, Option<NcmAccountRecord>, RemoteAction) -> Fut
+            + Send
+            + 'static,
         Fut: Future<Output = Result<RemoteUpdate, AppError>> + Send + 'static,
     {
         let state = self.0.state()?;
         let owned = state.clone();
-        let (start, prepared) =
-            tokio::sync::oneshot::channel::<Result<Ticket<Prepared>, AppError>>();
         // Reserve the supervisor before admitting a persistent selection/logout.
-        let ticket = state.online.jobs.spawn_drain(async move {
-            let prepared = prepared.await.map_err(|_| AppError::Failed("Account admission terminated".into()))??.result().await?;
+        let prepare = state.clone();
+        state.online.jobs.spawn_prepared(&state.control, move || {
+            let account = match action {
+                RemoteAction::Select(user_id) => {
+                    guard_pending_foreign_online_entry(&prepare, Some(user_id))?;
+                    let account = prepare
+                        .app_db
+                        .set_active_ncm_account(user_id)
+                        .map_err(AppError::from)?;
+                    identity_changed(&prepare)?;
+                    Some(account)
+                }
+                RemoteAction::Logout => {
+                    guard_pending_foreign_online_entry(&prepare, None)?;
+                    let account = prepare
+                        .app_db
+                        .active_ncm_account()
+                        .map_err(AppError::from)?;
+                    prepare
+                        .app_db
+                        .clear_active_ncm_account()
+                        .map_err(AppError::from)?;
+                    identity_changed(&prepare)?;
+                    account
+                }
+                _ => prepare
+                    .app_db
+                    .active_ncm_account()
+                    .map_err(AppError::from)?,
+            };
+            Ok(Prepared {
+                account,
+                revision: prepare.online.account_revision.load(Ordering::Acquire),
+            })
+        }, move |prepared| async move {
+            let prepared = prepared?.result().await?;
             let account_id = prepared.account.as_ref().map(|account| account.user_id);
             let update = tokio::select! {
                 biased;
@@ -203,59 +251,22 @@ impl AccountService {
                     changed |= commit.app_db.update_ncm_account_profile(
                         profile.user_id, profile.nickname.as_deref(), profile.avatar_url.as_deref(),
                         profile.vip_type, profile.level,
-                    ).map_err(AppError::Failed)?.is_some();
+                    ).map_err(AppError::from)?.is_some();
                 }
                 if update.signed_in {
                     if let Some(user_id) = account_id {
-                        changed |= commit.app_db.mark_ncm_account_signed_in(user_id).map_err(AppError::Failed)?.is_some();
+                        changed |= commit.app_db.mark_ncm_account_signed_in(user_id).map_err(AppError::from)?.is_some();
                     }
                 }
                 if changed { commit.changes.publish(&[Domain::Accounts]); }
                 snapshot(&commit)
             }).await?.result().await
-        })?;
-        let prepare = state.clone();
-        let preparation = state.control.submit(move || {
-            let account = match action {
-                RemoteAction::Select(user_id) => {
-                    guard_pending_foreign_online_entry(&prepare, Some(user_id))?;
-                    let account = prepare
-                        .app_db
-                        .set_active_ncm_account(user_id)
-                        .map_err(AppError::NotFound)?;
-                    identity_changed(&prepare)?;
-                    Some(account)
-                }
-                RemoteAction::Logout => {
-                    guard_pending_foreign_online_entry(&prepare, None)?;
-                    let account = prepare
-                        .app_db
-                        .active_ncm_account()
-                        .map_err(AppError::Failed)?;
-                    prepare
-                        .app_db
-                        .clear_active_ncm_account()
-                        .map_err(AppError::Failed)?;
-                    identity_changed(&prepare)?;
-                    account
-                }
-                _ => prepare
-                    .app_db
-                    .active_ncm_account()
-                    .map_err(AppError::Failed)?,
-            };
-            Ok(Prepared {
-                account,
-                revision: prepare.online.account_revision.load(Ordering::Acquire),
-            })
-        });
-        let _ = start.send(preparation);
-        Ok(ticket)
+        })
     }
 }
 
 fn snapshot(state: &Arc<AppState>) -> Result<AccountSnapshot, AppError> {
-    let (accounts, active_user_id) = state.app_db.list_ncm_accounts().map_err(AppError::Failed)?;
+    let (accounts, active_user_id) = state.app_db.list_ncm_accounts().map_err(AppError::from)?;
     Ok(AccountSnapshot {
         revision: state.online.account_revision.load(Ordering::Acquire),
         accounts: accounts.into_iter().map(Into::into).collect(),
@@ -291,19 +302,19 @@ fn identity_changed(state: &Arc<AppState>) -> Result<(), AppError> {
     state.online.uploads.account_changed();
     super::downloads::account_changed(state)?;
     state.playback.intent.fetch_add(1, Ordering::AcqRel);
-    super::ncm::radio::exit(state);
+    super::playback::radio::exit(state);
     state
         .app_db
         .set_heartbeat_user(None)
-        .map_err(AppError::Failed)?;
+        .map_err(AppError::Database)?;
     state.playback.heartbeat_user.store(0, Ordering::Release);
     let shared = &state.player_shared;
-    let path = shared.file_path.read().clone();
+    let path = shared.track_identity().file_path.clone();
     let online = path
         .as_deref()
         .map(|path| state.app_db.online_track_source_for_path(path))
         .transpose()
-        .map_err(AppError::Failed)?
+        .map_err(AppError::Database)?
         .flatten()
         .is_some();
     if online {
@@ -314,12 +325,12 @@ fn identity_changed(state: &Arc<AppState>) -> Result<(), AppError> {
     let user = state
         .app_db
         .active_ncm_account()
-        .map_err(AppError::Failed)?
+        .map_err(AppError::from)?
         .map(|account| account.user_id as u64);
     state
         .app_db
         .reconcile_online_queue_account(user)
-        .map_err(AppError::Failed)?;
+        .map_err(AppError::Database)?;
     super::playback::queue_order::queue_order_changed(state);
     state
         .changes
@@ -328,7 +339,7 @@ fn identity_changed(state: &Arc<AppState>) -> Result<(), AppError> {
 }
 
 async fn request_update(
-    client: Arc<ApiClient>,
+    client: Arc<NcmApiClient>,
     account: Option<NcmAccountRecord>,
     action: RemoteAction,
 ) -> Result<RemoteUpdate, AppError> {
@@ -338,7 +349,7 @@ async fn request_update(
     if account.cookie.trim().is_empty() {
         return Ok(RemoteUpdate::default());
     }
-    let query = Query::new().cookie(account.cookie.trim());
+    let query = NcmQuery::new().cookie(account.cookie.trim());
     match action {
         RemoteAction::Logout => {
             if let Err(error) = client.logout(&query).await {
@@ -479,9 +490,9 @@ mod tests {
             .unwrap();
         state.player.lock().wait_for_commands();
         let shared = &state.player_shared;
-        *shared.file_path.write() = Some(path.into());
-        *shared.current_track_path.write() = Some(path.into());
-        shared.track_metadata.write().title = Some("Old account song".into());
+        shared.test_track_identity().file_path = Some(path.into());
+        shared.test_track_identity().current_path = Some(path.into());
+        shared.test_track_identity().metadata.title = Some("Old account song".into());
         shared.total_frames.store(44100, Ordering::Relaxed);
         shared.streaming.windowed_session_rt.store(Some(Arc::new(
             crate::player::streaming::rt_view::StreamingRtView::new(),

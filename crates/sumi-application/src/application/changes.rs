@@ -1,5 +1,6 @@
 //! Coalesced domain revisions. Register before reading the initial revision so
 //! a racing publication is visible either initially or through `changed`.
+use super::messages::Event;
 use std::collections::HashMap;
 
 use tokio::sync::watch;
@@ -56,6 +57,7 @@ struct PendingQueueProjectionDelta {
 }
 
 pub(crate) struct Changes {
+    events: tokio::sync::broadcast::Sender<Event>,
     revisions: watch::Sender<Revisions>,
     queue_delta: parking_lot::Mutex<Option<PendingQueueProjectionDelta>>,
 }
@@ -63,6 +65,7 @@ pub(crate) struct Changes {
 impl Default for Changes {
     fn default() -> Self {
         Self {
+            events: super::messages::channel(),
             revisions: watch::channel(Revisions::default()).0,
             queue_delta: parking_lot::Mutex::new(None),
         }
@@ -70,6 +73,41 @@ impl Default for Changes {
 }
 
 impl Changes {
+    pub(crate) fn publish_event(&self, event: Event) {
+        let domains: &[Domain] = match &event {
+            Event::LoadComplete { .. } | Event::TrackChanged(_) => {
+                &[Domain::Transport, Domain::Clock, Domain::Catalog]
+            }
+            Event::LoadError(_) => &[Domain::Transport],
+            Event::Play { .. }
+            | Event::Pause { .. }
+            | Event::Stop { .. }
+            | Event::PlaybackEnded(_) => &[Domain::Transport, Domain::Clock],
+            Event::Position { .. } => &[Domain::Clock],
+            Event::Seek { .. } => &[Domain::Transport, Domain::Clock],
+            Event::QueueUpdated | Event::PreloadReset => &[Domain::Queue],
+            Event::HistoryUpdated(_) => &[Domain::History, Domain::Listening],
+            Event::LikesUpdated => &[Domain::Likes],
+            Event::SettingsChanged(_) => &[Domain::Settings],
+        };
+        self.publish(domains);
+        let _ = self.events.send(event);
+    }
+
+    pub(crate) fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn event_receiver_count(&self) -> usize {
+        self.events.receiver_count()
+    }
+
+    /// Queue callers have already published either a delta or full revision.
+    pub(crate) fn notify_queue_updated(&self) {
+        let _ = self.events.send(Event::QueueUpdated);
+    }
+
     /// Off realtime only. Call after the state/persistence change is visible.
     pub fn publish(&self, domains: &[Domain]) {
         self.publish_inner(domains, None);
@@ -226,6 +264,11 @@ mod tests {
         let changes = Changes::default();
         assert!(changes.publish_queue_delta(0, vec![queue_entry(1, "old")]));
         let first_queue_revision = changes.snapshot().queue;
+        let mut events = changes.subscribe_events();
+        changes.notify_queue_updated();
+        assert!(matches!(events.try_recv().unwrap(), Event::QueueUpdated));
+        assert_eq!(changes.snapshot().queue, first_queue_revision);
+        assert!(changes.queue_delta(0, first_queue_revision).is_some());
 
         changes.publish(&[Domain::Transport]);
 

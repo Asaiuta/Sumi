@@ -13,20 +13,10 @@ use cpal::traits::StreamTrait;
 use super::dsp::LockfreeDspContext;
 use super::output_stream::BuiltOutputStream;
 use super::state::{
-    playback_phase_time_ms, AudioCommand, PlayerState, SharedState, EVENT_LOAD_ERROR,
-    EVENT_PLAYBACK_STARTED, PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS,
-    PLAYBACK_PROGRESS_REPLAY_GRACE_MS,
+    AudioCommand, PlayerState, SharedState, EVENT_LOAD_ERROR, EVENT_PLAYBACK_STARTED,
 };
 use super::track_loudness::refresh_loaded_loudness;
 use crate::processor::AtomicLoudnessState;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PlaybackProgressWatchdogDecision {
-    Ignore,
-    WaitingForStreamPlay,
-    WaitingForCallbackAfterPlay,
-    Recover,
-}
 
 pub(super) enum AudioCommandFlow {
     Continue,
@@ -41,14 +31,12 @@ pub(super) trait AudioCommandBackend {
     fn seek(&mut self, frame: u64) -> Result<(), String>;
     fn stop(&mut self, shared_state: &SharedState);
     fn stop_for_load(&mut self, shared_state: &SharedState);
-    fn replay_playback_progress(&mut self, shared_state: &SharedState) -> AudioCommandFlow;
     fn recover_playback(&mut self, shared_state: &SharedState) -> AudioCommandFlow;
     fn shutdown(&mut self, shared_state: &SharedState);
     fn output_label(&self) -> &'static str;
 }
 
 pub(super) struct SharedAudioCommandContext<'a> {
-    pub workers: &'a super::workers::Workers,
     pub shared_state: &'a Arc<SharedState>,
     pub dsp_ctx: &'a Arc<LockfreeDspContext>,
     pub loudness_state: &'a Arc<AtomicLoudnessState>,
@@ -134,25 +122,6 @@ impl AudioCommandBackend for CpalCommandBackend<'_> {
         keep_output_stream_running(self.stream, shared_state, "track load");
     }
 
-    fn replay_playback_progress(&mut self, shared_state: &SharedState) -> AudioCommandFlow {
-        if let Some(stream) = self.stream.as_ref() {
-            if shared_state.active_output_stream_matches_current()
-                && !shared_state.settings_runtime.requires_output_rebuild()
-            {
-                if let Err(e) = stream.play() {
-                    log::warn!("Warm output stream replay failed, rebuilding stream: {}", e);
-                    return self.recover_playback(shared_state);
-                }
-                shared_state.mark_active_output_stream_running();
-                shared_state.mark_stream_play_returned();
-                mark_playback_started(shared_state);
-                return AudioCommandFlow::Continue;
-            }
-        }
-
-        self.recover_playback(shared_state)
-    }
-
     fn recover_playback(&mut self, shared_state: &SharedState) -> AudioCommandFlow {
         park_output_stream_for_recovery(self.stream, self.parked_streams, shared_state);
         AudioCommandFlow::StartPlayback
@@ -221,65 +190,6 @@ fn park_output_stream_for_recovery(
     shared_state.clear_active_output_stream();
 }
 
-fn playback_progress_watchdog_decision(
-    shared_state: &SharedState,
-    generation: u64,
-    replay_attempted: bool,
-) -> PlaybackProgressWatchdogDecision {
-    let current_generation = shared_state.loading.load_generation.load(Ordering::Acquire);
-    let has_progress = shared_state
-        .realtime_metrics
-        .playback_progress_generation
-        .load(Ordering::Acquire)
-        == generation
-        || shared_state
-            .realtime_metrics
-            .first_callback_after_play_ms
-            .load(Ordering::Acquire)
-            != 0
-        || shared_state
-            .realtime_metrics
-            .first_position_advanced_ms
-            .load(Ordering::Acquire)
-            != 0;
-
-    if current_generation != generation || shared_state.state.load() != PlayerState::Playing {
-        return PlaybackProgressWatchdogDecision::Ignore;
-    }
-
-    if has_progress {
-        return PlaybackProgressWatchdogDecision::Ignore;
-    }
-
-    if shared_state.output_callback_observed_after_current_play() {
-        return PlaybackProgressWatchdogDecision::Ignore;
-    }
-
-    let stream_play_generation = shared_state
-        .diagnostics
-        .stream_play_generation
-        .load(Ordering::Acquire);
-    let stream_play_returned_ms = shared_state
-        .diagnostics
-        .stream_play_returned_ms
-        .load(Ordering::Acquire);
-    if stream_play_returned_ms == 0 || stream_play_generation != generation {
-        return PlaybackProgressWatchdogDecision::WaitingForStreamPlay;
-    }
-
-    let play_elapsed_ms = playback_phase_time_ms().saturating_sub(stream_play_returned_ms);
-    let required_grace_ms = if replay_attempted {
-        PLAYBACK_PROGRESS_REPLAY_GRACE_MS
-    } else {
-        PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS
-    };
-    if play_elapsed_ms < required_grace_ms {
-        return PlaybackProgressWatchdogDecision::WaitingForCallbackAfterPlay;
-    }
-
-    PlaybackProgressWatchdogDecision::Recover
-}
-
 pub(super) fn handle_audio_command<B: AudioCommandBackend>(
     command: AudioCommand,
     backend: &mut B,
@@ -316,89 +226,6 @@ pub(super) fn handle_audio_command<B: AudioCommandBackend>(
             }
             AudioCommandFlow::Continue
         }
-        AudioCommand::EnsurePlaybackProgress {
-            generation,
-            replay_attempted,
-        } => {
-            context
-                .shared_state
-                .mark_audio_command_ensure_progress_received();
-            match playback_progress_watchdog_decision(
-                context.shared_state,
-                generation,
-                replay_attempted,
-            ) {
-                PlaybackProgressWatchdogDecision::Ignore => {
-                    context
-                        .shared_state
-                        .mark_audio_command_ensure_progress_completed();
-                    return AudioCommandFlow::Continue;
-                }
-                PlaybackProgressWatchdogDecision::WaitingForStreamPlay => {
-                    log::debug!(
-                        "Playback progress watchdog waiting for stream play to return for generation {}",
-                        generation
-                    );
-                    context
-                        .shared_state
-                        .mark_audio_command_ensure_progress_completed();
-                    return AudioCommandFlow::Continue;
-                }
-                PlaybackProgressWatchdogDecision::WaitingForCallbackAfterPlay => {
-                    log::debug!(
-                        "Playback progress watchdog waiting for first callback after stream play returned for generation {}",
-                        generation
-                    );
-                    context
-                        .shared_state
-                        .mark_audio_command_ensure_progress_completed();
-                    return AudioCommandFlow::Continue;
-                }
-                PlaybackProgressWatchdogDecision::Recover => {}
-            }
-
-            if !replay_attempted {
-                if context
-                    .shared_state
-                    .output_runtime
-                    .active_stream_running
-                    .load(Ordering::Acquire)
-                {
-                    log::warn!(
-                        "No playback callback observed on already-running stream for generation {}; rebuilding output stream",
-                        generation
-                    );
-                    context.shared_state.mark_playback_recovery_requested();
-                    context
-                        .shared_state
-                        .mark_audio_command_ensure_progress_completed();
-                    return backend.recover_playback(context.shared_state);
-                }
-
-                log::debug!(
-                    "Playback progress watchdog replaying warm output stream for generation {}",
-                    generation
-                );
-                let flow = backend.replay_playback_progress(context.shared_state);
-                context
-                    .shared_state
-                    .mark_audio_command_ensure_progress_completed();
-                if matches!(flow, AudioCommandFlow::StartPlayback) {
-                    context.shared_state.mark_playback_recovery_requested();
-                }
-                return flow;
-            }
-
-            log::warn!(
-                "No playback callback observed after replaying stream for generation {}; rebuilding output stream",
-                generation
-            );
-            context.shared_state.mark_playback_recovery_requested();
-            context
-                .shared_state
-                .mark_audio_command_ensure_progress_completed();
-            backend.recover_playback(context.shared_state)
-        }
         AudioCommand::Stop => {
             context.shared_state.mark_audio_command_stop_received();
             // Slot-published reset: also invalidates any unconsumed seek request.
@@ -421,18 +248,6 @@ pub(super) fn handle_audio_command<B: AudioCommandBackend>(
                 .shared_state
                 .mark_audio_command_stop_for_load_completed();
             AudioCommandFlow::StopPlayback
-        }
-        AudioCommand::SetExternalIrConvolver { ir_data, channels } => {
-            handle_set_external_ir_convolver_command(context.dsp_ctx, ir_data, channels);
-            AudioCommandFlow::Continue
-        }
-        AudioCommand::ClearExternalIrConvolver => {
-            context.dsp_ctx.clear_external_ir_convolver();
-            AudioCommandFlow::Continue
-        }
-        AudioCommand::SetFirConvolver { ir_data, channels } => {
-            handle_set_fir_convolver_command(context.dsp_ctx, ir_data, channels);
-            AudioCommandFlow::Continue
         }
         AudioCommand::ApplyEqualizer {
             request_id,
@@ -458,10 +273,6 @@ pub(super) fn handle_audio_command<B: AudioCommandBackend>(
             }
             AudioCommandFlow::Continue
         }
-        AudioCommand::ClearFirConvolver => {
-            context.dsp_ctx.clear_fir_convolver();
-            AudioCommandFlow::Continue
-        }
         AudioCommand::SetNoiseShaperCurve { curve } => {
             *context.shared_state.dsp.noise_shaper_curve.write() = curve;
             log::info!(
@@ -482,7 +293,6 @@ pub(super) fn handle_audio_command<B: AudioCommandBackend>(
         }
         AudioCommand::RefreshLoadedLoudness => {
             refresh_loaded_loudness(
-                context.workers,
                 context.shared_state,
                 context.loudness_state,
                 context.target_lufs.get(),
@@ -516,26 +326,6 @@ fn seek_frame_for_time(shared_state: &SharedState, time: f64) -> u64 {
     let sample_rate = shared_state.sample_rate.load(Ordering::Relaxed) as f64;
     let total_frames = shared_state.total_frames.load(Ordering::Relaxed);
     ((time * sample_rate) as u64).min(total_frames)
-}
-
-fn handle_set_external_ir_convolver_command(
-    dsp_ctx: &Arc<LockfreeDspContext>,
-    ir_data: Vec<f64>,
-    channels: usize,
-) {
-    if let Err(e) = dsp_ctx.set_external_ir_convolver(&ir_data, channels) {
-        log::error!("Failed to set external IR convolver: {}", e);
-    }
-}
-
-fn handle_set_fir_convolver_command(
-    dsp_ctx: &Arc<LockfreeDspContext>,
-    ir_data: Vec<f64>,
-    channels: usize,
-) {
-    if let Err(e) = dsp_ctx.set_fir_convolver(&ir_data, channels) {
-        log::error!("Failed to set FIR convolver: {}", e);
-    }
 }
 
 /// The only place a failed load is recorded and counted.
@@ -578,17 +368,7 @@ mod tests {
         AtomicSaturationParams, AtomicVolumeParams,
     };
 
-    /// Advance the process-start monotonic playback clock past `floor_ms` so
-    /// tests can synthesize "play returned `grace` ago" timestamps and rely on
-    /// non-zero `mark_*_ms()` markers even in a fresh test process.
-    fn advance_playback_clock_past(floor_ms: u64) {
-        while playback_phase_time_ms() <= floor_ms {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-    }
-
     struct CommandFixture {
-        workers: super::super::workers::Workers,
         shared_state: Arc<SharedState>,
         dsp_ctx: Arc<LockfreeDspContext>,
         loudness_state: Arc<AtomicLoudnessState>,
@@ -597,13 +377,6 @@ mod tests {
 
     impl CommandFixture {
         fn new() -> Self {
-            // The playback phase clock is now a process-start monotonic source,
-            // so a fresh test process can read values smaller than the grace
-            // windows these tests synthesize. Advance it past the largest grace
-            // so `mark_*_ms()` timestamps are non-zero and
-            // `playback_phase_time_ms().saturating_sub(grace)` stays ordered.
-            advance_playback_clock_past(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1);
-
             let eq_params = Arc::new(AtomicIirEqParams::new());
             let saturation_params = Arc::new(AtomicSaturationParams::new());
             let crossfeed_params = Arc::new(AtomicCrossfeedParams::new());
@@ -629,7 +402,6 @@ mod tests {
             .expect("dsp context");
 
             Self {
-                workers: super::super::workers::Workers::default(),
                 shared_state: Arc::new(SharedState::new()),
                 dsp_ctx: Arc::new(dsp_ctx),
                 loudness_state: Arc::new(AtomicLoudnessState::default()),
@@ -639,7 +411,6 @@ mod tests {
 
         fn context(&self) -> SharedAudioCommandContext<'_> {
             SharedAudioCommandContext {
-                workers: &self.workers,
                 shared_state: &self.shared_state,
                 dsp_ctx: &self.dsp_ctx,
                 loudness_state: &self.loudness_state,
@@ -666,10 +437,6 @@ mod tests {
 
         fn stop_for_load(&mut self, _shared_state: &SharedState) {}
 
-        fn replay_playback_progress(&mut self, _shared_state: &SharedState) -> AudioCommandFlow {
-            AudioCommandFlow::Continue
-        }
-
         fn recover_playback(&mut self, _shared_state: &SharedState) -> AudioCommandFlow {
             AudioCommandFlow::StartPlayback
         }
@@ -682,21 +449,17 @@ mod tests {
     }
 
     struct RecoveryRecordingBackend {
-        replay_calls: usize,
         recover_calls: usize,
         seek_calls: usize,
         seek_error: Option<String>,
-        replay_flow: AudioCommandFlow,
     }
 
     impl RecoveryRecordingBackend {
-        fn new(replay_flow: AudioCommandFlow) -> Self {
+        fn new() -> Self {
             Self {
-                replay_calls: 0,
                 recover_calls: 0,
                 seek_calls: 0,
                 seek_error: None,
-                replay_flow,
             }
         }
     }
@@ -716,16 +479,6 @@ mod tests {
         fn stop(&mut self, _shared_state: &SharedState) {}
 
         fn stop_for_load(&mut self, _shared_state: &SharedState) {}
-
-        fn replay_playback_progress(&mut self, _shared_state: &SharedState) -> AudioCommandFlow {
-            self.replay_calls += 1;
-            match self.replay_flow {
-                AudioCommandFlow::Continue => AudioCommandFlow::Continue,
-                AudioCommandFlow::StartPlayback => AudioCommandFlow::StartPlayback,
-                AudioCommandFlow::StopPlayback => AudioCommandFlow::StopPlayback,
-                AudioCommandFlow::ShutdownThread => AudioCommandFlow::ShutdownThread,
-            }
-        }
 
         fn recover_playback(&mut self, _shared_state: &SharedState) -> AudioCommandFlow {
             self.recover_calls += 1;
@@ -750,7 +503,7 @@ mod tests {
             .shared_state
             .total_frames
             .store(100, Ordering::Relaxed);
-        let mut backend = RecoveryRecordingBackend::new(AudioCommandFlow::Continue);
+        let mut backend = RecoveryRecordingBackend::new();
         backend.seek_error = Some("WASAPI command channel closed".into());
 
         let flow = handle_audio_command(AudioCommand::Seek(2.0), &mut backend, &fixture.context());
@@ -927,558 +680,6 @@ mod tests {
                 .load(Ordering::Relaxed)
                 & EVENT_LOAD_ERROR,
             0
-        );
-    }
-
-    #[test]
-    fn playback_progress_watchdog_waits_until_stream_play_returns() {
-        let shared = SharedState::new();
-        shared.loading.load_generation.store(12, Ordering::Release);
-        shared.state.store(PlayerState::Playing);
-
-        assert_eq!(
-            playback_progress_watchdog_decision(&shared, 12, false),
-            PlaybackProgressWatchdogDecision::WaitingForStreamPlay
-        );
-    }
-
-    #[test]
-    fn playback_progress_watchdog_waits_for_current_generation_play_marker() {
-        let shared = SharedState::new();
-        shared.loading.load_generation.store(12, Ordering::Release);
-        shared.state.store(PlayerState::Playing);
-        shared.diagnostics.stream_play_returned_ms.store(
-            playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1),
-            Ordering::Release,
-        );
-        shared
-            .diagnostics
-            .stream_play_generation
-            .store(11, Ordering::Release);
-
-        assert_eq!(
-            playback_progress_watchdog_decision(&shared, 12, false),
-            PlaybackProgressWatchdogDecision::WaitingForStreamPlay
-        );
-        assert_eq!(
-            shared
-                .diagnostics
-                .playback_recovery_count
-                .load(Ordering::Relaxed),
-            0
-        );
-    }
-
-    #[test]
-    fn playback_progress_watchdog_waits_during_callback_grace_after_play() {
-        let shared = SharedState::new();
-        shared.loading.load_generation.store(12, Ordering::Release);
-        shared.state.store(PlayerState::Playing);
-        shared.mark_stream_play_returned();
-
-        assert_eq!(
-            playback_progress_watchdog_decision(&shared, 12, false),
-            PlaybackProgressWatchdogDecision::WaitingForCallbackAfterPlay
-        );
-    }
-
-    #[test]
-    fn playback_progress_watchdog_recovers_after_play_grace_without_progress() {
-        let shared = SharedState::new();
-        advance_playback_clock_past(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1);
-        shared.loading.load_generation.store(12, Ordering::Release);
-        shared.state.store(PlayerState::Playing);
-        shared.diagnostics.stream_play_returned_ms.store(
-            playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1),
-            Ordering::Release,
-        );
-        shared
-            .diagnostics
-            .stream_play_generation
-            .store(12, Ordering::Release);
-
-        assert_eq!(
-            playback_progress_watchdog_decision(&shared, 12, false),
-            PlaybackProgressWatchdogDecision::Recover
-        );
-    }
-
-    #[test]
-    fn playback_progress_watchdog_uses_short_grace_after_replay() {
-        let shared = SharedState::new();
-        advance_playback_clock_past(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1);
-        shared.loading.load_generation.store(12, Ordering::Release);
-        shared.state.store(PlayerState::Playing);
-        shared.diagnostics.stream_play_returned_ms.store(
-            playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_REPLAY_GRACE_MS - 1),
-            Ordering::Release,
-        );
-        shared
-            .diagnostics
-            .stream_play_generation
-            .store(12, Ordering::Release);
-
-        assert_eq!(
-            playback_progress_watchdog_decision(&shared, 12, true),
-            PlaybackProgressWatchdogDecision::WaitingForCallbackAfterPlay
-        );
-
-        shared.diagnostics.stream_play_returned_ms.store(
-            playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_REPLAY_GRACE_MS + 1),
-            Ordering::Release,
-        );
-        assert_eq!(
-            playback_progress_watchdog_decision(&shared, 12, true),
-            PlaybackProgressWatchdogDecision::Recover
-        );
-    }
-
-    #[test]
-    fn playback_progress_watchdog_ignores_completed_or_stale_playback() {
-        let shared = SharedState::new();
-        shared.loading.load_generation.store(12, Ordering::Release);
-        shared.state.store(PlayerState::Playing);
-        shared.mark_stream_play_returned();
-        shared.mark_first_callback_after_play();
-
-        assert_eq!(
-            playback_progress_watchdog_decision(&shared, 12, false),
-            PlaybackProgressWatchdogDecision::Ignore
-        );
-        assert_eq!(
-            playback_progress_watchdog_decision(&shared, 11, false),
-            PlaybackProgressWatchdogDecision::Ignore
-        );
-
-        shared.state.store(PlayerState::Paused);
-        assert_eq!(
-            playback_progress_watchdog_decision(&shared, 12, false),
-            PlaybackProgressWatchdogDecision::Ignore
-        );
-    }
-
-    #[test]
-    fn playback_progress_watchdog_ignores_position_progress_after_play() {
-        let shared = SharedState::new();
-        shared.loading.load_generation.store(12, Ordering::Release);
-        shared.state.store(PlayerState::Playing);
-        shared.mark_stream_play_returned();
-        shared.mark_first_position_advanced_after_play();
-
-        assert_eq!(
-            playback_progress_watchdog_decision(&shared, 12, false),
-            PlaybackProgressWatchdogDecision::Ignore
-        );
-    }
-
-    #[test]
-    fn playback_progress_watchdog_ignores_generation_progress_after_later_play_reset() {
-        let shared = SharedState::new();
-        shared.loading.load_generation.store(12, Ordering::Release);
-        shared.state.store(PlayerState::Playing);
-        shared.mark_stream_play_returned();
-        shared.mark_first_position_advanced_after_play();
-        shared.mark_stream_play_returned();
-        shared.diagnostics.stream_play_returned_ms.store(
-            playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1),
-            Ordering::Release,
-        );
-
-        assert_eq!(
-            shared
-                .realtime_metrics
-                .first_position_advanced_ms
-                .load(Ordering::Relaxed),
-            0
-        );
-        assert_eq!(
-            shared
-                .realtime_metrics
-                .playback_progress_generation
-                .load(Ordering::Acquire),
-            12
-        );
-        assert_eq!(
-            playback_progress_watchdog_decision(&shared, 12, false),
-            PlaybackProgressWatchdogDecision::Ignore
-        );
-    }
-
-    #[test]
-    fn playback_progress_watchdog_ignores_live_callback_without_position_progress() {
-        let shared = SharedState::new();
-        advance_playback_clock_past(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1);
-        shared.loading.load_generation.store(12, Ordering::Release);
-        shared.state.store(PlayerState::Playing);
-        shared.mark_stream_play_returned();
-        shared.mark_output_callback_activity();
-        shared.diagnostics.stream_play_returned_ms.store(
-            playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1),
-            Ordering::Release,
-        );
-
-        assert_eq!(
-            shared
-                .realtime_metrics
-                .first_callback_after_play_ms
-                .load(Ordering::Relaxed),
-            0
-        );
-        assert_eq!(
-            shared
-                .realtime_metrics
-                .first_position_advanced_ms
-                .load(Ordering::Relaxed),
-            0
-        );
-        assert_eq!(
-            shared
-                .realtime_metrics
-                .playback_progress_generation
-                .load(Ordering::Acquire),
-            0
-        );
-        assert_eq!(
-            playback_progress_watchdog_decision(&shared, 12, false),
-            PlaybackProgressWatchdogDecision::Ignore
-        );
-    }
-
-    #[test]
-    fn ensure_playback_progress_waits_when_stream_play_has_not_returned() {
-        let fixture = CommandFixture::new();
-        fixture
-            .shared_state
-            .loading
-            .load_generation
-            .store(12, Ordering::Release);
-        fixture.shared_state.state.store(PlayerState::Playing);
-
-        let mut backend = TestBackend;
-        let flow = handle_audio_command(
-            AudioCommand::EnsurePlaybackProgress {
-                generation: 12,
-                replay_attempted: false,
-            },
-            &mut backend,
-            &fixture.context(),
-        );
-
-        assert!(matches!(flow, AudioCommandFlow::Continue));
-        assert_eq!(
-            fixture
-                .shared_state
-                .diagnostics
-                .playback_recovery_count
-                .load(Ordering::Relaxed),
-            0
-        );
-        assert!(
-            fixture
-                .shared_state
-                .diagnostics
-                .audio_command_ensure_progress_received_ms
-                .load(Ordering::Relaxed)
-                > 0
-        );
-        assert!(
-            fixture
-                .shared_state
-                .diagnostics
-                .audio_command_ensure_progress_completed_ms
-                .load(Ordering::Relaxed)
-                > 0
-        );
-    }
-
-    #[test]
-    fn ensure_playback_progress_waits_for_current_generation_play_marker() {
-        let fixture = CommandFixture::new();
-        fixture
-            .shared_state
-            .loading
-            .load_generation
-            .store(12, Ordering::Release);
-        fixture.shared_state.state.store(PlayerState::Playing);
-        fixture
-            .shared_state
-            .diagnostics
-            .stream_play_returned_ms
-            .store(
-                playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1),
-                Ordering::Release,
-            );
-        fixture
-            .shared_state
-            .diagnostics
-            .stream_play_generation
-            .store(11, Ordering::Release);
-
-        let mut backend = TestBackend;
-        let flow = handle_audio_command(
-            AudioCommand::EnsurePlaybackProgress {
-                generation: 12,
-                replay_attempted: true,
-            },
-            &mut backend,
-            &fixture.context(),
-        );
-
-        assert!(matches!(flow, AudioCommandFlow::Continue));
-        assert_eq!(
-            fixture
-                .shared_state
-                .diagnostics
-                .playback_recovery_count
-                .load(Ordering::Relaxed),
-            0
-        );
-    }
-
-    #[test]
-    fn ensure_playback_progress_ignores_live_callback_without_position_progress() {
-        let fixture = CommandFixture::new();
-        fixture
-            .shared_state
-            .loading
-            .load_generation
-            .store(12, Ordering::Release);
-        fixture.shared_state.state.store(PlayerState::Playing);
-        fixture.shared_state.mark_stream_play_returned();
-        fixture.shared_state.mark_output_callback_activity();
-        fixture
-            .shared_state
-            .diagnostics
-            .stream_play_returned_ms
-            .store(
-                playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_REPLAY_GRACE_MS + 1),
-                Ordering::Release,
-            );
-
-        let mut backend = TestBackend;
-        let flow = handle_audio_command(
-            AudioCommand::EnsurePlaybackProgress {
-                generation: 12,
-                replay_attempted: true,
-            },
-            &mut backend,
-            &fixture.context(),
-        );
-
-        assert!(matches!(flow, AudioCommandFlow::Continue));
-        assert_eq!(
-            fixture
-                .shared_state
-                .diagnostics
-                .playback_recovery_count
-                .load(Ordering::Relaxed),
-            0
-        );
-    }
-
-    #[test]
-    fn ensure_playback_progress_replays_first_after_play_returns_without_callback() {
-        let fixture = CommandFixture::new();
-        fixture
-            .shared_state
-            .loading
-            .load_generation
-            .store(12, Ordering::Release);
-        fixture.shared_state.state.store(PlayerState::Playing);
-        fixture
-            .shared_state
-            .diagnostics
-            .stream_play_returned_ms
-            .store(
-                playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1),
-                Ordering::Release,
-            );
-        fixture
-            .shared_state
-            .diagnostics
-            .stream_play_generation
-            .store(12, Ordering::Release);
-
-        let mut backend = TestBackend;
-        let flow = handle_audio_command(
-            AudioCommand::EnsurePlaybackProgress {
-                generation: 12,
-                replay_attempted: false,
-            },
-            &mut backend,
-            &fixture.context(),
-        );
-
-        assert!(matches!(flow, AudioCommandFlow::Continue));
-        assert_eq!(
-            fixture
-                .shared_state
-                .diagnostics
-                .playback_recovery_count
-                .load(Ordering::Relaxed),
-            0
-        );
-        assert!(
-            fixture
-                .shared_state
-                .diagnostics
-                .audio_command_ensure_progress_received_ms
-                .load(Ordering::Relaxed)
-                > 0
-        );
-        assert!(
-            fixture
-                .shared_state
-                .diagnostics
-                .audio_command_ensure_progress_completed_ms
-                .load(Ordering::Relaxed)
-                > 0
-        );
-    }
-
-    #[test]
-    fn ensure_playback_progress_rebuilds_running_stream_without_replay() {
-        let fixture = CommandFixture::new();
-        fixture
-            .shared_state
-            .loading
-            .load_generation
-            .store(12, Ordering::Release);
-        fixture.shared_state.state.store(PlayerState::Playing);
-        fixture
-            .shared_state
-            .diagnostics
-            .stream_play_returned_ms
-            .store(
-                playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1),
-                Ordering::Release,
-            );
-        fixture
-            .shared_state
-            .diagnostics
-            .stream_play_generation
-            .store(12, Ordering::Release);
-        fixture
-            .shared_state
-            .output_runtime
-            .active_stream_running
-            .store(true, Ordering::Release);
-
-        let mut backend = RecoveryRecordingBackend::new(AudioCommandFlow::Continue);
-        let flow = handle_audio_command(
-            AudioCommand::EnsurePlaybackProgress {
-                generation: 12,
-                replay_attempted: false,
-            },
-            &mut backend,
-            &fixture.context(),
-        );
-
-        assert!(matches!(flow, AudioCommandFlow::StartPlayback));
-        assert_eq!(backend.replay_calls, 0);
-        assert_eq!(backend.recover_calls, 1);
-        assert_eq!(
-            fixture
-                .shared_state
-                .diagnostics
-                .playback_recovery_count
-                .load(Ordering::Relaxed),
-            1
-        );
-    }
-
-    #[test]
-    fn ensure_playback_progress_replays_non_running_stream_before_rebuild() {
-        let fixture = CommandFixture::new();
-        fixture
-            .shared_state
-            .loading
-            .load_generation
-            .store(12, Ordering::Release);
-        fixture.shared_state.state.store(PlayerState::Playing);
-        fixture
-            .shared_state
-            .diagnostics
-            .stream_play_returned_ms
-            .store(
-                playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS + 1),
-                Ordering::Release,
-            );
-        fixture
-            .shared_state
-            .diagnostics
-            .stream_play_generation
-            .store(12, Ordering::Release);
-        fixture
-            .shared_state
-            .output_runtime
-            .active_stream_running
-            .store(false, Ordering::Release);
-
-        let mut backend = RecoveryRecordingBackend::new(AudioCommandFlow::Continue);
-        let flow = handle_audio_command(
-            AudioCommand::EnsurePlaybackProgress {
-                generation: 12,
-                replay_attempted: false,
-            },
-            &mut backend,
-            &fixture.context(),
-        );
-
-        assert!(matches!(flow, AudioCommandFlow::Continue));
-        assert_eq!(backend.replay_calls, 1);
-        assert_eq!(backend.recover_calls, 0);
-        assert_eq!(
-            fixture
-                .shared_state
-                .diagnostics
-                .playback_recovery_count
-                .load(Ordering::Relaxed),
-            0
-        );
-    }
-
-    #[test]
-    fn ensure_playback_progress_recovers_after_replay_grace_without_callback() {
-        let fixture = CommandFixture::new();
-        fixture
-            .shared_state
-            .loading
-            .load_generation
-            .store(12, Ordering::Release);
-        fixture.shared_state.state.store(PlayerState::Playing);
-        fixture
-            .shared_state
-            .diagnostics
-            .stream_play_returned_ms
-            .store(
-                playback_phase_time_ms().saturating_sub(PLAYBACK_PROGRESS_REPLAY_GRACE_MS + 1),
-                Ordering::Release,
-            );
-        fixture
-            .shared_state
-            .diagnostics
-            .stream_play_generation
-            .store(12, Ordering::Release);
-
-        let mut backend = TestBackend;
-        let flow = handle_audio_command(
-            AudioCommand::EnsurePlaybackProgress {
-                generation: 12,
-                replay_attempted: true,
-            },
-            &mut backend,
-            &fixture.context(),
-        );
-
-        assert!(matches!(flow, AudioCommandFlow::StartPlayback));
-        assert_eq!(
-            fixture
-                .shared_state
-                .diagnostics
-                .playback_recovery_count
-                .load(Ordering::Relaxed),
-            1
         );
     }
 }

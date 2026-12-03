@@ -12,6 +12,7 @@ use sumi_application::player::bench_support::{
     resample_append_for_bench, resample_flush_for_bench,
 };
 use sumi_application::processor::{NoiseShaper, NoiseShaperCurve, PeakLimiter, StreamingResampler};
+use sumi_bench::bench_gate::{self, GateMode};
 
 const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: usize = 2;
@@ -124,7 +125,14 @@ const EBU_MAX_SHORT_TERM_FILES: [EbuExpectedFile; 20] = [
 ];
 
 fn main() -> Result<(), String> {
-    let args = Args::parse(std::env::args().skip(1).collect::<Vec<_>>())?;
+    let argv = std::env::args().skip(1).collect::<Vec<_>>();
+    let bench_args = bench_gate::parse_report_check_args(&argv)?;
+    if bench_args.gate_self_test {
+        bench_gate::gate_self_test().map_err(|error| error.to_string())?;
+        println!("bench_gate self_test=passed");
+        return Ok(());
+    }
+    let args = Args::parse(argv)?;
     let report = run_measurements(args.quick, &args.ebu_dir)?;
 
     print_report(&report);
@@ -133,8 +141,8 @@ fn main() -> Result<(), String> {
         write_report(&out_path, &report)?;
     }
 
-    if args.enforce {
-        enforce_limits(&report)?;
+    if bench_args.mode == GateMode::Check {
+        check_quality_limits(&report)?;
     }
 
     Ok(())
@@ -143,7 +151,6 @@ fn main() -> Result<(), String> {
 #[derive(Debug)]
 struct Args {
     quick: bool,
-    enforce: bool,
     out: Option<PathBuf>,
     ebu_dir: PathBuf,
 }
@@ -151,7 +158,6 @@ struct Args {
 impl Args {
     fn parse(argv: Vec<String>) -> Result<Self, String> {
         let mut quick = false;
-        let mut enforce = false;
         let mut out = None;
         let mut ebu_dir = PathBuf::from(DEFAULT_EBU_CORPUS_DIR);
         let mut index = 0usize;
@@ -160,7 +166,7 @@ impl Args {
             let arg = &argv[index];
             match arg.as_str() {
                 "--quick" => quick = true,
-                "--enforce" => enforce = true,
+                "--check" | "--gate-self-test" => {}
                 "--bench" => {}
                 "--out" => {
                     let value = argv
@@ -195,7 +201,6 @@ impl Args {
 
         Ok(Self {
             quick,
-            enforce,
             out,
             ebu_dir,
         })
@@ -204,7 +209,7 @@ impl Args {
 
 fn print_help() {
     println!(
-        "Usage: cargo bench --bench audio_quality_measurements -- [--quick] [--enforce] [--out <json>]\n\
+        "Usage: cargo bench --bench audio_quality_measurements -- [--quick] [--check] [--out <json>]\n\
          \n\
          Optional: --ebu-dir <dir> points at an extracted EBU Tech 3341/3342 corpus.\n\
          Default: libebur128/test.\n\
@@ -2110,7 +2115,7 @@ fn print_report(report: &QualityReport) {
     }
 }
 
-fn enforce_limits(report: &QualityReport) -> Result<(), String> {
+fn check_quality_limits(report: &QualityReport) -> Result<(), String> {
     if report.thdn.resampler_44k1_to_48k_db > -100.0 {
         return Err(format!(
             "resampler THD+N too high: {:.2} dB",

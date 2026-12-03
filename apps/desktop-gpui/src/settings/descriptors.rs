@@ -8,6 +8,7 @@ pub(super) enum SettingVisibility {
     SpectrumEnabled,
     CustomTheme,
     ProgressTooltip,
+    BarLyrics,
     DesktopLyricMask,
 }
 
@@ -16,6 +17,7 @@ pub(super) struct VisibilityState {
     pub(super) spectrum_enabled: bool,
     pub(super) custom_theme: bool,
     pub(super) progress_tooltip: bool,
+    pub(super) bar_lyrics: bool,
     pub(super) desktop_lyric_mask: bool,
 }
 
@@ -25,6 +27,7 @@ impl VisibilityState {
             spectrum_enabled: preferences.spectrum_enabled,
             custom_theme: preferences.theme_source == preferences::ThemeSource::Custom,
             progress_tooltip: preferences.progress_tooltip,
+            bar_lyrics: preferences.bar_lyrics,
             desktop_lyric_mask: preferences.desktop_lyric.background_mask,
         }
     }
@@ -34,10 +37,53 @@ impl SettingVisibility {
     pub(super) fn is_visible(self, state: VisibilityState) -> bool {
         match self {
             Self::Always => true,
+            Self::BarLyrics => state.bar_lyrics,
             Self::SpectrumEnabled => state.spectrum_enabled,
             Self::CustomTheme => state.custom_theme,
             Self::ProgressTooltip => state.progress_tooltip,
             Self::DesktopLyricMask => state.desktop_lyric_mask,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Status {
+    Available,
+    Beta,
+    Unavailable { group: &'static str },
+}
+
+impl Status {
+    pub(super) fn badge(self, scale: f32, cx: &App) -> Option<gpui_kit::Div> {
+        use gpui_kit::*;
+        let label = self.label(crate::i18n::Locale::current())?;
+        let colors = crate::theme::colors(cx);
+        let ink = if self == Self::Beta {
+            colors.accent
+        } else {
+            colors.muted
+        };
+        Some(
+            div()
+                .flex_shrink_0()
+                .px(px(6. * scale))
+                .rounded(px(4. * scale))
+                .text_size(px(12. * scale))
+                .line_height(px(18. * scale))
+                .text_color(rgb(ink))
+                .bg(crate::controls::tint(ink, 0.10))
+                .child(label),
+        )
+    }
+
+    pub fn label(self, locale: crate::i18n::Locale) -> Option<&'static str> {
+        match self {
+            Self::Available => None,
+            Self::Beta => Some("Beta"),
+            Self::Unavailable { .. } => Some(crate::i18n::text_in(
+                "settings.temporarily_unavailable",
+                locale,
+            )),
         }
     }
 }
@@ -52,7 +98,9 @@ enum Description {
 pub(super) struct Setting {
     pub category: Category,
     pub key: &'static str,
+    pub anchor: &'static str,
     description: Description,
+    pub status: Status,
     pub parent: Option<&'static str>,
     pub visibility: SettingVisibility,
     available: Option<fn(&SettingsView, &App) -> bool>,
@@ -63,7 +111,9 @@ impl Setting {
         Self {
             category,
             key,
+            anchor: key,
             description,
+            status: Status::Available,
             parent: None,
             visibility: SettingVisibility::Always,
             available: None,
@@ -82,6 +132,14 @@ impl Setting {
         description: fn(&SettingsView, &App) -> SharedString,
     ) -> Self {
         Self::new(category, key, Description::Dynamic(description))
+    }
+    pub(super) const fn located_at(mut self, setting: Setting) -> Self {
+        self.anchor = setting.key;
+        self
+    }
+    pub(super) const fn with_status(mut self, status: Status) -> Self {
+        self.status = status;
+        self
     }
     pub(super) const fn child_of(mut self, parent: Setting, visibility: SettingVisibility) -> Self {
         self.parent = Some(parent.key);
@@ -135,4 +193,5 @@ pub(super) fn all() -> impl Iterator<Item = Setting> {
     .into_iter()
     .flatten()
     .copied()
+    .chain(super::unavailable::settings())
 }

@@ -4,13 +4,20 @@ use std::time::{Duration, Instant};
 
 use rustfft::{num_complex::Complex, FftPlanner};
 use sumi_application::processor::FFTConvolver;
+use sumi_bench::bench_gate;
 
 const SAMPLE_RATE: f64 = 48_000.0;
 
 fn main() {
     let args = std::env::args().collect::<Vec<_>>();
     let quick = args.iter().any(|arg| arg == "--quick");
-    let enforce = args.iter().any(|arg| arg == "--enforce");
+    let bench_args = bench_gate::parse_report_check_args_or_exit(&args);
+    let candidate_regression_check = bench_args.candidate_regression_check;
+    if bench_args.gate_self_test {
+        bench_gate::gate_self_test().expect("gate self-test failed");
+        println!("bench_gate self_test=passed");
+        return;
+    }
 
     let iterations = if quick { 60 } else { 240 };
     let frames = if quick { 2_048 } else { 8_192 };
@@ -36,7 +43,7 @@ fn main() {
             report.wrapper_overhead_percent,
         );
 
-        if enforce {
+        if candidate_regression_check {
             assert!(
                 report.process_inplace_ns_per_sample <= report.process_into_ns_per_sample * 1.25,
                 "process_inplace regressed beyond 25% for {} channels: process_inplace={:.3}, process_into={:.3}",

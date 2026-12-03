@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::TrackPresentation as _;
+use crate::local_catalog::TrackPresentation as _;
 use crate::{
     batch_toolbar::{Action, BatchToolbar},
     local_actions::Operation,
@@ -121,23 +121,21 @@ impl Tracks {
                 let ids = self.targets().into_iter().map(|(id, _)| id).collect();
                 let app = self.client.services.clone();
                 let epoch = self.selection.epoch;
-                let work = cx
-                    .background_executor()
-                    .spawn(async move { app.queue().insert_media_batch_next(ids)?.result().await });
-                self.mutation = Some(cx.spawn(async move |this, cx| {
-                    let result = work.await;
-                    let _ = this.update(cx, |this, cx| {
+                self.mutation = Some(crate::local_actions::enqueue_next(
+                    app,
+                    ids,
+                    cx,
+                    move |this, result, cx| {
                         this.mutation = None;
                         match result {
-                            Ok(()) if this.selection.epoch == epoch => this.selection.exit(),
+                            Ok(()) => this.selection.complete(epoch),
                             Err(error) => {
                                 crate::feedback::show(crate::i18n::error(&error), true, cx)
                             }
-                            _ => {}
                         }
                         cx.notify();
-                    });
-                }));
+                    },
+                ));
             }
             Action::AddToPlaylist => {
                 let ids = self
@@ -145,8 +143,9 @@ impl Tracks {
                     .into_iter()
                     .map(|(id, _)| TrackRef::Local(id))
                     .collect();
-                self.picker
-                    .update(cx, |picker, cx| picker.open(ids, None, window, cx));
+                self.row_actions.update(cx, |actions, cx| {
+                    actions.add_to_playlist(ids, None, window, cx)
+                });
             }
             Action::Delete => {
                 let all = self.targets();
@@ -193,7 +192,7 @@ impl Tracks {
             return;
         }
         self.confirm = Some(PendingConfirmation { operation, targets });
-        self.restore_focus = window.focused(cx);
+        self.restore_focus.capture(window, cx);
         window.focus(&self.confirm_focus, cx);
         cx.notify();
     }
@@ -287,9 +286,8 @@ impl Tracks {
             move |confirmed, window, cx| {
                 let _ = view.update(cx, |this, cx| {
                     let pending = this.confirm.take();
-                    if let Some(focus) = this.restore_focus.take() {
-                        window.focus(&focus, cx);
-                    }
+                    this.restore_focus
+                        .restore_if_owned_by(&this.confirm_focus, window, cx);
                     if confirmed && let Some(pending) = pending {
                         this.mutate_local(pending.operation, pending.targets, cx);
                     }

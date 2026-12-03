@@ -2,7 +2,11 @@
 //! discards all edits. Enumerating installed fonts runs outside the UI thread.
 use super::*;
 use crate::assets::Icon;
-use crate::{controls::ActionButton, modal::Presentation, preferences::fonts::FontPreferences};
+use crate::{
+    controls::ActionButton,
+    modal::{FocusRestore, Presentation},
+    preferences::fonts::FontPreferences,
+};
 use gpui_kit::component::{ActiveTheme, ThemeMode};
 use std::sync::Arc;
 
@@ -64,7 +68,7 @@ pub(super) struct FontDialog {
     open: bool,
     manual: bool,
     focus: FocusHandle,
-    restore: Option<FocusHandle>,
+    restore: FocusRestore,
     scroll: ScrollHandle,
     fields: Vec<(Field, Entity<super::font_field::FontField>)>,
     fonts: Arc<Vec<String>>,
@@ -84,7 +88,7 @@ impl FontDialog {
             open: false,
             manual: false,
             focus: cx.focus_handle(),
-            restore: None,
+            restore: FocusRestore::default(),
             scroll: ScrollHandle::new(),
             fields,
             fonts: Arc::default(),
@@ -92,7 +96,7 @@ impl FontDialog {
         }
     }
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.restore = window.focused(cx);
+        self.restore.capture(window, cx);
         let mut fonts = cx.global::<Preferences>().fonts.clone();
         for (binding, field) in &self.fields {
             let value = std::mem::take((binding.value)(&mut fonts));
@@ -132,9 +136,7 @@ impl FontDialog {
             preferences::change(cx, |p| p.fonts = fonts);
         }
         self.open = false;
-        if let Some(focus) = self.restore.take() {
-            focus.focus(window, cx);
-        }
+        self.restore.restore_if_owned_by(&self.focus, window, cx);
         cx.notify();
     }
 }

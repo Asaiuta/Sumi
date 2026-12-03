@@ -1,49 +1,32 @@
 use rusqlite::{params, Connection};
 
 use super::{
-    cleanup_execute, media_id_for_path, now_epoch_secs_i64, LibraryCleanupReport,
-    LibraryCleanupTarget,
+    cleanup_execute, media_id_for_path, now_epoch_secs_i64, DbError, DbResult,
+    LibraryCleanupReport, LibraryCleanupTarget,
 };
 
 pub(super) fn stage_cleanup_dependencies(
     conn: &Connection,
     unique_targets: &[LibraryCleanupTarget],
-) -> Result<Vec<i64>, String> {
+) -> DbResult<Vec<i64>> {
     {
         let mut identity_insert = conn
             .prepare("INSERT OR IGNORE INTO temp.library_cleanup_identities(identity) VALUES (?1)")
-            .map_err(|error| {
-                format!("Failed to prepare library cleanup identity insert: {error}")
-            })?;
+            .map_err(|error| DbError::sqlite("prepare library cleanup identity insert", error))?;
         let mut media_id_insert = conn
             .prepare("INSERT OR IGNORE INTO temp.library_cleanup_media_ids(media_id) VALUES (?1)")
-            .map_err(|error| format!("Failed to prepare library cleanup media insert: {error}"))?;
+            .map_err(|error| DbError::sqlite("prepare library cleanup media insert", error))?;
 
         for target in unique_targets {
             identity_insert
                 .execute([media_id_for_path(&target.media_id)])
-                .map_err(|error| {
-                    format!(
-                        "Failed to stage cleanup identity for '{}': {error}",
-                        target.media_id
-                    )
-                })?;
+                .map_err(|error| DbError::sqlite("stage cleanup media identity", error))?;
             identity_insert
                 .execute([media_id_for_path(&target.source_path)])
-                .map_err(|error| {
-                    format!(
-                        "Failed to stage cleanup path for '{}': {error}",
-                        target.source_path
-                    )
-                })?;
+                .map_err(|error| DbError::sqlite("stage cleanup media path", error))?;
             media_id_insert
                 .execute([target.media_id.as_str()])
-                .map_err(|error| {
-                    format!(
-                        "Failed to stage cleanup media ID '{}': {error}",
-                        target.media_id
-                    )
-                })?;
+                .map_err(|error| DbError::sqlite("stage cleanup media ID", error))?;
         }
     }
 
@@ -155,12 +138,12 @@ pub(super) fn stage_cleanup_dependencies(
                 ORDER BY session_id
                 "#,
             )
-            .map_err(|error| format!("Failed to prepare removed session lookup: {error}"))?;
+            .map_err(|error| DbError::sqlite("prepare removed session lookup", error))?;
         let session_ids = statement
             .query_map([], |row| row.get::<_, i64>(0))
-            .map_err(|error| format!("Failed to query removed sessions: {error}"))?
+            .map_err(|error| DbError::sqlite("query removed sessions", error))?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| format!("Failed to decode removed sessions: {error}"))?;
+            .map_err(|error| DbError::sqlite("decode removed sessions", error))?;
         session_ids
     };
     Ok(removed_session_ids)
@@ -170,7 +153,7 @@ pub(super) fn remove_cleanup_playback_dependents(
     conn: &Connection,
     report: &mut LibraryCleanupReport,
     mut removed_session_ids: Vec<i64>,
-) -> Result<(), String> {
+) -> DbResult<()> {
     report.removed_analysis_task_count = cleanup_execute(
         conn,
         r#"
@@ -305,7 +288,7 @@ pub(super) fn remove_cleanup_playback_dependents(
             "#,
             params![now_epoch_secs_i64()],
         )
-        .map_err(|error| format!("Failed to clear matching queue state: {error}"))? as u64;
+        .map_err(|error| DbError::sqlite("clear matching queue state", error))? as u64;
 
     report.removed_playlist_item_count = cleanup_execute(
         conn,
@@ -328,7 +311,7 @@ pub(super) fn remove_cleanup_playback_dependents(
             "#,
             [],
         )
-        .map_err(|error| format!("Failed to clear local playlist covers: {error}"))? as u64;
+        .map_err(|error| DbError::sqlite("clear local playlist covers", error))? as u64;
 
     cleanup_execute(
         conn,
@@ -369,7 +352,7 @@ pub(super) fn remove_cleanup_playback_dependents(
         "#,
         params![now_epoch_secs_i64()],
     )
-    .map_err(|error| format!("Failed to update cleaned local playlists: {error}"))?;
+    .map_err(|error| DbError::sqlite("update cleaned local playlists", error))?;
 
     Ok(())
 }
@@ -377,7 +360,7 @@ pub(super) fn remove_cleanup_playback_dependents(
 pub(super) fn remove_cleanup_library_dependents(
     conn: &Connection,
     report: &mut LibraryCleanupReport,
-) -> Result<(), String> {
+) -> DbResult<()> {
     report.removed_ncm_source_count = cleanup_execute(
         conn,
         r#"

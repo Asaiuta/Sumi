@@ -2,9 +2,9 @@ use super::*;
 use crate::assets::Icon;
 use crate::service_config::{Configuration, ServiceConfig};
 use crate::{controls::ActionButton, select_field::SelectField};
-use sumi_application::application::{
-    AppServices,
-    downloads::{DownloadSettings, FileName, FolderScheme, LyricFormat, Overwrite, SettingsChange},
+use sumi_application::application::AppServices;
+use sumi_application::download::{
+    DownloadSettings, FileName, FolderScheme, LyricFormat, Overwrite, SettingsChange,
 };
 
 pub(super) type Download = ServiceConfig<DownloadSettings>;

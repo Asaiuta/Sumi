@@ -1,4 +1,5 @@
 use crate::app_database::LibraryRootSourceKind;
+use crate::source_policy::looks_like_http_url as is_http_url;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum LibraryScanRoot {
@@ -66,13 +67,4 @@ pub(crate) fn classify_library_scan_root(
     }
 
     validate_local_path(requested_path).map(|path| LibraryScanRoot::Local { path })
-}
-
-pub(crate) fn is_http_url(value: &str) -> bool {
-    value
-        .get(..7)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
-        || value
-            .get(..8)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
 }

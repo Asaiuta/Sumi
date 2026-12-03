@@ -1,3 +1,4 @@
+use super::{DbError, DbResult};
 use rusqlite::Connection;
 
 const CURRENT_SCHEMA_VERSION: i64 = 4;
@@ -57,16 +58,12 @@ BEGIN
 END;
 "#;
 
-pub(super) fn initialize(connection: &Connection) -> Result<(), String> {
-    connection
-        .create_collation("MEDIA_PATH", |left, right| {
-            super::media_id_for_path(left).cmp(&super::media_id_for_path(right))
-        })
-        .map_err(|error| format!("Failed to register media path collation: {error}"))?;
+pub(super) fn initialize(connection: &Connection) -> DbResult<()> {
+    register_collation(connection)?;
 
     let version = connection
         .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-        .map_err(|error| format!("Failed to read app database schema version: {error}"))?;
+        .map_err(|error| DbError::sqlite("read app database schema version", error))?;
 
     match version {
         CURRENT_SCHEMA_VERSION => return Ok(()),
@@ -82,8 +79,8 @@ pub(super) fn initialize(connection: &Connection) -> Result<(), String> {
         _ => {}
     }
     if version != 0 {
-        return Err(format!(
-            "Unsupported app database schema version {version}, expected {CURRENT_SCHEMA_VERSION}"
+        return Err(DbError::Invariant(
+            "unsupported app database schema version",
         ));
     }
 
@@ -96,42 +93,39 @@ pub(super) fn initialize(connection: &Connection) -> Result<(), String> {
             [],
             |row| row.get::<_, bool>(0),
         )
-        .map_err(|error| format!("Failed to inspect app database schema: {error}"))?;
+        .map_err(|error| DbError::sqlite("inspect app database schema", error))?;
     if has_existing_objects {
-        return Err(
-            "App database has an unrecognized schema. This build initializes fresh databases only."
-                .into(),
-        );
+        return Err(DbError::Invariant("unrecognized app database schema"));
     }
 
     connection
         .execute_batch(CURRENT_SCHEMA_SQL)
-        .map_err(|error| format!("Failed to initialize app database schema: {error}"))?;
+        .map_err(|error| DbError::sqlite("initialize app database schema", error))?;
 
     let initialized_version = connection
         .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-        .map_err(|error| format!("Failed to verify app database schema: {error}"))?;
+        .map_err(|error| DbError::sqlite("verify app database schema", error))?;
     if initialized_version != CURRENT_SCHEMA_VERSION {
-        return Err(format!(
-            "App database schema initialized as version {initialized_version}, expected {CURRENT_SCHEMA_VERSION}"
+        return Err(DbError::Invariant(
+            "app database initialized at an unexpected schema version",
         ));
     }
 
     Ok(())
 }
-fn migrate_v2_to_v3(connection: &Connection) -> Result<(), String> {
+fn migrate_v2_to_v3(connection: &Connection) -> DbResult<()> {
     let transaction = connection
         .unchecked_transaction()
-        .map_err(|error| format!("Failed to begin app database v2-to-v3 migration: {error}"))?;
+        .map_err(|error| DbError::sqlite("begin app database v2-to-v3 migration", error))?;
     transaction
         .execute_batch(CATALOG_REVISION_TRIGGERS_V3_SQL)
-        .map_err(|error| format!("Failed to install CUE catalog revision triggers: {error}"))?;
+        .map_err(|error| DbError::sqlite("install CUE catalog revision triggers", error))?;
     transaction
         .pragma_update(None, "user_version", V3_SCHEMA_VERSION)
-        .map_err(|error| format!("Failed to update app database schema version: {error}"))?;
+        .map_err(|error| DbError::sqlite("update app database schema version", error))?;
     transaction
         .commit()
-        .map_err(|error| format!("Failed to commit app database v2-to-v3 migration: {error}"))
+        .map_err(|error| DbError::sqlite("commit app database v2-to-v3 migration", error))
 }
 
 const LOCAL_SCAN_PROBE_FAILURES_V4_SQL: &str = r#"
@@ -147,24 +141,25 @@ CREATE TABLE library_scan_probe_failures (
 );
 "#;
 
-fn migrate_v3_to_v4(connection: &Connection) -> Result<(), String> {
+fn migrate_v3_to_v4(connection: &Connection) -> DbResult<()> {
     let transaction = connection
         .unchecked_transaction()
-        .map_err(|error| format!("Failed to begin app database v3-to-v4 migration: {error}"))?;
+        .map_err(|error| DbError::sqlite("begin app database v3-to-v4 migration", error))?;
     transaction
         .execute_batch(LOCAL_SCAN_PROBE_FAILURES_V4_SQL)
-        .map_err(|error| format!("Failed to create local metadata failure table: {error}"))?;
+        .map_err(|error| DbError::sqlite("create local metadata failure table", error))?;
     transaction
         .pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
-        .map_err(|error| format!("Failed to update app database schema version: {error}"))?;
+        .map_err(|error| DbError::sqlite("update app database schema version", error))?;
     transaction
         .commit()
-        .map_err(|error| format!("Failed to commit app database v3-to-v4 migration: {error}"))
+        .map_err(|error| DbError::sqlite("commit app database v3-to-v4 migration", error))
 }
 
 #[cfg(test)]
 mod tests {
     use super::initialize;
+    use crate::app_database::DbError;
     use rusqlite::Connection;
 
     #[test]
@@ -400,7 +395,10 @@ mod tests {
 
         let error = initialize(&connection).unwrap_err();
 
-        assert!(error.contains("unrecognized schema"));
+        assert!(matches!(
+            error,
+            DbError::Invariant("unrecognized app database schema")
+        ));
     }
 
     #[test]
@@ -412,6 +410,17 @@ mod tests {
 
         let error = initialize(&connection).unwrap_err();
 
-        assert!(error.contains("Unsupported app database schema version 5"));
+        assert!(matches!(
+            error,
+            DbError::Invariant("unsupported app database schema version")
+        ));
     }
+}
+
+pub(super) fn register_collation(connection: &Connection) -> DbResult<()> {
+    connection
+        .create_collation("MEDIA_PATH", |left, right| {
+            super::media_id_for_path(left).cmp(&super::media_id_for_path(right))
+        })
+        .map_err(|error| DbError::sqlite("register media path collation", error))
 }

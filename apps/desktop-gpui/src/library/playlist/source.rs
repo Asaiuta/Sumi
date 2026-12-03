@@ -118,8 +118,8 @@ impl Source {
 mod tests {
     use super::*;
 
-    fn catalog(tracks: Vec<crate::model::Track>) -> Catalog {
-        let mut library = crate::model::empty_library();
+    fn catalog(tracks: Vec<crate::local_catalog::Track>) -> Catalog {
+        let mut library = crate::local_catalog::empty_library();
         library.tracks = tracks;
         Catalog {
             collections: Arc::new(crate::local_catalog::Collections::build(&library)),
@@ -130,15 +130,21 @@ mod tests {
 
     #[test]
     fn playlist_projection_reconciles_order_duration_and_removed_catalog_rows() {
-        let mut first = crate::model::test_support::track(1, "a", "a.wav");
+        let mut first = crate::local_catalog::test_support::track(1, "a", "a.wav");
         first.duration_secs = Some(10.);
-        let mut second = crate::model::test_support::track(2, "b", "b.wav");
+        let mut second = crate::local_catalog::test_support::track(2, "b", "b.wav");
         second.duration_secs = Some(20.);
         let detail = data::Detail {
-            playlist: serde_json::from_value(serde_json::json!({
-                "playlist_id":"one", "name":"Playlist"
-            }))
-            .unwrap(),
+            playlist: data::Playlist {
+                playlist_id: "one".into(),
+                name: "Playlist".into(),
+                track_count: 0,
+                cover_media_id: None,
+                cover_url: None,
+                description: None,
+                favorite: false,
+                updated_at_epoch_secs: 0,
+            },
             ids: Arc::new(vec!["b".into(), "removed".into(), "a".into()]),
         };
         let mut snapshot = Snapshot {

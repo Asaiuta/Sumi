@@ -9,8 +9,8 @@ use crate::lyric_timing as timing;
 mod toolbar;
 
 use crate::{
-    model::Playback,
     preferences::{self, Preferences},
+    service_adapter::state::Playback,
     service_adapter::{Client, Lyrics},
 };
 use gpui_kit::{base::motion, prelude::FluentBuilder, *};
@@ -123,19 +123,6 @@ fn close_overlay(overlay: WindowHandle<DesktopLyric>, cx: &mut App) {
         this.release(cx);
         window.remove_window();
     });
-}
-
-#[cfg(all(windows, feature = "native-probe"))]
-pub(crate) fn probe_window(cx: &mut App) -> Option<usize> {
-    let overlay = cx.global::<Controller>().overlay?;
-    overlay
-        .update(cx, |_, window, _| {
-            crate::platform::win32_window_handle(window)
-                .ok()
-                .map(|handle| handle.hwnd.get() as usize)
-        })
-        .ok()
-        .flatten()
 }
 
 pub fn toggle(cx: &mut App) {
@@ -504,3 +491,6 @@ impl Render for DesktopLyric {
             })
     }
 }
+
+#[cfg(all(windows, feature = "native-probe"))]
+pub(crate) mod probe;

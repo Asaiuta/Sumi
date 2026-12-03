@@ -69,9 +69,6 @@ impl AudioCommandBackend for WasapiCommandBackend<'_> {
     fn stop_for_load(&mut self, shared: &SharedState) {
         self.stop(shared);
     }
-    fn replay_playback_progress(&mut self, shared: &SharedState) -> AudioCommandFlow {
-        self.play(shared)
-    }
     fn recover_playback(&mut self, shared: &SharedState) -> AudioCommandFlow {
         self.stop(shared);
         AudioCommandFlow::StartPlayback

@@ -3,8 +3,8 @@ use crate::assets::Icon;
 use crate::theme::tokens;
 use crate::{
     controls::{ActionButton, standard, tint},
-    model::Playback,
     preferences::{self, Preferences},
+    service_adapter::state::Playback,
 };
 use gpui_kit::{
     base::{

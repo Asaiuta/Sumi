@@ -1,7 +1,17 @@
 use rusqlite::{params, OptionalExtension};
 
-use super::{media_id_for_path, now_epoch_secs_i64, AppDatabase, OnlineTrackSourceRecord};
+use super::{
+    media_id_for_path, now_epoch_secs_i64, AppDatabase, DbError, DbResult, OnlineTrackSourceRecord,
+};
 use crate::TrackId;
+
+#[derive(Debug, thiserror::Error)]
+pub enum OnlineTrackSourceError {
+    #[error("scrobble duration exceeds the database storage range")]
+    ScrobbleDurationOutOfRange,
+    #[error(transparent)]
+    Database(#[from] DbError),
+}
 
 pub(super) fn online_track_source_from_row(
     row: &rusqlite::Row<'_>,
@@ -34,17 +44,43 @@ fn read_online_track_source_from_conn(
     .optional()
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrobble_duration_validation_and_sqlite_sources_remain_typed() {
+        let database = AppDatabase::in_memory().unwrap();
+        assert!(matches!(
+            database.mark_online_track_scrobbled("https://example.test/track", u64::MAX),
+            Err(OnlineTrackSourceError::ScrobbleDurationOutOfRange)
+        ));
+
+        database
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TABLE online_track_sources")
+            .unwrap();
+        assert!(matches!(
+            database.online_track_source_for_path("https://example.test/track"),
+            Err(DbError::Sqlite {
+                context: "read online track source",
+                ..
+            })
+        ));
+    }
+}
+
 impl AppDatabase {
     pub fn record_online_track_source(
         &self,
         source_path: &str,
         track_id: TrackId,
         source_page_url: Option<&str>,
-    ) -> Result<OnlineTrackSourceRecord, String> {
-        let media_id = self
-            .record_media_stub(source_path)
-            .map_err(|error| error.to_string())?;
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> DbResult<OnlineTrackSourceRecord> {
+        let media_id = self.record_media_stub(source_path)?;
+        let conn = self.connection("recording online track source")?;
         let now = now_epoch_secs_i64();
         conn.execute(
             r#"
@@ -68,27 +104,29 @@ impl AppDatabase {
                 now
             ],
         )
-        .map_err(|e| format!("Failed to record online track source: {}", e))?;
+        .map_err(|source| DbError::sqlite("record online track source", source))?;
         read_online_track_source_from_conn(&conn, &media_id)
             .and_then(|record| record.ok_or(rusqlite::Error::QueryReturnedNoRows))
-            .map_err(|e| format!("Failed to read online track source '{}': {}", media_id, e))
+            .map_err(|source| DbError::sqlite("read recorded online track source", source))
     }
 
     pub fn online_track_source_for_path(
         &self,
         source_path: &str,
-    ) -> Result<Option<OnlineTrackSourceRecord>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> DbResult<Option<OnlineTrackSourceRecord>> {
+        let conn = self.read_snapshot("reading online track source")?;
         read_online_track_source_from_conn(&conn, &media_id_for_path(source_path))
-            .map_err(|e| format!("Failed to read online track source: {}", e))
+            .map_err(|source| DbError::sqlite("read online track source", source))
     }
 
     pub fn mark_online_track_scrobbled(
         &self,
         source_path: &str,
         scrobble_secs: u64,
-    ) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> Result<(), OnlineTrackSourceError> {
+        let scrobble_secs = i64::try_from(scrobble_secs)
+            .map_err(|_| OnlineTrackSourceError::ScrobbleDurationOutOfRange)?;
+        let conn = self.connection("marking online track scrobbled")?;
         let media_id = media_id_for_path(source_path);
         conn.execute(
             r#"
@@ -97,9 +135,9 @@ impl AppDatabase {
                 scrobble_secs = ?3
             WHERE media_id = ?1
             "#,
-            params![media_id, now_epoch_secs_i64(), scrobble_secs as i64],
+            params![media_id, now_epoch_secs_i64(), scrobble_secs],
         )
-        .map_err(|e| format!("Failed to mark online track scrobbled: {}", e))?;
+        .map_err(|source| DbError::sqlite("mark online track scrobbled", source))?;
         Ok(())
     }
 }

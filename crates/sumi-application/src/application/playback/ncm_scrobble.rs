@@ -1,9 +1,9 @@
 use crate::application::state::{AppState, NcmScrobbleSession};
 use crate::player::{PlayerState, SharedState};
-use ncm_api_rs::Query;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use sumi_ncm_api::NcmQuery;
 
 const NCM_SCROBBLE_MIN_LISTEN_SECS: u64 = 30;
 
@@ -13,6 +13,10 @@ pub(crate) fn begin_ncm_scrobble_session(
     source_path: &str,
     is_playing: bool,
 ) {
+    let generation = data.playback.ncm_scrobble.lock().generation;
+    if !data.online.online_settings.get().ncm_scrobble_enabled {
+        return;
+    }
     let song_id = match data.app_db.online_track_source_for_path(source_path) {
         Ok(Some(track_source)) => match track_source.track_id.ncm() {
             Some(id) => id,
@@ -25,7 +29,11 @@ pub(crate) fn begin_ncm_scrobble_session(
         }
     };
 
-    data.playback.ncm_scrobble.lock().sessions.insert(
+    let mut scrobble = data.playback.ncm_scrobble.lock();
+    if scrobble.generation != generation {
+        return;
+    }
+    scrobble.sessions.insert(
         session_id,
         NcmScrobbleSession {
             source_path: source_path.to_string(),
@@ -69,13 +77,13 @@ pub(crate) fn sync_ncm_scrobble_segment_from_shared(
 }
 
 pub(crate) fn finish_ncm_scrobble_session(data: &Arc<AppState>, session_id: i64, reason: &str) {
-    let finished = {
+    let (finished, generation) = {
         let mut state = data.playback.ncm_scrobble.lock();
         let Some(mut session) = state.sessions.remove(&session_id) else {
             return;
         };
         stop_ncm_scrobble_segment_inner(&mut session);
-        session
+        (session, state.generation)
     };
 
     let listen_secs = finished.accumulated.as_secs();
@@ -96,7 +104,14 @@ pub(crate) fn finish_ncm_scrobble_session(data: &Arc<AppState>, session_id: i64,
     if let Err(error) = data.online.jobs.spawn(async move {
         if tokio::time::timeout(
             Duration::from_secs(12),
-            submit_ncm_scrobble(app_state, source_path, song_id, listen_secs, reason),
+            submit_ncm_scrobble(
+                app_state,
+                source_path,
+                song_id,
+                listen_secs,
+                reason,
+                generation,
+            ),
         )
         .await
         .is_err()
@@ -121,6 +136,7 @@ async fn submit_ncm_scrobble(
     song_id: u64,
     listen_secs: u64,
     reason: String,
+    generation: u64,
 ) {
     let cookie = match data.app_db.active_ncm_cookie() {
         Ok(Some(cookie)) => cookie,
@@ -137,12 +153,15 @@ async fn submit_ncm_scrobble(
         }
     };
 
-    let query = Query::new()
+    let query = NcmQuery::new()
         .cookie(&cookie)
         .param("id", &song_id.to_string())
         .param("sourceid", "")
         .param("time", &listen_secs.to_string());
 
+    if data.playback.ncm_scrobble.lock().generation != generation {
+        return;
+    }
     match data.online.ncm_client.scrobble(&query).await {
         Ok(_) => {
             if let Err(err) = data

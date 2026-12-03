@@ -1,11 +1,40 @@
 use super::*;
 use crate::processor::{AtomicDynamicLoudnessTelemetry, DspChain};
 
-fn process_full_block(chain: &mut DspChain, buffer: &mut [f64], channels: usize) {
+fn process_full_block(
+    ctx: &LockfreeDspContext,
+    chain: &mut DspChain,
+    buffer: &mut [f64],
+    channels: usize,
+) {
+    let runtime = super::super::settings_runtime::RuntimeSettingsState::default();
+    ctx.maintain_eq_transition(&runtime);
     let expected_frames = buffer.len() / channels;
     let progress = chain.process(buffer, channels).expect("chain process");
     assert_eq!(progress.consumed_frames(), expected_frames);
     assert_eq!(progress.produced_frames(), expected_frames);
+    ctx.maintain_eq_transition(&runtime);
+}
+
+fn publish_fir(ctx: &LockfreeDspContext, ir: &[f64], channels: usize) {
+    let runtime = super::super::settings_runtime::RuntimeSettingsState::default();
+    let request_id = ctx.eq_transition.lock().epoch + 1;
+    runtime.eq_requested.store(request_id, Ordering::Release);
+    ctx.begin_eq_transition(
+        EqTransitionRequest {
+            request_id,
+            ir_data: Some(ir.to_vec()),
+            channels,
+            gains: [0.; 10],
+            iir_enabled: false,
+            preamp_gain: 1.,
+        },
+        &runtime,
+    );
+    assert!(!matches!(
+        runtime.eq_acknowledgement(request_id),
+        Some(Err(_))
+    ));
 }
 
 #[test]
@@ -19,7 +48,7 @@ fn test_lockfree_dsp_context() {
     let dl_params = Arc::new(AtomicDynamicLoudnessParams::new());
     let dl_telemetry = Arc::new(AtomicDynamicLoudnessTelemetry::new());
 
-    let (_ctx, mut chain) = LockfreeDspContext::new(
+    let (ctx, mut chain) = LockfreeDspContext::new(
         DspContextParameters {
             eq_params: Arc::clone(&eq_params),
             saturation_params: Arc::clone(&sat_params),
@@ -40,7 +69,7 @@ fn test_lockfree_dsp_context() {
 
     let mut buffer = vec![0.5; 100];
     // Process through owned chain (no Mutex!)
-    process_full_block(&mut chain, &mut buffer, 2);
+    process_full_block(&ctx, &mut chain, &mut buffer, 2);
 }
 
 #[test]
@@ -85,16 +114,18 @@ fn publishing_kernel_drains_parked_retired_convolvers() {
 
     let mut buffer = vec![0.0f64; 512];
 
-    // First kernel: the audio consumer adopts it on its next process call.
-    ctx.set_external_ir_convolver(&[1.0, 0.0, 0.0, 0.0], 2)
-        .expect("first kernel publish");
-    process_full_block(&mut extra_chain, &mut buffer, 2);
+    // First FIR kernel: the consumer crosses the production hold/adopt boundary.
+    publish_fir(&ctx, &[1.0, 0.0, 0.0, 0.0], 2);
+    for _ in 0..CONVOLVER_RAMP_BLOCKS {
+        process_full_block(&ctx, &mut extra_chain, &mut buffer, 2);
+    }
 
     // Second kernel: adopting it retires the first one on the audio thread,
     // which must not free it there.
-    ctx.set_external_ir_convolver(&[0.5, 0.0, 0.0, 0.0], 2)
-        .expect("second kernel publish");
-    process_full_block(&mut extra_chain, &mut buffer, 2);
+    publish_fir(&ctx, &[0.5, 0.0, 0.0, 0.0], 2);
+    for _ in 0..CONVOLVER_RAMP_BLOCKS {
+        process_full_block(&ctx, &mut extra_chain, &mut buffer, 2);
+    }
     let retired = extra_control.status();
     assert!(
         retired.retired_kernels > 0,
@@ -103,8 +134,7 @@ fn publishing_kernel_drains_parked_retired_convolvers() {
 
     // Publishing again must reclaim every parked retired kernel first, so
     // adoption never stalls on retirement backpressure.
-    ctx.set_external_ir_convolver(&[0.25, 0.0, 0.0, 0.0], 2)
-        .expect("third kernel publish");
+    publish_fir(&ctx, &[0.25, 0.0, 0.0, 0.0], 2);
     let drained = extra_control.status();
     assert_eq!(
         drained.pending_reclamations, 0,
@@ -116,8 +146,8 @@ fn publishing_kernel_drains_parked_retired_convolvers() {
     );
 }
 
-/// Blocks needed to drive the convolver's wet-activation ramp to steady state.
-const CONVOLVER_RAMP_BLOCKS: usize = 8;
+/// Blocks for the production EQ hold/adopt handoff and wet ramp to settle.
+const CONVOLVER_RAMP_BLOCKS: usize = 32;
 
 /// Regression: `DspChain::add` validates that a stage is 1:1 at the chain
 /// rate but never pushes that rate into the stage. `ConvolverProcessor::new`
@@ -138,16 +168,15 @@ fn built_chain_convolves_at_every_supported_sample_rate() {
         let mut baseline = vec![0.5f64; 512];
         for _ in 0..CONVOLVER_RAMP_BLOCKS {
             baseline.fill(0.5);
-            process_full_block(&mut chain, &mut baseline, 2);
+            process_full_block(&ctx, &mut chain, &mut baseline, 2);
         }
 
-        ctx.set_external_ir_convolver(&[0.25, 0.25], 2)
-            .expect("kernel publish");
+        publish_fir(&ctx, &[0.25, 0.25], 2);
 
         let mut buffer = vec![0.5f64; 512];
         for _ in 0..CONVOLVER_RAMP_BLOCKS {
             buffer.fill(0.5);
-            process_full_block(&mut chain, &mut buffer, 2);
+            process_full_block(&ctx, &mut chain, &mut buffer, 2);
         }
 
         assert!(
@@ -162,9 +191,9 @@ fn built_chain_convolves_at_every_supported_sample_rate() {
 
 /// Regression: `ConvolverControl::is_quiescent()` is core's teardown check
 /// for a *stopped* publisher set, and it is also true for a live chain that
-/// is merely idle (no IR loaded yet). Pruning the registry on it dropped the
+/// is merely idle (no FIR EQ kernel loaded yet). Pruning the registry on it dropped the
 /// initial — and still playing — chain as soon as a second chain registered,
-/// after which a later IR load published into nothing and convolution went
+/// after which a later FIR EQ update published into nothing and convolution went
 /// silently inaudible. Registration liveness must follow the owning chain's
 /// actual lifetime instead.
 
@@ -177,8 +206,8 @@ fn registering_another_chain_keeps_idle_live_chain_convolving() {
     // kernel yet, so its control is idle and `is_quiescent()` reports true.
     assert_eq!(ctx.registered_convolver_count(), 1);
 
-    // A track load rebuilds the chain (`rebuild_pending_dsp_chain`), which
-    // registers a second control while the first chain is still playing.
+    // A newly built chain registers a second control while the first chain
+    // remains installed in the callback.
     let (_second_chain, second_registration) =
         ctx.build_dsp_chain(2, 48_000).expect("second dsp chain");
     ctx.register_convolver_control(second_registration, 48_000);
@@ -189,7 +218,7 @@ fn registering_another_chain_keeps_idle_live_chain_convolving() {
         "the live initial chain must not be pruned as if its consumer were gone"
     );
 
-    // An IR loaded afterwards must still reach the initial, still-playing
+    // An FIR EQ kernel loaded afterwards must still reach the initial, still-playing
     // chain. Observe the kernel's actual effect rather than mere
     // non-silence: a chain with no kernel passes audio through unchanged
     // (`process_fixed_1_to_1` with no transform), so a non-silence assertion
@@ -198,18 +227,17 @@ fn registering_another_chain_keeps_idle_live_chain_convolving() {
     let mut baseline = vec![0.5f64; 512];
     for _ in 0..CONVOLVER_RAMP_BLOCKS {
         baseline.fill(0.5);
-        process_full_block(&mut initial_chain, &mut baseline, 2);
+        process_full_block(&ctx, &mut initial_chain, &mut baseline, 2);
     }
 
-    ctx.set_external_ir_convolver(&[0.25, 0.25], 2)
-        .expect("kernel publish");
+    publish_fir(&ctx, &[0.25, 0.25], 2);
 
     let mut buffer = vec![0.5f64; 512];
     // The convolver activates over a short wet ramp, so drive several blocks
     // before observing steady-state output.
     for _ in 0..CONVOLVER_RAMP_BLOCKS {
         buffer.fill(0.5);
-        process_full_block(&mut initial_chain, &mut buffer, 2);
+        process_full_block(&ctx, &mut initial_chain, &mut buffer, 2);
     }
 
     assert!(
@@ -240,8 +268,7 @@ fn dropping_a_chain_releases_its_convolver_registration() {
     let (ctx, initial_chain) =
         LockfreeDspContext::new(DspContextParameters::default(), 2, 48_000).expect("dsp context");
 
-    // The audio thread retires a chain by handing it to the control thread
-    // (`RetiredAudioResource::Chain`), which frees it here.
+    // Dropping the owning chain clears the convolver registration's liveness flag.
     drop(initial_chain);
 
     let (_replacement_chain, replacement_registration) = ctx

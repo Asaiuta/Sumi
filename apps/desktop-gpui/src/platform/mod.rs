@@ -1,4 +1,6 @@
 //! One foreground owner for native integration. Win32 calls run outside GPUI borrows.
+#[cfg(windows)]
+mod display_request;
 pub mod hotkeys;
 #[cfg(windows)]
 pub mod instance;
@@ -222,6 +224,9 @@ pub fn connect(client: Arc<Client>, cx: &mut App) {
     let mut cover_preview = cx
         .global::<crate::preferences::Preferences>()
         .taskbar_cover_preview;
+    let mut keep_screen_awake = cx
+        .global::<crate::preferences::Preferences>()
+        .keep_screen_awake;
     let mut locale = crate::i18n::Locale::current();
     let preference_sender = sender.clone();
     let preferences = cx.observe_global::<crate::preferences::Preferences>(move |cx| {
@@ -241,6 +246,10 @@ pub fn connect(client: Arc<Client>, cx: &mut App) {
         if next_cover_preview != cover_preview {
             cover_preview = next_cover_preview;
             dirty |= REFRESH_MEDIA | REFRESH_PREVIEW;
+        }
+        if keep_screen_awake != preferences.keep_screen_awake {
+            keep_screen_awake = preferences.keep_screen_awake;
+            dirty |= REFRESH_MEDIA;
         }
         if next != enabled {
             enabled = next;
@@ -376,6 +385,7 @@ pub fn install(
         cx.update(|cx| cx.global_mut::<Controller>().phase = Phase::Ready);
         NativeOwner {
             host,
+            display_request: None,
             main,
             sender: owner_sender,
             refresh_state: owner_refresh,
@@ -402,6 +412,7 @@ pub fn install(
 #[cfg(windows)]
 struct NativeOwner {
     host: native::NativeHost,
+    display_request: Option<display_request::DisplayRequest>,
     main: AnyWindowHandle,
     sender: async_channel::Sender<Message>,
     refresh_state: Arc<RefreshState>,
@@ -513,15 +524,25 @@ impl NativeOwner {
                 taskbar,
                 cx.global::<Controller>().media_generation,
                 preferences.system_media_controls,
+                preferences.keep_screen_awake && playback.playing,
                 playback,
                 artwork,
             ))
         });
 
-        let Some((taskbar, generation, media_enabled, playback, artwork)) = state else {
+        let Some((taskbar, generation, media_enabled, keep_awake, playback, artwork)) = state
+        else {
             return;
         };
 
+        if !keep_awake {
+            self.display_request = None;
+        } else if self.display_request.is_none() {
+            match display_request::DisplayRequest::acquire() {
+                Ok(request) => self.display_request = Some(request),
+                Err(error) => log::warn!("Cannot keep the screen awake during playback: {error}"),
+            }
+        }
         if let Err(error) = self.host.sync_taskbar(taskbar) {
             log::error!("Cannot synchronize taskbar controls: {error:#}");
         }
@@ -780,7 +801,7 @@ impl NativeOwner {
 }
 
 #[cfg(windows)]
-fn playback_liked(client: &Client, playback: &crate::model::Playback) -> bool {
+fn playback_liked(client: &Client, playback: &crate::service_adapter::state::Playback) -> bool {
     match crate::likes::playback_id(playback) {
         Some(crate::selection::TrackRef::Local(id)) => {
             client.likes.snapshot().members.contains(&id)
@@ -800,8 +821,8 @@ fn tray_snapshot(cx: &mut App) -> tray::TrayState {
         title: String::new(),
         playing: false,
         liked: false,
-        repeat: crate::model::RepeatMode::Off,
-        shuffle: crate::model::ShuffleMode::Off,
+        repeat: crate::service_adapter::state::RepeatMode::Off,
+        shuffle: crate::service_adapter::state::ShuffleMode::Off,
         desktop_lyrics: cx
             .global::<crate::preferences::Preferences>()
             .desktop_lyric

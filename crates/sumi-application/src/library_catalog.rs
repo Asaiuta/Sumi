@@ -5,6 +5,7 @@ pub(crate) mod summary;
 mod types;
 
 pub(crate) use query::{project_groups, project_view};
+pub use query::{split_artist_names, track_search_fields, LibraryTrackSearchFields};
 pub(crate) use types::TrackFacts;
 pub use types::{
     LibraryFolderSummaryRecord, LibrarySummaryStatsRecord, LibraryTrackGroupKind,

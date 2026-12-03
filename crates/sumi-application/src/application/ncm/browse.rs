@@ -79,7 +79,7 @@ pub(crate) fn song(value: &Value) -> Option<CatalogTrack> {
         quality_label: song.quality.map(|quality| quality.label().to_owned()),
         provider_metadata: ProviderTrackMetadata::Ncm,
         ncm: Some(NcmTrackDetails {
-            download_max_level: crate::application::downloads::download_ceiling(value),
+            download_max_level: super::parsers::download_ceiling(value),
             vip: value["fee"] == 1,
             cloud: value["cloud"].as_bool().unwrap_or(false),
             alias: song.alias.unwrap_or_default().to_owned(),
@@ -99,9 +99,7 @@ fn artist_reference(value: &Value) -> Option<CollectionReference> {
     (!name.is_empty()).then(|| reference(CollectionKind::Artist, value["id"].as_u64(), name))
 }
 
-fn is_http(url: &str) -> bool {
-    url.starts_with("https://") || url.starts_with("http://")
-}
+use crate::source_policy::looks_like_http_url as is_http;
 
 pub(crate) fn collection(value: &Value, kind: Kind) -> Option<CatalogCollection> {
     let collection_kind = match kind {

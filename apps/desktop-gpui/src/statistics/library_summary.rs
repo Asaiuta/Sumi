@@ -66,15 +66,18 @@ mod tests {
             .into_iter()
             .enumerate()
             .map(|(index, codec)| {
-                let mut track =
-                    crate::model::test_support::track(index as i64, &index.to_string(), "fixture");
+                let mut track = crate::local_catalog::test_support::track(
+                    index as i64,
+                    &index.to_string(),
+                    "fixture",
+                );
                 track.title = Some("fixture".into());
                 track.codec = Some(codec.into());
                 track.duration_secs = Some(30.);
                 track
             })
             .collect();
-        let library = crate::model::test_support::library(tracks, vec![], vec![]);
+        let library = crate::local_catalog::test_support::library(tracks, vec![], vec![]);
         let summary = LibrarySummary::derive(&library);
         assert_eq!(summary.duration_minutes, 4);
         assert_eq!(summary.formats.len(), 4);

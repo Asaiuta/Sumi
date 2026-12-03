@@ -29,7 +29,7 @@ impl MediaSourceAccess {
     }
 
     pub(crate) fn media_location(&self, path: &str) -> Result<MediaLocation, String> {
-        if path.starts_with("http://") || path.starts_with("https://") {
+        if crate::source_policy::looks_like_http_url(path) {
             MediaLocation::http(path).map_err(|error| format!("Invalid remote media URL: {error}"))
         } else {
             Ok(MediaLocation::local(path))

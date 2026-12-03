@@ -5,6 +5,34 @@ use material_colors::{
     hct::Hct,
     quantize::{Quantizer, QuantizerCelebi},
 };
+use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
+
+/// Owned by the artwork decoder. Entries carry only the content digest and
+/// the seed (including a neutral result), never the artwork or rendered pixels.
+#[derive(Default)]
+pub(crate) struct SeedCache {
+    entries: VecDeque<([u8; 32], Option<u32>)>,
+}
+
+impl SeedCache {
+    const CAPACITY: usize = 20;
+
+    pub fn color(&mut self, encoded: &[u8], sample: impl FnOnce() -> Option<u32>) -> Option<u32> {
+        let key = Sha256::digest(encoded).into();
+        let entry = if let Some(index) = self.entries.iter().position(|(stored, _)| *stored == key)
+        {
+            self.entries.remove(index).expect("matched cache index")
+        } else {
+            if self.entries.len() == Self::CAPACITY {
+                self.entries.pop_front();
+            }
+            (key, sample())
+        };
+        self.entries.push_back(entry);
+        entry.1
+    }
+}
 
 #[cfg(test)]
 pub fn from_artwork(bytes: &[u8]) -> anyhow::Result<Option<u32>> {
@@ -95,6 +123,19 @@ fn rgb_value(color: Argb) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn seeds_are_content_keyed_and_neutral_hits_refresh_recency() {
+        let mut cache = SeedCache::default();
+        for i in 0..SeedCache::CAPACITY as u8 {
+            cache.color(&[i], || (i > 0).then_some(u32::from(i)));
+        }
+        assert_eq!(cache.color(&[0], || panic!("neutral hit resampled")), None);
+        cache.color(&[20], || Some(20));
+        assert_eq!(cache.color(&[0], || panic!("recent hit evicted")), None);
+        assert_eq!(cache.color(&[1], || Some(101)), Some(101));
+        assert_eq!(cache.entries.len(), SeedCache::CAPACITY);
+    }
+
     #[test]
     fn monochrome_cover_uses_reference_neutral() {
         assert_eq!(

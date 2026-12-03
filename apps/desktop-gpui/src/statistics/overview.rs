@@ -44,7 +44,7 @@ impl StatisticsView {
                 None,
             ),
             (
-                crate::model::format_bytes(self.library.stats.total_size_bytes),
+                crate::formatting::format_bytes(self.library.stats.total_size_bytes),
                 "",
                 None,
                 crate::tr!("statistics.total_size"),

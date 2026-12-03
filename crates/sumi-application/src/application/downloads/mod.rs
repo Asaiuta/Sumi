@@ -1,10 +1,10 @@
 //! User download settings; independent from opportunistic playback caching.
-use crate::stream_quality::{NcmQuality, QualityPreference};
+use crate::stream_quality::QualityPreference;
 mod admission;
 mod completion;
-pub(crate) mod local_files;
-pub(crate) use admission::{enqueue_downloads, AdmissionTrack, DownloadBatch};
-pub(crate) use local_files::StoredDownloadFile;
+use super::downloaded_files;
+pub(crate) use admission::enqueue_downloads;
+mod actions;
 mod export;
 mod files;
 mod metadata;
@@ -12,23 +12,8 @@ mod network;
 mod settings;
 mod source;
 mod transfer;
-mod types;
 mod worker;
-pub(crate) use files::OwnedFile;
-pub use settings::{
-    DownloadSettings, FileName, FolderScheme, LyricFormat, Overwrite, SettingsChange,
-};
-pub use types::*;
-
-pub(crate) fn download_ceiling(value: &serde_json::Value) -> Option<NcmQuality> {
-    let privilege = value.get("privilege").unwrap_or(value);
-    ["downloadMaxBrLevel", "dlLevel"]
-        .iter()
-        .filter_map(|key| privilege.get(key)?.as_str())
-        .filter_map(|level| NcmQuality::parse(level).map(|quality| (quality.rank(), quality)))
-        .max_by_key(|(rank, _)| *rank)
-        .map(|(_, quality)| quality)
-}
+use crate::download::*;
 
 pub(crate) use worker::{spawn_supervisor, DownloadState};
 
@@ -93,7 +78,7 @@ impl DownloadService {
         state.control.submit(move || {
             let mut settings = owned.download_settings.get();
             if !settings.enabled {
-                return Err(AppError::Conflict("下载功能尚未启用".into()));
+                return Err(AppError::Conflict("Downloads are not enabled".into()));
             }
             if let Some(quality) = quality {
                 settings.quality = quality;
@@ -104,7 +89,7 @@ impl DownloadService {
             let user = owned
                 .app_db
                 .active_ncm_account()
-                .map_err(AppError::Failed)?
+                .map_err(AppError::from)?
                 .map(|a| a.user_id);
             let result = enqueue_downloads(&owned.app_db, tracks, settings, user)?;
             owned.changes.publish(&[Domain::Downloads]);
@@ -161,12 +146,14 @@ impl DownloadService {
                 .app_db
                 .download_job(id)
                 .map_err(AppError::from)?
-                .ok_or_else(|| AppError::NotFound("下载任务不存在".into()))?;
+                .ok_or_else(|| AppError::NotFound("Download task not found".into()))?;
             {
                 let mut active = owned.downloads.active.lock();
                 if let Some(active) = active.as_mut().filter(|a| a.id == id) {
                     if active.committing {
-                        return Err(AppError::Conflict("文件正在完成写入，请稍后重试".into()));
+                        return Err(AppError::Conflict(
+                            "The file is being finalized. Try again shortly".into(),
+                        ));
                     }
                     active.stop = StopIntent::from_action(action)?;
                     active.cancel.cancel();
@@ -190,12 +177,12 @@ impl DownloadService {
                 }
                 IdleAction::Restart => {
                     if !owned.download_settings.get().enabled {
-                        return Err(AppError::Conflict("下载功能尚未启用".into()));
+                        return Err(AppError::Conflict("Downloads are not enabled".into()));
                     }
                     let user = owned
                         .app_db
                         .active_ncm_account()
-                        .map_err(AppError::Failed)?
+                        .map_err(AppError::from)?
                         .map(|a| a.user_id);
                     job.restart(user);
                 }
@@ -223,7 +210,7 @@ impl DownloadService {
         let owned = state.clone();
         state.db_jobs.spawn_blocking(move |cancel| {
             cancel.check()?;
-            Ok(local_files::available_files(&owned.app_db)?
+            Ok(downloaded_files::available_files(&owned.app_db)?
                 .into_iter()
                 .map(|file| file.track_id)
                 .collect())
@@ -251,7 +238,7 @@ pub(crate) fn account_changed(
     let user = state
         .app_db
         .active_ncm_account()
-        .map_err(AppError::Failed)?
+        .map_err(AppError::from)?
         .map(|a| a.user_id);
     state
         .app_db

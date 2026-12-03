@@ -4,15 +4,12 @@ use crate::theme::tokens;
 use crate::{
     assets::{Icon, icon},
     controls::tint,
+    modal::FocusRestore,
     navigation::{Navigate, Route},
     service_adapter::{Client, Command, state::Snapshot},
     theme::*,
 };
-use gpui_kit::{
-    component::input::{InputEvent, InputState},
-    prelude::FluentBuilder,
-    *,
-};
+use gpui_kit::{component::input::InputState, prelude::FluentBuilder, *};
 use std::sync::Arc;
 mod batch;
 mod drag;
@@ -30,17 +27,19 @@ pub(super) struct Tracks {
     active: bool,
     visible: Arc<Vec<usize>>,
     track_index: Arc<crate::track_filter::SearchIndex>,
+    scope: Option<crate::local_catalog::TrackScope>,
+    scope_revision: u64,
+    restriction: Option<crate::track_filter::IndexRestriction>,
     track_filter: Entity<crate::track_filter::TrackFilter>,
     album_layout: Arc<crate::track_filter::album::Layout>,
     _track_filter: Subscription,
     scroll: crate::paged_list::PagedList,
     selection: crate::selection::Selection<i64>,
     row_actions: Entity<crate::list_actions::ListActions>,
-    picker: Entity<crate::playlist_picker::PlaylistPicker>,
     mutation: Option<Task<()>>,
     confirm: Option<batch::PendingConfirmation>,
     confirm_focus: FocusHandle,
-    restore_focus: Option<FocusHandle>,
+    restore_focus: FocusRestore,
     drag: drag::State,
     current_row: Option<usize>,
     search: Entity<InputState>,
@@ -51,7 +50,8 @@ impl EventEmitter<Navigate> for Tracks {}
 impl EventEmitter<Event> for Tracks {}
 impl Tracks {
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let track_filter = cx.new(|_| crate::track_filter::TrackFilter::default());
+        let track_filter = cx.new(|cx| crate::track_filter::TrackFilter::new(window, cx));
+        let search = track_filter.read(cx).input.clone();
         let subscription = cx.subscribe(
             &track_filter,
             |this, filter, _: &crate::track_filter::Changed, cx| {
@@ -64,25 +64,24 @@ impl Tracks {
                 }
             },
         );
-        let search = cx.new(|cx| crate::text_input::localized_state("assets.search", window, cx));
-        let search_subscription = cx.subscribe(&search, |this, _, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.filter_tracks(cx);
+        let search_subscription = cx.subscribe(
+            &track_filter,
+            |this, _, _: &crate::track_filter::QueryChanged, cx| {
                 this.scroll.reset();
                 cx.notify();
-            }
-        });
+            },
+        );
         Self {
-            row_actions: cx
-                .new(|cx| crate::list_actions::ListActions::new(client.clone(), window, cx)),
-            picker: cx
-                .new(|cx| crate::playlist_picker::PlaylistPicker::new(client.clone(), window, cx)),
+            row_actions: cx.new(|cx| crate::list_actions::ListActions::new(client.clone(), cx)),
             snapshot: client.state.snapshot(),
             client,
             route: Route::Library,
             active: true,
             visible: Arc::default(),
             track_index: Arc::default(),
+            scope: None,
+            scope_revision: 0,
+            restriction: None,
             track_filter,
             album_layout: Arc::default(),
             _track_filter: subscription,
@@ -91,7 +90,7 @@ impl Tracks {
             mutation: None,
             confirm: None,
             confirm_focus: cx.focus_handle(),
-            restore_focus: None,
+            restore_focus: FocusRestore::default(),
             drag: Default::default(),
             current_row: None,
             search,
@@ -120,8 +119,10 @@ impl Tracks {
 
     fn clear(&mut self, cx: &mut Context<Self>) {
         self.track_index = Arc::default();
+        self.scope = None;
+        self.restriction = None;
         self.track_filter
-            .update(cx, |filter, cx| filter.configure(Arc::default(), "", cx));
+            .update(cx, |filter, cx| filter.configure(Arc::default(), cx));
         self.playlist = Arc::default();
         self.selection.exit();
         self.drag.auto.stop();
@@ -135,15 +136,24 @@ impl Tracks {
         &mut self,
         snapshot: Arc<Snapshot>,
         index: Arc<crate::track_filter::SearchIndex>,
+        scope: Option<crate::local_catalog::TrackScope>,
+        restriction: Option<crate::track_filter::IndexRestriction>,
         playlist: Arc<super::playlist::source::Snapshot>,
         cx: &mut Context<Self>,
     ) {
         let changed = !Arc::ptr_eq(&self.track_index, &index);
+        let scope_changed = self.scope != scope
+            || !Arc::ptr_eq(&self.snapshot.catalog.library, &snapshot.catalog.library);
+        if scope_changed {
+            self.scope_revision = self.scope_revision.wrapping_add(1);
+        }
         let playing_changed = self.snapshot.playback.media_id != snapshot.playback.media_id;
         self.retain_selection(&snapshot.catalog);
         self.snapshot = snapshot;
         self.playlist = playlist;
-        if changed {
+        self.scope = scope;
+        self.restriction = restriction;
+        if changed || scope_changed {
             // Never interpret old indices against a replaced catalog.
             self.visible = Arc::default();
             self.current_row = None;
@@ -202,10 +212,9 @@ impl Tracks {
 
     /// Mount dialogs at page level so album tabs and empty-list layouts do not
     /// change their lifetime or their containing layout.
-    pub fn overlays(&self, cx: &mut Context<Self>) -> [AnyElement; 3] {
+    pub fn overlays(&self, cx: &mut Context<Self>) -> [AnyElement; 2] {
         [
             self.row_actions.clone().into_any_element(),
-            self.picker.clone().into_any_element(),
             self.deletion_dialog(cx).into_any_element(),
         ]
     }
@@ -250,10 +259,24 @@ impl Tracks {
         self.client.send(Command::EnqueueMedia(ids));
     }
     pub(super) fn filter_tracks(&mut self, cx: &mut Context<Self>) {
-        let query = self.search.read(cx).value().trim().to_lowercase();
         let sort = crate::track_sort::preference(self.sort_scope(), false, cx);
+        let scope_revision = self.scope.as_ref().map(|_| self.scope_revision);
+        let local_album = self
+            .scope
+            .as_ref()
+            .is_some_and(|scope| matches!(scope.route, Route::Album(_)));
         let (visible, album) = self.track_filter.update(cx, |filter, cx| {
-            filter.configure_sorted(self.track_index.clone(), &query, sort, cx);
+            match &self.restriction {
+                Some(restriction) => filter.configure_sorted_with_restriction(
+                    self.track_index.clone(),
+                    sort,
+                    restriction.clone(),
+                    scope_revision,
+                    local_album,
+                    cx,
+                ),
+                _ => filter.configure_sorted(self.track_index.clone(), sort, cx),
+            }
             (filter.visible.clone(), filter.album.clone())
         });
         self.visible = visible;
@@ -307,8 +330,8 @@ impl Tracks {
                     "track-artist",
                     crate::local_track::element_key(track.track_key),
                 ),
-                crate::local_catalog::artist(track).into(),
-                Route::Artist(crate::local_catalog::artist(track).into()),
+                crate::local_catalog::artist_credit(track).into(),
+                Route::Artist(crate::local_catalog::artist_credit(track).into()),
                 cx,
             )
             .into_any_element();
@@ -603,6 +626,7 @@ impl Tracks {
             })
     }
 }
+
 impl Render for Tracks {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.track_list(window, cx)

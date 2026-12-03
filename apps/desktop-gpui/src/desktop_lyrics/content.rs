@@ -1,8 +1,8 @@
 //! The overlay projects the shared lyric snapshot without changing service data.
 use crate::{
-    model::{LyricLine, Playback, Word},
+    lyric_content::{LyricLine, Word},
     preferences::{DesktopAlignment, DesktopLyric, LyricAlignment},
-    service_adapter::Lyrics,
+    service_adapter::{Lyrics, state::Playback},
 };
 use std::{rc::Rc, sync::Arc};
 
@@ -189,12 +189,10 @@ fn items(
                 .unwrap_or(playback.duration)
                 .max(line.time),
         );
-        if line.words.is_empty() && style.auto_timing {
-            line.words.push(Word {
-                text: line.text.clone(),
-                start_time: line.time,
-                end_time: line.end_time.unwrap_or(line.time),
-            });
+        if style.auto_timing
+            && let Some(word) = crate::lyric_content::estimated_word(&line, playback.duration)
+        {
+            line.words.push(word);
         }
         Item {
             key: Key::Line(i),

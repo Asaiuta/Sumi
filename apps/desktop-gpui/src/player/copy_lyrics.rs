@@ -2,8 +2,9 @@
 use crate::theme::tokens;
 use crate::{
     controls::{ActionButton, checkbox, tint},
-    modal::Presentation,
-    model::{LyricLine, Playback},
+    lyric_content::LyricLine,
+    modal::{FocusRestore, Presentation},
+    service_adapter::state::Playback,
     typography::label,
 };
 use gpui_kit::{
@@ -39,7 +40,7 @@ fn text_measure_profile(width: Pixels, scale: f32, constrained: bool) -> TextMea
 pub(super) struct CopyLyrics {
     open: bool,
     focus: FocusHandle,
-    restore: Option<FocusHandle>,
+    restore: FocusRestore,
     selection: Selection,
     scroll: VirtualListScrollHandle,
     sizes: Rc<Vec<Size<Pixels>>>,
@@ -52,7 +53,7 @@ impl CopyLyrics {
         Self {
             open: false,
             focus: cx.focus_handle(),
-            restore: None,
+            restore: FocusRestore::default(),
             selection: Selection::default(),
             scroll: VirtualListScrollHandle::new(),
             sizes: Rc::new(Vec::new()),
@@ -71,16 +72,14 @@ impl CopyLyrics {
         self.selection.reset(playback, lines);
         self.layout = None;
         self.scroll.set_offset(point(px(0.), px(0.)));
-        self.restore = window.focused(cx);
+        self.restore.capture(window, cx);
         self.focus.focus(window, cx);
         self.open = true;
         cx.notify();
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
-        if let Some(focus) = self.restore.take() {
-            focus.focus(window, cx);
-        }
+        self.restore.restore_if_owned_by(&self.focus, window, cx);
         cx.notify();
     }
     fn copy(&self, cx: &mut App) {

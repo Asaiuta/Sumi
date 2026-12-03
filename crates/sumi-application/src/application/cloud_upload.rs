@@ -386,7 +386,7 @@ fn cookie(state: &AppState, account: Account) -> Result<String, AppError> {
     state
         .app_db
         .active_ncm_account()
-        .map_err(AppError::Failed)?
+        .map_err(AppError::from)?
         .filter(|current| {
             u64::try_from(current.user_id) == Ok(account.user) && !current.cookie.trim().is_empty()
         })

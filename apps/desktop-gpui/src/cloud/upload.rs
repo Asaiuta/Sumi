@@ -1,5 +1,4 @@
 //! Upload dialog owns selection, progress subscription, receipts and focus.
-use super::take_focus_if_owned;
 use crate::{
     assets::Icon,
     controls::{ActionButton, tint},
@@ -46,8 +45,7 @@ pub(super) struct UploadDialog {
     snapshot: Snapshot,
     operation_error: Option<Message>,
     focus: FocusHandle,
-    restore: Option<FocusHandle>,
-    pending_restore: Option<FocusHandle>,
+    restore: crate::modal::FocusRestore,
     scroll: UniformListScrollHandle,
     updates: Option<Task<()>>,
     operation: Option<Task<()>>,
@@ -62,8 +60,7 @@ impl UploadDialog {
             snapshot: Snapshot::default(),
             operation_error: None,
             focus: cx.focus_handle(),
-            restore: None,
-            pending_restore: None,
+            restore: crate::modal::FocusRestore::default(),
             scroll: UniformListScrollHandle::new(),
             updates: None,
             operation: None,
@@ -82,11 +79,6 @@ impl UploadDialog {
         self.operation = None;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
-    #[cfg(all(windows, feature = "native-probe"))]
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open {
             return;
@@ -99,8 +91,9 @@ impl UploadDialog {
             );
             return;
         }
-        self.restore_pending_focus(window, cx);
-        self.restore = window.focused(cx);
+        self.restore
+            .restore_pending_if_owned_by(&self.focus, window, cx);
+        self.restore.capture(window, cx);
         self.open = true;
         window.focus(&self.focus, cx);
         self.operation_error = None;
@@ -108,33 +101,19 @@ impl UploadDialog {
         cx.notify();
     }
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let restore =
-            take_focus_if_owned(&mut self.restore, self.focus.contains_focused(window, cx));
         self.open = false;
         self.updates = None;
         self.picker = None;
-        self.pending_restore = None;
-        if let Some(focus) = restore {
-            window.focus(&focus, cx);
-        }
+        self.restore.restore_if_owned_by(&self.focus, window, cx);
+        self.restore.clear_pending();
         cx.notify();
     }
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
         self.open = false;
         self.updates = None;
         self.picker = None;
-        if let Some(restore) = self.restore.take() {
-            self.pending_restore = Some(restore);
-        }
+        self.restore.defer();
         cx.notify();
-    }
-    fn restore_pending_focus(&mut self, window: &mut Window, cx: &mut App) {
-        if let Some(restore) = take_focus_if_owned(
-            &mut self.pending_restore,
-            self.focus.contains_focused(window, cx),
-        ) {
-            window.focus(&restore, cx);
-        }
     }
     fn refresh(&mut self) -> bool {
         let Some(account) = self.account else {
@@ -394,7 +373,7 @@ impl UploadDialog {
             UploadState::Cancelled => crate::tr!("cloud.upload.cancelled").to_string(),
         };
         let status = if row.size > 0 {
-            format!("{status} · {}", crate::model::format_bytes(row.size))
+            format!("{status} · {}", crate::formatting::format_bytes(row.size))
         } else {
             status
         };
@@ -493,7 +472,8 @@ impl UploadDialog {
 
 impl Render for UploadDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.restore_pending_focus(window, cx);
+        self.restore
+            .restore_pending_if_owned_by(&self.focus, window, cx);
         div().absolute().child(self.dialog(window, cx))
     }
 }
@@ -593,3 +573,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(windows, feature = "native-probe"))]
+pub(in crate::cloud) mod probe;

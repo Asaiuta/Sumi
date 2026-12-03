@@ -1,3 +1,4 @@
+use crate::application::transfer_client::{host as normalized_host, https as secure_https};
 use crate::application::AppError;
 use reqwest::Url;
 
@@ -69,20 +70,6 @@ pub(crate) fn validate_stream_cdn_url(url: &Url) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-fn secure_https(url: &Url) -> bool {
-    url.scheme() == "https"
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.port_or_known_default() == Some(443)
-}
-
-fn normalized_host(url: &Url) -> String {
-    url.host_str()
-        .unwrap_or_default()
-        .trim_end_matches('.')
-        .to_ascii_lowercase()
 }
 
 fn domain_matches(host: &str, domain: &str) -> bool {

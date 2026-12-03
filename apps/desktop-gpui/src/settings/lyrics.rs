@@ -212,6 +212,14 @@ impl SettingsView {
             [
                 alignment,
                 self.toggle(
+                    "main-auto-timing",
+                    settings::MAIN_AUTO_TIMING,
+                    |p| p.lyrics.auto_timing,
+                    |p, v| p.lyrics.auto_timing = v,
+                    window,
+                    cx,
+                ),
+                self.toggle(
                     "lyric-scale",
                     settings::LYRIC_SCALE,
                     |p| p.lyrics.scale,
@@ -292,6 +300,8 @@ impl SettingsView {
 }
 
 describe_settings! {
+    MAIN_AUTO_TIMING = Setting::text(Category::Lyrics, "settings.main_auto_timing", "settings.main_auto_timing_help").with_status(Status::Beta);
+
     ADAPTIVE_FONT_SIZE = Setting::text(
         Category::Lyrics,
         "settings.adaptive_font_size",

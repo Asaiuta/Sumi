@@ -25,11 +25,13 @@ fn main() {
     let args = std::env::args().collect::<Vec<_>>();
     let quick = args.iter().any(|arg| arg == "--quick");
     let heavy = args.iter().any(|arg| arg == "--heavy");
-    let (gate_mode, gate_spec, gate_self_test) =
-        bench_gate::parse_args(&args).unwrap_or_else(|error| {
-            eprintln!("{error}");
-            std::process::exit(2);
-        });
+    let gate_args = bench_gate::parse_args(&args).unwrap_or_else(|error| {
+        eprintln!("{error}");
+        std::process::exit(2);
+    });
+    let gate_mode = gate_args.mode;
+    let gate_spec = gate_args.gate_spec;
+    let gate_self_test = gate_args.gate_self_test;
     if gate_self_test {
         bench_gate::gate_self_test().expect("gate self-test failed");
         println!("bench_gate self_test=passed");

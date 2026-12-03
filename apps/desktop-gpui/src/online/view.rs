@@ -215,7 +215,7 @@ impl OnlineView {
         if duration > 0. {
             fields.push((
                 Icon::Hourglass,
-                crate::tf!("library.about", a0 = crate::model::timestamp(duration)),
+                crate::tf!("library.about", a0 = crate::formatting::timestamp(duration)),
             ));
         }
         let description = (!artist).then(|| {
@@ -237,7 +237,7 @@ impl OnlineView {
                         .as_ref()
                         .is_some_and(|d| !d.description.is_empty())
                     {
-                        this.description_restore = window.focused(cx);
+                        this.description_restore.capture(window, cx);
                         this.description_open = true;
                         window.focus(&this.description_focus, cx);
                         cx.notify();
@@ -542,9 +542,11 @@ impl OnlineView {
             .request_close(move |_, window, cx| {
                 let _ = view.update(cx, |this, cx| {
                     this.description_open = false;
-                    if let Some(focus) = this.description_restore.take() {
-                        window.focus(&focus, cx);
-                    }
+                    this.description_restore.restore_if_owned_by(
+                        &this.description_focus,
+                        window,
+                        cx,
+                    );
                     cx.notify();
                 });
             })
@@ -608,7 +610,6 @@ impl Render for OnlineView {
             .child(self.row_actions.clone())
             .child(self.body(window, cx))
             .child(self.description(window, cx))
-            .child(self.picker.clone())
             .child(self.editor.clone())
     }
 }

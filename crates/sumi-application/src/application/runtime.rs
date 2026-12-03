@@ -43,10 +43,6 @@ impl AppServices {
         }
     }
 
-    pub fn effects(&self) -> super::effects::EffectService {
-        super::effects::EffectService::new(self.clone())
-    }
-
     pub fn assets(&self) -> super::assets::AssetService {
         super::assets::AssetService::new(self.clone())
     }
@@ -420,7 +416,7 @@ impl Owned {
             failure.get_or_insert(AppError::Failed(error));
         }
         if let Err(error) = playback::listening::finish(&self.state) {
-            failure.get_or_insert(AppError::Failed(error));
+            failure.get_or_insert(AppError::from(error));
         }
         failure.map_or(Ok(()), Err)
     }

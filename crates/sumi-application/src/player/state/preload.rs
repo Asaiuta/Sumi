@@ -49,7 +49,7 @@ impl SharedState {
             && self.gapless_published_generation() == generation
             && expected_entry.is_none_or(|(path, entry_id)| {
                 self.current_queue_entry_id() == Some(entry_id)
-                    && self.current_track_path.read().as_deref() == Some(path)
+                    && self.track_identity().current_path.as_deref() == Some(path)
             })
     }
 
@@ -114,13 +114,16 @@ impl SharedState {
         self.preload.pending_file_path.write().take();
         let previous_entry_id = self.current_queue_entry_id();
         let next_entry_id = self.take_pending_queue_entry_id();
-        if let Some(metadata) = self.pending_metadata.write().take() {
-            *self.track_metadata.write() = metadata;
+        {
+            let mut current = self.identity.write();
+            if let Some(metadata) = self.pending_metadata.write().take() {
+                current.metadata = metadata;
+            }
+            current.cached_loudness = self.pending_cached_loudness.write().take();
+            current.file_path = Some(next_path.clone());
+            current.current_path = Some(next_path);
+            self.set_current_queue_entry_id(next_entry_id);
         }
-        *self.current_cached_loudness.write() = self.pending_cached_loudness.write().take();
-        *self.file_path.write() = Some(next_path.clone());
-        *self.current_track_path.write() = Some(next_path);
-        self.set_current_queue_entry_id(next_entry_id);
 
         Published(GaplessTrackPublication {
             previous_entry_id,

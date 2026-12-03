@@ -8,7 +8,7 @@ mod view;
 
 use crate::{
     latest_request::LatestRequest,
-    model::Library,
+    local_catalog::Library,
     navigation::{Navigate, Route},
     service_adapter::{Client, Command},
 };
@@ -79,7 +79,7 @@ impl StatisticsView {
         Self {
             client,
             active: false,
-            library: Arc::new(crate::model::empty_library()),
+            library: Arc::new(crate::local_catalog::empty_library()),
             summary: Default::default(),
             derivations: Default::default(),
             derivation: None,
@@ -131,7 +131,7 @@ impl StatisticsView {
             self.load(cx);
         } else {
             self.derivations.invalidate();
-            self.library = Arc::new(crate::model::empty_library());
+            self.library = Arc::new(crate::local_catalog::empty_library());
             self.summary = Default::default();
         }
     }

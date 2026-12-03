@@ -1,6 +1,6 @@
 //! Application-level online settings (NetEase Cloud Music resolve/cache).
 //!
-//! Deliberately separate from `EngineSettings` / `AudioSettingsValues`, which map
+//! Deliberately separate from `EngineSettings`, which map
 //! to the audio-engine-core DSP config (a git dependency). These knobs are app
 //! concerns — online audio cache, quality fallback, trial playback — so they
 //! live in their own JSON file and manager.
@@ -19,6 +19,7 @@ pub struct OnlineSettings {
     /// Allow playing trial-only (grey) previews instead of treating them as
     /// unavailable.
     pub allow_trial_playback: bool,
+    pub ncm_scrobble_enabled: bool,
     /// Quality tier used when a resolve request does not specify one.
     pub default_level: String,
 }
@@ -30,6 +31,7 @@ impl Default for OnlineSettings {
             cache_max_bytes: audio_cache::DEFAULT_NCM_AUDIO_CACHE_MAX_BYTES,
             quality_fallback_enabled: true,
             allow_trial_playback: false,
+            ncm_scrobble_enabled: true,
             default_level: "exhigh".to_string(),
         }
     }
@@ -62,9 +64,9 @@ impl OnlineService {
             .submit(move || Ok(owned.online.online_settings.get()))
     }
 
-    pub fn save_settings(
+    pub fn change_settings(
         &self,
-        settings: OnlineSettings,
+        edit: impl FnOnce(&mut OnlineSettings) + Send + 'static,
     ) -> Result<Ticket<OnlineSettings>, AppError> {
         let state = self.0.state()?;
         let owned = state.clone();
@@ -72,16 +74,32 @@ impl OnlineService {
             let saved = owned
                 .online
                 .online_settings
-                .update(settings, |settings| {
-                    owned
-                        .online
-                        .ncm_audio_cache
-                        .set_config(settings.cache_enabled, settings.cache_max_bytes);
-                })
+                .change(
+                    |next| {
+                        edit(next);
+                        Ok(())
+                    },
+                    |settings| {
+                        owned
+                            .online
+                            .ncm_audio_cache
+                            .set_config(settings.cache_enabled, settings.cache_max_bytes);
+                        if !settings.ncm_scrobble_enabled {
+                            owned.playback.ncm_scrobble.lock().discard_sessions();
+                        }
+                    },
+                )
                 .map_err(AppError::Failed)?;
             owned.changes.publish(&[Domain::Providers]);
             Ok(saved)
         })
+    }
+
+    pub fn save_settings(
+        &self,
+        settings: OnlineSettings,
+    ) -> Result<Ticket<OnlineSettings>, AppError> {
+        self.change_settings(move |next| *next = settings)
     }
 }
 
@@ -96,6 +114,32 @@ mod tests {
         assert!(s.quality_fallback_enabled);
         assert!(!s.allow_trial_playback);
         assert_eq!(s.default_level, "exhigh");
+    }
+
+    #[test]
+    fn ordered_field_changes_preserve_quality_and_revoke_old_scrobbles() {
+        let (state, path) =
+            super::super::test_support::playback_test_state("online-settings-change");
+        let service = AppServices::from_state(&state).online();
+        let generation = state.playback.ncm_scrobble.lock().generation;
+        let first = service
+            .change_settings(|s| s.ncm_scrobble_enabled = false)
+            .unwrap();
+        let next = service
+            .change_settings(|s| s.default_level = "lossless".into())
+            .unwrap();
+        assert!(!first.blocking_result().unwrap().ncm_scrobble_enabled);
+        let saved = next.blocking_result().unwrap();
+        assert_eq!(saved.default_level, "lossless");
+        assert!(!saved.ncm_scrobble_enabled);
+        service
+            .change_settings(|s| s.ncm_scrobble_enabled = true)
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        assert_ne!(state.playback.ncm_scrobble.lock().generation, generation);
+        drop(state);
+        let _ = std::fs::remove_dir_all(path);
     }
 
     #[test]
@@ -139,6 +183,7 @@ mod tests {
         let partial = serde_json::json!({ "allow_trial_playback": true }).to_string();
         let parsed: OnlineSettings = serde_json::from_str(&partial).unwrap();
         assert!(parsed.allow_trial_playback);
+        assert!(parsed.ncm_scrobble_enabled);
         assert!(parsed.cache_enabled); // defaulted
         assert_eq!(parsed.default_level, "exhigh"); // defaulted
     }

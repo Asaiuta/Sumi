@@ -1,5 +1,5 @@
 //! Recent tracks keep provider identity even when a signed playback URL expires.
-use crate::{model::Playback, service_adapter::Client};
+use crate::service_adapter::{Client, state::Playback};
 use anyhow::Result;
 use serde::Deserialize;
 

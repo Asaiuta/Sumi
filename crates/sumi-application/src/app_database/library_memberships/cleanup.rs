@@ -1,7 +1,7 @@
 use rusqlite::Connection;
 use std::collections::HashSet;
 
-use super::{media_id_for_path, now_epoch_secs_i64, LibraryCleanupReport};
+use super::{media_id_for_path, now_epoch_secs_i64, DbError, DbResult, LibraryCleanupReport};
 
 mod stages;
 use stages::{
@@ -16,7 +16,7 @@ pub(in crate::app_database) struct LibraryCleanupTarget {
 pub(in crate::app_database) fn cleanup_media_targets_tx(
     conn: &Connection,
     targets: &[LibraryCleanupTarget],
-) -> Result<LibraryCleanupReport, String> {
+) -> DbResult<LibraryCleanupReport> {
     let mut unique_targets = Vec::with_capacity(targets.len());
     let mut seen_targets = HashSet::new();
     for target in targets {
@@ -60,7 +60,7 @@ pub(in crate::app_database) fn cleanup_media_targets_tx(
         ) WITHOUT ROWID;
         "#,
     )
-    .map_err(|error| format!("Failed to create library cleanup staging tables: {error}"))?;
+    .map_err(|error| DbError::sqlite("create library cleanup staging tables", error))?;
 
     let removed_session_ids = stage_cleanup_dependencies(conn, &unique_targets)?;
     remove_cleanup_playback_dependents(conn, &mut report, removed_session_ids)?;
@@ -76,12 +76,12 @@ pub(in crate::app_database) fn cleanup_media_targets_tx(
         DROP TABLE temp.library_cleanup_identities;
         "#,
     )
-    .map_err(|error| format!("Failed to remove library cleanup staging tables: {error}"))?;
+    .map_err(|error| DbError::sqlite("remove library cleanup staging tables", error))?;
 
     Ok(report)
 }
-fn cleanup_execute(conn: &Connection, sql: &str, context: &str) -> Result<u64, String> {
+fn cleanup_execute(conn: &Connection, sql: &str, context: &'static str) -> DbResult<u64> {
     conn.execute(sql, [])
         .map(|changed| changed as u64)
-        .map_err(|error| format!("{context}: {error}"))
+        .map_err(|error| DbError::sqlite(context, error))
 }

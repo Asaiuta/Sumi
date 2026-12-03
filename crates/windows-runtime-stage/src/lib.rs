@@ -66,11 +66,7 @@ pub fn profile_stage_plan(target_dir: &Path, profile: &str) -> StagePlan {
     let profile_dir = target_dir.join(profile);
     StagePlan {
         search_dirs: default_search_dirs(target_dir, &profile_dir),
-        destinations: vec![
-            profile_dir.clone(),
-            profile_dir.join("deps"),
-            profile_dir.join("sidecar-runtime"),
-        ],
+        destinations: vec![profile_dir.clone(), profile_dir.join("deps")],
     }
 }
 
@@ -420,7 +416,7 @@ fn pe_import_dll_names(path: &Path) -> Result<Vec<String>, StageError> {
             return Err(StageError::message(format!(
                 "unsupported PE optional-header magic {magic:#x} in {}",
                 path.display()
-            )))
+            )));
         }
     };
     if data.len() < data_directory_offset + 16 {

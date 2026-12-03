@@ -403,16 +403,19 @@
         "2026-11-28 compact 1000x700/96DPI/light static paired subset passed 6/6: menu, timer disabled420x300, AB empty440x370, EQ flat enabled/disabled/preset popup; EQ extra46px mode row remains intentional; exact report and excluded failures: .trellis/research/11-12-playback-toolbox/research/closeout-20261128.md; candidate0ed231d4, reference/native exits0, no orphan processes",
         "2026-11-28 OS-injected input subset passed4/4: track-preview and demonstrated thumb-drag cancel on genuine foreground transfer before TTL, late move/up never persist and fresh gesture commits once; UIA single Tab enters dialog close button; system Escape closes EQ; native05/06 exits0, stderr0, no orphans; human hardware/full focus/UIA remain open",
         "session-only playback speed: 0.5x-2x, independent +/-12 semitones and tape mode; bounded production worker, source-clock mapping, ordered service and desired/effective/failure readback",
-        "440px speed dialog, six presets, release-to-commit sliders, cancel restoration, reset, clickable bar/full labels and output information; pacing-20261127 records 1160 test passes, callback90/90, hardware45/45, qualified device36/36, exclusive controls6/6, shared/exclusive AB/seek/next and scoped UI/clocks/restart reset acceptance"
+        "440px speed dialog, six presets, release-to-commit sliders, cancel restoration, reset, clickable bar/full labels and output information; pacing-20261127 records 1160 test passes, callback90/90, hardware45/45, qualified device36/36, exclusive controls6/6, shared/exclusive AB/seek/next and scoped UI/clocks/restart reset acceptance",
+        "2026-12-02 current release/native-probe candidate 80b0a71e8a71a1d54fd3d52a8201dc2309be2056539dc2054c051ef82efd0040: full-player 10-state native/reference pairs pass at 96%, 125%, and 150%; 125%/150% use injected WM_DPICHANGED, not physical monitor switching; owned-HWND/UIA MenuItemControl hits and natural exit0 verified",
+        "2026-12-02 compact 96-DPI output, AB enabled/edit, and timer enabled/update 5/5 paired states pass; compact 125%/150% 5/5 each pass native operation/state capture only, without paired references",
+        "2026-12-02 hide/show restoration passes for output, EQ, AB, and timer (4/4); menu-open/EQ-open/EQ-close sampled 16 frames each with 4/4/3 unique frame hashes; this is sampling evidence, not complete motion acceptance"
       ],
       "remaining": [
-        "native input and remaining paired states: compact output/AB-enabled/timer-enabled and other unlisted states, full-player layout, dark/other DPI and motion; normal light enabled/disabled/preset and the six compact static items explicitly listed above are already accepted and must not be requeued",
+        "paired visual scope closed for full-player 10-state matrices at 96%, 125%, and 150%, plus compact 96-DPI output/AB-enabled/AB-edit/timer-enabled/timer-update; compact 125%/150% still lack paired references, as do other unlisted states, themes and DPI values",
         "cover menu backdrop blur and saturation",
-        "EQ human physical input and remaining focus/UIA matrix; OS-injected real-foreground cancellation/late-input and single Tab/Escape subset already passed on2026-11-28; complete callback performance and audible headroom remain open; existing12 steady-state samples are descriptive only; nonlinear IIR/FIR preamp placement differs",
+        "EQ physical input and complete focus/UIA matrix remain open; OS-injected genuine-focus cancellation/late-input and single Tab/Escape subset passed on 2026-11-28; strict callback deadline gate remains open after two repeat misses, and audible headroom/full performance are unverified; existing 12 steady-state samples are descriptive only; nonlinear IIR/FIR preamp placement differs",
         "directed native gesture follow-up passed: inactive cancels track preview before TTL, demonstrated thumb drag cancels, late hover/up do not persist, fresh edit commits once; p2-gesture-validation.md records 15 chained receipts and 14 PNGs; this is not physical or UIA acceptance",
         "fresh initial EQ-enabled state differs: installed reference false, current native fixture true; no configuration-default or legacy missing-field migration change made by the visual acceptance; prior failed onboarding capture remains in p2-reference-20261116",
-        "AB old run04 preview4:12/commit23:33 remains retained failure evidence; corrected shared drag boundary passes new bounded same-location reproduction, without proving the original cause; other paired states, physical/focus/UIA, audible transitions and full performance stay open",
-        "sleep timer disabled420x300 and enabled420x370 frames match installed reference at96DPI/light, including16px/24px countdown; run03 normal Quit and11 receipts/10 PNG hash audit passed; other paired states, physical/focus/UIA/listening/full performance remain open",
+        "AB old run04 preview4:12/commit23:33 remains retained failure evidence; corrected shared drag boundary passes new bounded same-location reproduction, without proving the original cause; other physical/focus/UIA, audible transitions and full performance remain open; additional paired visual states and precise DPI scope are listed in visual-acceptance-20261202.md",
+        "sleep timer disabled/enabled frames match installed reference at 96 DPI/light; run03 normal Quit and 11 receipts/10 PNG hash audit passed; 2026-12-02 added 96/125/150 full-player and compact96 paired states, with remaining DPI/theme, physical/focus/UIA, listening and full-performance gates kept open",
         "playback speed frozen task gates passed in pacing-20261127; broader listening, full theme/DPI/physical input and remote Windows CI remain outside local acceptance"
       ]
     },
@@ -422,6 +425,8 @@
       "visual": "partial",
       "behavior": "partial",
       "implemented_behaviors": [
+        "persistent Classic, Full Cover, Full Lyrics and Apple modes in Appearance and the full-player toolbar, with legacy fullscreen_cover migration",
+        "Full Lyrics centers the shared track header above timed lyrics. Apple mode uses the SPlayer-Next 1.2.1 artwork column, transport glyphs, inline volume, and paired lyric and queue toggles. Both modes retain playback controls with the queue open",
         "opt-in GPUI spectrum consumes sample-rate-coherent 256-bin monitor frames only while visible and playing; fixed buffers, 60Hz timer, paused freeze and reduced-motion gate",
         "SPlayer-Next geometry and processing: 80-2000Hz mirrored/reversed bands, variable bar width, time-based smoothing, edge fade and 0.15/0.65 opacity transition",
         "music-spectrum Beta settings with persisted enable, bar-width and reverse preferences; five focused numeric/geometry tests including oversampled bilateral neighborhoods",
@@ -544,20 +549,22 @@
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
-      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "evidence": "tmp/gpui-rewrite/continuation-qa, tmp/settings-controls-20261202/131005/result.json",
       "remaining": [
-        "network/services, AI model management and MCP reference extensions, download, plugins and other categories",
+        "provider integrations, AI model management, unimplemented player and lyrics modes, plugins and other categories",
         "complete settings modes and physical shortcut/IME matrix",
         "expanded motion and DPI acceptance"
       ],
       "implemented_behaviors": [
         "confirmed audio and online snapshots with busy disabling and failure retention",
         "single-field audio revision commits and exclusive-mode confirmation",
-        "online quality and trial controls preserve unrelated document fields",
+        "ordered single-field online preference changes for playback quality, trial playback, listening reports and cache",
+        "SPlayer-Next a8716df8 existing-category audit: 118 read-only destinations with group reasons and searchable availability",
+        "Beta controls for playback bar lyric mode, NetEase preferred quality, full-player source label and estimated lyric highlights, Windows display request during playback, NetEase scrobbling, in-page filter shortcut and WebDAV connection tests before saving",
         "actual output devices, normalization and preload apply status",
         "250ms settings navigation color transitions",
         "typed remappable application shortcuts and conflict rejection",
-        "portable v2 settings backup, v1 import, restart-time restore/reset and double-confirmed profile clear",
+        "portable v2 settings backup including earlier v2 online preferences, restart-time restore/reset and double-confirmed profile clear",
         "separate persisted normal/maximized window geometry",
         "real cache enable/capacity with failure retention",
         "on-demand cache usage for provider audio, online lyrics and resampled audio, with confirmed per-category and full clear (tmp/cache-maintenance)",

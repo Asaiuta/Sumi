@@ -7,8 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 use sumi_application::{
-    application::cache::clear_offline,
-    runtime::{FILE_ONLINE_SETTINGS, RuntimePaths},
+    application::{cache::clear_offline, maintenance},
+    runtime::RuntimePaths,
 };
 
 const PENDING: &str = "pending-maintenance.json";
@@ -168,22 +168,10 @@ pub fn prepare(paths: &mut RuntimePaths) -> Result<()> {
             }
         }
         Action::ResetSettings | Action::ClearData => {
-            for path in [
-                &paths.settings_path,
-                &data.join(FILE_ONLINE_SETTINGS),
-                &data.join("preferences.json"),
-            ] {
-                remove_file(path)?;
-            }
+            maintenance::reset_settings(paths)?;
+            remove_file(&data.join("preferences.json"))?;
             if matches!(action, Action::ClearData) {
-                clear_offline(&paths.cache_dir)?;
-                for database in [&paths.app_db_path, &paths.loudness_db_path] {
-                    for suffix in ["-wal", "-shm", "-journal", ""] {
-                        let mut name = database.as_os_str().to_os_string();
-                        name.push(suffix);
-                        remove_file(Path::new(&name))?;
-                    }
-                }
+                maintenance::clear_profile_data(paths)?;
                 for name in ["search-history.json", "window.json", LOCATION] {
                     remove_file(&data.join(name))?;
                 }
@@ -191,12 +179,6 @@ pub fn prepare(paths: &mut RuntimePaths) -> Result<()> {
                     remove_file(&paths.cache_dir.join(OWNER))?;
                 }
                 paths.cache_dir = paths.app_data_dir.join("cache");
-                let covers = &paths.cover_cache_dir;
-                if covers.try_exists()? {
-                    directory(&paths.cache_dir)?;
-                    directory(covers)?;
-                    fs::remove_dir_all(covers)?;
-                }
             }
         }
     }
@@ -207,6 +189,7 @@ pub fn prepare(paths: &mut RuntimePaths) -> Result<()> {
 mod tests {
     use super::*;
     use crate::preferences::Preferences;
+    use sumi_application::runtime::FILE_ONLINE_SETTINGS;
     use sumi_application::{application::online::OnlineSettings, config::EngineSettings};
 
     fn fixture() -> (PathBuf, RuntimePaths) {

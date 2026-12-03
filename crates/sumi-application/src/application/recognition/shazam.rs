@@ -4,10 +4,7 @@ use base64::Engine;
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use serde_json::json;
-use std::{
-    sync::OnceLock,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SHAZAM_TIMEOUT: Duration = Duration::from_secs(10);
 const SHAZAM_ENDPOINT: &str = "https://amp.shazam.com/discovery/v5/en/US/android/-/tag";
@@ -52,17 +49,24 @@ pub(super) async fn identify(
     signature: &[u8],
     sample_count: usize,
 ) -> Result<Option<Match>, AppError> {
-    shazam_match_at(SHAZAM_ENDPOINT, signature, sample_count).await
+    shazam_match_at(
+        http::http_client(),
+        SHAZAM_ENDPOINT,
+        signature,
+        sample_count,
+    )
+    .await
 }
 
 async fn shazam_match_at(
+    client: &Client,
     endpoint: &str,
     signature: &[u8],
     sample_count: usize,
 ) -> Result<Option<Match>, AppError> {
     let body = shazam_request_body(signature, sample_count);
     let url = format!("{endpoint}/{}/{}", request_id(), request_id());
-    let response = shazam_client()
+    let response = client
         .post(url)
         .query(&[
             ("sync", "true"),
@@ -138,11 +142,6 @@ fn parse_shazam_track(track: Option<ShazamTrack>) -> Result<Option<Match>, AppEr
     }))
 }
 
-fn shazam_client() -> &'static Client {
-    static CLIENT: OnceLock<Client> = OnceLock::new();
-    CLIENT.get_or_init(Client::new)
-}
-
 fn request_id() -> String {
     let id = hex::encode_upper(rand::random::<[u8; 16]>());
     format!(
@@ -198,10 +197,15 @@ mod tests {
     async fn recognition_posts_the_signature_without_cookies() {
         let response = r#"{"track":{"title":"Dreaming Again","subtitle":"Aurora"}}"#;
         let (endpoint, server) = serve_http_once(200, response);
-        let matched = shazam_match_at(&endpoint, &[1, 2, 3], 48_000)
-            .await
-            .unwrap()
-            .unwrap();
+        let matched = shazam_match_at(
+            &reqwest::Client::builder().no_proxy().build().unwrap(),
+            &endpoint,
+            &[1, 2, 3],
+            48_000,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         let request = String::from_utf8(server.join().unwrap()).unwrap();
         assert!(request.starts_with("POST /fixture/"));
         assert!(!request.to_ascii_lowercase().contains("\r\ncookie:"));
@@ -213,7 +217,13 @@ mod tests {
     async fn rate_limit_is_preserved_as_a_typed_error() {
         let (endpoint, server) = serve_http_once(429, "{}");
         assert!(matches!(
-            shazam_match_at(&endpoint, &[1, 2, 3], 48_000).await,
+            shazam_match_at(
+                &reqwest::Client::builder().no_proxy().build().unwrap(),
+                &endpoint,
+                &[1, 2, 3],
+                48_000
+            )
+            .await,
             Err(AppError::RateLimited(_))
         ));
         let _ = server.join().unwrap();
@@ -222,15 +232,26 @@ mod tests {
     #[tokio::test]
     async fn no_match_and_malformed_track_have_distinct_results() {
         let (endpoint, server) = serve_http_once(200, "{\"track\":null}");
-        assert!(shazam_match_at(&endpoint, &[1], 48_000)
-            .await
-            .unwrap()
-            .is_none());
+        assert!(shazam_match_at(
+            &reqwest::Client::builder().no_proxy().build().unwrap(),
+            &endpoint,
+            &[1],
+            48_000
+        )
+        .await
+        .unwrap()
+        .is_none());
         let _ = server.join().unwrap();
 
         let (endpoint, server) = serve_http_once(200, "{\"track\":{\"subtitle\":\"Artist\"}}");
         assert!(matches!(
-            shazam_match_at(&endpoint, &[1], 48_000).await,
+            shazam_match_at(
+                &reqwest::Client::builder().no_proxy().build().unwrap(),
+                &endpoint,
+                &[1],
+                48_000
+            )
+            .await,
             Err(AppError::Upstream(_))
         ));
         let _ = server.join().unwrap();
@@ -240,7 +261,7 @@ mod tests {
     async fn server_errors_are_reported_without_parsing_an_error_body() {
         let (endpoint, server) = serve_http_once(503, "not-json");
         assert!(matches!(
-            shazam_match_at(&endpoint, &[1], 48_000).await,
+            shazam_match_at(&reqwest::Client::builder().no_proxy().build().unwrap(), &endpoint, &[1], 48_000).await,
             Err(AppError::Upstream(message)) if message.contains("503")
         ));
         let _ = server.join().unwrap();

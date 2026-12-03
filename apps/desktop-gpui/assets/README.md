@@ -39,6 +39,13 @@ License sources:
 - https://github.com/lucide-icons/lucide/blob/main/LICENSE
 - https://github.com/google/fonts/blob/main/ofl/poppins/OFL.txt
 
+## Full-player layout assets from SPlayer-Next 1.2.1
+
+The Apple Music controls use the original `am-*.svg` and `lossless.svg` files from
+`src/assets/icons/` at upstream revision `a8716df8`. The layout selector uses
+the Lucide `layout-template` geometry from that checkout. Both sets use the
+licenses listed above.
+
 ## Historical AudioPlayer assets
 
 `artist.jpg` is decoded byte-for-byte from the installed Next 1.2.0

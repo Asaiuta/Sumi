@@ -2,7 +2,7 @@ use super::{Change, Changed, Sources};
 use crate::theme::tokens;
 use crate::{
     controls::ActionButton,
-    modal::Presentation,
+    modal::{FocusRestore, Presentation},
     text_input::{FieldSurface, TextInput},
     typography::label,
 };
@@ -17,11 +17,13 @@ use sumi_application::application::webdav::{SaveSource, WebDavSourceRecord};
 pub struct SourceEditor {
     model: Entity<Sources>,
     open: bool,
+    connection_test: Option<Task<()>>,
+    test_result: Option<bool>,
     key: String,
     deleting: Option<WebDavSourceRecord>,
     fields: [Entity<InputState>; 4],
     focus: FocusHandle,
-    restore: Option<FocusHandle>,
+    restore: FocusRestore,
     _subscriptions: Vec<Subscription>,
 }
 impl SourceEditor {
@@ -44,8 +46,9 @@ impl SourceEditor {
         let mut subscriptions = fields
             .iter()
             .map(|field| {
-                cx.subscribe(field, |_, _, event, cx| {
+                cx.subscribe(field, |this, _, event, cx| {
                     if matches!(event, InputEvent::Change) {
+                        this.test_result = None;
                         cx.notify();
                     }
                 })
@@ -64,11 +67,13 @@ impl SourceEditor {
         Self {
             model,
             open: false,
+            connection_test: None,
+            test_result: None,
             key: String::new(),
             deleting: None,
             fields,
             focus: cx.focus_handle(),
-            restore: None,
+            restore: FocusRestore::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -81,18 +86,18 @@ impl SourceEditor {
             field.update(cx, |s, cx| s.set_value("", window, cx));
         }
         self.model.update(cx, |model, _| model.error = None);
-        self.restore = window.focused(cx);
+        self.restore.capture(window, cx);
         self.open = true;
         window.focus(&self.fields[0].focus_handle(cx), cx);
         cx.notify();
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
+        self.test_result = None;
+        self.connection_test = None;
         self.deleting = None;
         self.fields[3].update(cx, |s, cx| s.set_value("", window, cx));
-        if let Some(focus) = self.restore.take() {
-            window.focus(&focus, cx);
-        }
+        self.restore.restore_if_owned_by(&self.focus, window, cx);
         cx.notify();
     }
     pub fn delete(
@@ -105,7 +110,7 @@ impl SourceEditor {
             return;
         }
         self.deleting = Some(source);
-        self.restore = window.focused(cx);
+        self.restore.capture(window, cx);
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -113,23 +118,55 @@ impl SourceEditor {
         !self.fields[0].read(cx).value().trim().is_empty()
             && !self.fields[1].read(cx).value().trim().is_empty()
     }
-    fn save(&mut self, cx: &mut Context<Self>) {
-        if !self.open || !self.valid(cx) || self.model.read(cx).busy() {
-            return;
-        }
+    fn draft(&self, cx: &App) -> SaveSource {
         let values = self
             .fields
             .each_ref()
             .map(|s| s.read(cx).value().to_string());
         let [name, url, user, password] = values;
-        let source = SaveSource {
+        SaveSource {
             source_key: self.key.clone(),
             display_name: Some(name.trim().into()),
             base_url: url.trim().into(),
             username: (!user.is_empty()).then_some(user),
             password: (!password.is_empty()).then_some(password),
             make_default: self.model.read(cx).current().is_none(),
-        };
+        }
+    }
+
+    fn test_connection(&mut self, cx: &mut Context<Self>) {
+        if !self.open
+            || self.connection_test.is_some()
+            || self.fields[1].read(cx).value().trim().is_empty()
+        {
+            return;
+        }
+        let service = self.model.read(cx).client.services.webdav();
+        let request = service.test_connection(self.draft(cx));
+        self.test_result = None;
+        self.connection_test = Some(cx.spawn(async move |this, cx| {
+            let ok = match request {
+                Ok(ticket) => ticket.result().await.is_ok(),
+                Err(_) => false,
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.connection_test = None;
+                this.test_result = Some(ok);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if !self.open
+            || !self.valid(cx)
+            || self.model.read(cx).busy()
+            || self.connection_test.is_some()
+        {
+            return;
+        }
+        let source = self.draft(cx);
         self.model
             .update(cx, |model, cx| model.change(Change::Save(source), cx));
     }
@@ -173,7 +210,7 @@ impl Render for SourceEditor {
             return div().absolute().child(confirmation);
         }
         let colors = crate::theme::colors(cx);
-        let busy = self.model.read(cx).busy();
+        let busy = self.model.read(cx).busy() || self.connection_test.is_some();
         let mut content = div()
             .id("source-form")
             .min_h_0()
@@ -207,6 +244,13 @@ impl Render for SourceEditor {
                     cx,
                 ));
         }
+        if let Some(ok) = self.test_result {
+            content = content.child(div().mt(p.unit(8.)).child(label(if ok {
+                crate::tr!("media_sources.connection_ok")
+            } else {
+                crate::tr!("media_sources.connection_failed")
+            })));
+        }
         let popup = p
             .frame(
                 crate::tr!("assets.add_media_source"),
@@ -226,15 +270,27 @@ impl Render for SourceEditor {
                 )
             })
             .child(
-                p.footer().child(p.cancel(busy)).child(
-                    ActionButton::labeled("source-save", crate::tr!("media_sources.save"), 36.)
-                        .solid(colors.accent, colors.on_accent)
+                p.footer()
+                    .child(p.cancel(busy))
+                    .child(
+                        ActionButton::labeled(
+                            "source-test",
+                            crate::tr!("settings.option_test_server"),
+                            36.,
+                        )
                         .scaled(p.scale)
-                        .disabled(busy || !self.valid(cx))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(Confirm { secondary: false }), cx)
-                        }),
-                ),
+                        .disabled(busy || self.fields[1].read(cx).value().trim().is_empty())
+                        .on_click(cx.listener(|this, _, _, cx| this.test_connection(cx))),
+                    )
+                    .child(
+                        ActionButton::labeled("source-save", crate::tr!("media_sources.save"), 36.)
+                            .solid(colors.accent, colors.on_accent)
+                            .scaled(p.scale)
+                            .disabled(busy || !self.valid(cx))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(Confirm { secondary: false }), cx)
+                            }),
+                    ),
             );
         let deleting = self.deleting.is_some();
         let owner = cx.entity().downgrade();

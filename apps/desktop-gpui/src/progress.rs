@@ -1,5 +1,8 @@
 //! Presentation rules shared by both seek rails, in service seconds.
-use crate::model::{LyricLine, active_line, timestamp};
+use crate::{
+    formatting::timestamp,
+    lyric_content::{LyricLine, active_line},
+};
 
 /// Next prefers an upcoming line within 2.5s, otherwise the current line's
 /// start for up to 10s. A long instrumental gap keeps the requested position.

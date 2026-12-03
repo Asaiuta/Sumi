@@ -1,6 +1,6 @@
 //! Multi-disc headings share the song's virtual row, preserving action indices.
 use crate::assets::Icon;
-use crate::{navigation::Route, track_sort::Sort};
+use crate::track_sort::Sort;
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Default)]
@@ -22,6 +22,7 @@ impl Layout {
             sort,
             order,
             visible,
+            None,
             &std::sync::atomic::AtomicBool::new(false),
         )
         .unwrap_or_default()
@@ -31,6 +32,7 @@ impl Layout {
         sort: Sort,
         order: &[usize],
         visible: &[usize],
+        local_album_discs: Option<&HashMap<usize, u32>>,
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> Option<Self> {
         if sort != Sort::default() {
@@ -43,13 +45,11 @@ impl Layout {
                 |i| discs.get(&i).copied().unwrap_or(1),
                 cancelled,
             )
-        } else if let Some((library, scope)) = &index.local
-            && matches!(scope.route, Route::Album(_))
-        {
+        } else if let Some(discs) = local_album_discs {
             Self::for_album(
                 order,
                 visible,
-                |i| library.tracks[i].disc_number.unwrap_or(1).max(1),
+                |i| discs.get(&i).copied().unwrap_or(1),
                 cancelled,
             )
         } else {
@@ -134,7 +134,7 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use crate::{
-        local_catalog::{Collections, TrackFilter},
+        local_catalog::{Collections, TrackScope},
         navigation::Route,
         track_sort::{Field, Sort},
     };
@@ -151,7 +151,7 @@ mod tests {
             .into_iter()
             .map(|(key, title, disc, number)| {
                 let mut track =
-                    crate::model::test_support::track(key, &key.to_string(), "fixture.wav");
+                    crate::local_catalog::test_support::track(key, &key.to_string(), "fixture.wav");
                 track.title = Some(title.into());
                 track.album = Some("Double".into());
                 track.disc_number = disc;
@@ -159,15 +159,21 @@ mod tests {
                 track
             })
             .collect();
-        let library = crate::model::test_support::library(tracks, vec![], vec![]);
+        let library = crate::local_catalog::test_support::library(tracks, vec![], vec![]);
         let library = Arc::new(library);
-        let index = Collections::build(&library).search.scoped(
-            library,
-            TrackFilter {
-                route: Route::Album("Double".into()),
-                ..Default::default()
-            },
-        );
+        let scope = TrackScope {
+            route: Route::Album("Double".into()),
+            ..Default::default()
+        };
+        let order = scope.indices(&library);
+        let album_discs = order
+            .iter()
+            .map(|&index| (index, library.tracks[index].disc_number.unwrap_or(1).max(1)))
+            .collect();
+        let index = Collections::build(&library)
+            .search
+            .in_order(order)
+            .with_album_discs(album_discs);
         let order = index.sorted_order(Sort::default());
         assert_eq!(order, [2, 1, 3, 0]);
         let all = super::Layout::build(&index, Sort::default(), &order, &order);

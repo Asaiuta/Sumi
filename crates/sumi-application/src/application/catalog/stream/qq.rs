@@ -176,7 +176,7 @@ pub(super) fn parse_qq_stream(
         }) else {
             continue;
         };
-        let url = if path.starts_with("http://") || path.starts_with("https://") {
+        let url = if crate::source_policy::looks_like_http_url(path) {
             path.to_owned()
         } else {
             format!(

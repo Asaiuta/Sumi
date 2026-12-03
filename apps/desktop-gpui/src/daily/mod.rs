@@ -49,26 +49,31 @@ pub struct DailyView {
     action: Option<Task<()>>,
     selection: Selection<sumi_application::TrackId>,
     scroll: PagedList,
-    picker: Entity<crate::playlist_picker::PlaylistPicker>,
+    picker: Option<Entity<crate::playlist_picker::PlaylistPicker>>,
     _account: Subscription,
     _updates: Task<()>,
     _downloads: Subscription,
 }
 impl EventEmitter<Navigate> for DailyView {}
-probe_content!(DailyView, |view| (
-    view.loading,
-    view.error.is_some(),
-    view.data
-        .as_ref()
-        .is_some_and(|data| !data.tracks.is_empty()),
-));
+
 impl DailyView {
-    pub fn new(
-        client: Arc<Client>,
-        account: Entity<AccountView>,
+    fn add_to_playlist(
+        &mut self,
+        ids: Vec<crate::selection::TrackRef>,
+        user: Option<u64>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Self {
+    ) {
+        let picker = self.picker.get_or_insert_with(|| {
+            cx.new(|cx| {
+                crate::playlist_picker::PlaylistPicker::new(self.client.clone(), window, cx)
+            })
+        });
+        picker.update(cx, |picker, cx| picker.open(ids, user, window, cx));
+        cx.notify();
+    }
+
+    pub fn new(client: Arc<Client>, account: Entity<AccountView>, cx: &mut Context<Self>) -> Self {
         let subscription = cx.subscribe(&account, |this, _, _: &crate::account::Changed, cx| {
             this.sync_account(cx);
         });
@@ -80,10 +85,12 @@ impl DailyView {
                 cx.notify();
             }
         });
-        let picker =
-            cx.new(|cx| crate::playlist_picker::PlaylistPicker::new(client.clone(), window, cx));
         Self {
-            _downloads: cx.observe(&crate::downloads::owner(cx), |_, _, cx| cx.notify()),
+            _downloads: cx.observe(&crate::downloads::owner(cx), |this, _, cx| {
+                if this.active {
+                    cx.notify();
+                }
+            }),
             client,
             account,
             identity: DailyIdentity {
@@ -99,7 +106,7 @@ impl DailyView {
             action: None,
             selection: Default::default(),
             scroll: Default::default(),
-            picker,
+            picker: None,
             _account: subscription,
             _updates: task,
         }
@@ -284,9 +291,7 @@ impl DailyView {
             Action::EnqueueNext => self.play(QueueAction::BatchNext, true, cx),
             Action::AddToPlaylist => {
                 let ids = self.ids(true);
-                self.picker.update(cx, |picker, cx| {
-                    picker.open(ids, self.identity.user_id, window, cx)
-                });
+                self.add_to_playlist(ids, self.identity.user_id, window, cx);
             }
             Action::Exit => self.selection.exit(),
             Action::Download => {
@@ -353,3 +358,6 @@ mod tests {
         assert!(!snapshot.is_current_data(identity, &refreshed_data));
     }
 }
+
+#[cfg(all(windows, feature = "native-probe"))]
+pub(crate) mod probe;

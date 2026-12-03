@@ -1,16 +1,16 @@
 //! Restores persisted application ownership and playback session state.
 
-use super::state::AppState;
+use super::{state::AppState, AppError};
 use std::sync::{atomic::Ordering, Arc};
 
 pub(crate) fn restore_domain_state(state: &Arc<AppState>) {
-    let restored = (|| {
+    let restored = (|| -> Result<Option<u64>, AppError> {
         let user = state
             .app_db
             .active_ncm_account()?
             .map(|account| account.user_id as u64);
         state.app_db.reconcile_online_queue_account(user)?;
-        state.app_db.heartbeat_user()
+        Ok(state.app_db.heartbeat_user()?)
     })();
     match restored {
         Ok(user) => state

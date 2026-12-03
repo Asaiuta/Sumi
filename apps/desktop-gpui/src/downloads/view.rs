@@ -4,12 +4,12 @@ use crate::assets::Icon;
 use crate::theme::tokens;
 use crate::{
     controls::{ActionButton, tint},
-    model::format_bytes,
+    formatting::format_bytes,
     typography::label,
 };
 use gpui_kit::base::Button;
 use gpui_kit::prelude::FluentBuilder;
-use sumi_application::application::downloads::{Action, DownloadJob, DownloadPage, Status};
+use sumi_application::download::{Action, DownloadJob, DownloadPage, Status};
 
 const PAGE_SIZE: usize = 200;
 
@@ -119,17 +119,13 @@ pub struct DownloadsView {
     pending: Option<i64>,
     clear_pending: bool,
     focus: FocusHandle,
-    restore: Option<FocusHandle>,
+    restore: crate::modal::FocusRestore,
     _state: Subscription,
     _updates: Task<()>,
     visible: bool,
     _visibility: Vec<Subscription>,
 }
-probe_content!(DownloadsView, |view| (
-    view.fetch.is_some(),
-    view.error.is_some(),
-    view.page.as_ref().is_some_and(|page| !page.jobs.is_empty()),
-));
+
 impl DownloadsView {
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = super::owner(cx);
@@ -172,7 +168,7 @@ impl DownloadsView {
             pending: None,
             clear_pending: false,
             focus: cx.focus_handle(),
-            restore: None,
+            restore: crate::modal::FocusRestore::default(),
             _state: observer,
             _updates: updates_task,
         }
@@ -457,7 +453,7 @@ impl DownloadsView {
                 .disabled(self.work.is_some())
                 .on_click(cx.listener(move |s, _, window, cx| {
                     s.pending = Some(id);
-                    s.restore = window.focused(cx);
+                    s.restore.capture(window, cx);
                     window.focus(&s.focus, cx);
                     cx.notify();
                 }))
@@ -587,7 +583,7 @@ impl DownloadsView {
                     .disabled(self.work.is_some() || !completed)
                     .on_click(cx.listener(|s, _, window, cx| {
                         s.clear_pending = true;
-                        s.restore = window.focused(cx);
+                        s.restore.capture(window, cx);
                         window.focus(&s.focus, cx);
                         cx.notify();
                     })),
@@ -855,9 +851,7 @@ impl Render for DownloadsView {
                     let _ = view.update(cx, |s, cx| {
                         let id = s.pending.take();
                         let clear = std::mem::take(&mut s.clear_pending);
-                        if let Some(focus) = s.restore.take() {
-                            window.focus(&focus, cx);
-                        }
+                        s.restore.restore_if_owned_by(&s.focus, window, cx);
                         if confirmed {
                             if clear {
                                 s.clear(cx);
@@ -871,3 +865,6 @@ impl Render for DownloadsView {
             ))
     }
 }
+
+#[cfg(all(windows, feature = "native-probe"))]
+pub(crate) mod probe;

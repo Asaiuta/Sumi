@@ -1,6 +1,6 @@
 //! Local metadata/artwork construction shared by library and liked lists.
 use crate::{
-    model::{Track, TrackPresentation as _},
+    local_catalog::{Track, TrackPresentation as _},
     service_adapter::Client,
     track_row::TrackRow,
 };
@@ -61,11 +61,11 @@ pub fn presentation(
             colors.accent,
         )
         .into_any_element(),
-        duration: crate::model::timestamp(track.duration_secs.unwrap_or_default()),
+        duration: crate::formatting::timestamp(track.duration_secs.unwrap_or_default()),
         size: options.size.then(|| {
             track
                 .size_bytes
-                .map(crate::model::format_bytes)
+                .map(crate::formatting::format_bytes)
                 .unwrap_or_default()
         }),
     }

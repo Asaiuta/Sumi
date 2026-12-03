@@ -196,24 +196,6 @@ impl Render for Notice {
     }
 }
 
-#[cfg(feature = "native-probe")]
-pub(crate) fn probe_report(index: u8, cx: &mut App) {
-    let notice = cx.global::<Feedback>().0.read(cx);
-    notice
-        .inbox
-        .as_ref()
-        .expect("connected inbox")
-        .report(format!("Native feedback fixture {index}").into());
-}
-#[cfg(feature = "native-probe")]
-pub(crate) fn probe_snapshot(cx: &App) -> serde_json::Value {
-    let notice = cx.global::<Feedback>().0.read(cx);
-    let pending = notice.inbox.as_ref().unwrap().pending.lock().unwrap();
-    serde_json::json!({"open": notice.open, "visible": notice.visible,
-        "message": notice.message.to_string(), "pending": pending.messages.len(),
-        "timer": notice.timer.is_some(), "overflow": pending.overflow})
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Inbox, MAX_PENDING_ERRORS};
@@ -241,3 +223,6 @@ mod tests {
         assert_eq!(inbox.take().unwrap().to_string(), "after overflow");
     }
 }
+
+#[cfg(all(windows, feature = "native-probe"))]
+pub(crate) mod probe;

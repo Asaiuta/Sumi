@@ -94,14 +94,6 @@ impl CollectionRoute {
         }
     }
 
-    #[cfg(all(windows, feature = "native-probe"))]
-    pub fn catalog_collection(&self) -> Option<&CatalogCollection> {
-        match self {
-            Self::Ncm(_) => None,
-            Self::Catalog { collection, .. } => Some(collection),
-        }
-    }
-
     pub fn ncm_route(&self) -> Option<DetailRoute> {
         match self {
             Self::Ncm(route) => Some(*route),

@@ -41,3 +41,5 @@ mod library_roots;
 mod local_playlists;
 mod media_items;
 mod queue;
+
+mod concurrency;

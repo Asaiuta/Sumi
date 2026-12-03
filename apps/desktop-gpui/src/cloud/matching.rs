@@ -1,5 +1,7 @@
 //! Cloud mutations share the catalogue's owner; the dialog retains only one page.
 use super::*;
+use crate::modal::FocusRestore;
+use gpui_kit::component::input::InputEvent;
 mod view;
 use sumi_application::{TrackId, application::ncm::types::CloudMatchRequest};
 
@@ -7,7 +9,7 @@ pub(super) struct MatchDialog {
     source: CatalogTrack,
     input: Entity<InputState>,
     focus: FocusHandle,
-    restore: Option<FocusHandle>,
+    restore: FocusRestore,
     candidates: Vec<CatalogTrack>,
     selected: Option<usize>,
     searching: bool,
@@ -54,7 +56,8 @@ impl CloudView {
                 cx.notify();
             }
         });
-        let restore = window.focused(cx);
+        let mut restore = FocusRestore::default();
+        restore.capture(window, cx);
         window.focus(&input.focus_handle(cx), cx);
         self.matching.dialog = Some(MatchDialog {
             source,

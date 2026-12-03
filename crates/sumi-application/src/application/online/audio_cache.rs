@@ -32,6 +32,18 @@ use super::quality::cached_quality_ladder;
 /// cache (`DEFAULT_CACHE_MAX_BYTES`), which governs in-memory decoded frames.
 pub(crate) const DEFAULT_NCM_AUDIO_CACHE_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
+// NCM playback may return an HTTP CDN URL. Cache only the validated HTTPS
+// equivalent, preserving its signed path and query.
+fn cache_url(raw: &str) -> Result<reqwest::Url, String> {
+    let mut url = reqwest::Url::parse(raw).map_err(|error| error.to_string())?;
+    if url.scheme() == "http" {
+        url.set_scheme("https")
+            .map_err(|_| "Invalid audio cache URL")?;
+    }
+    super::super::transfer_client::validate_stream_cdn_url(&url)?;
+    Ok(url)
+}
+
 const CACHEABLE_EXTENSIONS: [&str; 6] = ["mp3", "flac", "m4a", "aac", "ogg", "wav"];
 
 /// A cached audio file together with the quality tier it was stored at.
@@ -165,6 +177,10 @@ impl NcmAudioCache {
         if !self.enabled.load(Ordering::Relaxed) {
             return;
         }
+        let Ok(url) = cache_url(&url) else {
+            return;
+        };
+        let url = url.to_string();
         let key = format!("{track}_{level}");
 
         let generation = {
@@ -220,8 +236,8 @@ impl NcmAudioCache {
         let client = self
             .client
             .get_or_init(|| {
-                reqwest::blocking::Client::builder()
-                    .connect_timeout(Duration::from_secs(5))
+                crate::http_policy::blocking_builder()
+                    .redirect(super::super::transfer_client::cdn_redirects())
                     .timeout(Duration::from_secs(12))
                     .build()
                     .map_err(|e| format!("create cache client: {e}"))
@@ -378,6 +394,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cache_admission_upgrades_only_supported_cdn_urls() {
+        assert_eq!(
+            super::cache_url("http://m701.music.126.net/song.mp3?token=value")
+                .unwrap()
+                .as_str(),
+            "https://m701.music.126.net/song.mp3?token=value"
+        );
+        for url in [
+            "http://127.0.0.1/a",
+            "https://music.126.net.evil.test/a",
+            "http://m701.music.126.net:8080/a",
+            "https://u:p@m701.music.126.net/a",
+        ] {
+            assert!(super::cache_url(url).is_err());
+        }
+    }
+
+    #[test]
     fn closed_download_admission_releases_deduplication_without_network() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -402,6 +436,13 @@ mod tests {
             std::env::temp_dir().join(format!("sumi-cache-download-{}", rand::random::<u64>()));
         let directory = root.join("ncm-audio");
         let cache = NcmAudioCache::new(root.clone(), 4, true);
+        cache
+            .client
+            .set(Ok(reqwest::blocking::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()))
+            .unwrap();
         let cancel = Cancellation::default();
         for (body, accepted) in [(b"abc".as_slice(), true), (b"too-large".as_slice(), false)] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();

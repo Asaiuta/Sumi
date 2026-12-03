@@ -16,6 +16,18 @@ impl WebDavService {
         self.browse_configured(Some(key), path)
     }
 
+    /// Verify draft credentials against the root directory without registering a source.
+    pub fn test_connection(&self, input: super::SaveSource) -> Result<Ticket<()>, AppError> {
+        let config = super::build_webdav_config(&input.base_url, &input.username, &input.password)
+            .map_err(AppError::InvalidInput)?;
+        let state = self.0.state()?;
+        let owned = state.clone();
+        state.online.jobs.spawn(async move {
+            list_directory(&owned, config, "/".into()).await?;
+            Ok(())
+        })
+    }
+
     fn browse_configured(
         &self,
         key: Option<String>,
@@ -32,7 +44,7 @@ impl WebDavService {
                 None => owned
                     .app_db
                     .list_webdav_sources()
-                    .map_err(AppError::Failed)?
+                    .map_err(AppError::Database)?
                     .into_iter()
                     .find(|s| s.is_default)
                     .map(|s| s.source_key)
@@ -41,7 +53,7 @@ impl WebDavService {
             let config = owned
                 .app_db
                 .load_webdav_source_config(&key)
-                .map_err(AppError::Failed)?
+                .map_err(AppError::Database)?
                 .ok_or_else(|| AppError::NotFound("WebDAV source not found".into()))?
                 .config;
             if !config.is_configured() {
@@ -52,22 +64,7 @@ impl WebDavService {
         let owned = state.clone();
         state.online.jobs.spawn_drain(async move {
             let (source_key, config) = configuration.result().await?;
-            let request_path = path.clone();
-            let started = Instant::now();
-            let result = owned
-                .analysis
-                .runtime
-                .run(move |cancel| {
-                    cancel.check()?;
-                    let entries = config.list(&request_path).map_err(|error| {
-                        AppError::Failed(format!("WebDAV list failed: {error}"))
-                    })?;
-                    cancel.check()?;
-                    Ok(entries)
-                })
-                .await;
-            owned.webdav.record_probe(started.elapsed(), result.is_ok());
-            let entries = result?;
+            let entries = list_directory(&owned, config, path.clone()).await?;
             Ok(BrowseResult {
                 source_key,
                 path,
@@ -75,6 +72,28 @@ impl WebDavService {
             })
         })
     }
+}
+
+async fn list_directory(
+    state: &super::AppState,
+    config: crate::webdav::WebDavConfig,
+    path: String,
+) -> Result<Vec<crate::webdav::DavEntry>, AppError> {
+    let started = Instant::now();
+    let result = state
+        .analysis
+        .runtime
+        .run(move |cancel| {
+            cancel.check()?;
+            let entries = config
+                .list(&path)
+                .map_err(|error| AppError::Failed(format!("WebDAV list failed: {error}")))?;
+            cancel.check()?;
+            Ok(entries)
+        })
+        .await;
+    state.webdav.record_probe(started.elapsed(), result.is_ok());
+    result
 }
 
 fn normalize_webdav_browse_path(path: Option<&str>) -> Result<String, String> {

@@ -48,8 +48,8 @@ impl QueueService {
             state
                 .app_db
                 .replace_queue_entries_with_sources("active", &entries)
-                .map_err(AppError::Failed)?;
-            crate::application::ncm::radio::exit(state);
+                .map_err(AppError::from)?;
+            crate::application::playback::radio::exit(state);
             queue_order::queue_order_changed(state);
             Ok(())
         })
@@ -64,7 +64,7 @@ impl QueueService {
         self.submit(move |state| {
             let entries = super::resolve_inputs(state, &sources)?;
             queue_order::append_queue_entries_with_sources_to_persistent_queue(state, &entries)
-                .map_err(AppError::Failed)
+                .map_err(AppError::from)
         })
     }
 
@@ -92,7 +92,7 @@ impl QueueService {
                     .app_db
                     .insert_queue_entries_with_sources("active", &entries, placement)
             }
-            .map_err(AppError::Failed)?;
+            .map_err(AppError::from)?;
             if !result.entry_ids.is_empty() {
                 super::queue_order_changed_for_entries(
                     state,
@@ -115,7 +115,7 @@ impl QueueService {
             let projection_requires_reload = state
                 .app_db
                 .move_queue_entry("active", entry_id, placement)
-                .map_err(AppError::InvalidInput)?;
+                .map_err(AppError::from)?;
             super::queue_order_changed_for_entries(
                 state,
                 base_revision,
@@ -152,7 +152,7 @@ impl QueueService {
             state
                 .app_db
                 .remove_queue_entry("active", entry_id)
-                .map_err(AppError::Failed)?;
+                .map_err(AppError::from)?;
             queue_order::queue_order_changed(state);
             if cursor == Some(entry_id) {
                 if let Some(successor) = successor {
@@ -160,8 +160,7 @@ impl QueueService {
                         state,
                         successor,
                         playback_state,
-                    )
-                    .map_err(AppError::Failed)?;
+                    )?;
                 } else {
                     crate::application::playback::stop_after_queue_removal(state)?;
                 }
@@ -173,10 +172,7 @@ impl QueueService {
     pub fn clear(&self) -> Result<Ticket<()>, AppError> {
         self.submit(|state| {
             super::cancel_pending_entry_before_queue_mutation(state, None)?;
-            state
-                .app_db
-                .clear_queue("active")
-                .map_err(AppError::Failed)?;
+            state.app_db.clear_queue("active").map_err(AppError::from)?;
             queue_order::queue_order_changed(state);
             Ok(())
         })

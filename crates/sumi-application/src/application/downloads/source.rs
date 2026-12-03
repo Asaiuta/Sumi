@@ -7,8 +7,8 @@ use crate::application::{
 };
 use crate::stream_quality::{NcmQuality, StreamQuality};
 use futures_util::{stream, StreamExt};
-use ncm_api_rs::{ApiClient, Query};
 use std::{future::Future, time::Duration};
+use sumi_ncm_api::{NcmApiClient, NcmQuery};
 
 pub(super) struct Source {
     pub url: String,
@@ -18,7 +18,7 @@ pub(super) struct Source {
 const PROVIDER_URL_RESOLUTION_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub(super) async fn resolve(
-    client: std::sync::Arc<ApiClient>,
+    client: std::sync::Arc<NcmApiClient>,
     job: &DownloadJob,
     cookie: Option<&str>,
     cancel: &Cancellation,
@@ -49,7 +49,7 @@ pub(super) async fn resolve(
                 crate::TrackId::Ncm(_) => unreachable!("NCM downloads use the NCM resolver"),
             };
             let parsed = reqwest::Url::parse(&source.url)
-                .map_err(|_| AppError::Upstream("无效的下载地址".into()))?;
+                .map_err(|_| AppError::Upstream("Invalid download URL".into()))?;
             network::validate_url(&parsed).map_err(AppError::Upstream)?;
             Ok(Source {
                 url: source.url,
@@ -97,7 +97,9 @@ pub(super) async fn resolve(
                 return Ok(source);
             }
         }
-        Err(AppError::Upstream("该歌曲暂无可下载的完整音源".into()))
+        Err(AppError::Upstream(
+            "No complete downloadable source is available for this track".into(),
+        ))
     };
     await_resolution_with_deadline(
         cancel,
@@ -108,20 +110,20 @@ pub(super) async fn resolve(
 }
 
 async fn resolve_level(
-    client: std::sync::Arc<ApiClient>,
+    client: std::sync::Arc<NcmApiClient>,
     track_id: String,
     use_playback_url: bool,
     cookie: Option<String>,
     level: &'static str,
 ) -> Result<Option<Source>, AppError> {
-    let mut query = Query::new().param("id", &track_id).param("level", level);
+    let mut query = NcmQuery::new().param("id", &track_id).param("level", level);
     query.cookie = cookie;
     let response = if use_playback_url {
         client.song_url_v1(&query).await
     } else {
         client.song_download_url_v1(&query).await
     }
-    .map_err(|_| AppError::Upstream("获取下载地址失败".into()))?;
+    .map_err(|_| AppError::Upstream("Could not get the download URL".into()))?;
     parse(response.body, level)
 }
 
@@ -133,7 +135,7 @@ async fn await_resolution_with_deadline(
     tokio::select! {
         biased;
         _ = cancel.cancelled() => Err(AppError::Cancelled),
-        _ = deadline => Err(AppError::Timeout("获取下载地址超时".into())),
+        _ = deadline => Err(AppError::Timeout("Getting the download URL timed out".into())),
         result = resolution => result,
     }
 }
@@ -154,11 +156,13 @@ fn parse(mut body: serde_json::Value, requested: &str) -> Result<Option<Source>,
         .size
         .is_some_and(|size| size < 0 || size as u64 > MAX_FILE_BYTES)
     {
-        return Err(AppError::Upstream("下载文件大小超过上限".into()));
+        return Err(AppError::Upstream(
+            "The download exceeds the size limit".into(),
+        ));
     }
     let Some(url) = info.url else { return Ok(None) };
     let parsed =
-        reqwest::Url::parse(&url).map_err(|_| AppError::Upstream("无效的下载地址".into()))?;
+        reqwest::Url::parse(&url).map_err(|_| AppError::Upstream("Invalid download URL".into()))?;
     network::validate_url(&parsed).map_err(AppError::Upstream)?;
     Ok(Some(Source {
         url,

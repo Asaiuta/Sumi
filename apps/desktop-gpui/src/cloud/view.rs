@@ -1,6 +1,6 @@
 use super::*;
+use crate::formatting::format_bytes;
 use crate::menu::{ContextMenuExt, MenuItem};
-use crate::model::format_bytes;
 use crate::{
     assets::{Icon, icon},
     controls::{ActionButton, tint},
@@ -155,7 +155,11 @@ impl CloudView {
             })
     }
     fn empty(&self, cx: &mut Context<Self>) -> Div {
-        if self.user.is_some() && !self.loading && self.error.is_none() && !self.query.is_empty() {
+        if self.user.is_some()
+            && !self.loading
+            && self.error.is_none()
+            && !self.input.read(cx).value().trim().is_empty()
+        {
             return crate::surface::no_matching_songs(cx);
         }
         let message = self.error.clone().unwrap_or_else(|| {
@@ -308,7 +312,6 @@ impl Render for CloudView {
             .flex_col()
             .child(self.heading(window, cx))
             .child(self.row_actions.clone())
-            .child(self.picker.clone())
             .child(self.deletion_dialog(cx))
             .child(self.upload.clone())
             .child(self.match_dialog(window, cx));

@@ -154,7 +154,7 @@ impl SpeedDialog {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
         self.suspend(cx);
-        self.restore.restore_if(self.visible, window, cx);
+        self.restore.restore_if_owned_by(&self.focus, window, cx);
         cx.notify();
     }
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {

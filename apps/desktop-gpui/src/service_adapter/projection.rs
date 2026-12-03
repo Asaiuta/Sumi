@@ -1,11 +1,35 @@
 use super::*;
-use crate::model::{Library, Word};
+use crate::{local_catalog::Library, lyric_content::Word};
 use sumi_application::application::assets::{CurrentLyricsRequest, LyricsRequestControl};
 pub(super) fn fetch_artwork(app: &AppServices, id: &str) -> Result<Option<Arc<[u8]>>> {
     match app.assets().cover(id.into())?.blocking_result() {
         Ok(cover) => Ok(Some(cover.bytes)),
         Err(AppError::NotFound(_)) => Ok(None),
         Err(error) => Err(error.into()),
+    }
+}
+pub(super) fn fetch_external_artwork(app: &AppServices, url: &str) -> Result<Option<Arc<[u8]>>> {
+    let cover = app
+        .assets()
+        .remote_cover(url.to_owned())?
+        .blocking_result()?;
+    Ok(cover.map(|cover| cover.bytes))
+}
+pub(super) fn fetch_playback_artwork(
+    app: &AppServices,
+    media_id: Option<&str>,
+    external_url: Option<&str>,
+    has_cover_art: bool,
+) -> Result<Option<Arc<[u8]>>> {
+    if has_cover_art && let Some(media_id) = media_id {
+        let cover = fetch_artwork(app, media_id)?;
+        if cover.is_some() || external_url.is_none() {
+            return Ok(cover);
+        }
+    }
+    match external_url {
+        Some(url) => fetch_external_artwork(app, url),
+        None => Ok(None),
     }
 }
 // The service derives song identity from the captured track, not a potentially

@@ -75,9 +75,11 @@ fn print_report(report: &StageReport) {
 fn run() -> Result<(), String> {
     let cli = parse_cli()?;
     let plan = profile_stage_plan(&cli.target_dir, &cli.profile);
-    let root = cli
-        .root
-        .unwrap_or_else(|| cli.target_dir.join(&cli.profile).join("audio_server.exe"));
+    let root = cli.root.unwrap_or_else(|| {
+        cli.target_dir
+            .join(&cli.profile)
+            .join("sumi-desktop-gpui.exe")
+    });
     let report = stage_binary_runtime(&root, &plan).map_err(|error| error.to_string())?;
     print_report(&report);
     Ok(())

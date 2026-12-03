@@ -112,8 +112,9 @@ impl OnlineView {
                     .as_ref()
                     .and_then(|ncm| ncm.account)
                     .map(|account| account.user_id);
-                self.picker
-                    .update(cx, |p, cx| p.open(ids, user, window, cx));
+                self.row_actions.update(cx, |actions, cx| {
+                    actions.add_to_playlist(ids, user, window, cx)
+                });
             }
             Action::EnqueueNext => {
                 if self.prepare.is_some() {
@@ -145,7 +146,7 @@ impl OnlineView {
                     move |this, result, cx| {
                         this.prepare = None;
                         match result {
-                            Ok(Some(())) if this.selection.epoch == epoch => this.selection.exit(),
+                            Ok(Some(())) => this.selection.complete(epoch),
                             Err(error) => {
                                 crate::feedback::show(crate::i18n::error(&error), true, cx)
                             }

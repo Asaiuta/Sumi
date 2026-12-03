@@ -94,7 +94,7 @@ impl RecentView {
                                     .icon(Icon::Trash)
                                     .on_click(move |_, window, cx| {
                                         let _ = view.update(cx, |this, cx| {
-                                            this.restore_focus = window.focused(cx);
+                                            this.restore_focus.capture(window, cx);
                                             this.confirm = true;
                                             window.focus(&this.confirm_focus, cx);
                                             cx.notify();
@@ -190,7 +190,7 @@ impl RecentView {
                     .into_any_element(),
             ),
             artwork,
-            duration: crate::model::timestamp(track.duration_secs.unwrap_or_default()),
+            duration: crate::formatting::timestamp(track.duration_secs.unwrap_or_default()),
             size: None,
         }
         .render(window, cx, play)
@@ -386,9 +386,8 @@ impl RecentView {
             move |confirmed, window, cx| {
                 let _ = view.update(cx, |this, cx| {
                     this.confirm = false;
-                    if let Some(focus) = this.restore_focus.take() {
-                        window.focus(&focus, cx);
-                    }
+                    this.restore_focus
+                        .restore_if_owned_by(&this.confirm_focus, window, cx);
                     if confirmed {
                         this.clear_pending = true;
                         this.pump(cx);

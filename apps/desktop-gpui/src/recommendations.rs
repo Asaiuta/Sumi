@@ -134,17 +134,22 @@ impl Actions {
         let app = self.client.services.clone();
         let work = cx.background_executor().spawn(async move {
             match action {
-                Action::Heartbeat { .. } if heartbeat => app.ncm().exit_heartbeat()?.result().await,
+                Action::Heartbeat { .. } if heartbeat => {
+                    app.queue().exit_heartbeat()?.result().await
+                }
                 Action::Heartbeat { .. } => {
-                    app.ncm().start_heartbeat(user, identity.1)?.result().await
+                    app.queue()
+                        .start_heartbeat(user, identity.1)?
+                        .result()
+                        .await
                 }
                 Action::Fm(_) => {
-                    app.ncm()
+                    app.playback()
                         .start_fm(user, identity.1, fm_options.unwrap_or_default())?
                         .result()
                         .await
                 }
-                Action::Trash => app.ncm().next_fm(true)?.result().await.map(|_| ()),
+                Action::Trash => app.playback().next_fm(true)?.result().await.map(|_| ()),
             }
         });
         self.serial += 1;

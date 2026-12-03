@@ -102,8 +102,8 @@ pub(super) fn requeue_failed_preload_candidate(data: &Arc<AppState>) {
 
 pub(crate) fn queue_next_from_persistent_queue(
     data: &Arc<AppState>,
-) -> Result<Option<String>, String> {
-    if data.online.radio.active() {
+) -> Result<Option<String>, super::AppError> {
+    if data.playback.radio.active() {
         return Ok(None);
     }
     let (current_entry_id, shared_state) = {
@@ -120,7 +120,7 @@ pub(crate) fn queue_next_from_persistent_queue(
         Ok(entry) => entry,
         Err(error) => {
             shared_state.suppress_preload_after_failure(load_generation, None);
-            return Err(error.to_string());
+            return Err(error.into());
         }
     };
 
@@ -139,7 +139,7 @@ pub(crate) fn queue_next_from_persistent_queue(
             .mark_queue_entry_status("active", entry.entry_id, QueueEntryStatus::Preloading)
     {
         shared_state.suppress_preload_after_failure(load_generation, Some(entry.entry_id));
-        return Err(error.to_string());
+        return Err(error.into());
     }
     emit_queue_updated_from_shared(&shared_state);
 
@@ -172,7 +172,13 @@ pub(crate) fn queue_next_from_persistent_queue(
         Ok(()) => {
             sync_queue_snapshot_from_shared(data, &shared_state);
             emit_queue_updated_from_shared(&shared_state);
-            Ok(Some(entry.source.require_path()?.to_owned()))
+            Ok(Some(
+                entry
+                    .source
+                    .require_path()
+                    .map_err(super::AppError::Conflict)?
+                    .to_owned(),
+            ))
         }
         Err(e) => {
             let _ = data
@@ -180,7 +186,7 @@ pub(crate) fn queue_next_from_persistent_queue(
                 .requeue_preloading_entry("active", entry.entry_id);
             shared_state.suppress_preload_after_failure(load_generation, Some(entry.entry_id));
             emit_queue_updated_from_shared(&shared_state);
-            Err(e)
+            Err(super::AppError::Failed(e))
         }
     }
 }

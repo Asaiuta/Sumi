@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use sumi_application::decoder::MediaLocation;
 use sumi_application::StreamingDecoder;
+use sumi_bench::bench_gate::{self, GateMode};
 
 const CHANNELS: usize = 2;
 const SAMPLE_RATE: u32 = 48_000;
@@ -51,7 +52,13 @@ fn main() {
     let args = std::env::args().collect::<Vec<_>>();
     let quick = args.iter().any(|arg| arg == "--quick");
     let heavy = args.iter().any(|arg| arg == "--heavy");
-    let enforce = args.iter().any(|arg| arg == "--enforce");
+    let bench_args = bench_gate::parse_report_check_args_or_exit(&args);
+    let check = bench_args.mode == GateMode::Check;
+    if bench_args.gate_self_test {
+        bench_gate::gate_self_test().expect("gate self-test failed");
+        println!("bench_gate self_test=passed");
+        return;
+    }
 
     let (iterations, trials) = if quick {
         (5, 1)
@@ -97,7 +104,7 @@ fn main() {
             report.elapsed.as_secs_f64() * 1_000.0
         );
 
-        if enforce && matches!(scenario, Scenario::DecodeNextIntoPreloadAppend) {
+        if check && matches!(scenario, Scenario::DecodeNextIntoPreloadAppend) {
             assert_eq!(
                 report.decoded_samples,
                 TOTAL_FRAMES * CHANNELS,

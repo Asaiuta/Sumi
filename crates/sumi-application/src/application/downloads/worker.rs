@@ -84,7 +84,7 @@ async fn supervise(state: &Arc<AppState>) -> Result<(), AppError> {
             if !s.download_settings.get().enabled {
                 return Ok(None);
             }
-            let account = s.app_db.active_ncm_account().map_err(AppError::Failed)?;
+            let account = s.app_db.active_ncm_account().map_err(AppError::from)?;
             let job = s
                 .app_db
                 .claim_download(account.as_ref().map(|a| a.user_id))
@@ -223,7 +223,7 @@ async fn run(
     cookie: Option<&str>,
     cancel: &Cancellation,
     meter: &Arc<Meter>,
-) -> Result<files::Published, AppError> {
+) -> Result<crate::download::Published, AppError> {
     if let Some(publication) = job.publication.take() {
         if let Some(published) = tokio::task::spawn_blocking(move || publication.recover())
             .await
@@ -235,7 +235,7 @@ async fn run(
     let path = part(state, job.id);
     tokio::fs::create_dir_all(
         path.parent()
-            .ok_or_else(|| AppError::Failed("下载临时目录无效".into()))?,
+            .ok_or_else(|| AppError::Failed("Invalid temporary download folder".into()))?,
     )
     .await
     .map_err(|e| AppError::Failed(e.to_string()))?;
@@ -243,13 +243,13 @@ async fn run(
         .settings
         .dir
         .clone()
-        .ok_or_else(|| AppError::InvalidInput("请选择下载目录".into()))?;
+        .ok_or_else(|| AppError::InvalidInput("Choose a download folder".into()))?;
     let root_id = control(state, move |s| {
         let path = root_path.to_string_lossy();
         if let Some(root) = s
             .app_db
             .library_root_by_identity(LibraryRootSourceKind::Local, None, &path)
-            .map_err(AppError::Failed)?
+            .map_err(AppError::Database)?
         {
             return Ok(root.root_id);
         }
@@ -262,7 +262,7 @@ async fn run(
                 "下载",
                 LibraryRootScanStatus::Idle,
             )
-            .map_err(AppError::Failed)?;
+            .map_err(AppError::Database)?;
         s.changes.publish(&[Domain::Catalog]);
         Ok(id)
     })
@@ -374,7 +374,7 @@ async fn run(
                         .store_download(&checkpoint)
                         .map_err(AppError::from)?
                     {
-                        return Err(AppError::Conflict("下载任务已发生变化".into()));
+                        return Err(AppError::Conflict("The download task has changed".into()));
                     }
                     active.committing = true;
                     Ok(())
@@ -423,7 +423,7 @@ async fn recover_publications(state: &Arc<AppState>) -> Result<(), AppError> {
 async fn quota(path: &Path) -> Result<u64, AppError> {
     let directory = path
         .parent()
-        .ok_or_else(|| AppError::Failed("下载临时目录无效".into()))?;
+        .ok_or_else(|| AppError::Failed("Invalid temporary download folder".into()))?;
     // The supervisor runs one transfer at a time. Other jobs can lose their
     // partial files on the control lane, so sample usage at each admission.
     let used = directory_usage_excluding(directory, path.file_name()).await?;
@@ -432,7 +432,7 @@ async fn quota(path: &Path) -> Result<u64, AppError> {
         .min(MAX_FILE_BYTES);
     if available == 0 {
         Err(AppError::Failed(
-            "下载临时空间已达 4 GiB，请取消不再需要的暂停任务".into(),
+            "Temporary downloads reached 4 GiB. Cancel paused tasks you no longer need".into(),
         ))
     } else {
         Ok(available)
@@ -523,7 +523,9 @@ fn copy_cache(
         }
         copied += count as u64;
         if copied > maximum {
-            return Err(AppError::Failed("缓存文件超过下载空间上限".into()));
+            return Err(AppError::Failed(
+                "The cached file exceeds the download space limit".into(),
+            ));
         }
         output
             .write_all(&buffer[..count])
@@ -533,7 +535,9 @@ fn copy_cache(
         .sync_all()
         .map_err(|e| AppError::Failed(e.to_string()))?;
     if copied != size {
-        return Err(AppError::Failed("缓存文件在复制期间发生变化".into()));
+        return Err(AppError::Failed(
+            "The cached file changed during copying".into(),
+        ));
     }
     Ok(Some((
         crate::stream_quality::StreamQuality::Ncm(
@@ -665,7 +669,7 @@ mod tests {
         // Reusing the old path must not restore an identity after removal.
         std::fs::write(&output, b"a replacement file").unwrap();
         assert!(
-            crate::application::downloads::local_files::available_files(&state.app_db)
+            crate::application::downloaded_files::available_files(&state.app_db)
                 .unwrap()
                 .is_empty()
         );

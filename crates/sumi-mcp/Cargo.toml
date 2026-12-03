@@ -7,20 +7,20 @@ rust-version = "1.99"
 description = "Streamable HTTP MCP adapter for Sumi application services"
 
 [dependencies]
-sumi-application = { path = "../sumi-application" }
-anyhow = "1"
+sumi-application = { workspace = true }
+anyhow = { workspace = true }
 bytes = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 rmcp = { version = "=3.11.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
 subtle = "2"
-tokio = { version = "1", features = ["rt", "sync", "net", "time"] }
-tokio-util = "0.7"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-log = "0.4"
+tokio = { workspace = true, features = ["rt", "sync", "net", "time"] }
+tokio-util = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+log = { workspace = true }
 
 [dev-dependencies]
-rand = "0.8"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }
+rand = { workspace = true }
+reqwest = { workspace = true, features = ["blocking", "json"] }

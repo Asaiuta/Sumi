@@ -5,6 +5,7 @@ pub(crate) mod history;
 mod results;
 use crate::{
     latest_request::LatestRequest,
+    modal::FocusRestore,
     navigation::{Navigate, Route},
     service_adapter::Client,
 };
@@ -18,15 +19,13 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 use sumi_application::application::catalog::{
     CatalogEntry, CatalogId, CatalogKind, CatalogQuery, Continuation, Provider,
 };
-#[cfg(all(windows, feature = "native-probe"))]
-mod native_probe;
 
 pub struct SearchView {
     active: bool,
     client: Arc<Client>,
     input: Entity<InputState>,
     dialog_focus: FocusHandle,
-    restore_focus: Option<FocusHandle>,
+    restore_focus: FocusRestore,
     open: bool,
     hot: Option<Vec<HotWord>>,
     suggestions: Vec<CatalogEntry>,
@@ -62,11 +61,6 @@ pub struct SearchView {
 }
 impl EventEmitter<Navigate> for SearchView {}
 
-probe_content!(SearchView, |view| (
-    view.loading,
-    view.error.is_some(),
-    !view.items.is_empty()
-));
 impl SearchView {
     pub(crate) fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.active != active {
@@ -143,7 +137,7 @@ impl SearchView {
             client,
             input,
             dialog_focus: cx.focus_handle(),
-            restore_focus: None,
+            restore_focus: FocusRestore::default(),
             open: false,
             hot: None,
             suggestions: vec![],
@@ -179,7 +173,7 @@ impl SearchView {
         }
     }
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.restore_focus = window.focused(cx);
+        self.restore_focus.capture(window, cx);
         self.open = true;
         self.input.update(cx, |input, cx| {
             input.set_value("", window, cx);
@@ -198,9 +192,12 @@ impl SearchView {
         self.debounce = None;
         self.selected = None;
         self.suggestion_requests.invalidate();
-        if let Some(focus) = self.restore_focus.take() {
-            window.focus(&focus, cx);
-        }
+        self.restore_focus.restore_if(
+            self.dialog_focus.contains_focused(window, cx)
+                || self.input.focus_handle(cx).contains_focused(window, cx),
+            window,
+            cx,
+        );
         cx.notify();
     }
     pub fn configure(
@@ -436,3 +433,6 @@ pub(super) fn catalog_kind(kind: Kind) -> CatalogKind {
         Kind::Playlist => CatalogKind::Playlist,
     }
 }
+
+#[cfg(all(windows, feature = "native-probe"))]
+pub(crate) mod probe;

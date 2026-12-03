@@ -2,6 +2,7 @@ use crate::app_database::{
     media_id_for_path, AppDatabase, QueueEntryRecord, QueueEntrySource, QueueSourceAccess,
     StoredWebDavSource,
 };
+use crate::application::AppError;
 use crate::player::MediaSourceAccess;
 use crate::webdav::normalize_source_key;
 
@@ -20,21 +21,21 @@ pub(crate) fn resolve_media_source(
     app_db: &AppDatabase,
     raw_path: &str,
     explicit_source_key: Option<&str>,
-) -> Result<ResolvedMediaSource, String> {
+) -> Result<ResolvedMediaSource, AppError> {
     if explicit_source_key.is_none() {
         if let Some(cue) = resolve_cue_media_source(app_db, raw_path)? {
             return Ok(cue);
         }
     }
     if let Some(source_key) = explicit_source_key {
-        let source_key = normalize_source_key(source_key)?;
+        let source_key = normalize_source_key(source_key).map_err(AppError::InvalidInput)?;
         return resolve_configured_source(app_db, raw_path, &source_key);
     }
 
     let source_keys = app_db.webdav_source_keys_for_media_path(raw_path)?;
     match source_keys.as_slice() {
         [] => Ok(ResolvedMediaSource {
-            path: validate_path(raw_path)?,
+            path: validate_path(raw_path).map_err(AppError::InvalidInput)?,
             identity_path: raw_path.to_string(),
             cue_range_ticks: None,
             cue_range_frames: None,
@@ -42,13 +43,15 @@ pub(crate) fn resolve_media_source(
             access: MediaSourceAccess::public_only(),
         }),
         [source_key] => resolve_configured_source(app_db, raw_path, source_key),
-        _ => Err("Media belongs to multiple WebDAV sources; source_key is required".to_string()),
+        _ => Err(AppError::InvalidInput(
+            "Media belongs to multiple WebDAV sources; source_key is required".into(),
+        )),
     }
 }
 
-pub(crate) fn resolve_public_media_source(raw_path: &str) -> Result<ResolvedMediaSource, String> {
+pub(crate) fn resolve_public_media_source(raw_path: &str) -> Result<ResolvedMediaSource, AppError> {
     Ok(ResolvedMediaSource {
-        path: validate_path(raw_path)?,
+        path: validate_path(raw_path).map_err(AppError::InvalidInput)?,
         identity_path: raw_path.to_string(),
         cue_range_ticks: None,
         cue_range_frames: None,
@@ -60,12 +63,12 @@ pub(crate) fn resolve_public_media_source(raw_path: &str) -> Result<ResolvedMedi
 pub(crate) fn resolve_queue_media_source(
     app_db: &AppDatabase,
     entry: &QueueEntryRecord,
-) -> Result<ResolvedMediaSource, String> {
+) -> Result<ResolvedMediaSource, AppError> {
     let QueueEntrySource::Path { path, access, .. } = &entry.source else {
-        return Err(format!(
+        return Err(AppError::Conflict(format!(
             "Queue entry {} has not been resolved",
             entry.entry_id
-        ));
+        )));
     };
     if let Some(cue) = resolve_cue_media_source(app_db, path)? {
         return Ok(cue);
@@ -77,17 +80,17 @@ pub(crate) fn resolve_queue_media_source(
             resolve_media_source(app_db, path, Some(source_key))
         }
         QueueSourceAccess::InferWebDav => resolve_media_source(app_db, path, None),
-        QueueSourceAccess::MissingWebDav => Err(format!(
+        QueueSourceAccess::MissingWebDav => Err(AppError::NotFound(format!(
             "Queue entry {} lost its configured WebDAV source",
             entry.entry_id
-        )),
+        ))),
     }
 }
 
 pub(crate) fn resolve_cue_media_source(
     app_db: &AppDatabase,
     identity_path: &str,
-) -> Result<Option<ResolvedMediaSource>, String> {
+) -> Result<Option<ResolvedMediaSource>, AppError> {
     let Some(cue) = app_db.cue_playback_source(identity_path)? else {
         return Ok(None);
     };
@@ -106,31 +109,36 @@ fn resolve_configured_source(
     app_db: &AppDatabase,
     raw_path: &str,
     source_key: &str,
-) -> Result<ResolvedMediaSource, String> {
+) -> Result<ResolvedMediaSource, AppError> {
     let stored = app_db
         .load_webdav_source_config(source_key)?
-        .ok_or_else(|| format!("WebDAV source '{}' does not exist", source_key))?;
+        .ok_or_else(|| {
+            AppError::NotFound(format!("WebDAV source '{}' does not exist", source_key))
+        })?;
     configured_source_access(raw_path, stored)
 }
 
 fn configured_source_access(
     raw_path: &str,
     stored: StoredWebDavSource,
-) -> Result<ResolvedMediaSource, String> {
+) -> Result<ResolvedMediaSource, AppError> {
     let path = stored
         .config
         .normalize_media_url(raw_path)
         .map_err(|error| {
-            format!(
+            AppError::InvalidInput(format!(
                 "Media URL is not owned by source '{}': {}",
                 stored.source_key, error
-            )
+            ))
         })?;
-    let origin = stored
-        .config
-        .normalized_origin()
-        .map_err(|error| format!("Invalid WebDAV source '{}': {}", stored.source_key, error))?;
-    let access = MediaSourceAccess::trusted_origin(&origin, stored.config.http_credentials())?;
+    let origin = stored.config.normalized_origin().map_err(|error| {
+        AppError::InvalidInput(format!(
+            "Invalid WebDAV source '{}': {}",
+            stored.source_key, error
+        ))
+    })?;
+    let access = MediaSourceAccess::trusted_origin(&origin, stored.config.http_credentials())
+        .map_err(AppError::InvalidInput)?;
     Ok(ResolvedMediaSource {
         path,
         identity_path: raw_path.to_string(),
@@ -297,7 +305,9 @@ mod tests {
             .err()
             .expect("ambiguous membership must fail closed");
 
-        assert!(error.contains("multiple WebDAV sources"));
+        assert!(
+            matches!(error, AppError::InvalidInput(message) if message.contains("multiple WebDAV sources"))
+        );
         let explicit = resolve_media_source(&db, media_url, Some("second")).unwrap();
         assert_eq!(explicit.source_key.as_deref(), Some("second"));
     }

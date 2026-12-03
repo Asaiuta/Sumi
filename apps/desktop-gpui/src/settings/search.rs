@@ -9,25 +9,33 @@ pub(super) struct SearchRow {
     setting: Setting,
     description: SharedString,
     normalized: String,
+    group: Option<&'static str>,
 }
 
 impl SearchRow {
     fn from_description(setting: Setting, description: SharedString, locale: Locale) -> Self {
+        let group = match setting.status {
+            Status::Unavailable { group } => Some(crate::i18n::text_in(group, locale)),
+            _ => None,
+        };
         let normalized = format!(
-            "{} {description}",
-            crate::i18n::text_in(setting.key, locale)
+            "{} {} {description} {}",
+            group.unwrap_or_default(),
+            crate::i18n::text_in(setting.key, locale),
+            setting.status.label(locale).unwrap_or_default()
         )
         .to_lowercase();
         Self {
             setting,
             description,
             normalized,
+            group,
         }
     }
 
     fn target_id(&self, visibility_state: VisibilityState) -> &'static str {
         if self.setting.visibility.is_visible(visibility_state) {
-            self.setting.key
+            self.setting.anchor
         } else {
             self.setting.parent.unwrap_or(self.setting.key)
         }
@@ -164,14 +172,21 @@ impl SettingsView {
                             .text_size(self.unit(12.))
                             .line_height(self.unit(16.))
                             .text_color(tint(colors.muted, 0.4))
-                            .child(crate::typography::label(category.label())),
+                            .child(crate::typography::label(match row.group {
+                                Some(group) => format!("{} · {group}", category.label()),
+                                None => category.label().to_string(),
+                            })),
                     )
                     .child(
                         div()
                             .text_size(self.unit(14.))
                             .line_height(self.unit(20.))
                             .font_weight(FontWeight::MEDIUM)
-                            .child(crate::typography::label(crate::i18n::text(row.setting.key))),
+                            .flex()
+                            .items_center()
+                            .gap(self.unit(6.))
+                            .child(crate::typography::label(crate::i18n::text(row.setting.key)))
+                            .children(row.setting.status.badge(self.scale, cx)),
                     )
                     .child(
                         div()
@@ -259,19 +274,20 @@ impl SettingsView {
                         .child(crate::typography::label(crate::i18n::text(section.title))),
                 )
                 .when(section.beta, |el| {
-                    el.child(
-                        div()
-                            .px(self.unit(6.))
-                            .py(self.unit(1.))
-                            .rounded(self.unit(4.))
-                            .text_size(self.unit(12.))
-                            .line_height(self.unit(18.))
-                            .text_color(rgb(colors.accent))
-                            .bg(tint(colors.accent, 0.1))
-                            .child("Beta"),
-                    )
+                    el.children(Status::Beta.badge(self.scale, cx))
                 });
             content.push(self.animate(heading, cx).flex_shrink_0());
+            if let Some(note) = section.note {
+                content.push(
+                    div()
+                        .flex_shrink_0()
+                        .px(self.unit(4.))
+                        .mb(self.unit(10.))
+                        .text_size(self.unit(13.))
+                        .text_color(rgb(colors.muted))
+                        .child(crate::typography::label(crate::i18n::text(note))),
+                );
+            }
             for (row_index, row) in section
                 .rows
                 .into_iter()
@@ -379,6 +395,17 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_search_includes_group_and_localized_status() {
+        let setting = crate::settings::unavailable::settings()
+            .find(|s| s.key == "settings.option_taskbar_lyric_font_size")
+            .unwrap();
+        let row = SearchRow::from_description(setting, "".into(), Locale::Chinese);
+        assert!(row.normalized.contains("任务栏歌词 字号"));
+        assert!(row.normalized.contains("暂不可用"));
+        assert_eq!(row.group, Some("任务栏歌词"));
+    }
+
+    #[test]
     fn refresh_tracks_dynamic_descriptions_and_available_rows() {
         let first = crate::settings::download::settings::DOWNLOAD_FOLDER;
         let second = crate::settings::appearance::settings::THEME_MODE;
@@ -412,6 +439,7 @@ mod tests {
             spectrum_enabled: false,
             custom_theme: false,
             progress_tooltip: false,
+            bar_lyrics: false,
             desktop_lyric_mask: false,
         };
         assert_eq!(row.target_id(state), "settings.enable_spectrum");

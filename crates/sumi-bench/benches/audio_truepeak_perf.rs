@@ -3,6 +3,9 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use sumi_application::TruePeakDetector;
+use sumi_bench::bench_gate::{self, GateMode};
+
 const SAMPLE_RATE: f64 = 48_000.0;
 const TRUE_PEAK_PHASES: usize = 4;
 const TRUE_PEAK_FIR_TAPS: usize = 49;
@@ -37,11 +40,18 @@ struct TruePeakFir {
 fn main() -> Result<(), String> {
     let args = std::env::args().collect::<Vec<_>>();
     let quick = args.iter().any(|arg| arg == "--quick");
-    let enforce = args.iter().any(|arg| arg == "--enforce");
+    let bench_args = bench_gate::parse_report_check_args_or_exit(&args);
+    let check = bench_args.mode == GateMode::Check;
+    let candidate_regression_check = bench_args.candidate_regression_check;
     let strict = args.iter().any(|arg| arg == "--strict");
+    if bench_args.gate_self_test {
+        bench_gate::gate_self_test().expect("gate self-test failed");
+        println!("bench_gate self_test=passed");
+        return Ok(());
+    }
 
     if let Some(path) = arg_value(&args, "--ebu") {
-        run_ebu_benchmarks(Path::new(&path), quick, enforce, strict)?;
+        run_ebu_benchmarks(Path::new(&path), quick, check, strict)?;
         return Ok(());
     }
 
@@ -52,7 +62,8 @@ fn main() -> Result<(), String> {
     let report = benchmark_true_peak(&corpus, iterations);
     println!("audio_truepeak_perf frames={frames} iterations={iterations}");
     println!(
-        "true_peak indexed={:.3} ns/sample ring_slice={:.3} ns/sample simd_ring_slice={:.3} ns/sample prod_uncached={:.3} ns/sample ring_base={:.3} ns/sample shift_unrolled={:.3} ns/sample legacy_cubic={:.3} ns/sample indexed_ratio={:.2}x ring_slice_ratio={:.2}x simd_ring_slice_ratio={:.2}x prod_uncached_ratio={:.2}x ring_base_ratio={:.2}x shift_ratio={:.2}x indexed_peak={:.6} ring_slice_peak={:.6} simd_ring_slice_peak={:.6} prod_uncached_peak={:.6} ring_base_peak={:.6} shift_peak={:.6} legacy_peak={:.6}",
+        "true_peak production_api={:.3} ns/sample indexed_candidate={:.3} ns/sample ring_slice_candidate={:.3} ns/sample simd_ring_slice_candidate={:.3} ns/sample prod_uncached_candidate={:.3} ns/sample ring_base_candidate={:.3} ns/sample shift_unrolled_candidate={:.3} ns/sample legacy_reference={:.3} ns/sample indexed_ratio={:.2}x ring_slice_ratio={:.2}x simd_ring_slice_ratio={:.2}x prod_uncached_ratio={:.2}x ring_base_ratio={:.2}x shift_ratio={:.2}x production_peak={:.6} indexed_peak={:.6} ring_slice_peak={:.6} simd_ring_slice_peak={:.6} prod_uncached_peak={:.6} ring_base_peak={:.6} shift_peak={:.6} legacy_peak={:.6}",
+        report.production_ns_per_sample,
         report.indexed_ns_per_sample,
         report.ring_slice_ns_per_sample,
         report.simd_ring_slice_ns_per_sample,
@@ -66,6 +77,7 @@ fn main() -> Result<(), String> {
         report.prod_uncached_ratio,
         report.ring_base_ratio,
         report.shift_unrolled_ratio,
+        report.production_peak,
         report.indexed_peak,
         report.ring_slice_peak,
         report.simd_ring_slice_peak,
@@ -75,7 +87,7 @@ fn main() -> Result<(), String> {
         report.legacy_peak,
     );
 
-    if enforce {
+    if candidate_regression_check {
         assert!(
             report.ring_slice_ratio <= 1.0,
             "ring-slice FIR true-peak detector is slower than legacy cubic: {:.2}x",
@@ -99,6 +111,7 @@ fn arg_value(args: &[String], flag: &str) -> Option<String> {
 }
 
 struct TruePeakReport {
+    production_ns_per_sample: f64,
     indexed_ns_per_sample: f64,
     ring_slice_ns_per_sample: f64,
     simd_ring_slice_ns_per_sample: f64,
@@ -106,6 +119,7 @@ struct TruePeakReport {
     ring_base_ns_per_sample: f64,
     shift_unrolled_ns_per_sample: f64,
     legacy_ns_per_sample: f64,
+    production_peak: f64,
     indexed_ratio: f64,
     ring_slice_ratio: f64,
     simd_ring_slice_ratio: f64,
@@ -126,6 +140,7 @@ struct EbuFileReport {
     channels: usize,
     samples_per_channel: usize,
     expected_dbtp: f64,
+    production_ns_per_sample: f64,
     ring_slice_ns_per_sample: f64,
     simd_ring_slice_ns_per_sample: f64,
     stereo_interleaved_ns_per_sample: f64,
@@ -139,6 +154,7 @@ struct EbuFileReport {
     planar_avx_fma_ratio: f64,
     planar_with_deinterleave_ratio: f64,
     fused_ring_slice_ratio: f64,
+    production_peak_db: f64,
     ring_slice_peak_db: f64,
     simd_ring_slice_peak_db: f64,
     stereo_interleaved_peak_db: f64,
@@ -146,6 +162,7 @@ struct EbuFileReport {
     fused_ring_slice_peak_db: f64,
     libebur128_float_peak_db: f64,
     legacy_peak_db: f64,
+    production_error_db: f64,
     ring_slice_error_db: f64,
     simd_ring_slice_error_db: f64,
     stereo_interleaved_error_db: f64,
@@ -302,7 +319,7 @@ fn read_u32_le(bytes: &[u8], offset: usize) -> Result<u32, String> {
     Ok(u32::from_le_bytes([data[0], data[1], data[2], data[3]]))
 }
 
-fn run_ebu_benchmarks(path: &Path, quick: bool, enforce: bool, strict: bool) -> Result<(), String> {
+fn run_ebu_benchmarks(path: &Path, quick: bool, check: bool, strict: bool) -> Result<(), String> {
     let iterations = if quick { 10 } else { 60 };
     let wavs = EBU_TRUE_PEAK_FILES
         .iter()
@@ -321,11 +338,12 @@ fn run_ebu_benchmarks(path: &Path, quick: bool, enforce: bool, strict: bool) -> 
     for (file_name, expected_dbtp, wav) in &wavs {
         let report = benchmark_ebu_wav(wav, file_name, *expected_dbtp, iterations);
         println!(
-            "ebu_true_peak file={} channels={} frames={} expected={:.1}dBTP ring_slice={:.3}dBTP simd_ring_slice={:.3}dBTP stereo_interleaved={:.3}dBTP planar_avx_fma={:.3}dBTP fused={:.3}dBTP libebur128_float={:.3}dBTP legacy_cubic={:.3}dBTP ring_error={:+.3}dB simd_error={:+.3}dB stereo_error={:+.3}dB planar_error={:+.3}dB fused_error={:+.3}dB libebur128_float_error={:+.3}dB legacy_error={:+.3}dB ring_slice={:.3}ns/sample simd_ring_slice={:.3}ns/sample stereo_interleaved={:.3}ns/sample planar_avx_fma={:.3}ns/sample planar_with_deinterleave={:.3}ns/sample fused={:.3}ns/sample legacy_cubic={:.3}ns/sample ratio={:.2}x simd_ratio={:.2}x stereo_ratio={:.2}x planar_ratio={:.2}x planar_deint_ratio={:.2}x fused_ratio={:.2}x",
+            "ebu_true_peak file={} channels={} frames={} expected={:.1}dBTP production={:.3}dBTP ring_slice={:.3}dBTP simd_ring_slice={:.3}dBTP stereo_interleaved={:.3}dBTP planar_avx_fma={:.3}dBTP fused={:.3}dBTP libebur128_float={:.3}dBTP legacy_cubic={:.3}dBTP production_error={:+.3}dB ring_error={:+.3}dB simd_error={:+.3}dB stereo_error={:+.3}dB planar_error={:+.3}dB fused_error={:+.3}dB libebur128_float_error={:+.3}dB legacy_error={:+.3}dB production={:.3}ns/sample ring_slice={:.3}ns/sample simd_ring_slice={:.3}ns/sample stereo_interleaved={:.3}ns/sample planar_avx_fma={:.3}ns/sample planar_with_deinterleave={:.3}ns/sample fused={:.3}ns/sample legacy_cubic={:.3}ns/sample ratio={:.2}x simd_ratio={:.2}x stereo_ratio={:.2}x planar_ratio={:.2}x planar_deint_ratio={:.2}x fused_ratio={:.2}x",
             report.name,
             report.channels,
             report.samples_per_channel,
             report.expected_dbtp,
+            report.production_peak_db,
             report.ring_slice_peak_db,
             report.simd_ring_slice_peak_db,
             report.stereo_interleaved_peak_db,
@@ -333,6 +351,7 @@ fn run_ebu_benchmarks(path: &Path, quick: bool, enforce: bool, strict: bool) -> 
             report.fused_ring_slice_peak_db,
             report.libebur128_float_peak_db,
             report.legacy_peak_db,
+            report.production_error_db,
             report.ring_slice_error_db,
             report.simd_ring_slice_error_db,
             report.stereo_interleaved_error_db,
@@ -340,6 +359,7 @@ fn run_ebu_benchmarks(path: &Path, quick: bool, enforce: bool, strict: bool) -> 
             report.fused_ring_slice_error_db,
             report.libebur128_float_error_db,
             report.legacy_error_db,
+            report.production_ns_per_sample,
             report.ring_slice_ns_per_sample,
             report.simd_ring_slice_ns_per_sample,
             report.stereo_interleaved_ns_per_sample,
@@ -361,6 +381,10 @@ fn run_ebu_benchmarks(path: &Path, quick: bool, enforce: bool, strict: bool) -> 
         .iter()
         .map(|report| report.ring_slice_error_db.abs())
         .fold(0.0, f64::max);
+    let max_abs_production_error = reports
+        .iter()
+        .map(|report| report.production_error_db.abs())
+        .fold(0.0, f64::max);
     let weighted_samples = reports
         .iter()
         .map(|report| report.channels * report.samples_per_channel)
@@ -369,6 +393,13 @@ fn run_ebu_benchmarks(path: &Path, quick: bool, enforce: bool, strict: bool) -> 
         .iter()
         .map(|report| {
             report.ring_slice_ns_per_sample * (report.channels * report.samples_per_channel) as f64
+        })
+        .sum::<f64>()
+        / weighted_samples as f64;
+    let aggregate_production_ns = reports
+        .iter()
+        .map(|report| {
+            report.production_ns_per_sample * (report.channels * report.samples_per_channel) as f64
         })
         .sum::<f64>()
         / weighted_samples as f64;
@@ -421,7 +452,8 @@ fn run_ebu_benchmarks(path: &Path, quick: bool, enforce: bool, strict: bool) -> 
         / weighted_samples as f64;
 
     println!(
-        "ebu_true_peak aggregate ring_slice={:.3}ns/sample simd_ring_slice={:.3}ns/sample stereo_interleaved={:.3}ns/sample planar_avx_fma={:.3}ns/sample planar_with_deinterleave={:.3}ns/sample fused={:.3}ns/sample legacy_cubic={:.3}ns/sample ratio={:.2}x simd_ratio={:.2}x stereo_ratio={:.2}x planar_ratio={:.2}x planar_deint_ratio={:.2}x fused_ratio={:.2}x max_abs_error={:.3}dB",
+        "ebu_true_peak aggregate production={:.3}ns/sample ring_slice={:.3}ns/sample simd_ring_slice={:.3}ns/sample stereo_interleaved={:.3}ns/sample planar_avx_fma={:.3}ns/sample planar_with_deinterleave={:.3}ns/sample fused={:.3}ns/sample legacy_cubic={:.3}ns/sample ratio={:.2}x simd_ratio={:.2}x stereo_ratio={:.2}x planar_ratio={:.2}x planar_deint_ratio={:.2}x fused_ratio={:.2}x max_abs_production_error={:.3}dB max_abs_error={:.3}dB",
+        aggregate_production_ns,
         aggregate_ring_ns,
         aggregate_simd_ns,
         aggregate_stereo_interleaved_ns,
@@ -435,20 +467,32 @@ fn run_ebu_benchmarks(path: &Path, quick: bool, enforce: bool, strict: bool) -> 
         aggregate_planar_avx_fma_ns / aggregate_legacy_ns,
         aggregate_planar_with_deinterleave_ns / aggregate_legacy_ns,
         aggregate_fused_ns / aggregate_legacy_ns,
+        max_abs_production_error,
         max_abs_error,
     );
 
-    if enforce {
+    if check {
         if strict {
             assert!(
                 max_abs_error <= 0.1,
                 "strict EBU true-peak conformance exceeded +/-0.1 dB tolerance: {:.3} dB",
                 max_abs_error
             );
+            assert!(
+                max_abs_production_error <= 0.1,
+                "strict production true-peak conformance exceeded +/-0.1 dB tolerance: {:.3} dB",
+                max_abs_production_error
+            );
             return Ok(());
         }
 
         for report in &reports {
+            assert!(
+                report.production_error_db >= -0.4 && report.production_error_db <= 0.2,
+                "production EBU Tech 3341 true-peak tolerance exceeded for {}: {:+.3} dB",
+                report.name,
+                report.production_error_db
+            );
             assert!(
                 report.fused_ring_slice_error_db >= -0.4 && report.fused_ring_slice_error_db <= 0.2,
                 "EBU Tech 3341 true-peak tolerance exceeded for {}: {:+.3} dB",
@@ -458,11 +502,16 @@ fn run_ebu_benchmarks(path: &Path, quick: bool, enforce: bool, strict: bool) -> 
         }
     }
 
-    if strict && !enforce {
+    if strict && !check {
         assert!(
             max_abs_error <= 0.1,
             "strict EBU true-peak conformance exceeded +/-0.1 dB tolerance: {:.3} dB",
             max_abs_error
+        );
+        assert!(
+            max_abs_production_error <= 0.1,
+            "strict production true-peak conformance exceeded +/-0.1 dB tolerance: {:.3} dB",
+            max_abs_production_error
         );
     }
 
@@ -479,6 +528,17 @@ fn benchmark_ebu_wav(
     deinterleave_into(&wav.samples, wav.channels, &mut planar);
     let mut planar_scratch = new_planar_buffers(wav.channels, wav.samples.len() / wav.channels);
 
+    let mut production_detectors = new_production_detectors(wav.channels);
+    let production_duration = measure(
+        || {
+            black_box(measure_production_peak_with_detectors(
+                &mut production_detectors,
+                &wav.samples,
+                wav.channels,
+            ))
+        },
+        iterations,
+    );
     let mut ring_slice_detectors = new_ring_slice_detectors(wav.channels);
     let ring_slice_duration = measure(
         || {
@@ -544,6 +604,7 @@ fn benchmark_ebu_wav(
         iterations,
     );
     let sample_count = wav.samples.len() * iterations;
+    let production_peak = measure_production_peak(&wav.samples, wav.channels);
     let ring_slice_peak = measure_ring_slice_peak(&wav.samples, wav.channels);
     let simd_ring_slice_peak = measure_simd_ring_slice_peak(&wav.samples, wav.channels);
     let stereo_interleaved_peak = measure_stereo_interleaved_peak(&wav.samples);
@@ -556,8 +617,15 @@ fn benchmark_ebu_wav(
     let stereo_interleaved_peak_db = linear_to_db(stereo_interleaved_peak);
     let planar_avx_fma_peak_db = linear_to_db(planar_avx_fma_peak);
     let fused_ring_slice_peak_db = linear_to_db(fused_ring_slice_peak);
+    let production_peak_db = linear_to_db(production_peak);
     let libebur128_float_peak_db = linear_to_db(libebur128_float_peak);
     let legacy_peak_db = linear_to_db(legacy_peak);
+    assert!(
+        (ring_slice_peak - production_peak).abs() < 1.0e-12,
+        "production/ring-slice FIR outputs diverged: {} vs {}",
+        production_peak,
+        ring_slice_peak
+    );
     assert!(
         (ring_slice_peak - fused_ring_slice_peak).abs() < 1.0e-12,
         "strided/fused FIR outputs diverged: {} vs {}",
@@ -592,6 +660,7 @@ fn benchmark_ebu_wav(
         channels: wav.channels,
         samples_per_channel: wav.samples.len() / wav.channels,
         expected_dbtp,
+        production_ns_per_sample: nanos_per_unit(production_duration, sample_count),
         ring_slice_ns_per_sample: nanos_per_unit(ring_slice_duration, sample_count),
         simd_ring_slice_ns_per_sample: nanos_per_unit(simd_ring_slice_duration, sample_count),
         stereo_interleaved_ns_per_sample: nanos_per_unit(stereo_interleaved_duration, sample_count),
@@ -613,6 +682,7 @@ fn benchmark_ebu_wav(
             / legacy_duration.as_nanos() as f64,
         fused_ring_slice_ratio: fused_ring_slice_duration.as_nanos() as f64
             / legacy_duration.as_nanos() as f64,
+        production_peak_db,
         ring_slice_peak_db,
         simd_ring_slice_peak_db,
         stereo_interleaved_peak_db,
@@ -620,6 +690,7 @@ fn benchmark_ebu_wav(
         fused_ring_slice_peak_db,
         libebur128_float_peak_db,
         legacy_peak_db,
+        production_error_db: production_peak_db - expected_dbtp,
         ring_slice_error_db: ring_slice_peak_db - expected_dbtp,
         simd_ring_slice_error_db: simd_ring_slice_peak_db - expected_dbtp,
         stereo_interleaved_error_db: stereo_interleaved_peak_db - expected_dbtp,
@@ -633,6 +704,34 @@ fn benchmark_ebu_wav(
 fn measure_ring_slice_peak(samples: &[f64], channels: usize) -> f64 {
     let mut detectors = new_ring_slice_detectors(channels);
     measure_ring_slice_peak_with_detectors(&mut detectors, samples, channels)
+}
+
+fn measure_production_peak(samples: &[f64], channels: usize) -> f64 {
+    let mut detectors = new_production_detectors(channels);
+    measure_production_peak_with_detectors(&mut detectors, samples, channels)
+}
+
+fn new_production_detectors(channels: usize) -> Vec<TruePeakDetector> {
+    (0..channels).map(|_| TruePeakDetector::new()).collect()
+}
+
+fn measure_production_peak_with_detectors(
+    detectors: &mut [TruePeakDetector],
+    samples: &[f64],
+    channels: usize,
+) -> f64 {
+    debug_assert_eq!(detectors.len(), channels);
+    for detector in detectors.iter_mut() {
+        detector.reset();
+    }
+    for (channel, detector) in detectors.iter_mut().enumerate() {
+        detector.process_strided(samples, channel, channels);
+    }
+
+    detectors
+        .iter()
+        .map(TruePeakDetector::max_true_peak)
+        .fold(0.0, f64::max)
 }
 
 fn measure_simd_ring_slice_peak(samples: &[f64], channels: usize) -> f64 {
@@ -795,6 +894,7 @@ fn measure_legacy_peak_with_detectors(
 }
 
 fn benchmark_true_peak(corpus: &[f64], iterations: usize) -> TruePeakReport {
+    let mut production = TruePeakDetector::new();
     let mut indexed = IndexedFirTruePeakDetector::new();
     let mut ring_slice = RingSliceFirTruePeakDetector::new();
     let mut simd_ring_slice = SimdRingSliceFirTruePeakDetector::new();
@@ -808,6 +908,15 @@ fn benchmark_true_peak(corpus: &[f64], iterations: usize) -> TruePeakReport {
             indexed.reset();
             indexed.process(black_box(corpus));
             black_box(indexed.max_true_peak())
+        },
+        iterations,
+    );
+
+    let production_duration = measure(
+        || {
+            production.reset();
+            production.process(black_box(corpus));
+            black_box(production.max_true_peak())
         },
         iterations,
     );
@@ -876,6 +985,12 @@ fn benchmark_true_peak(corpus: &[f64], iterations: usize) -> TruePeakReport {
     let legacy_ns_per_sample = nanos_per_unit(legacy_duration, samples);
 
     assert!(
+        (production.max_true_peak() - ring_slice.max_true_peak()).abs() < 1.0e-12,
+        "production/ring-slice FIR outputs diverged: {} vs {}",
+        production.max_true_peak(),
+        ring_slice.max_true_peak()
+    );
+    assert!(
         (indexed.max_true_peak() - ring_slice.max_true_peak()).abs() < 1.0e-12,
         "indexed/ring-slice FIR outputs diverged: {} vs {}",
         indexed.max_true_peak(),
@@ -907,6 +1022,7 @@ fn benchmark_true_peak(corpus: &[f64], iterations: usize) -> TruePeakReport {
     );
 
     TruePeakReport {
+        production_ns_per_sample: nanos_per_unit(production_duration, samples),
         indexed_ns_per_sample,
         ring_slice_ns_per_sample,
         simd_ring_slice_ns_per_sample,
@@ -914,6 +1030,7 @@ fn benchmark_true_peak(corpus: &[f64], iterations: usize) -> TruePeakReport {
         ring_base_ns_per_sample,
         shift_unrolled_ns_per_sample,
         legacy_ns_per_sample,
+        production_peak: production.max_true_peak(),
         indexed_ratio: indexed_ns_per_sample / legacy_ns_per_sample,
         ring_slice_ratio: ring_slice_ns_per_sample / legacy_ns_per_sample,
         simd_ring_slice_ratio: simd_ring_slice_ns_per_sample / legacy_ns_per_sample,

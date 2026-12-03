@@ -167,9 +167,7 @@ fn read_local_playlist_by_id(
 
 impl AppDatabase {
     pub fn list_local_playlists(&self) -> DbResult<Vec<LocalPlaylistRecord>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "listing local playlists",
-        })?;
+        let conn = self.read_snapshot("listing local playlists")?;
         let mut stmt = conn
             .prepare(
                 r#"
@@ -228,9 +226,7 @@ impl AppDatabase {
             return Err(DbError::Invariant("local playlist name cannot be empty"));
         }
 
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "creating local playlist",
-        })?;
+        let conn = self.connection("creating local playlist")?;
         let now = now_epoch_secs_i64();
         let random_suffix: u32 = rand::thread_rng().gen_range(1000..=9999);
         let playlist_id = format!("local-{}-{}", now, random_suffix);
@@ -256,9 +252,7 @@ impl AppDatabase {
         name: Option<&str>,
         description: Option<&str>,
     ) -> DbResult<Option<LocalPlaylistRecord>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "updating local playlist",
-        })?;
+        let conn = self.connection("updating local playlist")?;
         let Some(current) = read_local_playlist_by_id(&conn, playlist_id)
             .map_err(|source| DbError::sqlite("reading local playlist", source))?
         else {
@@ -292,9 +286,7 @@ impl AppDatabase {
     }
 
     pub fn delete_local_playlist(&self, playlist_id: &str) -> DbResult<bool> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "deleting local playlist",
-        })?;
+        let conn = self.connection("deleting local playlist")?;
         let changed = conn
             .execute(
                 "DELETE FROM local_playlists WHERE playlist_id = ?1",
@@ -308,9 +300,7 @@ impl AppDatabase {
         &self,
         playlist_id: &str,
     ) -> DbResult<Option<LocalPlaylistDetailRecord>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "reading local playlist",
-        })?;
+        let conn = self.read_snapshot("reading local playlist")?;
         let Some(playlist) = read_local_playlist_by_id(&conn, playlist_id)
             .map_err(|source| DbError::sqlite("reading local playlist", source))?
         else {
@@ -346,9 +336,7 @@ impl AppDatabase {
         playlist_id: &str,
         media_ids: &[String],
     ) -> Result<u64, LocalPlaylistMutationError> {
-        let mut conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "adding to a local playlist",
-        })?;
+        let mut conn = self.connection("adding to a local playlist")?;
         let tx = conn.transaction().map_err(|source| {
             mutation_sqlite_error("Failed to start local playlist append transaction", source)
         })?;
@@ -442,9 +430,7 @@ impl AppDatabase {
         playlist_id: &str,
         media_ids: &[String],
     ) -> Result<u64, LocalPlaylistMutationError> {
-        let mut conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "removing from a local playlist",
-        })?;
+        let mut conn = self.connection("removing from a local playlist")?;
         let tx = conn.transaction().map_err(|source| {
             mutation_sqlite_error("Failed to start local playlist removal transaction", source)
         })?;
@@ -515,9 +501,7 @@ impl AppDatabase {
         before: Option<&str>,
         expected: &[String],
     ) -> Result<bool, LocalPlaylistMutationError> {
-        let mut conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "moving a local playlist item",
-        })?;
+        let mut conn = self.connection("moving a local playlist item")?;
         let tx = conn.transaction().map_err(|source| {
             mutation_sqlite_error("Failed to start local playlist reorder transaction", source)
         })?;

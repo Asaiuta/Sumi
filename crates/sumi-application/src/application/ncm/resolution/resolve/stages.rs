@@ -1,5 +1,5 @@
 use futures_util::{stream, StreamExt};
-use ncm_api_rs::Query;
+use sumi_ncm_api::NcmQuery;
 
 use crate::application::online::quality::{quality_fallback_ladder, select_quality_batch};
 
@@ -27,7 +27,7 @@ pub(super) async fn resolve_downloaded_file(
             .db_jobs
             .spawn_blocking(move |cancel| {
                 cancel.check()?;
-                crate::application::downloads::local_files::find_file(&state.app_db, id, quality)
+                crate::application::downloaded_files::find_file(&state.app_db, id, quality)
             })?
             .result()
             .await?;
@@ -143,7 +143,7 @@ pub(super) async fn resolve_upstream(
     allow_trial: bool,
 ) -> Result<ResolvedNcmTrack, AppError> {
     let detail_query = {
-        let mut detail_query = Query::new().param("ids", &ncm.to_string());
+        let mut detail_query = NcmQuery::new().param("ids", &ncm.to_string());
         if let Some(cookie) = cookie.as_deref() {
             detail_query.cookie = Some(cookie.to_string());
         }

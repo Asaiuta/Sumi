@@ -272,8 +272,7 @@ pub(crate) fn validate_browse_path(path: &str) -> Result<(), WebDavError> {
             WEBDAV_BROWSE_PATH_MAX_LEN
         )));
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") || lower.contains("://") {
+    if trimmed.contains("://") {
         return Err(WebDavError::InvalidPath(
             "absolute URLs are not allowed for WebDAV browse paths".to_string(),
         ));

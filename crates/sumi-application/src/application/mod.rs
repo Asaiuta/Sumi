@@ -10,13 +10,14 @@ pub mod changes;
 pub mod cloud_upload;
 pub mod comments;
 pub mod diagnostics;
+pub(crate) mod downloaded_files;
 pub mod downloads;
-pub mod effects;
 pub(crate) mod events;
 pub mod jobs;
 pub mod library;
 pub(crate) mod library_watch;
 pub mod lyrics;
+pub mod maintenance;
 pub mod messages;
 pub mod ncm;
 pub mod online;
@@ -71,16 +72,98 @@ pub enum AppError {
 pub mod playback;
 pub(crate) mod state_view;
 
-impl From<ncm_api_rs::NcmError> for AppError {
-    fn from(error: ncm_api_rs::NcmError) -> Self {
-        use ncm_api_rs::NcmError;
+impl From<sumi_ncm_api::NcmApiError> for AppError {
+    fn from(error: sumi_ncm_api::NcmApiError) -> Self {
+        use sumi_ncm_api::NcmApiError;
         match error {
-            NcmError::AuthRequired(message) => Self::Unauthorized(message),
-            NcmError::InvalidParam(message) => Self::InvalidInput(message),
-            NcmError::RateLimited(message) => Self::RateLimited(message),
-            NcmError::Timeout(message) => Self::Timeout(message),
-            NcmError::Api { msg, .. } => Self::Upstream(msg),
-            other => Self::Upstream(other.to_string()),
+            NcmApiError::Api {
+                api_code: Some(301),
+                message,
+                ..
+            } => Self::Unauthorized(message),
+            NcmApiError::Api {
+                http_status,
+                api_code,
+                message,
+            } if http_status == 429 || http_status == 503 || api_code == Some(503) => {
+                Self::RateLimited(message)
+            }
+            NcmApiError::Api {
+                http_status,
+                api_code,
+                message,
+            } => Self::Upstream(format!(
+                "NCM request rejected (HTTP {http_status}, code {api_code:?}): {message}"
+            )),
+            NcmApiError::Transport(_)
+            | NcmApiError::Decode(_)
+            | NcmApiError::ResponseDecode { .. }
+            | NcmApiError::Crypto(_)
+            | NcmApiError::InvalidResponse => Self::Upstream(error.to_string()),
+            NcmApiError::InvalidRequest(_) | NcmApiError::InvalidHeader(_) => {
+                Self::Failed(error.to_string())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod ncm_error_tests {
+    use super::AppError;
+    use sumi_ncm_api::NcmApiError;
+
+    #[test]
+    fn unrecognized_upstream_code_is_not_reported_as_invalid_user_input() {
+        let error = AppError::from(NcmApiError::Api {
+            http_status: 200,
+            api_code: Some(-460),
+            message: "Unknown error".into(),
+        });
+
+        assert!(
+            matches!(error, AppError::Upstream(message) if message.contains("code Some(-460)"))
+        );
+    }
+
+    #[test]
+    fn ncm_response_decode_context_remains_an_upstream_error() {
+        let source = serde_json::from_slice::<serde_json::Value>(&[]).unwrap_err();
+        let error = AppError::from(NcmApiError::ResponseDecode {
+            path: "/api/artist/top".into(),
+            http_status: 403,
+            content_type: Some("text/plain".into()),
+            body_bytes: 0,
+            source,
+        });
+
+        assert!(matches!(
+            error,
+            AppError::Upstream(message)
+                if message.contains("/api/artist/top")
+                    && message.contains("HTTP 403")
+                    && message.contains("0 bytes")
+        ));
+    }
+}
+
+impl From<crate::app_database::ControlQueryError> for AppError {
+    fn from(error: crate::app_database::ControlQueryError) -> Self {
+        match error {
+            crate::app_database::ControlQueryError::InvalidSearchBounds => {
+                Self::InvalidInput("Search requires 1–200 characters and a limit of 1–100".into())
+            }
+            crate::app_database::ControlQueryError::Database(error) => Self::Database(error),
+        }
+    }
+}
+
+impl From<crate::app_database::CueSheetError> for AppError {
+    fn from(error: crate::app_database::CueSheetError) -> Self {
+        use crate::app_database::CueSheetError;
+        match error {
+            CueSheetError::Database(error) => Self::Database(error),
+            CueSheetError::Validation(message) => Self::Conflict(message),
+            CueSheetError::InvalidData(message) => Self::Failed(message),
         }
     }
 }

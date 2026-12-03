@@ -1,13 +1,17 @@
 use super::*;
 use crate::assets::Icon;
-use crate::{controls::ActionButton, modal::Presentation, service_adapter::Client};
+use crate::{
+    controls::ActionButton,
+    modal::{FocusRestore, Presentation},
+    service_adapter::Client,
+};
 use std::sync::Arc;
 
 pub(super) struct RepositoryDialog {
     client: Arc<Client>,
     open: bool,
     focus: FocusHandle,
-    restore: Option<FocusHandle>,
+    restore: FocusRestore,
     scroll: ScrollHandle,
     picker: Option<Task<()>>,
     _preferences: Subscription,
@@ -26,7 +30,7 @@ impl RepositoryDialog {
             client,
             open: false,
             focus: cx.focus_handle(),
-            restore: None,
+            restore: FocusRestore::default(),
             scroll: ScrollHandle::new(),
             picker: None,
             _preferences: preferences::observe(preferences::Scope::LyricLibrary, cx, |this, cx| {
@@ -40,7 +44,7 @@ impl RepositoryDialog {
         self.open
     }
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.restore = window.focused(cx);
+        self.restore.capture(window, cx);
         self.focus.focus(window, cx);
         self.open = true;
         cx.notify();
@@ -48,9 +52,7 @@ impl RepositoryDialog {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
         self.picker = None;
-        if let Some(focus) = self.restore.take() {
-            focus.focus(window, cx);
-        }
+        self.restore.restore_if_owned_by(&self.focus, window, cx);
         cx.notify();
     }
     fn choose(&mut self, cx: &mut Context<Self>) {

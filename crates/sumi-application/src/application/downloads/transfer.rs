@@ -64,7 +64,7 @@ pub(crate) struct Resume {
 /// Only an expired signed URL permits the worker to resolve once more.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum TransferError {
-    #[error("下载链接已失效（HTTP {0}）")]
+    #[error("The download URL has expired: HTTP {0}")]
     ExpiredUrl(StatusCode),
     #[error(transparent)]
     Failed(#[from] AppError),
@@ -74,7 +74,7 @@ impl From<TransferError> for AppError {
     fn from(error: TransferError) -> Self {
         match error {
             TransferError::ExpiredUrl(status) => {
-                Self::Upstream(format!("下载链接已失效（HTTP {status}）"))
+                Self::Upstream(format!("The download URL has expired: HTTP {status}"))
             }
             TransferError::Failed(error) => error,
         }
@@ -145,7 +145,7 @@ pub(super) async fn download(
             _ = cancel.cancelled() => return Err(AppError::Cancelled.into()),
             response = tokio::time::timeout(idle, request.send()) => {
                 response
-                    .map_err(|_| AppError::Timeout("下载响应超时".into()))?
+                    .map_err(|_| AppError::Timeout("Download response timed out".into()))?
                     .map_err(|error| {
                         AppError::Failed(format!("Download request: {}", error.without_url()))
                     })?
@@ -161,7 +161,9 @@ pub(super) async fn download(
             continue;
         }
         if !code.is_success() {
-            return Err(AppError::Upstream(format!("下载响应 HTTP {}", code.as_u16())).into());
+            return Err(
+                AppError::Upstream(format!("Download response HTTP: {}", code.as_u16())).into(),
+            );
         }
         let content = response
             .headers()
@@ -173,7 +175,7 @@ pub(super) async fn download(
             .iter()
             .any(|kind| content.contains(kind))
         {
-            return Err(AppError::Upstream("下载响应不是音频".into()).into());
+            return Err(AppError::Upstream("The download response is not audio".into()).into());
         }
         let validator = response
             .headers()
@@ -219,7 +221,7 @@ pub(super) async fn download(
         if total.is_some_and(|v| v > maximum.min(MAX_FILE_BYTES))
             || start > maximum.min(MAX_FILE_BYTES)
         {
-            return Err(AppError::Failed("单个下载超过 2 GiB 上限".into()).into());
+            return Err(AppError::Failed("A download cannot exceed 2 GiB".into()).into());
         }
         // Persist the identity only after the old partial has been truncated.
         let mut file = tokio::fs::OpenOptions::new()
@@ -245,7 +247,7 @@ pub(super) async fn download(
                 }
                 chunk = tokio::time::timeout(idle, response.chunk()) => {
                     chunk
-                        .map_err(|_| AppError::Timeout("下载数据停滞".into()))?
+                        .map_err(|_| AppError::Timeout("The download stalled".into()))?
                         .map_err(|error| {
                             AppError::Failed(format!("Download body: {}", error.without_url()))
                         })?
@@ -256,7 +258,7 @@ pub(super) async fn download(
                 continue;
             }
             if first && matches!(chunk[0], b'<' | b'{' | b'[') {
-                return Err(AppError::Upstream("下载响应不是音频".into()).into());
+                return Err(AppError::Upstream("The download response is not audio".into()).into());
             }
             first = false;
             received = received
@@ -271,7 +273,7 @@ pub(super) async fn download(
             meter.update(received, total.unwrap_or(0));
         }
         if received == 0 || total.is_some_and(|v| v != received) {
-            return Err(AppError::Upstream("下载文件为空或不完整".into()).into());
+            return Err(AppError::Upstream("The download is empty or incomplete".into()).into());
         }
         file.flush().await.map_err(io)?;
         file.sync_all().await.map_err(io)?;
@@ -299,7 +301,7 @@ pub(super) async fn download(
             extension,
         });
     }
-    Err(AppError::Upstream("下载续传失败".into()).into())
+    Err(AppError::Upstream("Could not resume the download".into()).into())
 }
 
 fn parse_range(value: &str) -> Option<(u64, u64, u64)> {
@@ -325,7 +327,7 @@ fn extension(content: &str, url: &str) -> String {
     .into()
 }
 fn io(error: std::io::Error) -> AppError {
-    AppError::Failed(format!("下载文件操作失败：{error}"))
+    AppError::Failed(format!("Download file operation failed: {error}"))
 }
 
 #[cfg(test)]

@@ -71,8 +71,9 @@ impl CloudView {
                     .into_iter()
                     .map(TrackRef::Online)
                     .collect();
-                self.picker
-                    .update(cx, |picker, cx| picker.open(ids, self.user, window, cx));
+                self.row_actions.update(cx, |actions, cx| {
+                    actions.add_to_playlist(ids, self.user, window, cx)
+                });
             }
             Action::Delete => {
                 let targets = self
@@ -117,9 +118,7 @@ impl CloudView {
                 if (this.user, this.account_revision) == identity {
                     match result {
                         Ok(Some(())) => {
-                            if this.selection.epoch == epoch {
-                                this.selection.exit();
-                            }
+                            this.selection.complete(epoch);
                         }
                         Ok(None) => {}
                         Err(error) => crate::feedback::show(crate::i18n::error(&error), true, cx),

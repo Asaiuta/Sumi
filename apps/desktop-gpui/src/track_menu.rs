@@ -382,13 +382,6 @@ mod windows_file_clipboard {
     }
 
     pub(super) fn copy(path: &Path) -> io::Result<()> {
-        if !std::fs::metadata(path)?.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "The selected path is not a file",
-            ));
-        }
-
         let bytes = payload(path);
         // SAFETY: The allocation is movable global memory and is released unless the clipboard takes ownership.
         let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) };

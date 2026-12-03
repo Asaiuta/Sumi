@@ -138,7 +138,7 @@ pub(super) fn commit_batch(
 
     cancel_token.check()?;
     db.store_local_metadata_probe_failures(root_id, scan_task_id, &probe_failures)
-        .map_err(AppError::Failed)?;
+        .map_err(AppError::Database)?;
     // The commit guard fences this whole write against cancellation. The
     // database callback only validates file versions after acquiring its lock.
     let parsed_report = db
@@ -189,7 +189,7 @@ pub(super) fn commit_batch(
 
     cancel_token.check()?;
     db.clear_local_metadata_probe_failures(root_id, &clear_failure_paths)
-        .map_err(AppError::Failed)?;
+        .map_err(AppError::Database)?;
     db.mark_library_scan_seen_media_ids(scan_task_id, &seen_media_ids)
         .map_err(|e| AppError::Failed(format!("Failed to persist local scan seen set: {}", e)))?;
 
@@ -242,7 +242,7 @@ pub(super) fn commit_cue(
                 }
                 Ok(())
             })
-            .map_err(AppError::Failed)?
+            .map_err(AppError::from)?
     };
     Ok(cleanup)
 }

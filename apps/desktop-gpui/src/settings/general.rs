@@ -16,7 +16,7 @@ pub(super) struct DataSettings {
     pending: Option<Pending>,
     task: Option<Task<()>>,
     focus: FocusHandle,
-    restore_focus: Option<FocusHandle>,
+    restore_focus: crate::modal::FocusRestore,
 }
 impl DataSettings {
     pub fn new(
@@ -28,12 +28,12 @@ impl DataSettings {
             pending: None,
             task: None,
             focus: cx.focus_handle(),
-            restore_focus: None,
+            restore_focus: crate::modal::FocusRestore::default(),
         }
     }
     fn confirm(&mut self, pending: Pending, window: &mut Window, cx: &mut Context<Self>) {
         self.pending = Some(pending);
-        self.restore_focus = window.focused(cx);
+        self.restore_focus.capture(window, cx);
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -252,9 +252,8 @@ impl Render for DataSettings {
             move |confirmed, window, cx| {
                 let _ = owner.update(cx, |this, cx| {
                     if let Some(pending) = this.pending.take() {
-                        if let Some(focus) = this.restore_focus.take() {
-                            focus.focus(window, cx);
-                        }
+                        this.restore_focus
+                            .restore_if_owned_by(&this.focus, window, cx);
                         if confirmed {
                             this.apply(pending, window, cx);
                         }

@@ -22,16 +22,17 @@ impl AccountView {
         let Some(user) = self.active_user_id() else {
             return;
         };
-        self.popup_restore = window.focused(cx);
+        self.popup_restore.capture(window, cx);
         self.popup_open = true;
         window.focus(&self.popup_focus, cx);
         self.request(data::Job::Summary(user), cx);
     }
     fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.popup_open = false;
-        if let Some(focus) = self.popup_restore.take() {
+        let owns_focus = self.popup_focus.contains_focused(window, cx);
+        if let Some(focus) = self.popup_restore.take_if(owns_focus) {
             window.focus(&focus, cx);
-        } else {
+        } else if owns_focus {
             window.blur(cx);
         }
         cx.notify();
@@ -260,7 +261,7 @@ impl AccountView {
                         }
                         this.close_popup(window, cx);
                         this.logout_confirm = true;
-                        this.restore_focus = window.focused(cx);
+                        this.restore_focus.capture(window, cx);
                         window.focus(&this.logout_focus, cx);
                         cx.notify();
                     })),
@@ -280,9 +281,8 @@ impl AccountView {
             move |confirmed, window, cx| {
                 let _ = view.update(cx, |this, cx| {
                     this.logout_confirm = false;
-                    if let Some(focus) = this.restore_focus.take() {
-                        window.focus(&focus, cx);
-                    }
+                    this.restore_focus
+                        .restore_if_owned_by(&this.logout_focus, window, cx);
                     if confirmed {
                         this.request(data::Job::Logout, cx);
                     }

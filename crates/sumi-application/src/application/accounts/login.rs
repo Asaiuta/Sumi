@@ -8,12 +8,12 @@ use crate::application::{
     jobs::{Cancellation, Ticket},
     AppError,
 };
-use ncm_api_rs::{ApiClient, CryptoType, Query, RequestOption};
 use std::{
     future::Future,
     sync::{atomic::Ordering, Arc},
     time::{Duration, Instant},
 };
+use sumi_ncm_api::{NcmApiClient, NcmCrypto, NcmQuery, NcmRequestOptions};
 
 #[derive(Clone)]
 pub struct QrLoginChallenge {
@@ -84,22 +84,35 @@ impl AccountService {
         request: F,
     ) -> Result<Ticket<LoginResult>, AppError>
     where
-        F: FnOnce(Arc<ApiClient>, LoginAction) -> Fut + Send + 'static,
+        F: FnOnce(Arc<NcmApiClient>, LoginAction) -> Fut + Send + 'static,
         Fut: Future<Output = Result<LoginUpdate, AppError>> + Send + 'static,
     {
         cancel.check()?;
         let state = self.0.state()?;
         let owned = state.clone();
         let deadline = Instant::now() + Duration::from_secs(12);
-        let (send, receive) = tokio::sync::oneshot::channel::<Result<Ticket<u64>, AppError>>();
         let preparing_cancel = cancel.clone();
         let expected_revision = match &action {
             LoginAction::Poll(challenge) => Some(challenge.revision),
             _ => None,
         };
-        let ticket = state.online.jobs.spawn_drain(async move {
+        let prepare = state.clone();
+        state.online.jobs.spawn_prepared(&state.control, move || {
+            preparing_cancel.check()?;
+            prepare.closing.check()?;
+            if Instant::now() >= deadline {
+                return Err(AppError::Timeout("Login timed out".into()));
+            }
+            let revision = prepare.online.account_revision.load(Ordering::Acquire);
+            if expected_revision.is_some_and(|expected| expected != revision) {
+                return Err(AppError::Conflict(
+                    "Account changed since QR creation".into(),
+                ));
+            }
+            Ok(revision)
+        }, move |receive| async move {
             let run = async {
-                let revision = receive.await.map_err(|_| AppError::Failed("Login admission terminated".into()))??.result().await?;
+                let revision = receive?.result().await?;
                 let update = request(owned.online.ncm_client.clone(), action).await?;
                 let commit = owned.clone();
                 let cancel_commit = cancel.clone();
@@ -121,7 +134,7 @@ impl AccountService {
                             commit.app_db.upsert_ncm_account(&NcmAccountUpsert {
                                 user_id, cookie, nickname: profile.nickname, avatar_url: profile.avatar_url,
                                 vip_type: profile.vip_type, level: profile.level, signin_at_ms: None,
-                            }).map_err(AppError::Failed)?;
+                            }).map_err(AppError::from)?;
                             identity_changed(&commit)?;
                             Ok(LoginResult::SignedIn(snapshot(&commit)?))
                         }
@@ -134,43 +147,20 @@ impl AccountService {
                 _ = cancel.cancelled() => Err(AppError::Cancelled),
                 response = tokio::time::timeout_at(deadline.into(), run) => response.map_err(|_| AppError::Timeout("Login timed out".into()))?,
             }
-        })?;
-        let prepare = state.clone();
-        let context = state.control.submit(move || {
-            preparing_cancel.check()?;
-            prepare.closing.check()?;
-            if Instant::now() >= deadline {
-                return Err(AppError::Timeout("Login timed out".into()));
-            }
-            let revision = prepare.online.account_revision.load(Ordering::Acquire);
-            if expected_revision.is_some_and(|expected| expected != revision) {
-                return Err(AppError::Conflict(
-                    "Account changed since QR creation".into(),
-                ));
-            }
-            Ok(revision)
-        });
-        let _ = send.send(context);
-        Ok(ticket)
+        })
     }
 }
 
-fn anonymous_options() -> RequestOption {
-    RequestOption {
-        crypto: CryptoType::Weapi,
+fn anonymous_options() -> NcmRequestOptions {
+    NcmRequestOptions {
+        crypto: NcmCrypto::Weapi,
         cookie: None,
-        ua: None,
-        proxy: None,
-        real_ip: None,
-        random_cn_ip: false,
         e_r: None,
-        domain: None,
-        check_token: false,
     }
 }
 
 async fn request_login(
-    client: Arc<ApiClient>,
+    client: Arc<NcmApiClient>,
     action: LoginAction,
 ) -> Result<LoginUpdate, AppError> {
     match action {
@@ -234,10 +224,10 @@ fn validate_cookie(cookie: &str) -> Result<(), AppError> {
     }
 }
 
-async fn verify_cookie(client: &ApiClient, cookie: String) -> Result<LoginUpdate, AppError> {
+async fn verify_cookie(client: &NcmApiClient, cookie: String) -> Result<LoginUpdate, AppError> {
     validate_cookie(&cookie)?;
     let response = client
-        .login_status(&Query::new().cookie(cookie.trim()))
+        .login_status(&NcmQuery::new().cookie(cookie.trim()))
         .await?;
     let code = response
         .body

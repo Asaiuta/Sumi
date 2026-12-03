@@ -5,6 +5,7 @@ use gpui_kit::*;
 use std::sync::Arc;
 use sumi_application::application::ncm::radio::FmOptions;
 
+#[derive(Clone)]
 pub(super) enum Tool {
     Output,
     Equalizer,

@@ -147,16 +147,11 @@ fn shuffle_mode_parses_and_round_trips_atomic_value() {
 fn load_phase_reset_clears_previous_timestamps() {
     advance_playback_clock_past_zero();
     let shared = SharedState::new();
-    shared.mark_decode_started();
     shared.mark_output_prepare_started();
     shared.mark_streaming_first_chunk();
     shared.mark_stream_play_returned();
-    shared.mark_audio_command_ensure_progress_received();
-    shared.mark_audio_command_ensure_progress_completed();
-    shared.mark_playback_recovery_requested();
     shared.reset_seek_phase_timestamps();
     shared.mark_seek_generation_applied(7);
-    shared.mark_seek_decoder_open_started(7);
     shared.mark_seek_first_chunk(7);
 
     shared.reset_load_phase_timestamps();
@@ -167,10 +162,6 @@ fn load_phase_reset_clears_previous_timestamps() {
             .load_request_started_ms
             .load(Ordering::Relaxed)
             > 0
-    );
-    assert_eq!(
-        shared.diagnostics.decode_started_ms.load(Ordering::Relaxed),
-        0
     );
     assert_eq!(
         shared
@@ -210,27 +201,6 @@ fn load_phase_reset_clears_previous_timestamps() {
     assert_eq!(
         shared
             .diagnostics
-            .audio_command_ensure_progress_received_ms
-            .load(Ordering::Relaxed),
-        0
-    );
-    assert_eq!(
-        shared
-            .diagnostics
-            .audio_command_ensure_progress_completed_ms
-            .load(Ordering::Relaxed),
-        0
-    );
-    assert_eq!(
-        shared
-            .diagnostics
-            .playback_recovery_requested_ms
-            .load(Ordering::Relaxed),
-        0
-    );
-    assert_eq!(
-        shared
-            .diagnostics
             .seek_phase_generation
             .load(Ordering::Acquire),
         0
@@ -239,13 +209,6 @@ fn load_phase_reset_clears_previous_timestamps() {
         shared
             .diagnostics
             .seek_request_started_ms
-            .load(Ordering::Relaxed),
-        0
-    );
-    assert_eq!(
-        shared
-            .diagnostics
-            .seek_decoder_open_started_ms
             .load(Ordering::Relaxed),
         0
     );
@@ -264,7 +227,6 @@ fn seek_load_phase_reset_preserves_seek_timestamps() {
     let shared = SharedState::new();
     shared.reset_seek_phase_timestamps();
     shared.mark_seek_generation_applied(11);
-    shared.mark_seek_decoder_open_started(11);
 
     let seek_request_started = shared
         .diagnostics
@@ -274,12 +236,6 @@ fn seek_load_phase_reset_preserves_seek_timestamps() {
         .diagnostics
         .seek_generation_applied_ms
         .load(Ordering::Relaxed);
-    let seek_decoder_open_started = shared
-        .diagnostics
-        .seek_decoder_open_started_ms
-        .load(Ordering::Relaxed);
-
-    shared.mark_decode_started();
     shared.mark_streaming_first_chunk();
     shared.reset_load_phase_timestamps_for_seek();
 
@@ -289,10 +245,6 @@ fn seek_load_phase_reset_preserves_seek_timestamps() {
             .load_request_started_ms
             .load(Ordering::Relaxed)
             > 0
-    );
-    assert_eq!(
-        shared.diagnostics.decode_started_ms.load(Ordering::Relaxed),
-        0
     );
     assert_eq!(
         shared
@@ -321,13 +273,6 @@ fn seek_load_phase_reset_preserves_seek_timestamps() {
             .seek_generation_applied_ms
             .load(Ordering::Relaxed),
         seek_generation_applied
-    );
-    assert_eq!(
-        shared
-            .diagnostics
-            .seek_decoder_open_started_ms
-            .load(Ordering::Relaxed),
-        seek_decoder_open_started
     );
 }
 

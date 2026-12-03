@@ -29,7 +29,7 @@ pub(super) fn verify_live_equalizer(services: &AppServices) -> Result<()> {
         .blocking_result()??;
     let applied = |mode: &str, enabled: bool, preamp: f64| {
         let state = updates.borrow();
-        state.effective.eq_type == mode
+        state.effective.eq_type.as_str() == mode
             && state.effective.eq_enabled == enabled
             && state.effective.eq_preamp_db == preamp
             && state.apply_status.iter().all(|(field, status)| {

@@ -1,10 +1,7 @@
-//! Trustworthy realtime benchmark gate contract (PERF-001 remediation).
+//! Shared benchmark mode and calibrated timing-gate contract.
 //!
-//! This module defines the explicit report / check / gate vocabulary shared by
-//! the canonical realtime benches (`audio_callback_chain_perf`,
-//! `audio_callback_output_path_perf`, `audio_resampler_streaming_perf`,
-//! `audio_spectrum_handoff_perf`) and consumed by the Sumi side through the
-//! same verdict vocabulary in JS.
+//! The report/check parser is shared by the bench suite. Only targets with a
+//! calibrated GateSpec support absolute timing gates.
 //!
 //! Contract:
 //! - **Report** (no flag): measure everything, print everything, never emit a
@@ -12,6 +9,8 @@
 //! - **Check** (`--check`): deterministic integrity
 //!   checks (finite, positive, non-empty output, deadline accounting). No
 //!   timing budgets. Failure -> exit 3.
+//! - **Candidate regression check** (`--candidate-regression-check`): opt-in
+//!   local candidate or relative comparisons. These are not production gates.
 //! - **Gate** (`--gate` + `--gate-spec`): evaluate declared budget metrics
 //!   against a machine-readable contract that names its environment class.
 //!   Passed -> 0, Failed -> 1, Unsupported/Misconfigured -> 2.
@@ -27,6 +26,14 @@ pub enum GateMode {
     Report,
     Check,
     Gate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BenchArgs {
+    pub mode: GateMode,
+    pub gate_spec: Option<String>,
+    pub gate_self_test: bool,
+    pub candidate_regression_check: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,10 +196,11 @@ pub struct GateContext {
     pub p9999_ns: Option<f64>,
 }
 
-pub fn parse_args(args: &[String]) -> Result<(GateMode, Option<String>, bool), String> {
+pub fn parse_args(args: &[String]) -> Result<BenchArgs, String> {
     let mut mode = GateMode::Report;
     let mut spec: Option<String> = None;
     let mut self_test = false;
+    let mut candidate_regression_check = false;
 
     // Precedence: --gate > --check > default (report).
     let mut iter = args.iter().peekable();
@@ -203,33 +211,85 @@ pub fn parse_args(args: &[String]) -> Result<(GateMode, Option<String>, bool), S
                     mode = GateMode::Check;
                 }
             }
-            "--enforce" => return Err("--enforce was removed; use --check or --gate".into()),
+            "--enforce" => {
+                return Err(
+                    "--enforce was removed; use --check, --candidate-regression-check, or --gate"
+                        .into(),
+                )
+            }
             "--gate" => mode = GateMode::Gate,
+            "--candidate-regression-check" => candidate_regression_check = true,
             "--gate-spec" => {
                 if let Some(path) = iter.next() {
                     spec = Some(path.clone());
                 } else {
-                    eprintln!("[bench_gate] --gate-spec requires a path value");
+                    return Err("--gate-spec requires a path value".into());
                 }
             }
             "--gate-self-test" => self_test = true,
             _ => {}
         }
     }
-    Ok((mode, spec, self_test))
+    if spec.is_some() && mode != GateMode::Gate {
+        return Err("--gate-spec requires --gate".into());
+    }
+    Ok(BenchArgs {
+        mode,
+        gate_spec: spec,
+        gate_self_test: self_test,
+        candidate_regression_check,
+    })
+}
+
+/// Parse the shared options for report/check benchmarks that have no
+/// calibrated absolute-budget spec.
+pub fn parse_report_check_args(args: &[String]) -> Result<BenchArgs, String> {
+    let parsed = parse_args(args)?;
+    if parsed.mode == GateMode::Gate {
+        return Err(
+            "--gate is unavailable for this benchmark because it has no calibrated GateSpec".into(),
+        );
+    }
+    Ok(parsed)
+}
+
+pub fn parse_report_check_args_or_exit(args: &[String]) -> BenchArgs {
+    parse_report_check_args(args).unwrap_or_else(|error| {
+        eprintln!("{error}");
+        std::process::exit(2);
+    })
 }
 
 #[cfg(test)]
 mod parser_tests {
-    use super::{parse_args, GateMode};
+    use super::{parse_args, parse_report_check_args, GateMode};
 
     #[test]
-    fn removed_enforce_alias_is_rejected_and_check_remains_integrity_only() {
+    fn shared_parser_separates_check_candidate_and_gate_options() {
         let removed = vec!["bench".to_string(), "--enforce".to_string()];
         assert!(parse_args(&removed).is_err());
 
         let check = vec!["bench".to_string(), "--check".to_string()];
-        assert_eq!(parse_args(&check).unwrap().0, GateMode::Check);
+        assert_eq!(parse_args(&check).unwrap().mode, GateMode::Check);
+
+        let candidate = vec![
+            "bench".to_string(),
+            "--candidate-regression-check".to_string(),
+        ];
+        assert!(parse_args(&candidate).unwrap().candidate_regression_check);
+
+        let gate = vec!["bench".to_string(), "--gate".to_string()];
+        assert!(parse_report_check_args(&gate).is_err());
+
+        let orphaned_spec = vec![
+            "bench".to_string(),
+            "--gate-spec".to_string(),
+            "spec.json".to_string(),
+        ];
+        assert!(parse_args(&orphaned_spec).is_err());
+
+        let missing_spec_path = vec!["bench".to_string(), "--gate-spec".to_string()];
+        assert!(parse_args(&missing_spec_path).is_err());
     }
 }
 

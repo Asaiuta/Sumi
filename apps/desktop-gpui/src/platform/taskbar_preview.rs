@@ -31,7 +31,7 @@ pub(crate) struct Key {
 
 impl Key {
     pub fn current(
-        playback: &crate::model::Playback,
+        playback: &crate::service_adapter::state::Playback,
         artwork: &crate::service_adapter::Artwork,
     ) -> Option<Self> {
         let media_id = playback.media_id.as_ref()?;
@@ -250,7 +250,7 @@ mod tests {
 
     #[test]
     fn preview_key_requires_current_track_artwork() {
-        let playback = crate::model::Playback {
+        let playback = crate::service_adapter::state::Playback {
             media_id: Some("track-a".into()),
             ..Default::default()
         };

@@ -15,7 +15,7 @@ impl LibraryService {
             state
                 .app_db
                 .search_control_tracks(&query, limit)
-                .map_err(AppError::Failed)
+                .map_err(AppError::from)
         })
     }
 
@@ -27,7 +27,7 @@ impl LibraryService {
             state
                 .app_db
                 .resolve_control_track(&id)
-                .map_err(AppError::Failed)?
+                .map_err(AppError::Database)?
                 .ok_or_else(|| AppError::NotFound("Local catalog track not found".into()))
         })
     }

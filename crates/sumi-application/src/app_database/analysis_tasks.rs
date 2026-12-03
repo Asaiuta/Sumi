@@ -25,9 +25,7 @@ impl AppDatabase {
     /// Called once under the application directory lease, before admitting work.
     /// A previous process cannot still own these tasks or temporary seen sets.
     pub(crate) fn recover_analysis_tasks(&self) -> DbResult<u64> {
-        let mut conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "recovering analysis tasks",
-        })?;
+        let mut conn = self.connection("recovering analysis tasks")?;
         let tx = conn
             .transaction()
             .map_err(|source| DbError::sqlite("begin analysis task recovery", source))?;
@@ -67,9 +65,7 @@ impl AppDatabase {
             result,
             error,
         } = task;
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "persisting analysis task",
-        })?;
+        let conn = self.connection("persisting analysis task")?;
         let result_json = result.map(|value| value.to_string());
         conn.execute(
             r#"
@@ -102,9 +98,7 @@ impl AppDatabase {
     }
 
     pub fn get_analysis_task(&self, task_id: u64) -> DbResult<Option<StoredAnalysisTask>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "reading analysis task",
-        })?;
+        let conn = self.read_snapshot("reading analysis task")?;
         conn.query_row(
             r#"
             SELECT task_id, task_type, source_path, status, store_result, created_at, updated_at, result_json, error_text
@@ -127,9 +121,7 @@ impl AppDatabase {
         task_type: Option<&str>,
         limit: usize,
     ) -> DbResult<Vec<StoredAnalysisTask>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "listing analysis tasks",
-        })?;
+        let conn = self.read_snapshot("listing analysis tasks")?;
         let query_all = r#"
                 SELECT task_id, task_type, source_path, status, store_result, created_at, updated_at, result_json, error_text
                 FROM analysis_tasks

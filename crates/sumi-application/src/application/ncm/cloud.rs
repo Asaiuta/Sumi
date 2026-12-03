@@ -1,6 +1,6 @@
 use super::{invalid, ncm_id};
 
-use ncm_api_rs::Query;
+use sumi_ncm_api::NcmQuery;
 
 use super::{
     inject_active_ncm_cookie, ncm_error, read_cloud_tracks_page, read_likelist_ids,
@@ -16,7 +16,7 @@ pub(super) async fn list_ncm_likelist_ids(
         return invalid("NCM user id must be positive");
     }
 
-    let mut query = Query::new().param("uid", &uid.to_string());
+    let mut query = NcmQuery::new().param("uid", &uid.to_string());
     inject_active_ncm_cookie(data, &mut query);
 
     match data.client.likelist(&query).await {
@@ -30,7 +30,7 @@ pub(super) async fn list_ncm_cloud_tracks(
     body: CloudTracksRequest,
 ) -> Result<NcmCloudTracksPage, AppError> {
     let request = body;
-    let mut query = Query::new();
+    let mut query = NcmQuery::new();
     if let Some(limit) = request.limit.filter(|value| *value > 0) {
         query = query.param("limit", &limit.to_string());
     }
@@ -54,7 +54,7 @@ pub(super) async fn delete_ncm_cloud_track(
 ) -> Result<(), AppError> {
     let song_id = ncm_id(body.song_id)?;
 
-    let mut query = Query::new().param("id", &song_id.to_string());
+    let mut query = NcmQuery::new().param("id", &song_id.to_string());
     inject_active_ncm_cookie(data, &mut query);
 
     match data.client.user_cloud_del(&query).await {
@@ -81,8 +81,10 @@ async fn match_with<F, Fut>(
     send: F,
 ) -> Result<(), AppError>
 where
-    F: FnOnce(Query) -> Fut,
-    Fut: std::future::Future<Output = Result<ncm_api_rs::ApiResponse, ncm_api_rs::NcmError>>,
+    F: FnOnce(NcmQuery) -> Fut,
+    Fut: std::future::Future<
+        Output = Result<sumi_ncm_api::NcmApiResponse, sumi_ncm_api::NcmApiError>,
+    >,
 {
     let request = body;
     if request.user_id <= 0 {
@@ -109,7 +111,7 @@ where
         return invalid("NCM cloud target song id must differ from the source song id");
     }
 
-    let mut query = Query::new()
+    let mut query = NcmQuery::new()
         .param("uid", &request.user_id.to_string())
         .param("sid", &song_id.to_string())
         .param("asid", &adjust_song_id.to_string());
@@ -117,9 +119,10 @@ where
 
     data.commit(|_| Ok(())).await?;
     let response = send(query).await.map_err(|error| match error {
-        ncm_api_rs::NcmError::Http(_)
-        | ncm_api_rs::NcmError::Json(_)
-        | ncm_api_rs::NcmError::Unknown(_) => {
+        sumi_ncm_api::NcmApiError::Transport(_)
+        | sumi_ncm_api::NcmApiError::Decode(_)
+        | sumi_ncm_api::NcmApiError::Crypto(_)
+        | sumi_ncm_api::NcmApiError::InvalidResponse => {
             AppError::OutcomeUnknown(format!("NCM cloud match: {error}"))
         }
         other => other.into(),

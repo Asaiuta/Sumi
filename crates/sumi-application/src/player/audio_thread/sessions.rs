@@ -9,7 +9,6 @@ use std::sync::Arc;
 use crate::player::state::{AudioCommand, CachedLoudness, PlayerState, SharedState};
 use crate::player::streaming::producer::{PersistentProducerHandle, ProducerReaper};
 use crate::player::streaming::session::PersistentStreamingSession;
-use crate::player::workers::Workers;
 use crate::processor::AtomicLoudnessState;
 
 pub(super) enum SessionCommand {
@@ -35,7 +34,6 @@ struct PendingSessionInstall {
 
 pub(super) struct StreamingSessions {
     shared_state: Arc<SharedState>,
-    workers: Arc<Workers>,
     loudness_state: Arc<AtomicLoudnessState>,
     replaygain_reference_lufs: f64,
     active: Option<PersistentStreamingSession>,
@@ -54,14 +52,12 @@ pub(super) struct StreamingSessions {
 impl StreamingSessions {
     pub(super) fn new(
         shared_state: Arc<SharedState>,
-        workers: Arc<Workers>,
         loudness_state: Arc<AtomicLoudnessState>,
         replaygain_reference_lufs: f64,
         reaper: ProducerReaper,
     ) -> Self {
         Self {
             shared_state,
-            workers,
             loudness_state,
             replaygain_reference_lufs,
             active: None,
@@ -237,18 +233,17 @@ impl StreamingSessions {
             self.shared_state
                 .total_frames
                 .store(active.total_frames, Ordering::Release);
-            *self.shared_state.track_metadata.write() = active.metadata.clone();
-            // Keep this snapshot for later loudness refreshes as well as load-time apply.
-            *self.shared_state.current_cached_loudness.write() = cached_loudness.clone();
+            {
+                let mut identity = self.shared_state.identity.write();
+                identity.metadata = active.metadata.clone();
+                identity.cached_loudness = cached_loudness.clone();
+            }
             crate::player::track_loudness::apply_loaded_track_loudness(
-                &self.workers,
                 &self.shared_state,
                 &self.loudness_state,
                 crate::player::track_loudness::LoadedTrackLoudness {
                     metadata: &active.metadata,
                     cached_loudness: cached_loudness.as_ref(),
-                    samples: None,
-                    channels: active.channels,
                     sample_rate: active.output_sample_rate,
                     target_lufs: target_lufs,
                     replaygain_reference_lufs: self.replaygain_reference_lufs,

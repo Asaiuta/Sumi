@@ -152,16 +152,13 @@ pub(crate) fn capture_player_state(player: &AudioPlayer) -> RawPlaybackSnapshot 
     // Get real values from SharedState
     let volume = shared.volume() as f32;
     let device_id = shared.device_id.load(std::sync::atomic::Ordering::Relaxed);
-    let file_path = shared
-        .current_track_path
-        .read()
-        .clone()
-        .or_else(|| shared.file_path.read().clone());
+    let identity = shared.track_identity();
+    let file_path = identity.path().map(str::to_owned);
     let eq_type = shared.dsp.eq_type.read().as_str().to_owned();
     let output = shared.output.read().clone();
 
     // Get track metadata
-    let metadata = shared.track_metadata.read();
+    let metadata = &identity.metadata;
 
     // Get loudness normalization info
     let loudness_info = player.get_loudness_info();
@@ -207,12 +204,12 @@ pub(crate) fn capture_player_state(player: &AudioPlayer) -> RawPlaybackSnapshot 
         } else {
             None
         },
-        exclusive_mode: player.exclusive_mode,
+        exclusive_mode: player.settings().exclusive_mode,
         output,
         eq_type,
-        dither_enabled: player.dither_enabled,
+        dither_enabled: player.settings().dither.enabled,
         replaygain_enabled,
-        loudness_enabled: player.loudness_enabled,
+        loudness_enabled: player.settings().loudness.enabled,
         // Loudness normalization extended fields
         loudness_mode,
         target_lufs: player.get_target_lufs(),
@@ -307,7 +304,7 @@ pub(crate) fn enrich_player_state(app: &AppState, raw: RawPlaybackSnapshot) -> P
         .map(crate::app_database::media_id_for_path);
     let mut state = PlaybackSnapshot {
         heartbeat: app.playback.heartbeat_user.load(Ordering::Acquire) != 0,
-        fm: app.online.radio.options(),
+        fm: app.playback.radio.options(),
         is_playing: raw.is_playing,
         is_paused: raw.is_paused,
         is_loading: raw.is_loading,
@@ -420,6 +417,9 @@ fn enrich_state_from_queue_entry(app_db: &AppDatabase, state: &mut PlaybackSnaps
                 track_id,
             ))
         });
+    state.external_artwork_url = entry
+        .external_artwork_url
+        .or_else(|| state.external_artwork_url.take());
 }
 
 fn enrich_state_from_media_database(app_db: &AppDatabase, state: &mut PlaybackSnapshot) {
@@ -573,6 +573,7 @@ mod tests {
         db: &AppDatabase,
         source_path: &str,
         track_id: crate::TrackId,
+        artwork_url: Option<&str>,
     ) -> i64 {
         let provider_metadata = crate::track_metadata::ProviderTrackMetadata::for_track(track_id);
         db.append_queue_entry_with_source(
@@ -587,7 +588,7 @@ mod tests {
                     artist: "Fixture Artist".into(),
                     album: "Fixture Album".into(),
                     duration_secs: 1.0,
-                    artwork_url: None,
+                    artwork_url: artwork_url.map(str::to_owned),
                 },
             ),
         )
@@ -600,9 +601,9 @@ mod tests {
         let player =
             AudioPlayer::new(crate::config::EngineSettings::application_defaults()).unwrap();
         let shared = player.shared_state();
-        *shared.file_path.write() = Some("D:/music/old-track.flac".into());
-        *shared.current_track_path.write() = Some("D:/music/old-track.flac".into());
-        shared.track_metadata.write().title = Some("Old title".into());
+        shared.test_track_identity().file_path = Some("D:/music/old-track.flac".into());
+        shared.test_track_identity().current_path = Some("D:/music/old-track.flac".into());
+        shared.test_track_identity().metadata.title = Some("Old title".into());
         shared.sample_rate.store(48_000, Ordering::Relaxed);
         shared.total_frames.store(96_000, Ordering::Release);
         shared.set_current_queue_entry_id(Some(41));
@@ -614,7 +615,7 @@ mod tests {
         assert!(shared.mark_preload_swapped(generation, false));
         assert_eq!(shared.mark_preload_installed(generation), Some(false));
         shared.publish_gapless_owner_receipt();
-        let mut metadata = shared.track_metadata.read().clone();
+        let mut metadata = shared.track_identity().metadata.clone();
         metadata.title = Some("New title".into());
         *shared.pending_metadata.write() = Some(metadata);
 
@@ -670,6 +671,7 @@ mod tests {
             &db,
             "https://media.example.test/other.mp3?token=other",
             entry_track,
+            Some("https://p1.music.126.net/wrong-cover.jpg"),
         );
         let mut state = response_state_for_path(current_path);
         state.current_queue_entry_id = Some(entry_id);
@@ -680,6 +682,7 @@ mod tests {
         assert_eq!(state.track_id, Some(current_track));
         assert_eq!(state.provider_metadata, None);
         assert_eq!(state.ncm_source_page_url.as_deref(), Some(source_page));
+        assert_eq!(state.external_artwork_url, None);
     }
 
     #[test]
@@ -691,7 +694,7 @@ mod tests {
         let source_page = "https://music.163.com/song?id=303";
         db.record_online_track_source(captured_path, track_id, Some(source_page))
             .unwrap();
-        let entry_id = append_online_queue_entry(&db, refreshed_path, track_id);
+        let entry_id = append_online_queue_entry(&db, refreshed_path, track_id, None);
         let mut state = response_state_for_path(captured_path);
         state.current_queue_entry_id = Some(entry_id);
 
@@ -706,6 +709,23 @@ mod tests {
             ))
         );
         assert_eq!(state.ncm_source_page_url.as_deref(), Some(source_page));
+    }
+
+    #[test]
+    fn queue_enrichment_projects_artwork_url_for_the_matching_playback_entry() {
+        let db = AppDatabase::in_memory().unwrap();
+        let path = "https://media.example.test/song.mp3?token=current";
+        let artwork_url = "https://p1.music.126.net/song-cover.jpg";
+        let track_id = crate::TrackId::Ncm(404);
+        db.record_online_track_source(path, track_id, None).unwrap();
+        let entry_id = append_online_queue_entry(&db, path, track_id, Some(artwork_url));
+        let mut state = response_state_for_path(path);
+        state.current_queue_entry_id = Some(entry_id);
+
+        enrich_state_from_queue_entry(&db, &mut state);
+
+        assert_eq!(state.track_id, Some(track_id));
+        assert_eq!(state.external_artwork_url.as_deref(), Some(artwork_url));
     }
 
     #[test]

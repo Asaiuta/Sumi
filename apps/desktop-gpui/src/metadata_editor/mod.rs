@@ -1,5 +1,9 @@
 //! One dialog owns bounded drafts; only the application service writes files.
-use crate::{controls::ActionButton, modal::Presentation, service_adapter::Client};
+use crate::{
+    controls::ActionButton,
+    modal::{FocusRestore, Presentation},
+    service_adapter::Client,
+};
 use gpui_kit::{
     base::input::TextareaState,
     component::input::{InputEvent, InputState},
@@ -81,7 +85,7 @@ pub struct MetadataEditor {
     cover: CoverChange,
     preview: Option<Arc<RenderImage>>,
     focus: FocusHandle,
-    restore: Option<FocusHandle>,
+    restore: FocusRestore,
     task: Option<Task<()>>,
     saving: bool,
     generation: u64,
@@ -164,7 +168,7 @@ impl MetadataEditor {
             cover: CoverChange::Keep,
             preview: None,
             focus: cx.focus_handle(),
-            restore: None,
+            restore: FocusRestore::default(),
             task: None,
             saving: false,
             generation: 0,
@@ -196,7 +200,7 @@ impl MetadataEditor {
         self.error = None;
         self.diff_open = false;
         self.bulk = ids.len() > 1;
-        self.restore = window.focused(cx);
+        self.restore.capture(window, cx);
         window.focus(&self.focus, cx);
         self.set_preview(None, window, cx);
         let app = self.client.services.clone();
@@ -477,9 +481,7 @@ impl MetadataEditor {
         self.cancel.cancel();
         self.open = false;
         self.generation += 1;
-        if let Some(focus) = self.restore.take() {
-            window.focus(&focus, cx);
-        }
+        self.restore.restore_if_owned_by(&self.focus, window, cx);
         cx.notify();
     }
 

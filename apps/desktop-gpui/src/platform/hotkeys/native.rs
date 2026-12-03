@@ -301,6 +301,7 @@ mod tests {
             Action::Queue,
             Action::Search,
             Action::Settings,
+            Action::FindInPage,
         ];
         assert_eq!(Action::ALL, expected);
 

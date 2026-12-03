@@ -1,29 +1,8 @@
 use rusqlite::{params, OptionalExtension};
-use serde_json::Value as JsonValue;
 
 use super::{
-    bool_to_sqlite, now_epoch_secs_i64, AppDatabase, DbError, DbResult, DeviceConfigRecord,
-    DspConfigRecord, QueueSnapshotRecord,
+    bool_to_sqlite, now_epoch_secs_i64, AppDatabase, DbError, DbResult, QueueSnapshotRecord,
 };
-
-fn device_config_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceConfigRecord> {
-    Ok(DeviceConfigRecord {
-        profile_key: row.get(0)?,
-        device_id: row.get::<_, Option<i64>>(1)?.map(|v| v as usize),
-        exclusive_mode: row.get::<_, i64>(2)? != 0,
-        updated_at_epoch_secs: row.get::<_, i64>(3)? as u64,
-        last_seen_at_epoch_secs: row.get::<_, i64>(4)? as u64,
-    })
-}
-
-fn dsp_config_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DspConfigRecord> {
-    let payload_json: String = row.get(1)?;
-    Ok(DspConfigRecord {
-        config_key: row.get(0)?,
-        payload: serde_json::from_str(&payload_json).unwrap_or(JsonValue::Null),
-        updated_at_epoch_secs: row.get::<_, i64>(2)? as u64,
-    })
-}
 
 fn queue_snapshot_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueSnapshotRecord> {
     Ok(QueueSnapshotRecord {
@@ -38,45 +17,6 @@ fn queue_snapshot_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueSna
 }
 
 impl AppDatabase {
-    pub fn get_device_config(&self, profile_key: &str) -> DbResult<Option<DeviceConfigRecord>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "reading device config",
-        })?;
-        conn.query_row(
-            r#"
-            SELECT profile_key, device_id, exclusive_mode, updated_at, last_seen_at
-            FROM device_configs
-            WHERE profile_key = ?1
-            "#,
-            params![profile_key],
-            device_config_from_row,
-        )
-        .optional()
-        .map_err(|source| DbError::sqlite("read device config", source))
-    }
-
-    pub fn list_dsp_configs(&self) -> DbResult<Vec<DspConfigRecord>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "listing DSP configs",
-        })?;
-        let mut stmt = conn
-            .prepare(
-                r#"
-                SELECT config_key, payload_json, updated_at
-                FROM dsp_configs
-                ORDER BY config_key ASC
-                "#,
-            )
-            .map_err(|source| DbError::sqlite("prepare DSP configs query", source))?;
-
-        let rows = stmt
-            .query_map([], dsp_config_from_row)
-            .map_err(|source| DbError::sqlite("query DSP configs", source))?;
-
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|source| DbError::sqlite("decode DSP configs", source))
-    }
-
     pub fn upsert_queue_snapshot(
         &self,
         current_entry_id: Option<i64>,
@@ -85,9 +25,7 @@ impl AppDatabase {
         needs_preload: bool,
         pending_ready: bool,
     ) -> DbResult<()> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "persisting queue snapshot",
-        })?;
+        let conn = self.connection("persisting queue snapshot")?;
         let now = now_epoch_secs_i64();
         conn.execute(
             r#"
@@ -116,9 +54,7 @@ impl AppDatabase {
     }
 
     pub fn get_queue_snapshot(&self) -> DbResult<Option<QueueSnapshotRecord>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "reading queue snapshot",
-        })?;
+        let conn = self.read_snapshot("reading queue snapshot")?;
         conn.query_row(
             r#"
             SELECT current_entry_id, current_track_path, pending_track_path, shuffle_enabled,

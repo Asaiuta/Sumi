@@ -1,5 +1,5 @@
 //! Display clock shared by lyric surfaces; positive offsets advance the lyrics.
-use crate::model::Playback;
+use crate::service_adapter::state::Playback;
 use std::time::{Duration, Instant};
 #[derive(Clone, Copy)]
 pub struct LyricClock<'a> {

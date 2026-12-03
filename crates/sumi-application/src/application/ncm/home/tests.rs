@@ -23,8 +23,8 @@ fn save(app: &AppServices, user: i64) -> u64 {
         .revision
 }
 
-fn response(body: serde_json::Value) -> ApiResponse {
-    ApiResponse {
+fn response(body: serde_json::Value) -> NcmApiResponse {
+    NcmApiResponse {
         status: 200,
         body,
         cookie: vec![],
@@ -41,6 +41,7 @@ fn home_fetches_only_visible_sections_and_preserves_partial_failure() {
         let observed = calls.clone();
         let feed = app
             .ncm()
+            .0
             .perform(false, move |context| async move {
                 feed_with(
                     &context,
@@ -120,6 +121,7 @@ fn home_rejects_stale_identity_revision_and_held_reply() {
     ] {
         let result = app
             .ncm()
+            .0
             .perform(false, move |context| async move {
                 feed_with(&context, request, |_, _| async {
                     panic!("stale feed reached SDK")
@@ -134,6 +136,7 @@ fn home_rejects_stale_identity_revision_and_held_reply() {
     let (release, held) = tokio::sync::watch::channel(false);
     let ticket = app
         .ncm()
+        .0
         .perform(false, move |context| async move {
             feed_with(
                 &context,
@@ -171,7 +174,7 @@ fn home_rejects_stale_identity_revision_and_held_reply() {
 fn home_missing_business_code_is_failure_and_card_count_is_bounded() {
     let dir = std::env::temp_dir().join(format!("sumi-home-errors-{}", rand::random::<u64>()));
     let (owner, app) = AppRuntime::start(AppOptions::in_directory(&dir)).unwrap();
-    let feed = app.ncm().perform(false, |context| async move {
+    let feed = app.ncm().0.perform(false, |context| async move {
         feed_with(&context, HomeFeedRequest { user_id: None, account_revision: 0 }, |section, _| async move {
             Ok(response(if section == Section::Recommended(false) {
                 json!({"code":200,"result":(1..=50).map(|id|json!({"id":id,"name":"Public"})).collect::<Vec<_>>()})

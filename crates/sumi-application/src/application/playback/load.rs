@@ -39,8 +39,8 @@ pub(crate) fn load_queue_entry_for_playback(
     data: &Arc<AppState>,
     entry: QueueEntryRecord,
     autoplay: bool,
-) -> Result<(PlaybackSnapshot, Arc<SharedState>), String> {
-    crate::application::ncm::radio::exit(data);
+) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
+    crate::application::playback::radio::exit(data);
     data.playback.queue_source_refresh_attempt.lock().take();
     load_queue_entry(data, entry, autoplay)
 }
@@ -49,8 +49,8 @@ pub(crate) fn load_queue_entry_for_playback_with_state(
     data: &Arc<AppState>,
     entry: QueueEntryRecord,
     playback_state: PlayerState,
-) -> Result<(PlaybackSnapshot, Arc<SharedState>), String> {
-    crate::application::ncm::radio::exit(data);
+) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
+    crate::application::playback::radio::exit(data);
     data.playback.queue_source_refresh_attempt.lock().take();
     load_queue_entry_with_state(data, entry, playback_state)
 }
@@ -59,7 +59,7 @@ pub(super) fn load_queue_entry(
     data: &Arc<AppState>,
     entry: QueueEntryRecord,
     autoplay: bool,
-) -> Result<(PlaybackSnapshot, Arc<SharedState>), String> {
+) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
     load_queue_entry_with_state(
         data,
         entry,
@@ -75,7 +75,7 @@ pub(super) fn load_queue_entry_with_state(
     data: &Arc<AppState>,
     entry: QueueEntryRecord,
     playback_state: PlayerState,
-) -> Result<(PlaybackSnapshot, Arc<SharedState>), String> {
+) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
     let autoplay = playback_state == PlayerState::Playing;
     data.playback.intent.fetch_add(1, Ordering::AcqRel);
     if entry.source.is_pending() {
@@ -93,15 +93,17 @@ pub(super) fn load_queue_entry_with_state(
 
     let (state_response, shared_state) = {
         let mut player = data.player.lock();
-        player.load_with_source_identity_and_range(
-            &resolved.path,
-            &resolved.identity_path,
-            &resolved.access,
-            resolved.cue_range_ticks,
-            autoplay,
-        )?;
+        player
+            .load_with_source_identity_and_range(
+                &resolved.path,
+                &resolved.identity_path,
+                &resolved.access,
+                resolved.cue_range_ticks,
+                autoplay,
+            )
+            .map_err(AppError::Failed)?;
         if !autoplay && playback_state == PlayerState::Paused {
-            player.pause()?;
+            player.pause().map_err(AppError::Failed)?;
         }
         (capture_player_state(&player), player.shared_state())
     };
@@ -291,7 +293,7 @@ where
 fn finish_promoted_queue_entry_for_playback(
     data: &Arc<AppState>,
     entry: QueueEntryRecord,
-) -> Result<(PlaybackSnapshot, Arc<SharedState>), String> {
+) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
     let shared_state = {
         let player = data.player.lock();
         player.shared_state()
@@ -302,7 +304,7 @@ fn finish_promoted_queue_entry_for_playback(
     };
     log::info!(
         "Promoted windowed preload for manual next: '{}' (entry {})",
-        entry.source.require_path()?,
+        entry.source.require_path().map_err(AppError::Conflict)?,
         entry.entry_id
     );
     finish_queue_entry_playback_start(data, &entry, true, state_response, shared_state, false)
@@ -366,7 +368,7 @@ pub(crate) fn publish_gapless_swap_for_playback(
     if manual {
         if let Some(entry_id) = next_entry_id {
             if let Some(entry) = data.app_db.queue_entry_by_id("active", entry_id)? {
-                finish_promoted_queue_entry_for_playback(data, entry).map_err(AppError::Failed)?;
+                finish_promoted_queue_entry_for_playback(data, entry)?;
             }
         }
     }
@@ -481,7 +483,6 @@ pub(crate) fn commit_manual_next_for_playback(
 
     load_queue_entry_for_playback(data, current, true)
         .map(|(snapshot, _)| ManualNextCommit::ColdLoaded(snapshot))
-        .map_err(AppError::Failed)
 }
 
 pub(crate) async fn wait_for_pending_promotion_ready(
@@ -523,8 +524,8 @@ fn finish_queue_entry_playback_start(
     mut raw_state: RawPlaybackSnapshot,
     shared_state: Arc<SharedState>,
     publish_queue_identity: bool,
-) -> Result<(PlaybackSnapshot, Arc<SharedState>), String> {
-    let source_path = entry.source.require_path()?;
+) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
+    let source_path = entry.source.require_path().map_err(AppError::Conflict)?;
     data.playback
         .queue_load_autoplay
         .store(autoplay, Ordering::Release);
@@ -532,7 +533,9 @@ fn finish_queue_entry_playback_start(
         shared_state.set_current_queue_entry_id(Some(entry.entry_id));
         raw_state.current_queue_entry_id = Some(entry.entry_id);
     } else if shared_state.current_queue_entry_id() != Some(entry.entry_id) {
-        return Err("Promoted queue entry was not published".into());
+        return Err(AppError::Conflict(
+            "Promoted queue entry was not published".into(),
+        ));
     }
     let runtime_snapshot = playback_runtime_snapshot(&raw_state);
     let state_response = enrich_player_state(data, raw_state);
@@ -581,8 +584,7 @@ fn finish_queue_entry_playback_start(
 
     if publish_queue_identity {
         data.app_db
-            .mark_queue_entry_playing("active", entry.entry_id)
-            .map_err(|error| error.to_string())?;
+            .mark_queue_entry_playing("active", entry.entry_id)?;
         sync_queue_snapshot_from_shared(data, &shared_state);
         emit_queue_updated_from_shared(&shared_state);
     }
@@ -595,8 +597,8 @@ pub(crate) fn load_validated_path_for_playback(
     source_key: Option<&str>,
     autoplay: bool,
     history_kind: &'static str,
-) -> Result<(PlaybackSnapshot, Arc<SharedState>), String> {
-    crate::application::ncm::radio::exit(data);
+) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
+    crate::application::playback::radio::exit(data);
     let resolved = resolve_media_source(&data.app_db, path, source_key)?;
     load_resolved_media_source_for_playback(data, resolved, autoplay, history_kind)
 }
@@ -606,9 +608,9 @@ pub(crate) fn load_public_path_for_playback(
     path: &str,
     autoplay: bool,
     history_kind: &'static str,
-) -> Result<(PlaybackSnapshot, Arc<SharedState>), String> {
+) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
     if history_kind != "personal_fm" {
-        crate::application::ncm::radio::exit(data);
+        crate::application::playback::radio::exit(data);
     }
     let resolved = match resolve_cue_media_source(&data.app_db, path)? {
         Some(cue) => cue,
@@ -622,20 +624,22 @@ fn load_resolved_media_source_for_playback(
     resolved: ResolvedMediaSource,
     autoplay: bool,
     history_kind: &'static str,
-) -> Result<(PlaybackSnapshot, Arc<SharedState>), String> {
+) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
     data.playback.intent.fetch_add(1, Ordering::AcqRel);
     let path = resolved.path;
     let identity_path = resolved.identity_path;
 
     let (raw_state, shared_state) = {
         let mut player = data.player.lock();
-        player.load_with_source_identity_and_range(
-            &path,
-            &identity_path,
-            &resolved.access,
-            resolved.cue_range_ticks,
-            autoplay,
-        )?;
+        player
+            .load_with_source_identity_and_range(
+                &path,
+                &identity_path,
+                &resolved.access,
+                resolved.cue_range_ticks,
+                autoplay,
+            )
+            .map_err(AppError::Failed)?;
         (capture_player_state(&player), player.shared_state())
     };
     let runtime_snapshot = playback_runtime_snapshot(&raw_state);
@@ -690,6 +694,53 @@ fn load_resolved_media_source_for_playback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_preserves_missing_source_and_database_failure_categories() {
+        use crate::app_database::DbError;
+        use crate::application::playback::LoadTrack;
+        use crate::application::{AppOptions, AppRuntime};
+
+        let directory = std::env::temp_dir().join(format!(
+            "sumi-load-error-boundary-{}",
+            rand::random::<u64>()
+        ));
+        let options = AppOptions::in_directory(&directory);
+        let database = options.paths.app_db_path.clone();
+        let (runtime, services) = AppRuntime::start(options).unwrap();
+        let request = |source_key| LoadTrack {
+            path: "unopened.wav".into(),
+            source_key,
+            autoplay: false,
+        };
+
+        let missing = services
+            .playback()
+            .load(request(Some("missing".into())))
+            .unwrap()
+            .blocking_result();
+        assert!(matches!(missing, Err(AppError::NotFound(_))));
+
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection.execute_batch("DROP TABLE cue_tracks").unwrap();
+        let failed = services
+            .playback()
+            .load(request(None))
+            .unwrap()
+            .blocking_result();
+        match failed {
+            Err(AppError::Database(DbError::Sqlite { source, .. })) => {
+                assert!(matches!(
+                    source.as_ref(),
+                    rusqlite::Error::SqliteFailure(_, _)
+                ));
+            }
+            other => panic!("expected source-bearing database error, got {other:?}"),
+        }
+        drop(connection);
+        runtime.shutdown().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn released_manual_intent_returns_to_natural_claim() {

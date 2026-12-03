@@ -81,6 +81,7 @@ pub struct Values {
     pub modified: Option<f64>,
     pub created: Option<f64>,
     pub track: Option<u32>,
+    pub disc: Option<u32>,
 }
 impl From<&sumi_application::application::catalog::CatalogTrack> for Values {
     fn from(track: &sumi_application::application::catalog::CatalogTrack) -> Self {
@@ -91,8 +92,8 @@ impl From<&sumi_application::application::catalog::CatalogTrack> for Values {
         }
     }
 }
-impl From<&crate::model::Track> for Values {
-    fn from(track: &crate::model::Track) -> Self {
+impl From<&crate::local_catalog::Track> for Values {
+    fn from(track: &crate::local_catalog::Track) -> Self {
         Self {
             identity: track.media_id.clone(),
             path: track.source_path.clone(),
@@ -101,6 +102,7 @@ impl From<&crate::model::Track> for Values {
             modified: track.modified_at,
             created: track.created_at,
             track: track.track_number,
+            disc: track.disc_number,
         }
     }
 }

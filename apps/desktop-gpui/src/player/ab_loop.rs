@@ -87,7 +87,7 @@ impl AbLoopDialog {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
         self.stop_reading();
-        self.restore.restore(window, cx);
+        self.restore.restore_if_owned_by(&self.focus, window, cx);
         cx.notify();
     }
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {

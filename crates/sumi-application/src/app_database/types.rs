@@ -21,6 +21,12 @@ pub enum DbError {
         #[source]
         source: Arc<serde_json::Error>,
     },
+    #[error("{context}: {source}")]
+    Io {
+        context: &'static str,
+        #[source]
+        source: Arc<std::io::Error>,
+    },
     #[error("Application database invariant failed: {0}")]
     Invariant(&'static str),
 }
@@ -59,6 +65,13 @@ impl DbError {
 
     pub(crate) fn sqlite(context: &'static str, source: rusqlite::Error) -> Self {
         Self::Sqlite {
+            context,
+            source: Arc::new(source),
+        }
+    }
+
+    pub(crate) fn io(context: &'static str, source: std::io::Error) -> Self {
+        Self::Io {
             context,
             source: Arc::new(source),
         }
@@ -308,22 +321,6 @@ pub struct PlaybackSessionRecord {
     pub volume: Option<f64>,
     pub device_id: Option<usize>,
     pub exclusive_mode: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeviceConfigRecord {
-    pub profile_key: String,
-    pub device_id: Option<usize>,
-    pub exclusive_mode: bool,
-    pub updated_at_epoch_secs: u64,
-    pub last_seen_at_epoch_secs: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DspConfigRecord {
-    pub config_key: String,
-    pub payload: JsonValue,
-    pub updated_at_epoch_secs: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -148,12 +148,6 @@ impl NativeHost {
             );
             callback.as_ref().attached.set(true);
         }
-        #[cfg(feature = "native-probe")]
-        if crate::native_probe::no_activate_requested()
-            && std::env::var_os("CODEX_ACCEPTANCE_DESKTOP").is_some()
-        {
-            return Ok(host);
-        }
         host.recreate_tray()?;
         Ok(host)
     }
@@ -247,7 +241,7 @@ impl NativeHost {
         &mut self,
         generation: u64,
         enabled: bool,
-        playback: &crate::model::Playback,
+        playback: &crate::service_adapter::state::Playback,
         artwork: &crate::service_adapter::Artwork,
     ) -> Result<()> {
         self.ensure_window()?;
@@ -358,6 +352,13 @@ impl NativeHost {
 
     pub fn recreate_tray(&mut self) -> Result<()> {
         self.ensure_window()?;
+        // Explorer may be absent (custom desktop or shell restart). TaskbarCreated
+        // retries registration when a shell becomes available on this desktop.
+        // SAFETY: GetShellWindow takes no pointers and returns a borrowed HWND.
+        if unsafe { GetShellWindow() }.0.is_null() {
+            self.tray_present = false;
+            return Ok(());
+        }
         let mut data = self.notify_data();
         data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         unsafe {

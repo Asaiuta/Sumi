@@ -15,34 +15,25 @@ mod sidebar;
 pub use header::WindowHeader;
 use sidebar::Sidebar;
 
-#[cfg(all(windows, feature = "native-probe"))]
-pub(crate) struct ProbeViews {
-    pub account: Entity<crate::account::AccountView>,
-    pub cloud: Entity<crate::cloud::CloudView>,
-    pub liked: Entity<crate::liked::LikedView>,
-    pub search: Entity<crate::search::SearchView>,
-    pub online: Entity<crate::online::OnlineView>,
-}
-
 pub struct Shell {
     client: Arc<Client>,
     sources: Entity<crate::media_sources::Sources>,
-    home: Entity<crate::home::HomeView>,
-    statistics: Entity<crate::statistics::StatisticsView>,
-    recent: Entity<crate::recent::RecentView>,
-    liked: Entity<crate::liked::LikedView>,
-    daily: Entity<crate::daily::DailyView>,
-    favorites: Entity<crate::favorites::FavoritesView>,
-    cloud: Entity<crate::cloud::CloudView>,
-    downloads: Entity<crate::downloads::DownloadsView>,
-    media_sources: Entity<crate::media_sources::MediaSourcesView>,
-    online: Entity<crate::online::OnlineView>,
-    search: Entity<crate::search::SearchView>,
+    home: Option<Entity<crate::home::HomeView>>,
+    statistics: Option<Entity<crate::statistics::StatisticsView>>,
+    recent: Option<Entity<crate::recent::RecentView>>,
+    liked: Option<Entity<crate::liked::LikedView>>,
+    daily: Option<Entity<crate::daily::DailyView>>,
+    favorites: Option<Entity<crate::favorites::FavoritesView>>,
+    cloud: Option<Entity<crate::cloud::CloudView>>,
+    downloads: Option<Entity<crate::downloads::DownloadsView>>,
+    media_sources: Option<Entity<crate::media_sources::MediaSourcesView>>,
+    online: Option<Entity<crate::online::OnlineView>>,
+    search: Option<Entity<crate::search::SearchView>>,
     recognition: Entity<recognition::RecognitionDialog>,
     settings: Entity<crate::settings::SettingsView>,
     account: Entity<crate::account::AccountView>,
     library: Entity<LibraryView>,
-    collections: Entity<CollectionsView>,
+    collections: Option<Entity<CollectionsView>>,
     playlists: Entity<crate::playlists::PlaylistSidebar>,
     history: Entity<History>,
     displayed_route: Route,
@@ -53,61 +44,55 @@ pub struct Shell {
 }
 
 impl Shell {
-    #[cfg(all(windows, feature = "native-probe"))]
-    pub(crate) fn probe_state(
-        &self,
-        route: Option<crate::native_probe::ProbeRoute>,
-        cx: &App,
-    ) -> serde_json::Value {
-        let account = self.account.read(cx);
-        let (login, menu) = account.probe_surfaces();
-        use crate::native_probe::content_state;
-        let content = match self.displayed_route.page() {
-            Page::Daily => Some(content_state(self.daily.read(cx), cx)),
-            Page::Favorites => Some(content_state(self.favorites.read(cx), cx)),
-            Page::Downloads => Some(content_state(self.downloads.read(cx), cx)),
-            Page::Recent => Some(content_state(self.recent.read(cx), cx)),
-            Page::Collections => Some(content_state(self.collections.read(cx), cx)),
-            Page::Library => Some(content_state(self.library.read(cx), cx)),
-            Page::Search => Some(content_state(self.search.read(cx), cx)),
-            Page::Online => Some(content_state(self.online.read(cx), cx)),
-            Page::Liked => Some(content_state(self.liked.read(cx), cx)),
-            Page::Cloud => Some(content_state(self.cloud.read(cx), cx)),
-            Page::Home | Page::Statistics | Page::MediaSources => None,
+    pub(crate) fn focus_page_filter(&self, window: &mut Window, cx: &mut App) {
+        let input = match self.displayed_route.page() {
+            Page::Library => self.library.read(cx).page_filter(cx),
+            Page::Online => self
+                .online
+                .as_ref()
+                .expect("active page initialized")
+                .read(cx)
+                .page_filter()
+                .cloned(),
+            Page::Recent => Some(
+                self.recent
+                    .as_ref()
+                    .expect("active page initialized")
+                    .read(cx)
+                    .input
+                    .clone(),
+            ),
+            Page::Liked => Some(
+                self.liked
+                    .as_ref()
+                    .expect("active page initialized")
+                    .read(cx)
+                    .input
+                    .clone(),
+            ),
+            Page::Cloud => Some(
+                self.cloud
+                    .as_ref()
+                    .expect("active page initialized")
+                    .read(cx)
+                    .input
+                    .clone(),
+            ),
+            _ => None,
         };
-        serde_json::json!({
-            "route": format!("{:?}", self.displayed_route),
-            "route_matches": route.is_none_or(|route| self.displayed_route == Route::from(route))
-                && self.displayed_route == self.history.read(cx).current,
-            "account_id": account.active_user_id(),
-            "login_dialog": login,
-            "account_menu": menu,
-            "cloud_upload_dialog": self.cloud.read(cx).probe_upload_open(cx),
-            "liked_online": self.liked.read(cx).probe_online(),
-            "content": content,
-            "settings_open": self.settings.read(cx).probe_category().is_some(),
-            "online": self.online.read(cx).probe_detail(),
-        })
-    }
-
-    #[cfg(all(windows, feature = "native-probe"))]
-    pub(crate) fn probe_views(&self) -> ProbeViews {
-        ProbeViews {
-            account: self.account.clone(),
-            cloud: self.cloud.clone(),
-            liked: self.liked.clone(),
-            search: self.search.clone(),
-            online: self.online.clone(),
+        if let Some(input) = input {
+            window.focus(&input.focus_handle(cx), cx);
+            input.update(cx, |field, cx| field.select_all(window, cx));
         }
     }
 
-    #[cfg(all(windows, feature = "native-probe"))]
-    pub(crate) fn probe_online(&self, cx: &App) -> serde_json::Value {
-        self.online.read(cx).probe_detail()
-    }
-
-    pub fn open_search(&self, window: &mut Window, cx: &mut App) {
-        self.search.update(cx, |search, cx| search.open(window, cx));
+    pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_page(Page::Search, window, cx);
+        self.search
+            .as_ref()
+            .expect("search initialized")
+            .update(cx, |search, cx| search.open(window, cx));
+        cx.notify();
     }
     pub fn open_recognition(&self, window: &mut Window, cx: &mut App) {
         self.recognition
@@ -130,92 +115,59 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         crate::downloads::init(client.clone(), cx);
-        let home = cx.new(|cx| crate::home::HomeView::new(client.clone(), cx));
-        let statistics = cx.new(|cx| crate::statistics::StatisticsView::new(client.clone(), cx));
+        // Library is the initial route. Other pages acquire entities and subscriptions on first use.
         let library = cx.new(|cx| LibraryView::new(client.clone(), window, cx));
-        let collections = cx.new(|cx| CollectionsView::new(client.clone(), cx));
-        let search = cx.new(|cx| crate::search::SearchView::new(client.clone(), window, cx));
         let recognition = cx.new(|cx| recognition::RecognitionDialog::new(client.clone(), cx));
-        let recent = cx.new(|cx| crate::recent::RecentView::new(client.clone(), window, cx));
         let account = cx.new(|cx| crate::account::AccountView::new(client.clone(), window, cx));
         crate::recommendations::init(client.clone(), account.clone(), cx);
-        let downloads =
-            cx.new(|cx| crate::downloads::DownloadsView::new(client.clone(), window, cx));
-        let playlists = cx.new(|cx| {
-            crate::playlists::PlaylistSidebar::new(client.clone(), account.clone(), window, cx)
-        });
-        let liked =
-            cx.new(|cx| crate::liked::LikedView::new(client.clone(), account.clone(), window, cx));
-        let daily =
-            cx.new(|cx| crate::daily::DailyView::new(client.clone(), account.clone(), window, cx));
-        let favorites =
-            cx.new(|cx| crate::favorites::FavoritesView::new(client.clone(), account.clone(), cx));
-        let cloud =
-            cx.new(|cx| crate::cloud::CloudView::new(client.clone(), account.clone(), window, cx));
-        let online = cx.new(|cx| crate::online::OnlineView::new(client.clone(), window, cx));
-        let media_sources =
-            cx.new(|cx| crate::media_sources::MediaSourcesView::new(sources.clone(), cx));
+        let playlists = cx
+            .new(|cx| crate::playlists::PlaylistSidebar::new(client.clone(), account.clone(), cx));
         let history = cx.new(|_| History::default());
         let sidebar = cx.new(|cx| Sidebar::new(playlists.clone(), history.clone(), window, cx));
         let navigation = vec![
-            Self::subscribe_navigation(&daily, window, cx),
             Self::subscribe_navigation(&sidebar, window, cx),
-            cx.subscribe_in(
-                &media_sources,
-                window,
-                |this, _, _: &crate::media_sources::view::OpenSettings, window, cx| {
-                    this.settings.update(cx, |settings, cx| {
-                        settings.open_category(crate::settings::Category::MediaSources, window, cx)
-                    });
-                },
-            ),
             Self::subscribe_navigation(&playlists, window, cx),
-            Self::subscribe_navigation(&cloud, window, cx),
-            Self::subscribe_navigation(&favorites, window, cx),
-            Self::subscribe_navigation(&liked, window, cx),
-            Self::subscribe_navigation(&statistics, window, cx),
+            Self::subscribe_navigation(&recognition, window, cx),
+            Self::subscribe_navigation(&library, window, cx),
             cx.subscribe(&account, |_, _, _: &crate::account::Changed, cx| {
-                cx.notify();
+                cx.notify()
             }),
             cx.subscribe_in(
                 &account,
                 window,
                 |this, _, event: &crate::account::OpenCollection, window, cx| {
+                    this.ensure_page(Page::Favorites, window, cx);
                     this.favorites
+                        .as_ref()
+                        .expect("favorites initialized")
                         .update(cx, |view, cx| view.select(event.0, cx));
                     this.navigate(Route::Favorites, window, cx);
                 },
             ),
-            Self::subscribe_navigation(&home, window, cx),
-            Self::subscribe_navigation(&online, window, cx),
-            Self::subscribe_navigation(&search, window, cx),
-            Self::subscribe_navigation(&recognition, window, cx),
-            Self::subscribe_navigation(&collections, window, cx),
-            Self::subscribe_navigation(&library, window, cx),
         ];
         Self {
             client,
             sources,
-            home,
-            statistics,
-            recent,
-            liked,
-            daily,
-            favorites,
-            cloud,
-            downloads,
-            media_sources,
-            online,
-            search,
             recognition,
             settings,
             account,
             library,
-            collections,
             playlists,
             history,
-            displayed_route: Route::default(),
             sidebar,
+            home: None,
+            statistics: None,
+            recent: None,
+            liked: None,
+            daily: None,
+            favorites: None,
+            cloud: None,
+            downloads: None,
+            media_sources: None,
+            online: None,
+            search: None,
+            collections: None,
+            displayed_route: Route::default(),
             route_transition: None,
             _navigation: navigation,
             _preferences: crate::preferences::observe(
@@ -228,19 +180,143 @@ impl Shell {
             ),
         }
     }
+
+    fn ensure_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        match page {
+            Page::Home if self.home.is_none() => {
+                let view = cx
+                    .new(|cx| crate::home::HomeView::new(client.clone(), self.account.clone(), cx));
+                self._navigation
+                    .push(Self::subscribe_navigation(&view, window, cx));
+                self.home = Some(view);
+            }
+            Page::Statistics if self.statistics.is_none() => {
+                let view = cx.new(|cx| crate::statistics::StatisticsView::new(client.clone(), cx));
+                self._navigation
+                    .push(Self::subscribe_navigation(&view, window, cx));
+                self.statistics = Some(view);
+            }
+            Page::Recent if self.recent.is_none() => {
+                let view = cx.new(|cx| crate::recent::RecentView::new(client.clone(), window, cx));
+                self.recent = Some(view);
+            }
+            Page::Liked if self.liked.is_none() => {
+                let view = cx.new(|cx| {
+                    crate::liked::LikedView::new(client.clone(), self.account.clone(), window, cx)
+                });
+                self._navigation
+                    .push(Self::subscribe_navigation(&view, window, cx));
+                self.liked = Some(view);
+            }
+            Page::Daily if self.daily.is_none() => {
+                let view = cx.new(|cx| {
+                    crate::daily::DailyView::new(client.clone(), self.account.clone(), cx)
+                });
+                self._navigation
+                    .push(Self::subscribe_navigation(&view, window, cx));
+                self.daily = Some(view);
+            }
+            Page::Favorites if self.favorites.is_none() => {
+                let view = cx.new(|cx| {
+                    crate::favorites::FavoritesView::new(client.clone(), self.account.clone(), cx)
+                });
+                self._navigation
+                    .push(Self::subscribe_navigation(&view, window, cx));
+                self.favorites = Some(view);
+            }
+            Page::Cloud if self.cloud.is_none() => {
+                let view = cx.new(|cx| {
+                    crate::cloud::CloudView::new(client.clone(), self.account.clone(), window, cx)
+                });
+                self._navigation
+                    .push(Self::subscribe_navigation(&view, window, cx));
+                self.cloud = Some(view);
+            }
+            Page::Downloads if self.downloads.is_none() => {
+                let view =
+                    cx.new(|cx| crate::downloads::DownloadsView::new(client.clone(), window, cx));
+                self.downloads = Some(view);
+            }
+            Page::MediaSources if self.media_sources.is_none() => {
+                let view = cx.new(|cx| {
+                    crate::media_sources::MediaSourcesView::new(self.sources.clone(), cx)
+                });
+                self._navigation.push(cx.subscribe_in(
+                    &view,
+                    window,
+                    |this, _, _: &crate::media_sources::view::OpenSettings, window, cx| {
+                        this.settings.update(cx, |settings, cx| {
+                            settings.open_category(
+                                crate::settings::Category::MediaSources,
+                                window,
+                                cx,
+                            )
+                        });
+                    },
+                ));
+                self.media_sources = Some(view);
+            }
+            Page::Online if self.online.is_none() => {
+                let view = cx.new(|cx| crate::online::OnlineView::new(client.clone(), window, cx));
+                self._navigation
+                    .push(Self::subscribe_navigation(&view, window, cx));
+                self.online = Some(view);
+            }
+            Page::Search if self.search.is_none() => {
+                let view = cx.new(|cx| crate::search::SearchView::new(client.clone(), window, cx));
+                self._navigation
+                    .push(Self::subscribe_navigation(&view, window, cx));
+                self.search = Some(view);
+            }
+            Page::Collections if self.collections.is_none() => {
+                let view = cx.new(|cx| CollectionsView::new(client.clone(), cx));
+                self._navigation
+                    .push(Self::subscribe_navigation(&view, window, cx));
+                self.collections = Some(view);
+            }
+            _ => {}
+        }
+    }
+
     fn invalidate_routes(&self, cx: &mut Context<Self>) {
-        self.home.update(cx, |_, cx| cx.notify());
-        self.statistics.update(cx, |_, cx| cx.notify());
-        self.recent.update(cx, |_, cx| cx.notify());
-        self.liked.update(cx, |_, cx| cx.notify());
-        self.daily.update(cx, |_, cx| cx.notify());
-        self.favorites.update(cx, |_, cx| cx.notify());
-        self.cloud.update(cx, |_, cx| cx.notify());
-        self.downloads.update(cx, |_, cx| cx.notify());
-        self.media_sources.update(cx, |_, cx| cx.notify());
-        self.online.update(cx, |_, cx| cx.notify());
-        self.collections.update(cx, |_, cx| cx.notify());
         self.library.update(cx, |_, cx| cx.notify());
+        if let Some(view) = &self.home {
+            view.update(cx, |_, cx| cx.notify());
+        }
+        if let Some(view) = &self.statistics {
+            view.update(cx, |_, cx| cx.notify());
+        }
+        if let Some(view) = &self.recent {
+            view.update(cx, |_, cx| cx.notify());
+        }
+        if let Some(view) = &self.liked {
+            view.update(cx, |_, cx| cx.notify());
+        }
+        if let Some(view) = &self.daily {
+            view.update(cx, |_, cx| cx.notify());
+        }
+        if let Some(view) = &self.favorites {
+            view.update(cx, |_, cx| cx.notify());
+        }
+        if let Some(view) = &self.cloud {
+            view.update(cx, |_, cx| cx.notify());
+        }
+        if let Some(view) = &self.downloads {
+            view.update(cx, |_, cx| cx.notify());
+        }
+        if let Some(view) = &self.media_sources {
+            view.update(cx, |_, cx| cx.notify());
+        }
+        if let Some(view) = &self.online {
+            view.update(cx, |_, cx| cx.notify());
+        }
+        if let Some(view) = &self.search {
+            view.update(cx, |_, cx| cx.notify());
+        }
+        if let Some(view) = &self.collections {
+            view.update(cx, |_, cx| cx.notify());
+        }
     }
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let route = self.history.read(cx).current.clone();
@@ -328,36 +404,77 @@ impl Shell {
     // activation is a projection of the committed route, never a routing input.
     fn activate_page(&mut self, page: Page, active: bool, cx: &mut Context<Self>) {
         match page {
-            Page::Home => self.home.update(cx, |view, cx| view.activate(active, cx)),
-            Page::Statistics => self
-                .statistics
-                .update(cx, |view, cx| view.activate(active, cx)),
-            Page::Recent => self.recent.update(cx, |view, cx| view.activate(active, cx)),
-            Page::Daily => self.daily.update(cx, |view, cx| view.activate(active, cx)),
-            Page::Liked => self.liked.update(cx, |view, cx| view.activate(active, cx)),
-            Page::Favorites => self
-                .favorites
-                .update(cx, |view, cx| view.activate(active, cx)),
-            Page::MediaSources => self
-                .media_sources
-                .update(cx, |view, cx| view.activate(active, cx)),
-            Page::Cloud => self.cloud.update(cx, |view, cx| view.activate(active, cx)),
-            Page::Downloads => self
-                .downloads
-                .update(cx, |view, cx| view.activate(active, cx)),
-            Page::Search => self.search.update(cx, |view, cx| view.activate(active, cx)),
-            Page::Online => self.online.update(cx, |view, cx| view.activate(active, cx)),
+            Page::Home => {
+                if let Some(view) = &self.home {
+                    view.update(cx, |view, cx| view.activate(active, cx));
+                }
+            }
+            Page::Statistics => {
+                if let Some(view) = &self.statistics {
+                    view.update(cx, |view, cx| view.activate(active, cx));
+                }
+            }
+            Page::Recent => {
+                if let Some(view) = &self.recent {
+                    view.update(cx, |view, cx| view.activate(active, cx));
+                }
+            }
+            Page::Liked => {
+                if let Some(view) = &self.liked {
+                    view.update(cx, |view, cx| view.activate(active, cx));
+                }
+            }
+            Page::Daily => {
+                if let Some(view) = &self.daily {
+                    view.update(cx, |view, cx| view.activate(active, cx));
+                }
+            }
+            Page::Favorites => {
+                if let Some(view) = &self.favorites {
+                    view.update(cx, |view, cx| view.activate(active, cx));
+                }
+            }
+            Page::Cloud => {
+                if let Some(view) = &self.cloud {
+                    view.update(cx, |view, cx| view.activate(active, cx));
+                }
+            }
+            Page::Downloads => {
+                if let Some(view) = &self.downloads {
+                    view.update(cx, |view, cx| view.activate(active, cx));
+                }
+            }
+            Page::MediaSources => {
+                if let Some(view) = &self.media_sources {
+                    view.update(cx, |view, cx| view.activate(active, cx));
+                }
+            }
+            Page::Online => {
+                if let Some(view) = &self.online {
+                    view.update(cx, |view, cx| view.activate(active, cx));
+                }
+            }
+            Page::Search => {
+                if let Some(view) = &self.search {
+                    view.update(cx, |view, cx| view.activate(active, cx));
+                }
+            }
+            Page::Collections => {
+                if let Some(view) = &self.collections {
+                    view.update(cx, |view, cx| view.activate(active, cx));
+                }
+            }
             Page::Library => {
                 if !active {
                     self.library.update(cx, |view, cx| view.deactivate(cx));
                 }
             }
-            Page::Collections => {}
         }
     }
     fn commit_route(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let route = self.history.read(cx).current.clone();
         let page = route.page();
+        self.ensure_page(page, window, cx);
         let previous = self.displayed_route.page();
         if previous != page {
             self.activate_page(previous, false, cx);
@@ -376,15 +493,25 @@ impl Shell {
             Route::MediaSources => {}
             Route::Online(route) => self
                 .online
+                .as_ref()
+                .expect("active page initialized")
                 .update(cx, |view, cx| view.configure(route, window, cx)),
-            Route::CatalogCollection(collection, albums) => self.online.update(cx, |view, cx| {
-                view.configure_catalog(collection, albums, window, cx)
-            }),
+            Route::CatalogCollection(collection, albums) => self
+                .online
+                .as_ref()
+                .expect("active page initialized")
+                .update(cx, |view, cx| {
+                    view.configure_catalog(collection, albums, window, cx)
+                }),
             Route::Search(query, kind, provider) => self
                 .search
+                .as_ref()
+                .expect("active page initialized")
                 .update(cx, |search, cx| search.configure(query, kind, provider, cx)),
             Route::Artists | Route::Albums => self
                 .collections
+                .as_ref()
+                .expect("active page initialized")
                 .update(cx, |view, cx| view.configure(route, cx)),
             Route::Library
             | Route::Folders
@@ -437,49 +564,77 @@ impl Render for Shell {
                         .child(match self.displayed_route.page() {
                             Page::Home => self
                                 .home
+                                .as_ref()
+                                .expect("active page initialized")
                                 .clone()
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element(),
                             Page::Statistics => self
                                 .statistics
+                                .as_ref()
+                                .expect("active page initialized")
                                 .clone()
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element(),
                             Page::Recent => self
                                 .recent
+                                .as_ref()
+                                .expect("active page initialized")
                                 .clone()
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element(),
-                            Page::Daily => self.daily.clone().into_any_element(),
+                            Page::Daily => self
+                                .daily
+                                .as_ref()
+                                .expect("active page initialized")
+                                .clone()
+                                .into_any_element(),
                             Page::Liked => self
                                 .liked
+                                .as_ref()
+                                .expect("active page initialized")
                                 .clone()
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element(),
                             Page::Favorites => self
                                 .favorites
+                                .as_ref()
+                                .expect("active page initialized")
                                 .clone()
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element(),
                             Page::Cloud => self
                                 .cloud
+                                .as_ref()
+                                .expect("active page initialized")
                                 .clone()
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element(),
-                            Page::Downloads => self.downloads.clone().into_any_element(),
+                            Page::Downloads => self
+                                .downloads
+                                .as_ref()
+                                .expect("active page initialized")
+                                .clone()
+                                .into_any_element(),
                             Page::MediaSources => self
                                 .media_sources
+                                .as_ref()
+                                .expect("active page initialized")
                                 .clone()
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element(),
                             Page::Online => self
                                 .online
+                                .as_ref()
+                                .expect("active page initialized")
                                 .clone()
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element(),
                             Page::Search => div().into_any_element(),
                             Page::Collections => self
                                 .collections
+                                .as_ref()
+                                .expect("active page initialized")
                                 .clone()
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element(),
@@ -489,16 +644,21 @@ impl Render for Shell {
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element(),
                         })
-                        .child(self.search.clone().cached(
-                            if self.displayed_route.page() == Page::Search {
-                                StyleRefinement::default().size_full()
-                            } else {
-                                StyleRefinement::default().absolute().w_0().h_0()
-                            },
-                        )),
+                        .children(self.search.as_ref().map(|search| {
+                            search
+                                .clone()
+                                .cached(if self.displayed_route.page() == Page::Search {
+                                    StyleRefinement::default().size_full()
+                                } else {
+                                    StyleRefinement::default().absolute().w_0().h_0()
+                                })
+                        })),
                 ),
             )
             .child(self.account.clone())
             .child(self.playlists.clone())
     }
 }
+
+#[cfg(all(windows, feature = "native-probe"))]
+pub(crate) mod probe;

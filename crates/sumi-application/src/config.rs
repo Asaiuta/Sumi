@@ -330,280 +330,91 @@ impl EngineSettings {
 
     pub fn apply_update(&mut self, update: EngineSettingsUpdate) -> Result<(), String> {
         validate_update(&update)?;
-        if let Some(volume) = update.volume {
-            self.volume = volume;
-        }
-        if let Some(device_id) = update.device_id {
-            self.device_id = device_id;
-        }
-        if let Some(exclusive_mode) = update.exclusive_mode {
-            self.exclusive_mode = exclusive_mode;
-        }
-        if let Some(enabled) = update.eq_enabled {
-            self.eq_enabled = enabled;
-        }
-        if let Some(preamp_db) = update.eq_preamp_db {
-            self.eq_preamp_db = preamp_db;
-        }
-        if let Some(eq_type) = update.eq_type {
-            self.eq_type = EqType::parse(&eq_type).expect("validated setting");
-        }
-        if let Some(eq_bands) = update.eq_bands {
-            self.eq_bands = Some(eq_bands);
-        }
-        if let Some(fir_taps) = update.fir_taps {
-            self.fir_taps = Some(fir_taps);
-        }
-        if let Some(dither_enabled) = update.dither_enabled {
-            self.dither.enabled = dither_enabled;
-        }
-        if let Some(output_bits) = update.output_bits {
-            self.output_bits = output_bits;
-        }
-        if let Some(curve) = update.noise_shaper_curve {
-            self.dither.noise_shaper_curve =
-                parse_noise_shaper_curve(&curve).expect("validated setting");
-        }
-        if let Some(loudness_enabled) = update.loudness_enabled {
-            self.loudness.enabled = loudness_enabled;
-        }
-        if let Some(mode) = update.loudness_mode {
-            self.loudness.mode = parse_normalization_mode(&mode).expect("validated setting");
-        }
-        if let Some(target_lufs) = update.target_lufs {
-            self.loudness.target_lufs = target_lufs;
-        }
-        if let Some(preamp_db) = update.preamp_db {
-            self.dynamic_loudness.pre_gain_db = preamp_db;
-        }
-        if let Some(saturation_enabled) = update.saturation_enabled {
-            self.saturation.enabled = saturation_enabled;
-        }
-        if let Some(saturation_drive) = update.saturation_drive {
-            self.saturation.drive = saturation_drive;
-        }
-        if let Some(saturation_mix) = update.saturation_mix {
-            self.saturation.mix = saturation_mix;
-        }
-        if let Some(crossfeed_enabled) = update.crossfeed_enabled {
-            self.crossfeed.enabled = crossfeed_enabled;
-        }
-        if let Some(crossfeed_mix) = update.crossfeed_mix {
-            self.crossfeed.mix = crossfeed_mix;
-        }
-        if let Some(dynamic_loudness_enabled) = update.dynamic_loudness_enabled {
-            self.dynamic_loudness.enabled = dynamic_loudness_enabled;
-        }
-        if let Some(dynamic_loudness_strength) = update.dynamic_loudness_strength {
-            self.dynamic_loudness.strength = dynamic_loudness_strength;
-        }
-        if let Some(target_samplerate) = update.target_samplerate {
-            self.target_samplerate = target_samplerate;
-        }
-        if let Some(quality) = update.resample_quality {
-            self.resample_quality = parse_resample_quality(&quality).expect("validated setting");
-        }
-        if let Some(preemptive_resample) = update.preemptive_resample {
-            self.preemptive_resample = preemptive_resample;
-        }
-        if let Some(streaming_pcm_window_limit_mib) = update.streaming_pcm_window_limit_mib {
-            self.streaming_pcm_window_limit_mib = streaming_pcm_window_limit_mib;
-        }
-        if let Some(use_next_prefetch) = update.use_next_prefetch {
-            self.use_next_prefetch = use_next_prefetch;
-        }
+        self.apply_validated_update(update);
         *self = self.clone().normalized();
         Ok(())
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) enum SettingField {
-    Volume,
-    DeviceId,
-    ExclusiveMode,
-    EqType,
-    EqBands,
-    EqEnabled,
-    EqPreampDb,
-    FirTaps,
-    DitherEnabled,
-    OutputBits,
-    NoiseShaperCurve,
-    LoudnessEnabled,
-    LoudnessMode,
-    TargetLufs,
-    PreampDb,
-    SaturationEnabled,
-    SaturationDrive,
-    SaturationMix,
-    CrossfeedEnabled,
-    CrossfeedMix,
-    DynamicLoudnessEnabled,
-    DynamicLoudnessStrength,
-    TargetSamplerate,
-    ResampleQuality,
-    PreemptiveResample,
-    StreamingPcmWindowLimitMib,
-    UseNextPrefetch,
+// A setting's patch name, model location and application boundary are declared once.
+// Validation stays in rules; the player owns the exhaustive actuator match.
+#[derive(Clone, Copy)]
+pub(crate) enum SettingBoundary {
+    Live,
+    Eq,
+    NextTrack,
+    Output,
 }
 
-impl SettingField {
-    pub(crate) const ALL: [Self; 27] = [
-        Self::Volume,
-        Self::DeviceId,
-        Self::ExclusiveMode,
-        Self::EqType,
-        Self::EqBands,
-        Self::EqEnabled,
-        Self::EqPreampDb,
-        Self::FirTaps,
-        Self::DitherEnabled,
-        Self::OutputBits,
-        Self::NoiseShaperCurve,
-        Self::LoudnessEnabled,
-        Self::LoudnessMode,
-        Self::TargetLufs,
-        Self::PreampDb,
-        Self::SaturationEnabled,
-        Self::SaturationDrive,
-        Self::SaturationMix,
-        Self::CrossfeedEnabled,
-        Self::CrossfeedMix,
-        Self::DynamicLoudnessEnabled,
-        Self::DynamicLoudnessStrength,
-        Self::TargetSamplerate,
-        Self::ResampleQuality,
-        Self::PreemptiveResample,
-        Self::StreamingPcmWindowLimitMib,
-        Self::UseNextPrefetch,
-    ];
+macro_rules! setting_fields {
+    ($( $(#[$attr:meta])* $variant:ident => $field:ident: $ty:ty => $($path:ident).+, $convert:expr, $boundary:ident; )*) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub(crate) enum SettingField { $($variant,)* }
 
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Volume => "volume",
-            Self::DeviceId => "device_id",
-            Self::ExclusiveMode => "exclusive_mode",
-            Self::EqType => "eq_type",
-            Self::EqBands => "eq_bands",
-            Self::EqEnabled => "eq_enabled",
-            Self::EqPreampDb => "eq_preamp_db",
-            Self::FirTaps => "fir_taps",
-            Self::DitherEnabled => "dither_enabled",
-            Self::OutputBits => "output_bits",
-            Self::NoiseShaperCurve => "noise_shaper_curve",
-            Self::LoudnessEnabled => "loudness_enabled",
-            Self::LoudnessMode => "loudness_mode",
-            Self::TargetLufs => "target_lufs",
-            Self::PreampDb => "preamp_db",
-            Self::SaturationEnabled => "saturation_enabled",
-            Self::SaturationDrive => "saturation_drive",
-            Self::SaturationMix => "saturation_mix",
-            Self::CrossfeedEnabled => "crossfeed_enabled",
-            Self::CrossfeedMix => "crossfeed_mix",
-            Self::DynamicLoudnessEnabled => "dynamic_loudness_enabled",
-            Self::DynamicLoudnessStrength => "dynamic_loudness_strength",
-            Self::TargetSamplerate => "target_samplerate",
-            Self::ResampleQuality => "resample_quality",
-            Self::PreemptiveResample => "preemptive_resample",
-            Self::StreamingPcmWindowLimitMib => "streaming_pcm_window_limit_mib",
-            Self::UseNextPrefetch => "use_next_prefetch",
-        }
-    }
-
-    pub(crate) fn is_eq(self) -> bool {
-        matches!(
-            self,
-            Self::EqType | Self::EqBands | Self::EqEnabled | Self::EqPreampDb | Self::FirTaps
-        )
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct EngineSettingsUpdate {
-    pub volume: Option<f32>,
-    /// Tri-state PATCH semantics:
-    /// - `None`: leave existing device selection unchanged
-    /// - `Some(Some(id))`: select the given output device
-    /// - `Some(None)`: clear the current device selection
-    #[serde(default, deserialize_with = "deserialize_present_optional")]
-    pub device_id: Option<Option<usize>>,
-    pub exclusive_mode: Option<bool>,
-    pub eq_type: Option<String>,
-    pub eq_enabled: Option<bool>,
-    pub eq_preamp_db: Option<f64>,
-    pub eq_bands: Option<HashMap<String, f64>>,
-    pub fir_taps: Option<usize>,
-    pub dither_enabled: Option<bool>,
-    pub output_bits: Option<u32>,
-    pub noise_shaper_curve: Option<String>,
-    pub loudness_enabled: Option<bool>,
-    pub loudness_mode: Option<String>,
-    pub target_lufs: Option<f64>,
-    pub preamp_db: Option<f64>,
-    pub saturation_enabled: Option<bool>,
-    pub saturation_drive: Option<f64>,
-    pub saturation_mix: Option<f64>,
-    pub crossfeed_enabled: Option<bool>,
-    pub crossfeed_mix: Option<f64>,
-    pub dynamic_loudness_enabled: Option<bool>,
-    pub dynamic_loudness_strength: Option<f64>,
-    /// Tri-state PATCH semantics:
-    /// - `None`: leave current target samplerate unchanged
-    /// - `Some(Some(rate))`: set an explicit target samplerate
-    /// - `Some(None)`: clear the target and follow source / device defaults
-    #[serde(default, deserialize_with = "deserialize_present_optional")]
-    pub target_samplerate: Option<Option<u32>>,
-    pub resample_quality: Option<String>,
-    pub preemptive_resample: Option<bool>,
-    pub streaming_pcm_window_limit_mib: Option<u64>,
-    pub use_next_prefetch: Option<bool>,
-}
-
-impl EngineSettingsUpdate {
-    pub(crate) fn changed_fields(&self) -> Vec<SettingField> {
-        let mut fields = Vec::with_capacity(27);
-        macro_rules! push_if_present {
-            ($field:ident, $setting_field:ident) => {
-                if self.$field.is_some() {
-                    fields.push(SettingField::$setting_field);
-                }
-            };
+        impl SettingField {
+            pub(crate) const ALL: [Self; [$(stringify!($variant)),*].len()] = [$(Self::$variant,)*];
+            pub(crate) fn as_str(self) -> &'static str {
+                match self { $(Self::$variant => stringify!($field),)* }
+            }
+            pub(crate) fn boundary(self) -> SettingBoundary {
+                match self { $(Self::$variant => SettingBoundary::$boundary,)* }
+            }
+            pub(crate) fn is_eq(self) -> bool { matches!(self.boundary(), SettingBoundary::Eq) }
+            pub(crate) fn copy_value(self, source: &EngineSettings, target: &mut EngineSettings) {
+                match self { $(Self::$variant => target.$($path).+ = source.$($path).+.clone(),)* }
+            }
         }
 
-        push_if_present!(volume, Volume);
-        push_if_present!(device_id, DeviceId);
-        push_if_present!(exclusive_mode, ExclusiveMode);
-        push_if_present!(eq_type, EqType);
-        push_if_present!(eq_enabled, EqEnabled);
-        push_if_present!(eq_preamp_db, EqPreampDb);
-        push_if_present!(eq_bands, EqBands);
-        push_if_present!(fir_taps, FirTaps);
-        push_if_present!(dither_enabled, DitherEnabled);
-        push_if_present!(output_bits, OutputBits);
-        push_if_present!(noise_shaper_curve, NoiseShaperCurve);
-        push_if_present!(loudness_enabled, LoudnessEnabled);
-        push_if_present!(loudness_mode, LoudnessMode);
-        push_if_present!(target_lufs, TargetLufs);
-        push_if_present!(preamp_db, PreampDb);
-        push_if_present!(saturation_enabled, SaturationEnabled);
-        push_if_present!(saturation_drive, SaturationDrive);
-        push_if_present!(saturation_mix, SaturationMix);
-        push_if_present!(crossfeed_enabled, CrossfeedEnabled);
-        push_if_present!(crossfeed_mix, CrossfeedMix);
-        push_if_present!(dynamic_loudness_enabled, DynamicLoudnessEnabled);
-        push_if_present!(dynamic_loudness_strength, DynamicLoudnessStrength);
-        push_if_present!(target_samplerate, TargetSamplerate);
-        push_if_present!(resample_quality, ResampleQuality);
-        push_if_present!(preemptive_resample, PreemptiveResample);
-        push_if_present!(streaming_pcm_window_limit_mib, StreamingPcmWindowLimitMib);
-        push_if_present!(use_next_prefetch, UseNextPrefetch);
-        fields
-    }
+        #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+        pub struct EngineSettingsUpdate { $( $(#[$attr])* pub $field: Option<$ty>,)* }
 
-    pub fn is_empty(&self) -> bool {
-        self.changed_fields().is_empty()
+        impl EngineSettingsUpdate {
+            pub(crate) fn changed_fields(&self) -> Vec<SettingField> {
+                let mut fields = Vec::new();
+                $(if self.$field.is_some() { fields.push(SettingField::$variant); })*
+                fields
+            }
+            pub fn is_empty(&self) -> bool { self.changed_fields().is_empty() }
+        }
+
+        impl EngineSettings {
+            fn apply_validated_update(&mut self, patch: EngineSettingsUpdate) {
+                $(if let Some(value) = patch.$field { self.$($path).+ = ($convert)(value); })*
+            }
+        }
     }
+}
+
+setting_fields! {
+    Volume => volume: f32 => volume, std::convert::identity, Live;
+    #[serde(default, deserialize_with = "deserialize_present_optional")]
+    DeviceId => device_id: Option<usize> => device_id, std::convert::identity, Output;
+    ExclusiveMode => exclusive_mode: bool => exclusive_mode, std::convert::identity, Output;
+    EqType => eq_type: String => eq_type, |v: String| EqType::parse(&v).expect("validated setting"), Eq;
+    EqBands => eq_bands: HashMap<String, f64> => eq_bands, Some, Eq;
+    EqEnabled => eq_enabled: bool => eq_enabled, std::convert::identity, Eq;
+    EqPreampDb => eq_preamp_db: f64 => eq_preamp_db, std::convert::identity, Eq;
+    FirTaps => fir_taps: usize => fir_taps, Some, Eq;
+    DitherEnabled => dither_enabled: bool => dither.enabled, std::convert::identity, Live;
+    OutputBits => output_bits: u32 => output_bits, std::convert::identity, Live;
+    NoiseShaperCurve => noise_shaper_curve: String => dither.noise_shaper_curve, |v: String| parse_noise_shaper_curve(&v).expect("validated setting"), Live;
+    LoudnessEnabled => loudness_enabled: bool => loudness.enabled, std::convert::identity, Live;
+    LoudnessMode => loudness_mode: String => loudness.mode, |v: String| parse_normalization_mode(&v).expect("validated setting"), Live;
+    TargetLufs => target_lufs: f64 => loudness.target_lufs, std::convert::identity, Live;
+    PreampDb => preamp_db: f64 => dynamic_loudness.pre_gain_db, std::convert::identity, Live;
+    SaturationEnabled => saturation_enabled: bool => saturation.enabled, std::convert::identity, Live;
+    SaturationDrive => saturation_drive: f64 => saturation.drive, std::convert::identity, Live;
+    SaturationMix => saturation_mix: f64 => saturation.mix, std::convert::identity, Live;
+    CrossfeedEnabled => crossfeed_enabled: bool => crossfeed.enabled, std::convert::identity, Live;
+    CrossfeedMix => crossfeed_mix: f64 => crossfeed.mix, std::convert::identity, Live;
+    DynamicLoudnessEnabled => dynamic_loudness_enabled: bool => dynamic_loudness.enabled, std::convert::identity, Live;
+    DynamicLoudnessStrength => dynamic_loudness_strength: f64 => dynamic_loudness.strength, std::convert::identity, Live;
+    #[serde(default, deserialize_with = "deserialize_present_optional")]
+    TargetSamplerate => target_samplerate: Option<u32> => target_samplerate, std::convert::identity, NextTrack;
+    ResampleQuality => resample_quality: String => resample_quality, |v: String| parse_resample_quality(&v).expect("validated setting"), NextTrack;
+    PreemptiveResample => preemptive_resample: bool => preemptive_resample, std::convert::identity, NextTrack;
+    StreamingPcmWindowLimitMib => streaming_pcm_window_limit_mib: u64 => streaming_pcm_window_limit_mib, std::convert::identity, NextTrack;
+    UseNextPrefetch => use_next_prefetch: bool => use_next_prefetch, std::convert::identity, NextTrack;
 }
 
 fn deserialize_present_optional<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>

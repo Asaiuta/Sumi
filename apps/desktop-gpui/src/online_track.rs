@@ -212,7 +212,7 @@ pub fn presentation<T: EventEmitter<Navigate> + 'static>(
             .into_any_element()
         }),
         artwork,
-        duration: crate::model::timestamp(entry.duration_secs.unwrap_or_default()),
+        duration: crate::formatting::timestamp(entry.duration_secs.unwrap_or_default()),
         size: None,
     }
 }

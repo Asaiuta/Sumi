@@ -35,6 +35,8 @@ pub struct LyricStyle {
     pub romanization: bool,
     pub scale: bool,
     pub word_highlight: bool,
+    #[serde(default)]
+    pub auto_timing: bool,
     pub word_fade_width: f32,
     pub hide_played: bool,
     pub alignment: LyricAlignment,
@@ -57,6 +59,7 @@ impl Default for LyricStyle {
             romanization: true,
             scale: true,
             word_highlight: true,
+            auto_timing: false,
             word_fade_width: 0.5,
             hide_played: false,
             alignment: LyricAlignment::Left,

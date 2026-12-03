@@ -4,8 +4,23 @@ use super::{
     native_operations::{checked, require_user},
     *,
 };
+use crate::app_database::DailyArchiveError;
 use crate::application::catalog::CatalogTrack;
 use std::sync::atomic::AtomicU64;
+
+impl From<DailyArchiveError> for AppError {
+    fn from(error: DailyArchiveError) -> Self {
+        match error {
+            DailyArchiveError::HistoryNotFound { day } => Self::NotFound(format!(
+                "The daily picks archive is missing or expired: {day}"
+            )),
+            DailyArchiveError::PayloadTooLarge => {
+                Self::InvalidInput("Daily picks exceed the storage limit".into())
+            }
+            DailyArchiveError::Database(error) => Self::Database(error),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct DailyRequests {
@@ -34,7 +49,7 @@ impl NcmService {
         &self,
         request: DailyRequest,
     ) -> Result<Ticket<DailyRecommendations>, AppError> {
-        self.perform(false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             let client = context.client.clone();
             load(&context, request, |query| async move {
                 client.recommend_songs(&query).await
@@ -53,12 +68,14 @@ async fn load<F, Fut>(
     send: F,
 ) -> Result<DailyRecommendations, AppError>
 where
-    F: FnOnce(Query) -> Fut,
-    Fut: Future<Output = Result<ncm_api_rs::ApiResponse, NcmError>>,
+    F: FnOnce(NcmQuery) -> Fut,
+    Fut: Future<Output = Result<sumi_ncm_api::NcmApiResponse, NcmApiError>>,
 {
     require_user(context, request.user_id)?;
     if request.account_revision != context.revision {
-        return Err(AppError::Conflict("每日推荐账号已变更".into()));
+        return Err(AppError::Conflict(
+            "The daily picks account has changed".into(),
+        ));
     }
     let requests = &context.state.online.daily;
     let completed = requests.completed.load(Ordering::Acquire);
@@ -72,21 +89,23 @@ where
         .state
         .app_db
         .daily_archive(request.user_id, request.day.as_deref(), now)
-        .map_err(AppError::Failed)?;
+        .map_err(AppError::from)?;
     let cached = archive.day != archive.today
         || !request.refresh
         || completed != requests.completed.load(Ordering::Acquire);
     let tracks = if let Some(saved) = archive.tracks.filter(|_| cached) {
         serde_json::from_str(&saved)
-            .map_err(|e| AppError::Failed(format!("无法读取每日推荐归档：{e}")))?
+            .map_err(|e| AppError::Failed(format!("Could not read the daily picks archive:{e}")))?
     } else {
         let body = checked(
-            send(Query::new().cookie(context.cookie.as_deref().unwrap_or_default())).await?,
+            send(NcmQuery::new().cookie(context.cookie.as_deref().unwrap_or_default())).await?,
         )?;
         let rows = body
             .pointer("/data/dailySongs")
             .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| AppError::Upstream("每日推荐响应缺少曲目列表".into()))?;
+            .ok_or_else(|| {
+                AppError::Upstream("The daily picks response has no track list".into())
+            })?;
         let mut seen = std::collections::HashSet::new();
         let tracks: Vec<_> = rows
             .iter()
@@ -102,7 +121,7 @@ where
                 state
                     .app_db
                     .save_daily_archive(user, &day, &saved)
-                    .map_err(AppError::Failed)
+                    .map_err(AppError::from)
             })
             .await?;
         requests.completed.fetch_add(1, Ordering::AcqRel);

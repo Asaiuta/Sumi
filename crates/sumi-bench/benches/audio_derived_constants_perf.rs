@@ -8,6 +8,7 @@ use sumi_application::processor::{
     process_checked, AtomicVolumeParams, NoiseShaper, NoiseShaperCurve, ProcessBuffers, Saturation,
     SaturationType, StreamingProcessor, VolumeProcessor,
 };
+use sumi_bench::bench_gate;
 
 const SAMPLE_RATE: u32 = 48_000;
 const SAMPLE_RATE_F64: f64 = SAMPLE_RATE as f64;
@@ -17,7 +18,13 @@ const BENCH_INV_U64_MAX: f64 = 1.0 / u64::MAX as f64;
 fn main() {
     let args = std::env::args().collect::<Vec<_>>();
     let quick = args.iter().any(|arg| arg == "--quick");
-    let enforce = args.iter().any(|arg| arg == "--enforce");
+    let bench_args = bench_gate::parse_report_check_args_or_exit(&args);
+    let candidate_regression_check = bench_args.candidate_regression_check;
+    if bench_args.gate_self_test {
+        bench_gate::gate_self_test().expect("gate self-test failed");
+        println!("bench_gate self_test=passed");
+        return;
+    }
     let iterations = if quick { 30 } else { 160 };
     let frames = if quick { 4_096 } else { 16_384 };
     let corpus = synthetic_corpus(frames, CHANNELS);
@@ -54,7 +61,7 @@ fn main() {
         &volume_lazy_settle_report,
     );
 
-    if enforce {
+    if candidate_regression_check {
         for (name, report) in [
             ("noise_shaper_cached_scale_tpdf", &noise_report),
             ("volume_processor_local_current", &volume_processor_report),

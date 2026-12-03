@@ -65,7 +65,6 @@ impl AnalysisService {
         let owned = state.clone();
         let captured = state.control.submit(move || {
             resolve_media_source(&owned.app_db, &source.path, source.source_key.as_deref())
-                .map_err(AppError::InvalidInput)
         })?;
         let owned = state.clone();
         state.analysis.background_jobs.spawn_drain(async move {
@@ -93,8 +92,7 @@ impl AnalysisService {
                 return Err(AppError::Closing);
             }
             let resolved =
-                resolve_media_source(&owned.app_db, &source.path, source.source_key.as_deref())
-                    .map_err(AppError::InvalidInput)?;
+                resolve_media_source(&owned.app_db, &source.path, source.source_key.as_deref())?;
             let token = AnalysisCancelToken::new();
             let started = owned.analysis_tasks.create(
                 TaskKind::ScanLoudness,

@@ -1,6 +1,25 @@
 //! Local destructive actions keep removal and disk deletion explicitly separate.
 use sumi_application::application::AppServices;
 
+pub fn enqueue_next<T: 'static>(
+    app: AppServices,
+    ids: Vec<String>,
+    cx: &mut gpui_kit::Context<T>,
+    complete: impl FnOnce(
+        &mut T,
+        Result<(), sumi_application::application::AppError>,
+        &mut gpui_kit::Context<T>,
+    ) + 'static,
+) -> gpui_kit::Task<()> {
+    let work = cx
+        .background_executor()
+        .spawn(async move { app.queue().insert_media_batch_next(ids)?.result().await });
+    cx.spawn(async move |this, cx| {
+        let result = work.await;
+        let _ = this.update(cx, |this, cx| complete(this, result, cx));
+    })
+}
+
 #[derive(Clone)]
 pub enum Operation {
     RemoveLibrary,

@@ -110,7 +110,7 @@ impl SpectrumBatch {
 ///
 /// Receives mono samples from the audio callback, buffers them,
 /// and performs FFT analysis at regular intervals. Results are
-/// stored in SharedState for WebSocket transmission.
+/// stored in SharedState for application telemetry readers.
 pub(super) fn spectrum_thread_main(
     rx: Receiver<SpectrumBatch>,
     shared: Arc<SharedState>,

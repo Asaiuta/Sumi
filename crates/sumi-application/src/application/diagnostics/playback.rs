@@ -53,7 +53,6 @@ pub struct PlaybackDiagnostics {
     pub manual_next_promote_waiting_count: u64,
 
     pub streaming_preload_published: bool,
-    pub playback_recovery_count: u64,
     pub audio_command_received_count: u64,
     pub audio_command_completed_count: u64,
     pub audio_command_last_received_code: u64,
@@ -285,10 +284,6 @@ pub(super) fn build_playback_diagnostics(data: &AppState) -> PlaybackDiagnostics
             .manual_next_promote_waiting_count
             .load(Ordering::Relaxed),
         streaming_preload_published: shared_state.pending_preload_is_installed(),
-        playback_recovery_count: shared_state
-            .diagnostics
-            .playback_recovery_count
-            .load(Ordering::Relaxed),
         audio_command_received_count: shared_state
             .diagnostics
             .audio_command_received_count

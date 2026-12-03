@@ -1,7 +1,7 @@
 //! A bounded dialog-owned lane for playlist reads and explicit mutations.
 mod data;
 mod view;
-use crate::{selection::TrackRef, service_adapter::Client};
+use crate::{modal::FocusRestore, selection::TrackRef, service_adapter::Client};
 use data::{Job, Outcome, Playlist, Target};
 use gpui_kit::{
     component::input::{InputEvent, InputState},
@@ -22,7 +22,7 @@ pub struct PlaylistPicker {
     name: Entity<InputState>,
     focus: FocusHandle,
     create_focus: FocusHandle,
-    restore_focus: Option<FocusHandle>,
+    restore_focus: FocusRestore,
     pending_focus: Option<FocusHandle>,
     scroll: UniformListScrollHandle,
     generation: u64,
@@ -30,11 +30,12 @@ pub struct PlaylistPicker {
     task: Option<Task<()>>,
     error: Option<crate::i18n::Message>,
     _input: Subscription,
-    _covers: Task<()>,
+    _covers: Option<Task<()>>,
 }
 impl EventEmitter<crate::navigation::Navigate> for PlaylistPicker {}
 impl PlaylistPicker {
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::render_probe::record_playlist_picker();
         let name = cx.new(|cx| {
             crate::text_input::localized_state(
                 "playlist_picker.enter_a_playlist_name_546",
@@ -44,15 +45,6 @@ impl PlaylistPicker {
         });
         let input = cx.subscribe(&name, |_, _, event, cx| {
             if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        });
-        let updates = client
-            .updates
-            .subscribe(crate::updates::COVERS | crate::updates::LIKES);
-        let covers = crate::updates::observe(updates, cx, |this, cx| {
-            if this.open {
-                this.sync_account(cx);
                 cx.notify();
             }
         });
@@ -69,7 +61,7 @@ impl PlaylistPicker {
             name,
             focus: cx.focus_handle(),
             create_focus: cx.focus_handle(),
-            restore_focus: None,
+            restore_focus: FocusRestore::default(),
             pending_focus: None,
             scroll: UniformListScrollHandle::new(),
             generation: 0,
@@ -77,9 +69,22 @@ impl PlaylistPicker {
             task: None,
             error: None,
             _input: input,
-            _covers: covers,
+            _covers: None,
         }
     }
+    fn observe_open(&mut self, cx: &mut Context<Self>) {
+        if self._covers.is_none() {
+            let updates = self
+                .client
+                .updates
+                .subscribe(crate::updates::COVERS | crate::updates::LIKES);
+            self._covers = Some(crate::updates::observe(updates, cx, |this, cx| {
+                this.sync_account(cx);
+                cx.notify();
+            }));
+        }
+    }
+
     pub fn open(
         &mut self,
         ids: Vec<TrackRef>,
@@ -96,13 +101,14 @@ impl PlaylistPicker {
         }
         self.generation += 1;
         self.open = true;
+        self.observe_open(cx);
         self.user = user;
         self.create = false;
         self.standalone = false;
         self.error = None;
         self.lists.clear();
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-        self.restore_focus = window.focused(cx);
+        self.restore_focus.capture(window, cx);
         window.focus(&self.focus, cx);
         self.pending = Some(Job::Load);
         self.pump(cx);
@@ -121,24 +127,25 @@ impl PlaylistPicker {
         self.generation += 1;
         self.standalone = true;
         self.open = true;
+        self.observe_open(cx);
         self.create = true;
         self.create_online = online;
         self.private = false;
         self.user = user;
         self.error = None;
-        self.restore_focus = window.focused(cx);
+        self.restore_focus.capture(window, cx);
         self.name.update(cx, |s, cx| s.set_value("", window, cx));
         window.focus(&self.name.focus_handle(cx), cx);
         cx.notify();
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
+        self._covers = None;
         self.create = false;
         self.pending = None;
         self.generation += 1;
-        if let Some(focus) = self.restore_focus.take() {
-            window.focus(&focus, cx);
-        }
+        self.restore_focus
+            .restore_if(self.owns_focus(window, cx), window, cx);
         cx.notify();
     }
     fn sync_account(&mut self, cx: &mut Context<Self>) {
@@ -148,10 +155,12 @@ impl PlaylistPicker {
         }
         if (!self.standalone && self.target.online()) || (self.create && self.create_online) {
             self.open = false;
+            self._covers = None;
             self.create = false;
             self.generation += 1;
             self.pending = None;
-            self.pending_focus = self.restore_focus.take();
+            self.pending_focus = None;
+            self.restore_focus.defer();
         }
         self.user = active;
         cx.notify();
@@ -168,6 +177,13 @@ impl PlaylistPicker {
         window.focus(&self.name.focus_handle(cx), cx);
         cx.notify();
     }
+
+    fn owns_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
+            || self.create_focus.contains_focused(window, cx)
+            || self.name.focus_handle(cx).contains_focused(window, cx)
+    }
+
     fn submit(&mut self, cx: &mut Context<Self>) {
         let name = self.name.read(cx).value().trim().to_owned();
         if !self.open || self.task.is_some() || !self.create || name.is_empty() {
@@ -223,7 +239,8 @@ impl PlaylistPicker {
                             this.client.updates.publish(crate::updates::PLAYLISTS);
                             if this.standalone {
                                 this.open = false;
-                                this.pending_focus = this.restore_focus.take();
+                                this._covers = None;
+                                this.restore_focus.defer();
                                 let route = if user.is_some() {
                                     crate::navigation::Route::Online(
                                         crate::online::data::DetailRoute::new(
@@ -243,7 +260,8 @@ impl PlaylistPicker {
                         Ok(Outcome::Added) => {
                             this.client.updates.publish(crate::updates::PLAYLISTS);
                             this.open = false;
-                            this.pending_focus = this.restore_focus.take();
+                            this._covers = None;
+                            this.restore_focus.defer();
                             crate::feedback::show(
                                 crate::tm!("playlist_picker.added_to_playlist"),
                                 false,

@@ -1,7 +1,7 @@
 //! Shared main-thread actions. Window-owning input callbacks defer dispatch so
 //! view actions can borrow the main window through its handle.
 use crate::{
-    model::Playback,
+    service_adapter::state::Playback,
     service_adapter::{Client, Command},
     shortcuts,
 };
@@ -18,8 +18,8 @@ pub enum Action {
     HideWindow,
     RequestClose,
     Quit,
-    SetRepeat(crate::model::RepeatMode),
-    SetShuffle(crate::model::ShuffleMode),
+    SetRepeat(crate::service_adapter::state::RepeatMode),
+    SetShuffle(crate::service_adapter::state::ShuffleMode),
     ToggleLike,
     DesktopLyricsSettings,
     Navigate(crate::navigation::Route),
@@ -204,6 +204,15 @@ pub(crate) fn dispatch_view(action: Action, cx: &mut App) {
                         log::warn!("Could not open settings: {error}");
                     }
                 }
+                shortcuts::Action::FindInPage => {
+                    if player
+                        .read_with(cx, |player, _| player.covers_shell())
+                        .unwrap_or(true)
+                    {
+                        return;
+                    }
+                    let _ = shell.update(cx, |shell, cx| shell.focus_page_filter(window, cx));
+                }
                 shortcuts::Action::Search => {
                     if let Err(error) = shell.update(cx, |shell, cx| shell.open_search(window, cx))
                     {
@@ -267,6 +276,7 @@ fn shortcut_command(
         | Action::ClosePlayer
         | Action::Queue
         | Action::Search
+        | Action::FindInPage
         | Action::Settings => return None,
     })
 }

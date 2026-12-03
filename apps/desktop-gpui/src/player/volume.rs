@@ -16,13 +16,20 @@ use gpui_kit::{
 };
 use std::{sync::Arc, time::Duration};
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Presentation {
+    Bar,
+    Full,
+    Inline,
+}
+
 pub struct VolumeControl {
     client: Arc<Client>,
     slider: Entity<ValueSlider>,
     gain: f64,
     last_volume: f64,
     ink: u32,
-    full: bool,
+    presentation: Presentation,
     open: bool,
     hovered: [bool; 2],
     close: Option<Task<()>>,
@@ -57,7 +64,7 @@ impl VolumeControl {
             gain,
             last_volume: 0.7,
             ink: crate::theme::colors(cx).accent,
-            full: false,
+            presentation: Presentation::Bar,
             open: false,
             hovered: [false; 2],
             close: None,
@@ -65,11 +72,17 @@ impl VolumeControl {
         }
     }
 
-    pub fn configure(&mut self, ink: u32, full: bool, active: bool, cx: &mut Context<Self>) {
-        let layout_changed = self.full != full;
+    pub(super) fn configure(
+        &mut self,
+        ink: u32,
+        presentation: Presentation,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let layout_changed = self.presentation != presentation;
         let changed = self.ink != ink || layout_changed;
         self.ink = ink;
-        self.full = full;
+        self.presentation = presentation;
         if !active || layout_changed {
             self.hovered = [false; 2];
             self.close = None;
@@ -136,7 +149,8 @@ impl VolumeControl {
 impl Render for VolumeControl {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = self.ink;
-        let full = self.full;
+        let full = self.presentation != Presentation::Bar;
+        let inline = self.presentation == Presentation::Inline;
         let percent = (position(self.gain) * 100.).round();
         let icon = if percent == 0. {
             Icon::VolumeX
@@ -159,10 +173,10 @@ impl Render for VolumeControl {
                         },
                         if full { 0.25 } else { 0.12 },
                     ),
-                    height: 120.,
-                    rail: 5.,
-                    thumb: 15.,
-                    vertical: true,
+                    height: if inline { 20. } else { 120. },
+                    rail: if inline { 8. } else { 5. },
+                    thumb: if inline { 0. } else { 15. },
+                    vertical: !inline,
                 },
                 window,
                 cx,
@@ -176,15 +190,15 @@ impl Render for VolumeControl {
         let trigger = circle(
             "volume",
             "player.mute_or_restore_volume",
-            icon,
-            40.,
+            if inline { Icon::AmSpeaker } else { icon },
+            if inline { 32. } else { 40. },
             if full {
                 ink
             } else {
                 crate::theme::colors(cx).muted
             },
         )
-        .glyph(20.)
+        .glyph(if inline { 32. } else { 20. })
         .content_opacity(if full { 0.5 } else { 1. })
         .hover_fill(if full { 0.1 } else { 0.08 })
         .on_scroll(cx.listener(Self::wheel))
@@ -192,6 +206,24 @@ impl Render for VolumeControl {
             this.toggle_mute(cx);
             cx.stop_propagation();
         }));
+        if inline {
+            return div()
+                .id("inline-volume")
+                .w_full()
+                .h(px(40.))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(trigger)
+                .child(div().flex_1().min_w_0().child(slider))
+                .child(
+                    svg()
+                        .path(Icon::AmSpeakerMax.path())
+                        .w(px(43.))
+                        .h(px(40.))
+                        .text_color(tint(ink, 0.5)),
+                );
+        }
         let popup = Popup::new("volume-popup", trigger)
             .anchor(Anchor::BottomCenter)
             .offset(px(6.))

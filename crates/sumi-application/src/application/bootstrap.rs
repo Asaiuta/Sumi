@@ -102,7 +102,7 @@ pub(crate) fn create_state(
         runtime_paths.app_db_path.display()
     );
 
-    let ncm_client = Arc::new(ncm_api_rs::create_client(None));
+    let ncm_client = Arc::new(sumi_ncm_api::NcmApiClient::new().map_err(std::io::Error::other)?);
 
     let online_settings = Arc::new(super::settings_file::SettingsFile::<
         super::online::OnlineSettings,
@@ -156,6 +156,7 @@ pub(crate) fn create_state(
         startup_ready_ms: AtomicU64::new(0),
         cache_max_bytes: limits.cache_max_bytes,
         playback: PlaybackDomainState {
+            radio: Default::default(),
             heartbeat_user: AtomicU64::new(0),
             ab_loop: Default::default(),
             sleep_timer: Default::default(),
@@ -164,14 +165,11 @@ pub(crate) fn create_state(
             queue_load_autoplay: std::sync::atomic::AtomicBool::new(false),
             jobs: Jobs::new(tokio::runtime::Handle::current(), 8),
             intent: AtomicU64::new(0),
-            ir_intent: AtomicU64::new(0),
             active_session_id: Mutex::new(None),
-            events: crate::application::messages::channel(),
             ncm_scrobble: Mutex::new(NcmScrobbleState::default()),
             listening: Mutex::new(Default::default()),
         },
         online: OnlineDomainState {
-            radio: Default::default(),
             daily: Default::default(),
             account_revision: std::sync::atomic::AtomicU64::new(0),
             uploads: Default::default(),

@@ -25,7 +25,7 @@ mod cache;
 mod color;
 mod descriptors;
 mod download;
-use descriptors::{Setting, SettingVisibility, VisibilityState, describe_settings};
+use descriptors::{Setting, SettingVisibility, Status, VisibilityState, describe_settings};
 mod external_lyrics;
 mod font_field;
 mod fonts;
@@ -36,6 +36,8 @@ mod lyrics;
 mod media_sources;
 mod navigation;
 mod online;
+mod unavailable;
+pub(crate) use online::playback_quality_menu;
 mod playback;
 mod search;
 #[cfg(windows)]
@@ -62,6 +64,7 @@ impl SettingRow {
 struct Section {
     title: &'static str,
     beta: bool,
+    note: Option<&'static str>,
     rows: Vec<SettingRow>,
 }
 
@@ -109,14 +112,6 @@ impl Category {
             .expect("settings category is available")
     }
 
-    #[cfg(any(test, all(windows, feature = "native-probe")))]
-    pub(crate) fn from_index(index: usize) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .filter(|category| category.is_available())
-            .nth(index)
-    }
-
     fn icon(self) -> Icon {
         match self {
             Self::General => Icon::SettingsGeneral,
@@ -159,11 +154,6 @@ fn categories() -> impl Iterator<Item = (Category, &'static str)> {
         .map(|category| (category, category.label()))
 }
 
-#[cfg(all(windows, feature = "native-probe"))]
-pub(crate) fn category_count() -> usize {
-    categories().count()
-}
-
 pub struct SettingsView {
     ai: Entity<ai::Ai>,
     scale: f32,
@@ -173,7 +163,7 @@ pub struct SettingsView {
     search_scroll: ScrollHandle,
     locate: Option<search::Locate>,
     focus: FocusHandle,
-    restore_focus: Option<FocusHandle>,
+    restore_focus: crate::modal::FocusRestore,
     input: Entity<InputState>,
     custom_color: Entity<color::ColorField>,
     fonts: Entity<fonts::FontDialog>,
@@ -199,7 +189,7 @@ pub struct SettingsView {
     download_picker: Option<Task<()>>,
     exclusive_confirm: bool,
     audio_confirm_focus: FocusHandle,
-    audio_restore_focus: Option<FocusHandle>,
+    audio_restore_focus: crate::modal::FocusRestore,
     _subscriptions: Vec<Subscription>,
     _errors: Task<()>,
     _preferences: Subscription,
@@ -336,7 +326,7 @@ impl SettingsView {
             search_scroll: ScrollHandle::new(),
             locate: None,
             focus: cx.focus_handle(),
-            restore_focus: None,
+            restore_focus: crate::modal::FocusRestore::default(),
             input,
             custom_color,
             fonts,
@@ -362,29 +352,19 @@ impl SettingsView {
             download_picker: None,
             exclusive_confirm: false,
             audio_confirm_focus: cx.focus_handle(),
-            audio_restore_focus: None,
+            audio_restore_focus: crate::modal::FocusRestore::default(),
             _subscriptions: subscriptions,
             _errors: errors,
             _preferences: cx.observe_global::<Preferences>(|_, cx| cx.notify()),
         }
     }
-    #[cfg(all(windows, feature = "native-probe"))]
-    pub(crate) fn probe_category(&self) -> Option<usize> {
-        self.open.then(|| self.category.index())
-    }
-
-    #[cfg(all(windows, feature = "native-probe"))]
-    pub(crate) fn probe_cache(&self, cx: &App) -> serde_json::Value {
-        self.usage.read(cx).probe_state()
-    }
-
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ai.update(cx, |model, cx| model.refresh(cx));
         self.sources.update(cx, |model, cx| model.refresh(cx));
         self.audio.update(cx, |model, cx| model.refresh(cx));
         self.online.update(cx, |model, cx| model.refresh(cx));
         self.download.update(cx, |model, cx| model.refresh(cx));
-        self.restore_focus = window.focused(cx);
+        self.restore_focus.capture(window, cx);
         self.open = true;
         if self.category == Category::LocalCache {
             self.usage.update(cx, |usage, cx| usage.refresh(cx));
@@ -425,9 +405,8 @@ impl SettingsView {
         self.usage.update(cx, |usage, cx| usage.dismiss(window, cx));
         self.hotkeys
             .update(cx, |editor, cx| editor.configure(self.scale, false, cx));
-        if let Some(focus) = self.restore_focus.take() {
-            window.focus(&focus, cx);
-        }
+        self.restore_focus
+            .restore_if_owned_by(&self.input.focus_handle(cx), window, cx);
         cx.notify();
     }
     fn row<F, C>(
@@ -496,19 +475,32 @@ impl SettingsView {
                         div()
                             .text_size(self.unit(16.))
                             .line_height(self.unit(24.))
-                            .child(crate::typography::label(crate::i18n::text(setting.key))),
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(self.unit(8.))
+                            .child(crate::typography::label(crate::i18n::text(setting.key)))
+                            .children(setting.status.badge(self.scale, cx)),
                     )
-                    .child(
-                        div()
-                            .text_size(self.unit(14.))
-                            .line_height(self.unit(20.))
-                            .text_color(tint(crate::theme::colors(cx).muted, 0.7))
-                            .child(detail),
+                    .when(
+                        !matches!(setting.status, Status::Unavailable { .. }),
+                        |row| {
+                            row.child(
+                                div()
+                                    .text_size(self.unit(14.))
+                                    .line_height(self.unit(20.))
+                                    .text_color(tint(crate::theme::colors(cx).muted, 0.7))
+                                    .child(detail),
+                            )
+                        },
                     ),
             )
             .child(
                 div()
-                    .w(self.unit(200.))
+                    .when(
+                        !matches!(setting.status, Status::Unavailable { .. }),
+                        |el| el.w(self.unit(200.)),
+                    )
                     .flex_shrink_0()
                     .flex()
                     .justify_end()
@@ -555,6 +547,7 @@ impl SettingsView {
         Section {
             title,
             beta: false,
+            note: None,
             rows: rows.into_iter().collect(),
         }
     }
@@ -565,7 +558,7 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Section> {
-        match category {
+        let mut sections = match category {
             Category::General => self.general(window, cx),
             Category::Appearance => self.appearance(window, cx),
             Category::Player => self.playback(window, cx),
@@ -581,7 +574,9 @@ impl SettingsView {
             Category::Downloads => self.download_settings(window, cx),
             Category::LocalCache => self.cache(window, cx),
             Category::About => self.about(cx),
-        }
+        };
+        unavailable::append_sections(&mut sections, category, self, cx);
+        sections
     }
 }
 
@@ -806,15 +801,21 @@ impl Render for SettingsView {
 
 #[cfg(test)]
 mod category_mapping_tests {
-    use super::{Category, categories};
+    use super::categories;
 
     #[test]
     fn visible_category_indices_round_trip_and_reject_the_end() {
         let visible: Vec<_> = categories().map(|(category, _)| category).collect();
         for (index, category) in visible.iter().copied().enumerate() {
-            assert_eq!(Category::from_index(index), Some(category));
+            assert_eq!(
+                categories().nth(index).map(|(category, _)| category),
+                Some(category)
+            );
             assert_eq!(category.index(), index);
         }
-        assert_eq!(Category::from_index(visible.len()), None);
+        assert_eq!(categories().nth(visible.len()), None);
     }
 }
+
+#[cfg(all(windows, feature = "native-probe"))]
+pub(crate) mod probe;

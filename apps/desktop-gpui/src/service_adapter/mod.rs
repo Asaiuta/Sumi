@@ -1,6 +1,6 @@
 use crate::{
-    local_catalog::Collections,
-    model::{Library, LyricLine, QueueEntry, validate_lyrics},
+    local_catalog::{Collections, Library, empty_library},
+    lyric_content::{LyricLine, validate_lyrics},
 };
 use anyhow::{Result, ensure};
 use std::sync::{
@@ -8,6 +8,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc::{self, SyncSender},
 };
+use sumi_application::app_database::QueueEntryRecord;
 use sumi_application::application::{AppError, AppServices, jobs::Cancellation};
 mod commands;
 mod next;
@@ -15,7 +16,7 @@ mod online;
 mod projection;
 mod reads;
 pub mod state;
-use projection::{fetch_artwork, fetch_library, fetch_lyrics};
+use projection::{fetch_artwork, fetch_external_artwork, fetch_library, fetch_lyrics};
 
 #[derive(Clone)]
 pub enum Command {
@@ -61,14 +62,14 @@ pub struct Catalog {
     pub(crate) status: CatalogStatus,
     pub library: Arc<Library>,
     pub collections: Arc<Collections>,
-    pub queue: Arc<Vec<Arc<QueueEntry>>>,
+    pub queue: Arc<Vec<Arc<QueueEntryRecord>>>,
     pub revision: u64,
 }
 impl Default for Catalog {
     fn default() -> Self {
         Self {
             status: CatalogStatus::default(),
-            library: Arc::new(crate::model::empty_library()),
+            library: Arc::new(empty_library()),
             collections: Arc::new(Collections::default()),
             queue: Arc::new(Vec::new()),
             revision: 0,
@@ -158,8 +159,6 @@ pub struct Client {
     pub covers: Arc<crate::cover_cache::CoverCache>,
     commands: commands::CommandSender,
     workers: crate::workers::Workers,
-    #[cfg(all(windows, feature = "native-probe"))]
-    pub(crate) probe_actions: Option<async_channel::Receiver<crate::actions::Action>>,
 }
 impl Client {
     pub fn configure_lyrics(&self, config: &crate::preferences::LocalLyricLibrary) {
@@ -174,21 +173,6 @@ impl Client {
             log::warn!("Could not refresh local lyrics: {error}");
         }
         self.reads.lyrics_changed(None);
-    }
-    #[cfg(all(windows, feature = "native-probe"))]
-    pub fn start_probe(&mut self, directory: std::path::PathBuf) -> Result<()> {
-        let (actions, receiver) = async_channel::bounded(1);
-        crate::native_probe::start(
-            self.services.clone(),
-            &self.workers,
-            directory,
-            actions,
-            crate::native_probe::Metadata {
-                state: self.state.clone(),
-            },
-        )?;
-        self.probe_actions = Some(receiver);
-        Ok(())
     }
     pub fn new(services: AppServices) -> Result<Self> {
         let workers = crate::workers::Workers::default();
@@ -225,11 +209,7 @@ impl Client {
         let covers = Arc::new(crate::cover_cache::CoverCache::new(
             move |id| {
                 if id.starts_with("http://") || id.starts_with("https://") {
-                    let cover = thumbnail_app
-                        .assets()
-                        .remote_cover(id.to_owned())?
-                        .blocking_result()?;
-                    Ok(cover.map(|cover| cover.bytes))
+                    fetch_external_artwork(&thumbnail_app, id)
                 } else {
                     fetch_artwork(&thumbnail_app, id)
                 }
@@ -339,8 +319,6 @@ impl Client {
             covers,
             state,
             commands: command_sender,
-            #[cfg(all(windows, feature = "native-probe"))]
-            probe_actions: None,
             workers,
         };
         client.reads.queue();
@@ -386,3 +364,6 @@ impl Drop for Client {
         self.request_shutdown();
     }
 }
+
+#[cfg(all(windows, feature = "native-probe"))]
+pub(crate) mod probe;

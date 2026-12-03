@@ -404,7 +404,7 @@ pub(crate) fn spawn_supervisor(state: &Arc<AppState>) -> tokio::task::JoinHandle
                                     None,
                                     None,
                                 )
-                                .map_err(AppError::Failed)?;
+                                .map_err(AppError::Database)?;
                             owned.changes.publish(&[super::changes::Domain::Catalog]);
                             Ok(())
                         }) {

@@ -11,6 +11,7 @@ use serde::Serialize;
 use sumi_application::player::bench_support::{
     create_pcm_window_for_bench, PcmWindowAccessError, PcmWindowGeometry,
 };
+use sumi_bench::bench_gate::{self, GateMode};
 use sumi_bench::bench_provenance::{collect as collect_provenance, Provenance, ProvenanceRequest};
 
 const CHANNELS: usize = 2;
@@ -122,7 +123,13 @@ fn main() {
     let args = std::env::args().collect::<Vec<_>>();
     let quick = args.iter().any(|arg| arg == "--quick");
     let heavy = args.iter().any(|arg| arg == "--heavy");
-    let enforce = args.iter().any(|arg| arg == "--enforce");
+    let bench_args = bench_gate::parse_report_check_args_or_exit(&args);
+    let check = bench_args.mode == GateMode::Check;
+    if bench_args.gate_self_test {
+        bench_gate::gate_self_test().expect("gate self-test failed");
+        println!("bench_gate self_test=passed");
+        return;
+    }
     let report_path = args
         .windows(2)
         .find(|pair| pair[0] == "--report")
@@ -171,7 +178,7 @@ fn main() {
             result.stretch_source_warm_allocations.count);
     }
 
-    if enforce {
+    if check {
         for result in &stretch_source_reads {
             assert_eq!(result.stretch_source_warm_allocations.count, 0);
         }

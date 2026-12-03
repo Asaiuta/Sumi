@@ -1,6 +1,18 @@
 use rusqlite::{params, Connection, OptionalExtension};
 
-use super::{now_epoch_millis_i64, AppDatabase, NcmAccountRecord, NcmAccountUpsert};
+use super::{
+    now_epoch_millis_i64, AppDatabase, DbError, DbResult, NcmAccountRecord, NcmAccountUpsert,
+};
+
+#[derive(Debug, thiserror::Error)]
+pub enum NcmAccountError {
+    #[error("NCM user id must be positive")]
+    InvalidUserId,
+    #[error("NCM account {user_id} not found")]
+    NotFound { user_id: i64 },
+    #[error(transparent)]
+    Database(#[from] DbError),
+}
 
 fn ncm_account_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<NcmAccountRecord> {
     let cookie: String = row.get(3)?;
@@ -26,7 +38,10 @@ fn non_empty_string(value: String) -> Option<String> {
     }
 }
 
-fn read_ncm_account_from_conn(conn: &Connection, user_id: i64) -> Result<NcmAccountRecord, String> {
+fn read_ncm_account_from_conn(
+    conn: &Connection,
+    user_id: i64,
+) -> Result<NcmAccountRecord, NcmAccountError> {
     conn.query_row(
         r#"
         SELECT user_id, nickname, avatar_url, cookie, vip_type, level,
@@ -37,10 +52,13 @@ fn read_ncm_account_from_conn(conn: &Connection, user_id: i64) -> Result<NcmAcco
         params![user_id],
         ncm_account_from_row,
     )
-    .map_err(|e| format!("Failed to read NCM account {}: {}", user_id, e))
+    .map_err(|source| match source {
+        rusqlite::Error::QueryReturnedNoRows => NcmAccountError::NotFound { user_id },
+        source => DbError::sqlite("read NCM account", source).into(),
+    })
 }
 
-fn active_ncm_user_id_from_conn(conn: &Connection) -> Result<Option<i64>, String> {
+fn active_ncm_user_id_from_conn(conn: &Connection) -> DbResult<Option<i64>> {
     conn.query_row(
         "SELECT active_user_id FROM ncm_account_state WHERE state_key = 'active'",
         [],
@@ -48,10 +66,10 @@ fn active_ncm_user_id_from_conn(conn: &Connection) -> Result<Option<i64>, String
     )
     .optional()
     .map(|value| value.flatten())
-    .map_err(|e| format!("Failed to read active NCM account id: {}", e))
+    .map_err(|source| DbError::sqlite("read active NCM account id", source))
 }
 
-fn set_active_ncm_user_id_in_conn(conn: &Connection, user_id: Option<i64>) -> Result<(), String> {
+fn set_active_ncm_user_id_in_conn(conn: &Connection, user_id: Option<i64>) -> DbResult<()> {
     conn.execute(
         r#"
         INSERT INTO ncm_account_state (state_key, active_user_id, updated_at_ms)
@@ -62,13 +80,15 @@ fn set_active_ncm_user_id_in_conn(conn: &Connection, user_id: Option<i64>) -> Re
         "#,
         params![user_id, now_epoch_millis_i64()],
     )
-    .map_err(|e| format!("Failed to set active NCM account id: {}", e))?;
+    .map_err(|source| DbError::sqlite("set active NCM account id", source))?;
     Ok(())
 }
 
 impl AppDatabase {
-    pub fn list_ncm_accounts(&self) -> Result<(Vec<NcmAccountRecord>, Option<i64>), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn list_ncm_accounts(
+        &self,
+    ) -> Result<(Vec<NcmAccountRecord>, Option<i64>), NcmAccountError> {
+        let conn = self.read_snapshot("listing NCM accounts")?;
         let mut stmt = conn
             .prepare(
                 r#"
@@ -78,18 +98,18 @@ impl AppDatabase {
                 ORDER BY added_at_ms ASC, user_id ASC
                 "#,
             )
-            .map_err(|e| format!("Failed to prepare NCM account list query: {}", e))?;
+            .map_err(|source| DbError::sqlite("prepare NCM account list", source))?;
         let accounts = stmt
             .query_map([], ncm_account_from_row)
-            .map_err(|e| format!("Failed to query NCM accounts: {}", e))?
+            .map_err(|source| DbError::sqlite("query NCM accounts", source))?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("Failed to decode NCM accounts: {}", e))?;
+            .map_err(|source| DbError::sqlite("decode NCM accounts", source))?;
         let active_user_id = active_ncm_user_id_from_conn(&conn)?;
         Ok((accounts, active_user_id))
     }
 
-    pub fn active_ncm_account(&self) -> Result<Option<NcmAccountRecord>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn active_ncm_account(&self) -> Result<Option<NcmAccountRecord>, NcmAccountError> {
+        let conn = self.read_snapshot("reading active NCM account")?;
         let Some(user_id) = active_ncm_user_id_from_conn(&conn)? else {
             return Ok(None);
         };
@@ -104,23 +124,26 @@ impl AppDatabase {
             ncm_account_from_row,
         )
         .optional()
-        .map_err(|e| format!("Failed to read active NCM account: {}", e))
+        .map_err(|source| DbError::sqlite("read active NCM account", source).into())
     }
 
-    pub fn active_ncm_cookie(&self) -> Result<Option<String>, String> {
+    pub fn active_ncm_cookie(&self) -> Result<Option<String>, NcmAccountError> {
         Ok(self
             .active_ncm_account()?
             .and_then(|account| non_empty_string(account.cookie)))
     }
 
-    pub fn upsert_ncm_account(&self, input: &NcmAccountUpsert) -> Result<NcmAccountRecord, String> {
+    pub fn upsert_ncm_account(
+        &self,
+        input: &NcmAccountUpsert,
+    ) -> Result<NcmAccountRecord, NcmAccountError> {
         if input.user_id <= 0 {
-            return Err("NCM user id must be positive".to_string());
+            return Err(NcmAccountError::InvalidUserId);
         }
-        let mut connection = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut connection = self.connection("upserting NCM account")?;
         let conn = connection
             .transaction()
-            .map_err(|error| error.to_string())?;
+            .map_err(|source| DbError::sqlite("begin NCM account upsert", source))?;
         let now = now_epoch_millis_i64();
         conn.execute(
             r#"
@@ -149,11 +172,11 @@ impl AppDatabase {
                 now,
             ],
         )
-        .map_err(|e| format!("Failed to upsert NCM account: {}", e))?;
+        .map_err(|source| DbError::sqlite("upsert NCM account", source))?;
         set_active_ncm_user_id_in_conn(&conn, Some(input.user_id))?;
         let account = read_ncm_account_from_conn(&conn, input.user_id)?;
         conn.commit()
-            .map_err(|error| format!("Commit NCM account: {error}"))?;
+            .map_err(|source| DbError::sqlite("commit NCM account upsert", source))?;
         Ok(account)
     }
 
@@ -164,8 +187,8 @@ impl AppDatabase {
         avatar_url: Option<&str>,
         vip_type: Option<i64>,
         level: Option<i64>,
-    ) -> Result<Option<NcmAccountRecord>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> Result<Option<NcmAccountRecord>, NcmAccountError> {
+        let conn = self.connection("updating NCM account profile")?;
         let now = now_epoch_millis_i64();
         let changed = conn
             .execute(
@@ -180,7 +203,7 @@ impl AppDatabase {
                 "#,
                 params![user_id, nickname, avatar_url, vip_type, level, now],
             )
-            .map_err(|e| format!("Failed to update NCM account profile: {}", e))?;
+            .map_err(|source| DbError::sqlite("update NCM account profile", source))?;
         if changed == 0 {
             return Ok(None);
         }
@@ -190,8 +213,8 @@ impl AppDatabase {
     pub fn mark_ncm_account_signed_in(
         &self,
         user_id: i64,
-    ) -> Result<Option<NcmAccountRecord>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> Result<Option<NcmAccountRecord>, NcmAccountError> {
+        let conn = self.connection("marking NCM account signed in")?;
         let now = now_epoch_millis_i64();
         let changed = conn
             .execute(
@@ -203,40 +226,43 @@ impl AppDatabase {
                 "#,
                 params![user_id, now],
             )
-            .map_err(|e| format!("Failed to update NCM account signin time: {}", e))?;
+            .map_err(|source| DbError::sqlite("mark NCM account signed in", source))?;
         if changed == 0 {
             return Ok(None);
         }
         read_ncm_account_from_conn(&conn, user_id).map(Some)
     }
 
-    pub fn set_active_ncm_account(&self, user_id: i64) -> Result<NcmAccountRecord, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn set_active_ncm_account(
+        &self,
+        user_id: i64,
+    ) -> Result<NcmAccountRecord, NcmAccountError> {
+        let conn = self.connection("selecting active NCM account")?;
         let account = read_ncm_account_from_conn(&conn, user_id)?;
         set_active_ncm_user_id_in_conn(&conn, Some(user_id))?;
         Ok(account)
     }
 
-    pub fn clear_active_ncm_account(&self) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        set_active_ncm_user_id_in_conn(&conn, None)
+    pub fn clear_active_ncm_account(&self) -> Result<(), NcmAccountError> {
+        let conn = self.connection("clearing active NCM account")?;
+        set_active_ncm_user_id_in_conn(&conn, None).map_err(Into::into)
     }
 
-    pub fn delete_ncm_account(&self, user_id: i64) -> Result<(), String> {
-        let mut connection = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn delete_ncm_account(&self, user_id: i64) -> Result<(), NcmAccountError> {
+        let mut connection = self.connection("deleting NCM account")?;
         let conn = connection
             .transaction()
-            .map_err(|error| error.to_string())?;
+            .map_err(|source| DbError::sqlite("begin NCM account deletion", source))?;
         conn.execute(
             "DELETE FROM ncm_accounts WHERE user_id = ?1",
             params![user_id],
         )
-        .map_err(|e| format!("Failed to delete NCM account: {}", e))?;
+        .map_err(|source| DbError::sqlite("delete NCM account", source))?;
         if active_ncm_user_id_from_conn(&conn)? == Some(user_id) {
             set_active_ncm_user_id_in_conn(&conn, None)?;
         }
         conn.commit()
-            .map_err(|error| format!("Commit NCM account deletion: {error}"))?;
+            .map_err(|source| DbError::sqlite("commit NCM account deletion", source))?;
         Ok(())
     }
 }
@@ -260,7 +286,14 @@ mod atomic_tests {
             level: None,
             signin_at_ms: None,
         };
-        assert!(database.upsert_ncm_account(&input).is_err());
+        let error = database.upsert_ncm_account(&input).unwrap_err();
+        assert!(matches!(
+            error,
+            NcmAccountError::Database(DbError::Sqlite {
+                context: "set active NCM account id",
+                ..
+            })
+        ));
         let (accounts, active) = database.list_ncm_accounts().unwrap();
         assert!(accounts.is_empty());
         assert!(active.is_none());
@@ -274,9 +307,37 @@ mod atomic_tests {
         database.conn.lock().unwrap().execute_batch(
             "CREATE TRIGGER reject_identity BEFORE INSERT ON ncm_account_state BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;"
         ).unwrap();
-        assert!(database.delete_ncm_account(42).is_err());
+        let error = database.delete_ncm_account(42).unwrap_err();
+        assert!(matches!(
+            error,
+            NcmAccountError::Database(DbError::Sqlite { .. })
+        ));
         let (accounts, active) = database.list_ncm_accounts().unwrap();
         assert_eq!(accounts.len(), 1);
         assert_eq!(active, Some(42));
+    }
+
+    #[test]
+    fn invalid_user_and_missing_account_keep_their_semantic_errors() {
+        let database = AppDatabase::in_memory().unwrap();
+        let invalid = NcmAccountUpsert {
+            user_id: 0,
+            cookie: "fixture".into(),
+            nickname: None,
+            avatar_url: None,
+            vip_type: None,
+            level: None,
+            signin_at_ms: None,
+        };
+
+        assert!(matches!(
+            database.upsert_ncm_account(&invalid),
+            Err(NcmAccountError::InvalidUserId)
+        ));
+        assert!(matches!(
+            database.set_active_ncm_account(42),
+            Err(NcmAccountError::NotFound { user_id: 42 })
+        ));
+        assert!(database.list_ncm_accounts().unwrap().0.is_empty());
     }
 }

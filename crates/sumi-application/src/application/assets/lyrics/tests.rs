@@ -33,8 +33,9 @@ impl Fixture {
             .control
             .submit(move || {
                 let shared = &owned.player_shared;
-                *shared.current_track_path.write() = Some(path);
-                let mut metadata = shared.track_metadata.write();
+                shared.test_track_identity().current_path = Some(path);
+                let mut identity = shared.test_track_identity();
+                let metadata = &mut identity.metadata;
                 metadata.title = Some("Same title".into());
                 metadata.artist = Some("Same artist".into());
                 metadata.lyrics = embedded;
@@ -600,8 +601,8 @@ fn local_metadata_repository_override_replaces_embedded_and_refreshes() {
         .unwrap();
     // Startup has a persisted library row before the decoder has its tags.
     let shared = &state.player_shared;
-    shared.track_metadata.write().title = None;
-    shared.track_metadata.write().artist = None;
+    shared.test_track_identity().metadata.title = None;
+    shared.test_track_identity().metadata.artist = None;
     let read = || {
         resolve_with(
             &f.app,

@@ -1,8 +1,7 @@
 use super::LibraryService;
 use crate::app_database::{LibraryCleanupReport, LibraryRootRecord, LibraryRootSourceKind};
-use crate::application::{
-    analysis::library_root::is_http_url, changes::Domain, jobs::Ticket, AppError,
-};
+use crate::application::{changes::Domain, jobs::Ticket, AppError};
+use crate::source_policy::looks_like_http_url as is_http_url;
 use std::path::{Path, PathBuf};
 
 pub struct DeletedFile {
@@ -30,7 +29,7 @@ impl LibraryService {
                 let cleanup = state
                     .app_db
                     .delete_media_items_with_cleanup_report(&ids)
-                    .map_err(AppError::Failed)?;
+                    .map_err(AppError::Database)?;
                 crate::application::playback::queue_order::reconcile_runtime_after_library_cleanup(
                     state, &cleanup,
                 );
@@ -59,7 +58,10 @@ impl LibraryService {
             // Once the file has been removed, persist cleanup even during close.
             let commit = owned.clone();
             owned.control.submit_wait(move || {
-                let cleanup = commit.app_db.delete_media_items_with_cleanup_report(std::slice::from_ref(&item.media_id)).map_err(AppError::Failed)?;
+                let cleanup = commit
+                    .app_db
+                    .delete_media_items_with_cleanup_report(std::slice::from_ref(&item.media_id))
+                    .map_err(AppError::Database)?;
                 crate::application::playback::queue_order::reconcile_runtime_after_library_cleanup(&commit, &cleanup);
                 commit.changes.publish(&[Domain::Catalog, Domain::Playlists, Domain::Likes, Domain::History, Domain::Listening, Domain::Queue, Domain::Analysis]);
                 Ok(DeletedFile { media_id: item.media_id, source_path: item.source_path, cleanup })

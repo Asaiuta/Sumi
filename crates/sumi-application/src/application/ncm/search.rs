@@ -1,6 +1,6 @@
 use super::invalid;
 
-use ncm_api_rs::Query;
+use sumi_ncm_api::NcmQuery;
 
 use super::types::NcmTrackSummary;
 use super::{
@@ -19,7 +19,9 @@ pub(super) async fn search_ncm_tracks(
         return invalid("NCM search keywords must not be empty");
     }
 
-    let mut query = Query::new().param("keywords", keywords).param("type", "1");
+    let mut query = NcmQuery::new()
+        .param("keywords", keywords)
+        .param("type", "1");
     if let Some(limit) = request.limit.filter(|value| *value > 0) {
         query = query.param("limit", &limit.to_string());
     }
@@ -62,7 +64,7 @@ async fn enrich_missing_search_track_artwork(
         return tracks;
     }
 
-    let mut detail_query = Query::new().param(
+    let mut detail_query = NcmQuery::new().param(
         "ids",
         &ids.iter()
             .map(|id| id.local())
@@ -127,7 +129,7 @@ pub(super) async fn search_ncm_playlists(
         return invalid("NCM search keywords must not be empty");
     }
 
-    let mut query = Query::new()
+    let mut query = NcmQuery::new()
         .param("keywords", keywords)
         .param("type", "1000");
     if let Some(limit) = request.limit.filter(|value| *value > 0) {

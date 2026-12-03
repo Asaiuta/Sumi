@@ -1,25 +1,17 @@
 //! Playlist identities and ordering shared by the sidebar, picker and detail view.
 use anyhow::Result;
-use serde::Deserialize;
-#[cfg(test)]
-use serde_json::json;
 use std::collections::HashSet;
 use sumi_application::application::AppServices;
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone)]
 pub struct Playlist {
     pub playlist_id: String,
     pub name: String,
-    #[serde(default)]
     pub track_count: usize,
     pub cover_media_id: Option<String>,
-    #[serde(default, alias = "cover_external_artwork_url")]
     pub cover_url: Option<String>,
-    #[serde(default)]
     pub description: Option<String>,
-    #[serde(default)]
     pub favorite: bool,
-    #[serde(default)]
     pub updated_at_epoch_secs: i64,
 }
 #[derive(Default)]
@@ -114,21 +106,30 @@ mod tests {
     use super::*;
     #[test]
     fn playlist_order_survives_library_reordering_and_filtering() {
-        let mut first = crate::model::test_support::track(1, "a", "a.wav");
+        let mut first = crate::local_catalog::test_support::track(1, "a", "a.wav");
         first.title = Some("Night A".into());
-        let mut second = crate::model::test_support::track(2, "b", "b.wav");
+        let mut second = crate::local_catalog::test_support::track(2, "b", "b.wav");
         second.title = Some("Day".into());
-        let mut third = crate::model::test_support::track(3, "c", "c.wav");
+        let mut third = crate::local_catalog::test_support::track(3, "c", "c.wav");
         third.title = Some("Night C".into());
         let library =
-            crate::model::test_support::library(vec![first, second, third], vec![], vec![]);
+            crate::local_catalog::test_support::library(vec![first, second, third], vec![], vec![]);
         let catalog = crate::service_adapter::Catalog {
             collections: std::sync::Arc::new(crate::local_catalog::Collections::build(&library)),
             library: std::sync::Arc::new(library),
             ..Default::default()
         };
         let detail = Detail {
-            playlist: serde_json::from_value(json!({"playlist_id":"mine","name":"Mine"})).unwrap(),
+            playlist: Playlist {
+                playlist_id: "mine".into(),
+                name: "Mine".into(),
+                track_count: 0,
+                cover_media_id: None,
+                cover_url: None,
+                description: None,
+                favorite: false,
+                updated_at_epoch_secs: 0,
+            },
             ids: std::sync::Arc::new(vec!["c".into(), "gone".into(), "b".into(), "a".into()]),
         };
         let index = catalog

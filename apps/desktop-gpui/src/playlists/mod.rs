@@ -12,7 +12,7 @@ use std::sync::Arc;
 pub struct PlaylistSidebar {
     client: Arc<Client>,
     account: Entity<AccountView>,
-    creator: Entity<crate::playlist_picker::PlaylistPicker>,
+    creator: Option<Entity<crate::playlist_picker::PlaylistPicker>>,
     online: bool,
     user: Option<u64>,
     groups: data::Groups,
@@ -30,39 +30,24 @@ pub struct PlaylistSidebar {
 }
 impl EventEmitter<Navigate> for PlaylistSidebar {}
 impl PlaylistSidebar {
-    pub fn new(
-        client: Arc<Client>,
-        account: Entity<AccountView>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(client: Arc<Client>, account: Entity<AccountView>, cx: &mut Context<Self>) -> Self {
         let online = cx
             .global::<crate::preferences::Preferences>()
             .online_playlists;
         let user = account.read(cx).active_user_id();
-        let creator =
-            cx.new(|cx| crate::playlist_picker::PlaylistPicker::new(client.clone(), window, cx));
-        let subscriptions = vec![
-            cx.subscribe(
-                &account,
-                |this, account, _: &crate::account::Changed, cx| {
-                    let user = account.read(cx).active_user_id();
-                    if user != this.user {
-                        this.user = user;
-                        if this.online {
-                            this.groups = data::Groups::default();
-                            this.refresh(cx);
-                        }
+        let subscriptions = vec![cx.subscribe(
+            &account,
+            |this, account, _: &crate::account::Changed, cx| {
+                let user = account.read(cx).active_user_id();
+                if user != this.user {
+                    this.user = user;
+                    if this.online {
+                        this.groups = data::Groups::default();
+                        this.refresh(cx);
                     }
-                },
-            ),
-            cx.subscribe(&creator, |this, _, event: &Navigate, cx| {
-                this.online = matches!(event.0, crate::navigation::Route::Online(_));
-                crate::preferences::change(cx, |p| p.online_playlists = this.online);
-                this.refresh(cx);
-                cx.emit(Navigate(event.0.clone()));
-            }),
-        ];
+                }
+            },
+        )];
         let updates = client.updates.subscribe(crate::updates::PLAYLISTS);
         let updates_task = crate::updates::observe(updates, cx, Self::refresh);
         let covers = client.updates.subscribe(crate::updates::COVERS);
@@ -78,7 +63,7 @@ impl PlaylistSidebar {
         Self {
             client,
             account,
-            creator,
+            creator: None,
             online,
             user,
             groups: data::Groups::default(),
@@ -151,12 +136,28 @@ impl PlaylistSidebar {
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let user = self.account.read(cx).active_user_id();
         let online = self.online;
+        if self.creator.is_none() {
+            let creator = cx.new(|cx| {
+                crate::playlist_picker::PlaylistPicker::new(self.client.clone(), window, cx)
+            });
+            self._subscriptions
+                .push(cx.subscribe(&creator, |this, _, event: &Navigate, cx| {
+                    this.online = matches!(event.0, crate::navigation::Route::Online(_));
+                    crate::preferences::change(cx, |p| p.online_playlists = this.online);
+                    this.refresh(cx);
+                    cx.emit(Navigate(event.0.clone()));
+                }));
+            self.creator = Some(creator);
+        }
         self.creator
+            .as_ref()
+            .expect("created above")
             .update(cx, |view, cx| view.create(online, user, window, cx));
+        cx.notify();
     }
 }
 impl Render for PlaylistSidebar {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().absolute().child(self.creator.clone())
+        div().absolute().children(self.creator.clone())
     }
 }

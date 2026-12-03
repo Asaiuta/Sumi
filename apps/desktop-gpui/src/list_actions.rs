@@ -1,7 +1,5 @@
 //! Shared row menus and their single-item playlist/file action lane.
-#[cfg(all(windows, feature = "native-probe"))]
-pub(crate) mod probe;
-use crate::model::TrackPresentation as _;
+use crate::local_catalog::TrackPresentation as _;
 use crate::{
     local_actions::Operation,
     selection::TrackRef,
@@ -23,7 +21,7 @@ pub struct Target {
     pub can_delete_file: bool,
 }
 impl Target {
-    pub fn local(track: &crate::model::Track) -> Self {
+    pub fn local(track: &crate::local_catalog::Track) -> Self {
         let (path, is_cue_track) = track
             .source_path
             .split_once(sumi_application::cue_sheet::VIRTUAL_SOURCE_MARKER)
@@ -32,7 +30,7 @@ impl Target {
             });
         Self {
             title: track.label().into(),
-            artist: crate::local_catalog::artist(track).into(),
+            artist: crate::local_catalog::artist_credit(track).into(),
             artwork_key: Some(track.media_id.clone()),
             item: Some(TrackRef::Local(track.media_id.clone())),
             path: std::path::Path::new(path)
@@ -66,26 +64,43 @@ struct PendingConfirmation {
 
 pub struct ListActions {
     client: Arc<Client>,
-    picker: Entity<crate::playlist_picker::PlaylistPicker>,
+    picker: Option<Entity<crate::playlist_picker::PlaylistPicker>>,
     editor: Option<Entity<crate::metadata_editor::MetadataEditor>>,
     pending: Option<PendingConfirmation>,
     focus: FocusHandle,
-    restore: Option<FocusHandle>,
+    restore: crate::modal::FocusRestore,
     work: Option<Task<()>>,
+    clipboard_work: Option<Task<()>>,
 }
 impl ListActions {
-    pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(client: Arc<Client>, cx: &mut Context<Self>) -> Self {
         Self {
             editor: None,
-            picker: cx
-                .new(|cx| crate::playlist_picker::PlaylistPicker::new(client.clone(), window, cx)),
+            picker: None,
             client,
             pending: None,
             focus: cx.focus_handle(),
-            restore: None,
+            restore: crate::modal::FocusRestore::default(),
             work: None,
+            clipboard_work: None,
         }
     }
+    pub fn add_to_playlist(
+        &mut self,
+        ids: Vec<TrackRef>,
+        user: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picker = self.picker.get_or_insert_with(|| {
+            cx.new(|cx| {
+                crate::playlist_picker::PlaylistPicker::new(self.client.clone(), window, cx)
+            })
+        });
+        picker.update(cx, |picker, cx| picker.open(ids, user, window, cx));
+        cx.notify();
+    }
+
     fn action(
         &mut self,
         action: crate::track_menu::Action,
@@ -103,8 +118,7 @@ impl ListActions {
             Action::AddToPlaylist => {
                 if let Some(item) = target.item {
                     let user = self.client.online_likes.snapshot().user;
-                    self.picker
-                        .update(cx, |p, cx| p.open(vec![item], user, window, cx));
+                    self.add_to_playlist(vec![item], user, window, cx);
                 }
             }
             Action::OpenLocation => {
@@ -113,11 +127,28 @@ impl ListActions {
                 }
             }
             Action::CopyFile => {
-                if let Some(path) = target.path
-                    && let Err(error) =
-                        crate::track_menu::copy_file_to_clipboard(std::path::Path::new(&path))
-                {
-                    crate::feedback::show(crate::i18n::error(&error), true, cx);
+                if let Some(path) = target.path {
+                    let work = cx.background_executor().spawn(async move {
+                        let path = std::path::PathBuf::from(path);
+                        if !std::fs::metadata(&path)?.is_file() {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidInput,
+                                "The selected path is not a file",
+                            ));
+                        }
+                        Ok(path)
+                    });
+                    self.clipboard_work = Some(cx.spawn(async move |this, cx| {
+                        let checked = work.await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.clipboard_work = None;
+                            let result = checked
+                                .and_then(|path| crate::track_menu::copy_file_to_clipboard(&path));
+                            if let Err(error) = result {
+                                crate::feedback::show(crate::i18n::error(&error), true, cx);
+                            }
+                        });
+                    }));
                 }
             }
             Action::CopyPath => {
@@ -138,7 +169,7 @@ impl ListActions {
                         target,
                         operation: Operation::DeleteFiles,
                     });
-                    self.restore = window.focused(cx);
+                    self.restore.capture(window, cx);
                     window.focus(&self.focus, cx);
                 }
             }
@@ -251,7 +282,7 @@ impl Render for ListActions {
         let view = cx.entity().downgrade();
         div()
             .absolute()
-            .child(self.picker.clone())
+            .children(self.picker.clone())
             .children(self.editor.clone())
             .child(crate::confirmation::Confirmation::new(
                 "list-delete-file",
@@ -282,9 +313,7 @@ impl Render for ListActions {
                 move |confirmed, window, cx| {
                     let _ = view.update(cx, |this, cx| {
                         let pending = this.pending.take();
-                        if let Some(focus) = this.restore.take() {
-                            window.focus(&focus, cx);
-                        }
+                        this.restore.restore_if_owned_by(&this.focus, window, cx);
                         if confirmed && let Some(pending) = pending {
                             this.remove(pending.operation, pending.target, cx);
                         }
@@ -446,7 +475,7 @@ pub fn menu(
                                     target: t.clone(),
                                     operation: Operation::RemovePlaylist(id.clone()),
                                 });
-                                a.restore = window.focused(cx);
+                                a.restore.capture(window, cx);
                                 window.focus(&a.focus, cx);
                                 cx.notify();
                             }

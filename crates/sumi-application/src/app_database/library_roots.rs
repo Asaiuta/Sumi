@@ -1,7 +1,7 @@
 use rusqlite::{params, OptionalExtension};
 
 use super::{
-    now_epoch_secs_i64, AppDatabase, LibraryRootRecord, LibraryRootScanStatus,
+    now_epoch_secs_i64, AppDatabase, DbError, DbResult, LibraryRootRecord, LibraryRootScanStatus,
     LibraryRootSourceKind,
 };
 
@@ -23,8 +23,8 @@ fn library_root_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LibraryRoo
 
 impl AppDatabase {
     /// Indexed lookup used by scan admission; does not materialize every root.
-    pub(crate) fn library_root(&self, id: i64) -> Result<Option<LibraryRootRecord>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub(crate) fn library_root(&self, id: i64) -> DbResult<Option<LibraryRootRecord>> {
+        let conn = self.read_snapshot("reading a library root")?;
         conn.query_row(
             "SELECT root_id, source_key, source_path, source_kind, display_name, scan_status,
                     track_count, last_scan_started_at, last_scan_finished_at, updated_at, cue_encoding
@@ -33,7 +33,7 @@ impl AppDatabase {
             library_root_from_row,
         )
         .optional()
-        .map_err(|e| format!("Failed to read library root: {e}"))
+        .map_err(|error| DbError::sqlite("read library root", error))
     }
 
     pub(crate) fn library_root_by_identity(
@@ -41,8 +41,8 @@ impl AppDatabase {
         kind: LibraryRootSourceKind,
         source_key: Option<&str>,
         path: &str,
-    ) -> Result<Option<LibraryRootRecord>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> DbResult<Option<LibraryRootRecord>> {
+        let conn = self.read_snapshot("reading a library root by identity")?;
         conn.query_row(
             "SELECT root_id, source_key, source_path, source_kind, display_name, scan_status,
                     track_count, last_scan_started_at, last_scan_finished_at, updated_at, cue_encoding
@@ -51,23 +51,25 @@ impl AppDatabase {
             library_root_from_row,
         )
         .optional()
-        .map_err(|e| format!("Failed to read library root: {e}"))
+        .map_err(|error| DbError::sqlite("read library root by identity", error))
     }
 
     pub fn set_library_root_cue_encoding(
         &self,
         root_id: i64,
         encoding: crate::cue_sheet::CueTextEncoding,
-    ) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> DbResult<()> {
+        let conn = self.connection("updating a library root CUE encoding")?;
         let changed = conn
             .execute(
                 "UPDATE library_roots SET cue_encoding = ?2, updated_at = ?3 WHERE root_id = ?1",
                 params![root_id, encoding.as_str(), now_epoch_secs_i64()],
             )
-            .map_err(|e| format!("Failed to update library CUE encoding: {e}"))?;
+            .map_err(|error| DbError::sqlite("update library CUE encoding", error))?;
         if changed == 0 {
-            return Err(format!("Library root '{root_id}' does not exist"));
+            return Err(DbError::Invariant(
+                "library root missing during CUE encoding update",
+            ));
         }
         Ok(())
     }
@@ -79,8 +81,8 @@ impl AppDatabase {
         source_kind: LibraryRootSourceKind,
         display_name: &str,
         scan_status: LibraryRootScanStatus,
-    ) -> Result<i64, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> DbResult<i64> {
+        let conn = self.connection("upserting a library root")?;
         let now = now_epoch_secs_i64();
         conn.execute(
             r#"
@@ -101,14 +103,14 @@ impl AppDatabase {
                 now
             ],
         )
-        .map_err(|e| format!("Failed to upsert library root: {}", e))?;
+        .map_err(|error| DbError::sqlite("upsert library root", error))?;
 
         conn.query_row(
             "SELECT root_id FROM library_roots WHERE source_kind = ?1 AND COALESCE(source_key, '') = ?2 AND source_path = ?3",
             params![source_kind.as_db_str(), source_key.unwrap_or(""), source_path],
             |row| row.get(0),
         )
-        .map_err(|e| format!("Failed to fetch library root id: {}", e))
+        .map_err(|error| DbError::sqlite("fetch upserted library root ID", error))
     }
 
     pub fn update_library_root_scan_status(
@@ -118,8 +120,8 @@ impl AppDatabase {
         track_count: Option<u64>,
         started_at: Option<u64>,
         finished_at: Option<u64>,
-    ) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> DbResult<()> {
+        let conn = self.connection("updating library root scan status")?;
         let now = now_epoch_secs_i64();
         conn.execute(
             r#"
@@ -140,14 +142,12 @@ impl AppDatabase {
                 now,
             ],
         )
-        .map_err(|e| format!("Failed to update library root scan status: {}", e))?;
+        .map_err(|error| DbError::sqlite("update library root scan status", error))?;
         Ok(())
     }
 
     pub fn list_library_roots(&self) -> super::DbResult<Vec<LibraryRootRecord>> {
-        let conn = self.conn.lock().map_err(|_| super::DbError::LockPoisoned {
-            context: "listing library roots",
-        })?;
+        let conn = self.read_snapshot("listing library roots")?;
         Self::library_roots_on(&conn)
     }
 

@@ -3,7 +3,7 @@ mod view;
 use crate::service_adapter::Client;
 use gpui_kit::*;
 use std::sync::Arc;
-use sumi_application::application::downloads::{DownloadSettings, DownloadTrack, Filter};
+use sumi_application::download::{DownloadSettings, DownloadTrack, Filter};
 pub use view::DownloadsView;
 
 const READ_SETTINGS: u8 = 1;
@@ -125,11 +125,11 @@ impl State {
         }
         let app = self.client.services.clone();
         let work = cx.background_executor().spawn(async move {
-            let mut total = sumi_application::application::downloads::Enqueued::default();
-            for chunk in tracks.chunks(sumi_application::application::downloads::MAX_BATCH) {
+            let mut total = sumi_application::download::Enqueued::default();
+            for chunk in tracks.chunks(sumi_application::download::MAX_BATCH) {
                 match async {
                     app.downloads()
-                        .enqueue(chunk.to_vec(), quality.clone())?
+                        .enqueue(chunk.to_vec(), quality)?
                         .result()
                         .await
                 }
@@ -213,7 +213,7 @@ pub fn menu(
     )
 }
 
-pub fn playback_track(playback: &crate::model::Playback) -> Option<DownloadTrack> {
+pub fn playback_track(playback: &crate::service_adapter::state::Playback) -> Option<DownloadTrack> {
     let track_id = playback.track_id?;
     Some(DownloadTrack {
         track_id,
@@ -269,10 +269,41 @@ pub fn quality_menu(track: DownloadTrack) -> crate::menu::Menu {
     submenu
 }
 
+pub(crate) fn preference_label(
+    quality: sumi_application::stream_quality::QualityPreference,
+) -> &'static str {
+    use sumi_application::stream_quality::QualityPreference as Q;
+    match quality {
+        Q::Standard => "LQ",
+        Q::Higher => "SQ",
+        Q::Exhigh => "HQ",
+        Q::Lossless => "Lossless",
+        Q::Hires => "Hi-Res",
+        Q::NcmSurround => "Surround",
+        Q::NcmSpatial => "Spatial",
+        Q::NcmMaster => "Master",
+    }
+}
+
+fn stream_quality_label(quality: sumi_application::stream_quality::StreamQuality) -> &'static str {
+    use sumi_application::stream_quality::{NcmQuality as N, QqQuality as QQ, StreamQuality as Q};
+    use sumi_application::track_metadata::KugouQuality as K;
+    match quality {
+        Q::Ncm(N::Standard) | Q::Qq(QQ::Aac) | Q::Kugou(K::K128) => "LQ",
+        Q::Ncm(N::Higher) | Q::Qq(QQ::Mp3_128) => "SQ",
+        Q::Ncm(N::Exhigh) | Q::Qq(QQ::Mp3_320) | Q::Kugou(K::K320) => "HQ",
+        Q::Ncm(N::Lossless) | Q::Qq(QQ::Flac) | Q::Kugou(K::Flac) => "Lossless",
+        Q::Ncm(N::Hires) | Q::Qq(QQ::HiRes) | Q::Kugou(K::Flac24) => "Hi-Res",
+        Q::Ncm(N::Jyeffect) => "Surround",
+        Q::Ncm(N::Sky) => "Spatial",
+        Q::Ncm(N::Jymaster) => "Master",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::playback_track;
-    use crate::model::Playback;
+    use crate::service_adapter::state::Playback;
     use sumi_application::TrackId;
     use sumi_application::track_metadata::{KugouQuality, KugouQualityHash, ProviderTrackMetadata};
 
@@ -314,36 +345,5 @@ mod tests {
                 media_mid: None,
             }
         );
-    }
-}
-
-pub(crate) fn preference_label(
-    quality: sumi_application::stream_quality::QualityPreference,
-) -> &'static str {
-    use sumi_application::stream_quality::QualityPreference as Q;
-    match quality {
-        Q::Standard => "LQ",
-        Q::Higher => "SQ",
-        Q::Exhigh => "HQ",
-        Q::Lossless => "Lossless",
-        Q::Hires => "Hi-Res",
-        Q::NcmSurround => "Surround",
-        Q::NcmSpatial => "Spatial",
-        Q::NcmMaster => "Master",
-    }
-}
-
-fn stream_quality_label(quality: sumi_application::stream_quality::StreamQuality) -> &'static str {
-    use sumi_application::stream_quality::{NcmQuality as N, QqQuality as QQ, StreamQuality as Q};
-    use sumi_application::track_metadata::KugouQuality as K;
-    match quality {
-        Q::Ncm(N::Standard) | Q::Qq(QQ::Aac) | Q::Kugou(K::K128) => "LQ",
-        Q::Ncm(N::Higher) | Q::Qq(QQ::Mp3_128) => "SQ",
-        Q::Ncm(N::Exhigh) | Q::Qq(QQ::Mp3_320) | Q::Kugou(K::K320) => "HQ",
-        Q::Ncm(N::Lossless) | Q::Qq(QQ::Flac) | Q::Kugou(K::Flac) => "Lossless",
-        Q::Ncm(N::Hires) | Q::Qq(QQ::HiRes) | Q::Kugou(K::Flac24) => "Hi-Res",
-        Q::Ncm(N::Jyeffect) => "Surround",
-        Q::Ncm(N::Sky) => "Spatial",
-        Q::Ncm(N::Jymaster) => "Master",
     }
 }

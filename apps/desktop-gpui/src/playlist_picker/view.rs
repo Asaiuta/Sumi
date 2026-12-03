@@ -319,7 +319,11 @@ impl PlaylistPicker {
 }
 impl Render for PlaylistPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(focus) = self.pending_focus.take() {
+        self.restore_focus
+            .restore_pending_if(self.owns_focus(window, cx), window, cx);
+        if let Some(focus) = self.pending_focus.take()
+            && self.owns_focus(window, cx)
+        {
             window.focus(&focus, cx);
         }
         let p = Presentation::sample("playlist-picker", self.open, window, cx);

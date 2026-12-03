@@ -14,9 +14,7 @@ impl AppDatabase {
     pub fn record_media_stub(&self, source_path: &str) -> DbResult<String> {
         let media_id = media_id_for_path(source_path);
         let source_kind = media_source_kind(source_path);
-        let mut conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "recording media stub",
-        })?;
+        let mut conn = self.connection("recording media stub")?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|source| DbError::sqlite("begin media item transaction", source))?;
@@ -60,9 +58,7 @@ impl AppDatabase {
         &self,
         input: MediaMetadataScanInput<'_>,
     ) -> DbResult<String> {
-        let mut conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "recording media metadata",
-        })?;
+        let mut conn = self.connection("recording media metadata")?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|source| DbError::sqlite("begin media metadata transaction", source))?;
@@ -82,9 +78,7 @@ impl AppDatabase {
             return Ok(Vec::new());
         }
 
-        let mut conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "recording media metadata batch",
-        })?;
+        let mut conn = self.connection("recording media metadata batch")?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|source| DbError::sqlite("begin media metadata batch transaction", source))?;
@@ -113,14 +107,12 @@ impl AppDatabase {
                 fallback_count: 0,
             });
         }
-        let mut conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "recording local scan metadata batch",
-        })?;
+        let mut conn = self.connection("recording local scan metadata batch")?;
         Self::record_local_scan_metadata_batch_locked(&mut conn, records)
     }
 
-    /// Validate parsed file versions after acquiring the database writer, so
-    /// queued scan results cannot overwrite a completed metadata refresh.
+    /// Serialize validation/publication with tag replacement without holding SQLite
+    /// during filesystem checks. Queued results cannot overwrite completed edits.
     pub(crate) fn record_local_scan_metadata_batch_checked(
         &self,
         records: &[MediaMetadataScanInput<'_>],
@@ -133,12 +125,9 @@ impl AppDatabase {
             });
         }
 
-        let mut conn = self.conn.lock().map_err(|_| {
-            MediaMetadataBatchWriteError::Database(DbError::LockPoisoned {
-                context: "recording local scan metadata batch",
-            })
-        })?;
+        let _publication = self.media_publication()?;
         validate().map_err(MediaMetadataBatchWriteError::Validation)?;
+        let mut conn = self.connection("recording local scan metadata batch")?;
         Self::record_local_scan_metadata_batch_locked(&mut conn, records)
             .map_err(MediaMetadataBatchWriteError::Database)
     }
@@ -153,9 +142,7 @@ impl AppDatabase {
         external_artwork_url: Option<&str>,
     ) -> DbResult<String> {
         let media_id = self.record_media_stub(source_path)?;
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "updating external media metadata",
-        })?;
+        let conn = self.connection("updating external media metadata")?;
         let now = now_epoch_secs_i64();
         conn.execute(
             r#"
@@ -183,9 +170,7 @@ impl AppDatabase {
     }
 
     pub fn media_metadata_for_path(&self, source_path: &str) -> DbResult<Option<MediaItemRecord>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "reading media metadata",
-        })?;
+        let conn = self.read_snapshot("reading media metadata")?;
         let sql = format!(
             "{} WHERE media_id = ?1 OR source_path = ?2 LIMIT 1",
             super::media_item_select_sql("", "media_items")
@@ -230,9 +215,7 @@ impl AppDatabase {
     ) -> DbResult<Option<(CoverArtRecord, Vec<u8>)>> {
         let normalized_media_id = media_id_for_path(media_id);
         let cover_row = {
-            let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-                context: "reading cover art cache",
-            })?;
+            let conn = self.read_snapshot("reading cover art cache")?;
             conn.query_row(
                 r#"
                 SELECT cover_art_id, media_id, mime_type, image_bytes, file_path, byte_len, created_at
@@ -277,7 +260,9 @@ impl AppDatabase {
                     file_path,
                     e
                 );
-                self.delete_cover_art_cache_entry(&record.cover_art_id);
+                if let Err(error) = self.delete_cover_art_cache_entry(&record.cover_art_id) {
+                    log::warn!("Could not remove stale cover art cache entry: {error}");
+                }
                 Ok(None)
             }
         }
@@ -285,9 +270,7 @@ impl AppDatabase {
 
     pub fn source_path_for_media_id(&self, media_id: &str) -> DbResult<Option<String>> {
         let normalized_media_id = media_id_for_path(media_id);
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "reading media source path",
-        })?;
+        let conn = self.read_snapshot("reading media source path")?;
         conn.query_row(
             r#"
             SELECT source_path
@@ -302,27 +285,19 @@ impl AppDatabase {
         .map_err(|source| DbError::sqlite("read media source path", source))
     }
 
-    fn delete_cover_art_cache_entry(&self, cover_art_id: &str) {
-        let result = self
-            .conn
-            .lock()
-            .map_err(|e| e.to_string())
-            .and_then(|conn| {
-                conn.execute(
-                    "DELETE FROM cover_art_cache WHERE cover_art_id = ?1",
-                    params![cover_art_id],
-                )
-                .map(|_| ())
-                .map_err(|e| format!("Failed to delete stale cover art cache entry: {}", e))
-            });
-        if let Err(e) = result {
-            log::warn!("{}", e);
-        }
+    fn delete_cover_art_cache_entry(&self, cover_art_id: &str) -> DbResult<()> {
+        let conn = self.connection("deleting stale cover art cache entry")?;
+        conn.execute(
+            "DELETE FROM cover_art_cache WHERE cover_art_id = ?1",
+            params![cover_art_id],
+        )
+        .map_err(|source| DbError::sqlite("delete stale cover art cache entry", source))?;
+        Ok(())
     }
 }
 
 fn media_source_kind(source_path: &str) -> &'static str {
-    if source_path.starts_with("http://") || source_path.starts_with("https://") {
+    if crate::source_policy::looks_like_http_url(source_path) {
         "remote"
     } else {
         "local"

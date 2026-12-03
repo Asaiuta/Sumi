@@ -10,10 +10,15 @@ use sumi_application::application::{AppOptions, AppRuntime, jobs::Cancellation};
 pub fn data_directory() -> Result<PathBuf> {
     std::env::var_os("SUMI_DATA_DIR")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Sumi/GPUI")))
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Sumi")))
         .context("Set SUMI_DATA_DIR for the native application data directory")
 }
-pub type Readiness = tokio::sync::oneshot::Receiver<Result<Arc<Client>, String>>;
+pub type Readiness = tokio::sync::oneshot::Receiver<Result<Ready, String>>;
+pub struct Ready {
+    pub client: Arc<Client>,
+    #[cfg(all(windows, feature = "native-probe"))]
+    pub probe: Option<async_channel::Receiver<crate::actions::Action>>,
+}
 pub struct Runtime {
     owner: Option<AppRuntime>,
     startup: Option<JoinHandle<()>>,
@@ -50,7 +55,7 @@ impl Runtime {
         let startup = std::thread::Builder::new()
             .name("sumi-desktop-startup".into())
             .spawn(move || {
-                let result: Result<Arc<Client>> = (|| {
+                let result: Result<Ready> = (|| {
                     let services = app_ready
                         .blocking_recv()
                         .context("Application startup interrupted")??;
@@ -58,20 +63,20 @@ impl Runtime {
                     let client = Client::new(services)?;
                     client.mcp.open(mcp_directory)?;
                     #[cfg(all(windows, feature = "native-probe"))]
-                    let client = {
-                        let mut client = client;
-                        if let Some(directory) = probe {
-                            client.start_probe(directory)?;
-                        }
-                        client
-                    };
+                    let probe = probe
+                        .map(|directory| crate::service_adapter::probe::start(&client, directory))
+                        .transpose()?;
                     let client = Arc::new(client);
                     let mut slot = destination.lock().expect("application host poisoned");
                     if cancel.is_cancelled() {
                         client.request_shutdown();
                     }
                     *slot = Some(client.clone());
-                    Ok(client)
+                    Ok(Ready {
+                        client,
+                        #[cfg(all(windows, feature = "native-probe"))]
+                        probe,
+                    })
                 })();
                 let _ = ready.send(result.map_err(|e| format!("{e:#}")));
             })?;
@@ -166,7 +171,7 @@ mod tests {
             let mut options = AppOptions::in_directory(&data);
             options.engine_defaults.target_samplerate = Some(44_100);
             let (runtime, ready) = Runtime::launch_with_options(options).unwrap();
-            (runtime, ready.blocking_recv().unwrap().unwrap())
+            (runtime, ready.blocking_recv().unwrap().unwrap().client)
         };
         let (runtime, client) = boot();
         client
@@ -331,7 +336,7 @@ mod tests {
         }
         let (runtime, readiness) =
             Runtime::launch_with_options(AppOptions::in_directory(&root)).unwrap();
-        let client = readiness.blocking_recv().unwrap().unwrap();
+        let client = readiness.blocking_recv().unwrap().unwrap().client;
         client
             .services
             .playback()

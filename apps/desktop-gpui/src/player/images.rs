@@ -19,6 +19,7 @@ struct ArtworkImage {
 /// Owns decoded foreground pixels and every scene derived from the same artwork revision.
 pub(super) struct Pipeline {
     artwork: ArtworkImage,
+    seeds: crate::palette::SeedCache,
     revision: u64,
     scene: Option<crate::background::ArtworkScene>,
     previous_scene: Option<crate::background::ArtworkScene>,
@@ -91,6 +92,7 @@ impl Default for Pipeline {
     fn default() -> Self {
         Self {
             artwork: ArtworkImage::default(),
+            seeds: Default::default(),
             revision: 0,
             scene: None,
             previous_scene: None,
@@ -148,12 +150,15 @@ impl Pipeline {
             return;
         };
         let revision = self.revision;
-        let work = cx
-            .background_executor()
-            .spawn(async move { decode(&bytes) });
+        let mut seeds = std::mem::take(&mut self.seeds);
+        let work = cx.background_executor().spawn(async move {
+            let decoded = decode(&bytes, &mut seeds);
+            (decoded, seeds)
+        });
         self.artwork.decode = Some(cx.spawn(async move |this, cx| {
-            let result = work.await;
+            let (result, seeds) = work.await;
             let _ = this.update(cx, |this, cx| {
+                this.seeds = seeds;
                 this.artwork.decode = None;
                 if this.revision != revision {
                     this.decode_artwork(cx);
@@ -349,11 +354,14 @@ pub(super) struct DecodedArtwork {
     pub pixels: Arc<RenderImage>,
     pub color: Option<u32>,
 }
-pub(super) fn decode(bytes: &[u8]) -> anyhow::Result<DecodedArtwork> {
+fn decode(bytes: &[u8], seeds: &mut crate::palette::SeedCache) -> anyhow::Result<DecodedArtwork> {
     let pixels = crate::image_decode::decode(bytes, 2048)?;
     // Borrow the normalized RGBA before the foreground owner converts it to BGRA.
     // Re-decoding its PNG used to allocate another full normalized raster.
-    let color = crate::palette::from_pixels(&pixels);
+    let color = seeds.color(bytes, || {
+        crate::render_probe::record(crate::render_probe::PALETTE_SAMPLE);
+        crate::palette::from_pixels(&pixels)
+    });
     Ok(DecodedArtwork {
         pixels: crate::image_decode::render_image(pixels),
         color,
@@ -473,7 +481,8 @@ mod tests {
         pixels
             .write_to(&mut encoded, image::ImageFormat::Png)
             .unwrap();
-        let DecodedArtwork { pixels: render, .. } = decode(encoded.get_ref()).unwrap();
+        let mut seeds = Default::default();
+        let DecodedArtwork { pixels: render, .. } = decode(encoded.get_ref(), &mut seeds).unwrap();
         assert_eq!(render.size(0).width.0, 2048);
         assert_eq!(render.size(0).height.0, 16);
         assert_eq!(&render.as_bytes(0).unwrap()[..4], &[201, 63, 17, 128]);
@@ -481,6 +490,6 @@ mod tests {
         let background = image::load_from_memory(&source.bytes).unwrap().into_rgba8();
         assert_eq!(background.dimensions(), (2048, 16));
         assert_eq!(background.get_pixel(0, 0).0, [17, 63, 201, 128]);
-        assert!(decode(b"invalid artwork").is_err());
+        assert!(decode(b"invalid artwork", &mut seeds).is_err());
     }
 }

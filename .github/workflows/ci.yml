@@ -37,9 +37,6 @@ jobs:
             "TMP=$cargoTemp"
           ) | Add-Content -LiteralPath $env:GITHUB_ENV
 
-      - name: Build wrapper regression tests
-        run: pwsh -NoProfile -File scripts/tests/build_all.tests.ps1
-
       - name: Activate the repository Rust toolchain
         run: |
           rustc --version
@@ -66,9 +63,6 @@ jobs:
 
       - name: Build embedded desktop and verify Windows runtime
         run: ./scripts/build-desktop.ps1
-
-      - name: Build optional HTTP adapter
-        run: cargo build --release --locked -p sumi-api-server
 
       # The explicit embedded audio test needs a real output device and runs locally.
 

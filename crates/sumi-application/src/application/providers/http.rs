@@ -56,7 +56,9 @@ async fn read_bounded_body(response: &mut Response, provider: &str) -> Result<Ve
 pub(crate) fn http_client() -> &'static Client {
     static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(|| {
-        Client::builder()
+        crate::http_policy::builder()
+            .no_proxy()
+            .redirect(crate::http_policy::public_redirects())
             .timeout(std::time::Duration::from_secs(8))
             .build()
             .expect("static provider HTTP client configuration is valid")

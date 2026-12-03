@@ -3,14 +3,14 @@ use rusqlite::{params, OptionalExtension};
 use crate::webdav::WebDavConfig;
 
 use super::{
-    bool_to_sqlite, media_id_for_path, now_epoch_secs_i64, AppDatabase, LibraryRootSourceKind,
-    StoredWebDavSource, WebDavSourceRecord,
+    bool_to_sqlite, media_id_for_path, now_epoch_secs_i64, AppDatabase, DbError, DbResult,
+    LibraryRootSourceKind, StoredWebDavSource, WebDavSourceRecord,
 };
 
 pub(super) fn webdav_source_keys_for_media_path_tx(
     conn: &rusqlite::Connection,
     source_path: &str,
-) -> Result<Vec<String>, String> {
+) -> DbResult<Vec<String>> {
     let media_id = media_id_for_path(source_path);
     let mut stmt = conn
         .prepare(
@@ -32,7 +32,7 @@ pub(super) fn webdav_source_keys_for_media_path_tx(
             ORDER BY library_roots.source_key ASC
             "#,
         )
-        .map_err(|e| format!("Failed to prepare media WebDAV ownership query: {}", e))?;
+        .map_err(|error| DbError::sqlite("prepare media WebDAV ownership query", error))?;
     let rows = stmt
         .query_map(
             params![
@@ -42,9 +42,9 @@ pub(super) fn webdav_source_keys_for_media_path_tx(
             ],
             |row| row.get::<_, String>(0),
         )
-        .map_err(|e| format!("Failed to query media WebDAV ownership: {}", e))?;
+        .map_err(|error| DbError::sqlite("query media WebDAV ownership", error))?;
     rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("Failed to decode media WebDAV ownership: {}", e))
+        .map_err(|error| DbError::sqlite("decode media WebDAV ownership", error))
 }
 
 fn webdav_source_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WebDavSourceRecord> {
@@ -68,16 +68,13 @@ fn webdav_config_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WebDavCon
 }
 
 impl AppDatabase {
-    pub fn webdav_source_keys_for_media_path(
-        &self,
-        source_path: &str,
-    ) -> Result<Vec<String>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn webdav_source_keys_for_media_path(&self, source_path: &str) -> DbResult<Vec<String>> {
+        let conn = self.read_snapshot("reading media WebDAV ownership")?;
         webdav_source_keys_for_media_path_tx(&conn, source_path)
     }
 
-    pub fn load_primary_webdav_source(&self) -> Result<Option<WebDavConfig>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn load_primary_webdav_source(&self) -> DbResult<Option<WebDavConfig>> {
+        let conn = self.read_snapshot("loading primary WebDAV source")?;
         conn.query_row(
             r#"
             SELECT base_url, username, password
@@ -90,15 +87,15 @@ impl AppDatabase {
             webdav_config_from_row,
         )
         .optional()
-        .map_err(|e| format!("Failed to load WebDAV source: {}", e))
+        .map_err(|source| DbError::sqlite("load primary WebDAV source", source))
     }
 
-    pub fn save_primary_webdav_source(&self, config: &WebDavConfig) -> Result<(), String> {
+    pub fn save_primary_webdav_source(&self, config: &WebDavConfig) -> DbResult<()> {
         self.upsert_webdav_source("primary", "Primary WebDAV", config, true)
     }
 
-    pub fn list_webdav_sources(&self) -> Result<Vec<WebDavSourceRecord>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn list_webdav_sources(&self) -> DbResult<Vec<WebDavSourceRecord>> {
+        let conn = self.read_snapshot("listing WebDAV sources")?;
         let mut stmt = conn
             .prepare(
                 r#"
@@ -107,21 +104,18 @@ impl AppDatabase {
                 ORDER BY is_default DESC, updated_at DESC, source_key ASC
                 "#,
             )
-            .map_err(|e| format!("Failed to prepare WebDAV sources query: {}", e))?;
+            .map_err(|source| DbError::sqlite("prepare WebDAV sources query", source))?;
 
         let rows = stmt
             .query_map([], webdav_source_from_row)
-            .map_err(|e| format!("Failed to query WebDAV sources: {}", e))?;
+            .map_err(|source| DbError::sqlite("query WebDAV sources", source))?;
 
         rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("Failed to decode WebDAV sources: {}", e))
+            .map_err(|source| DbError::sqlite("decode WebDAV sources", source))
     }
 
-    pub fn get_webdav_source(
-        &self,
-        source_key: &str,
-    ) -> Result<Option<WebDavSourceRecord>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn get_webdav_source(&self, source_key: &str) -> DbResult<Option<WebDavSourceRecord>> {
+        let conn = self.read_snapshot("reading WebDAV source")?;
         conn.query_row(
             r#"
             SELECT source_key, display_name, base_url, username, is_default, created_at, updated_at
@@ -132,14 +126,14 @@ impl AppDatabase {
             webdav_source_from_row,
         )
         .optional()
-        .map_err(|e| format!("Failed to load WebDAV source: {}", e))
+        .map_err(|source| DbError::sqlite("read WebDAV source", source))
     }
 
     pub fn load_webdav_source_config(
         &self,
         source_key: &str,
-    ) -> Result<Option<StoredWebDavSource>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> DbResult<Option<StoredWebDavSource>> {
+        let conn = self.read_snapshot("loading WebDAV source config")?;
         conn.query_row(
             r#"
             SELECT source_key, display_name, base_url, username, password, is_default, created_at, updated_at
@@ -163,7 +157,7 @@ impl AppDatabase {
             },
         )
         .optional()
-        .map_err(|e| format!("Failed to load WebDAV source config: {}", e))
+        .map_err(|source| DbError::sqlite("load WebDAV source config", source))
     }
 
     pub fn upsert_webdav_source(
@@ -172,11 +166,11 @@ impl AppDatabase {
         display_name: &str,
         config: &WebDavConfig,
         make_default: bool,
-    ) -> Result<(), String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> DbResult<()> {
+        let mut conn = self.connection("upserting WebDAV source")?;
         let tx = conn
             .transaction()
-            .map_err(|e| format!("Failed to start WebDAV source transaction: {}", e))?;
+            .map_err(|source| DbError::sqlite("begin WebDAV source upsert", source))?;
         let now = now_epoch_secs_i64();
 
         if make_default {
@@ -184,7 +178,7 @@ impl AppDatabase {
                 "UPDATE webdav_sources SET is_default = 0 WHERE is_default = 1",
                 [],
             )
-            .map_err(|e| format!("Failed to clear default WebDAV source: {}", e))?;
+            .map_err(|source| DbError::sqlite("clear default WebDAV source", source))?;
         }
 
         tx.execute(
@@ -211,21 +205,18 @@ impl AppDatabase {
                 now
             ],
         )
-        .map_err(|e| format!("Failed to upsert WebDAV source: {}", e))?;
+        .map_err(|source| DbError::sqlite("upsert WebDAV source", source))?;
 
         tx.commit()
-            .map_err(|e| format!("Failed to commit WebDAV source transaction: {}", e))?;
+            .map_err(|source| DbError::sqlite("commit WebDAV source upsert", source))?;
         Ok(())
     }
 
-    pub fn set_default_webdav_source(
-        &self,
-        source_key: &str,
-    ) -> Result<Option<WebDavConfig>, String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn set_default_webdav_source(&self, source_key: &str) -> DbResult<Option<WebDavConfig>> {
+        let mut conn = self.connection("selecting default WebDAV source")?;
         let tx = conn
             .transaction()
-            .map_err(|e| format!("Failed to start default WebDAV source transaction: {}", e))?;
+            .map_err(|source| DbError::sqlite("begin default WebDAV source update", source))?;
 
         let selected = tx
             .query_row(
@@ -238,7 +229,7 @@ impl AppDatabase {
                 webdav_config_from_row,
             )
             .optional()
-            .map_err(|e| format!("Failed to load requested WebDAV source: {}", e))?;
+            .map_err(|source| DbError::sqlite("read requested WebDAV source", source))?;
 
         let Some(config) = selected else {
             return Ok(None);
@@ -248,23 +239,23 @@ impl AppDatabase {
             "UPDATE webdav_sources SET is_default = 0 WHERE is_default = 1",
             [],
         )
-        .map_err(|e| format!("Failed to clear existing default WebDAV source: {}", e))?;
+        .map_err(|source| DbError::sqlite("clear default WebDAV source", source))?;
         tx.execute(
             "UPDATE webdav_sources SET is_default = 1, updated_at = ?2 WHERE source_key = ?1",
             params![source_key, now_epoch_secs_i64()],
         )
-        .map_err(|e| format!("Failed to set default WebDAV source: {}", e))?;
+        .map_err(|source| DbError::sqlite("set default WebDAV source", source))?;
         tx.commit()
-            .map_err(|e| format!("Failed to commit default WebDAV source transaction: {}", e))?;
+            .map_err(|source| DbError::sqlite("commit default WebDAV source update", source))?;
 
         Ok(Some(config))
     }
 
-    pub fn delete_webdav_source(&self, source_key: &str) -> Result<Option<WebDavConfig>, String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn delete_webdav_source(&self, source_key: &str) -> DbResult<Option<WebDavConfig>> {
+        let mut conn = self.connection("deleting WebDAV source")?;
         let tx = conn
             .transaction()
-            .map_err(|e| format!("Failed to start delete WebDAV source transaction: {}", e))?;
+            .map_err(|source| DbError::sqlite("begin WebDAV source deletion", source))?;
 
         let was_default = tx
             .query_row(
@@ -273,7 +264,7 @@ impl AppDatabase {
                 |row| row.get::<_, i64>(0),
             )
             .optional()
-            .map_err(|e| format!("Failed to inspect WebDAV source before delete: {}", e))?;
+            .map_err(|source| DbError::sqlite("inspect WebDAV source before deletion", source))?;
 
         if was_default.is_none() {
             return Ok(None);
@@ -283,7 +274,7 @@ impl AppDatabase {
             "DELETE FROM webdav_sources WHERE source_key = ?1",
             params![source_key],
         )
-        .map_err(|e| format!("Failed to delete WebDAV source: {}", e))?;
+        .map_err(|source| DbError::sqlite("delete WebDAV source", source))?;
 
         let fallback = if was_default == Some(1) {
             let fallback = tx
@@ -307,14 +298,14 @@ impl AppDatabase {
                     },
                 )
                 .optional()
-                .map_err(|e| format!("Failed to select fallback WebDAV source: {}", e))?;
+                .map_err(|source| DbError::sqlite("select fallback WebDAV source", source))?;
 
             if let Some((fallback_key, fallback_cfg)) = fallback {
                 tx.execute(
                     "UPDATE webdav_sources SET is_default = 1, updated_at = ?2 WHERE source_key = ?1",
                     params![fallback_key, now_epoch_secs_i64()],
                 )
-                .map_err(|e| format!("Failed to promote fallback WebDAV source: {}", e))?;
+                .map_err(|source| DbError::sqlite("promote fallback WebDAV source", source))?;
                 Some(fallback_cfg)
             } else {
                 Some(WebDavConfig::default())
@@ -324,7 +315,31 @@ impl AppDatabase {
         };
 
         tx.commit()
-            .map_err(|e| format!("Failed to commit delete WebDAV source transaction: {}", e))?;
+            .map_err(|source| DbError::sqlite("commit WebDAV source deletion", source))?;
         Ok(fallback)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webdav_source_reads_preserve_sqlite_errors() {
+        let database = AppDatabase::in_memory().unwrap();
+        database
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TABLE webdav_sources")
+            .unwrap();
+
+        assert!(matches!(
+            database.list_webdav_sources(),
+            Err(DbError::Sqlite {
+                context: "prepare WebDAV sources query",
+                ..
+            })
+        ));
     }
 }

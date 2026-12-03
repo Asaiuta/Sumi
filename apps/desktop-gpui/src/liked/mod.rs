@@ -4,14 +4,12 @@ mod view;
 use crate::{
     account::AccountView,
     latest_request::LatestRequest,
+    modal::FocusRestore,
     navigation::Navigate,
     paged_list::PagedList,
     service_adapter::{Catalog, Client, Command, state::Snapshot},
 };
-use gpui_kit::{
-    component::input::{InputEvent, InputState},
-    *,
-};
+use gpui_kit::{component::input::InputState, *};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -35,8 +33,7 @@ pub struct LikedView {
     local_lane: LatestRequest<(Arc<Catalog>, Arc<crate::likes::Snapshot>)>,
     local_task: Option<Task<()>>,
     _filter: Subscription,
-    query: String,
-    input: Entity<InputState>,
+    pub(super) input: Entity<InputState>,
     scroll: PagedList,
     user: Option<u64>,
     loading: bool,
@@ -49,45 +46,24 @@ pub struct LikedView {
     selection: crate::selection::Selection<crate::selection::SelectionKey>,
     confirm: Vec<(String, String)>,
     confirm_focus: FocusHandle,
-    restore_focus: Option<FocusHandle>,
+    restore_focus: FocusRestore,
     mutation: Option<Task<()>>,
-    picker: Entity<crate::playlist_picker::PlaylistPicker>,
     _input: Subscription,
     _account: Subscription,
     _updates: Task<()>,
     _downloads: Subscription,
 }
 impl EventEmitter<Navigate> for LikedView {}
-probe_content!(LikedView, |view| (
-    view.loading,
-    view.error.is_some(),
-    !if view.online {
-        view.remote.is_empty()
-    } else {
-        view.local.is_empty()
-    },
-));
+
 impl LikedView {
-    #[cfg(all(windows, feature = "native-probe"))]
-    pub(crate) fn probe_online(&self) -> bool {
-        self.online
-    }
-
-    #[cfg(all(windows, feature = "native-probe"))]
-    pub(crate) fn probe_select_online(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.select(true, window, cx);
-    }
-
     pub fn new(
         client: Arc<Client>,
         account: Entity<AccountView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| crate::text_input::localized_state("assets.search", window, cx));
-        let picker =
-            cx.new(|cx| crate::playlist_picker::PlaylistPicker::new(client.clone(), window, cx));
-        let filter = cx.new(|_| crate::track_filter::TrackFilter::default());
+        let filter = cx.new(|cx| crate::track_filter::TrackFilter::new(window, cx));
+        let input = filter.read(cx).input.clone();
         let filter_sub = cx.subscribe(
             &filter,
             |this, filter, _: &crate::track_filter::Changed, cx| {
@@ -97,14 +73,13 @@ impl LikedView {
                 }
             },
         );
-        let input_sub = cx.subscribe(&input, |this, state, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.query = state.read(cx).value().trim().to_lowercase();
-                this.filter(cx);
+        let input_sub = cx.subscribe(
+            &filter,
+            |this, _, _: &crate::track_filter::QueryChanged, cx| {
                 this.scroll.reset();
                 cx.notify();
-            }
-        });
+            },
+        );
         let account_sub = cx.subscribe(&account, |this, _, _: &crate::account::Changed, cx| {
             this.account_changed(cx)
         });
@@ -155,9 +130,12 @@ impl LikedView {
         })
         .detach();
         Self {
-            _downloads: cx.observe(&crate::downloads::owner(cx), |_, _, cx| cx.notify()),
-            row_actions: cx
-                .new(|cx| crate::list_actions::ListActions::new(client.clone(), window, cx)),
+            _downloads: cx.observe(&crate::downloads::owner(cx), |this, _, cx| {
+                if this.active {
+                    cx.notify();
+                }
+            }),
+            row_actions: cx.new(|cx| crate::list_actions::ListActions::new(client.clone(), cx)),
             client: client.clone(),
             account,
             active: false,
@@ -174,7 +152,6 @@ impl LikedView {
             local_lane: LatestRequest::default(),
             local_task: None,
             _filter: filter_sub,
-            query: String::new(),
             input,
             scroll: PagedList::default(),
             user: None,
@@ -188,9 +165,8 @@ impl LikedView {
             selection: crate::selection::Selection::default(),
             confirm: vec![],
             confirm_focus: cx.focus_handle(),
-            restore_focus: None,
+            restore_focus: FocusRestore::default(),
             mutation: None,
-            picker,
             _input: input_sub,
             _account: account_sub,
             _updates: updates_task,
@@ -255,7 +231,6 @@ impl LikedView {
         }
         self.online = online;
         self.selection.exit();
-        self.query.clear();
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
         self.scroll.reset();
         self.filter(cx);
@@ -425,7 +400,7 @@ impl LikedView {
             &self.local_index
         };
         let visible = self.filter.update(cx, |filter, cx| {
-            filter.configure_sorted(index.clone(), &self.query, sort, cx);
+            filter.configure_sorted(index.clone(), sort, cx);
             filter.visible.clone()
         });
         self.accept_visible(visible);
@@ -487,24 +462,6 @@ fn reconcile_local_selection(
     }));
 }
 
-#[cfg(all(windows, feature = "native-probe"))]
-impl LikedView {
-    pub(crate) fn probe_row_menu(&mut self, artwork_key: String, cx: &mut Context<Self>) {
-        self.lane.invalidate();
-        self.loading = false;
-        self.error = None;
-        self.online = true;
-        self.user = Some(7);
-        let track = crate::list_actions::probe::track(artwork_key);
-        self.remote_index = crate::list_actions::probe::index(std::slice::from_ref(&track));
-        self.remote = Arc::new(vec![Arc::new(track)]);
-        self.query.clear();
-        self.scroll.reset();
-        self.filter(cx);
-        cx.notify();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Catalog, reconcile_local_selection};
@@ -512,9 +469,9 @@ mod tests {
     use std::sync::Arc;
 
     fn catalog(rows: &[(i64, &str)]) -> Catalog {
-        let library = crate::model::test_support::library(
+        let library = crate::local_catalog::test_support::library(
             rows.iter()
-                .map(|(key, id)| crate::model::test_support::track(*key, id, "fixture.wav"))
+                .map(|(key, id)| crate::local_catalog::test_support::track(*key, id, "fixture.wav"))
                 .collect(),
             vec![],
             vec![],
@@ -541,3 +498,6 @@ mod tests {
         assert!(!selection.contains(SelectionKey::Local(20)));
     }
 }
+
+#[cfg(all(windows, feature = "native-probe"))]
+pub(crate) mod probe;

@@ -23,8 +23,8 @@ impl Fixture {
             1,
             8_000,
         );
-        *shared.file_path.write() = Some("ab-fixture.wav".into());
-        *shared.current_track_path.write() = Some("ab-fixture.wav".into());
+        shared.test_track_identity().file_path = Some("ab-fixture.wav".into());
+        shared.test_track_identity().current_path = Some("ab-fixture.wav".into());
         shared.state.store(PlayerState::Playing);
         Self {
             state: Some(state),

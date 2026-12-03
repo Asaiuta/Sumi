@@ -25,8 +25,8 @@ impl Fixture {
             1,
             8_000,
         );
-        *shared.file_path.write() = Some("current.wav".into());
-        *shared.current_track_path.write() = Some("current.wav".into());
+        shared.test_track_identity().file_path = Some("current.wav".into());
+        shared.test_track_identity().current_path = Some("current.wav".into());
         shared.state.store(PlayerState::Playing);
         Self {
             state: Some(state),
@@ -205,7 +205,7 @@ fn pending_timer_survives_manual_track_identity_change_and_cancel_rearms_preload
         .load_generation
         .fetch_add(1, Ordering::AcqRel);
     shared.set_current_queue_entry_id(Some(123));
-    *shared.file_path.write() = Some("manual-next.wav".into());
+    shared.test_track_identity().file_path = Some("manual-next.wav".into());
     assert!(app.playback.sleep_timer.snapshot().pending_end);
     shared
         .playback_clock

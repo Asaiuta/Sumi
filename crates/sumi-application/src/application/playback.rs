@@ -12,6 +12,7 @@ pub(crate) mod ncm_scrobble;
 pub(crate) mod queue_order;
 pub(crate) mod queue_preload;
 pub(crate) mod queue_source;
+pub(crate) mod radio;
 pub(crate) mod sleep_timer;
 pub(crate) mod source_access;
 pub(crate) mod tag_edit;
@@ -76,11 +77,19 @@ impl PlaybackService {
         Self(services)
     }
 
+    pub fn devices(&self) -> Result<Ticket<Vec<crate::player::AudioDeviceInfo>>, AppError> {
+        let state = self.0.state()?;
+        state.db_jobs.spawn_blocking(|cancel| {
+            cancel.check()?;
+            Ok(crate::player::AudioPlayer::list_devices())
+        })
+    }
+
     /// Register before the initial snapshot. A lagged consumer must refresh.
     pub fn events(
         &self,
     ) -> Result<tokio::sync::broadcast::Receiver<super::messages::Event>, AppError> {
-        Ok(self.0.state()?.playback.events.subscribe())
+        Ok(self.0.state()?.changes.subscribe_events())
     }
 
     pub fn snapshot(&self) -> Result<Ticket<PlaybackSnapshot>, AppError> {
@@ -105,7 +114,6 @@ impl PlaybackService {
                 if request.autoplay { "autoplay" } else { "load" },
             )
             .map(|(snapshot, _)| snapshot)
-            .map_err(AppError::Failed)
         })
     }
 
@@ -195,7 +203,7 @@ impl PlaybackService {
         self.submit(|state| {
             let shared = &state.player_shared;
             let status = QueueStatus {
-                current_track_path: shared.current_track_path.read().clone(),
+                current_track_path: shared.track_identity().current_path.clone(),
                 pending_track_path: shared.preload.pending_file_path.read().clone(),
                 needs_preload: shared.preload.needs_preload.load(Ordering::Acquire),
                 pending_ready: crate::player::current_preload_readiness(shared)
@@ -221,7 +229,7 @@ impl PlaybackService {
 }
 
 fn apply_repeat(state: &Arc<AppState>, mode: RepeatMode) -> Result<PlaybackSnapshot, AppError> {
-    if state.online.radio.active() {
+    if state.playback.radio.active() {
         let snapshot = {
             let player = state.player.lock();
             state_view::capture_player_state(&player)
@@ -241,7 +249,7 @@ fn apply_repeat(state: &Arc<AppState>, mode: RepeatMode) -> Result<PlaybackSnaps
 }
 
 fn apply_shuffle(state: &Arc<AppState>, mode: ShuffleMode) -> Result<PlaybackSnapshot, AppError> {
-    if state.playback.heartbeat_user.load(Ordering::Acquire) != 0 || state.online.radio.active() {
+    if state.playback.heartbeat_user.load(Ordering::Acquire) != 0 || state.playback.radio.active() {
         let snapshot = {
             let player = state.player.lock();
             state_view::capture_player_state(&player)
@@ -255,7 +263,7 @@ fn apply_shuffle(state: &Arc<AppState>, mode: ShuffleMode) -> Result<PlaybackSna
             queue_order::current_queue_cursor_entry_id(state),
         ),
     }
-    .map_err(AppError::Failed)?;
+    .map_err(AppError::from)?;
     queue_order::queue_order_changed(state);
     state.player_shared.set_shuffle_mode(mode);
     let snapshot = {
@@ -289,7 +297,7 @@ fn apply_transport(
             Transport::Seek(position) => player.seek(position),
         }
         .map_err(AppError::Failed)?;
-        let path = shared.file_path.read().clone();
+        let path = shared.track_identity().file_path.clone();
         let runtime = if matches!(command, Transport::Stop) {
             before_stop
         } else {
@@ -316,7 +324,7 @@ fn apply_transport(
                 (status, kind, runtime.position_secs, None)
             }
             Transport::Stop => {
-                listening::finish(state).map_err(AppError::Failed)?;
+                listening::finish(state).map_err(AppError::from)?;
                 ncm_scrobble::finish_ncm_scrobble_session(state, session_id, "stopped");
                 ("stopped", "stop", runtime.position_secs, None)
             }

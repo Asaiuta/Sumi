@@ -39,16 +39,13 @@ impl LibraryService {
         let owned = state.clone();
         state.tag_jobs.spawn_blocking(move |cancel| {
             cancel.check()?;
-            let target = owned
-                .app_db
-                .tag_target(&id)
-                .map_err(AppError::InvalidInput)?;
-            let path = target.regular_path().map_err(AppError::InvalidInput)?;
+            let target = owned.app_db.tag_target(&id).map_err(AppError::from)?;
+            let path = target.regular_path().map_err(AppError::from)?;
             let snapshot = editor::read(id, path).map_err(AppError::Failed)?;
             owned
                 .app_db
                 .repair_tag_edit(&snapshot, &snapshot.version, &index_metadata(&snapshot))
-                .map_err(AppError::Failed)?;
+                .map_err(AppError::from)?;
             owned.changes.publish(&[
                 Domain::Catalog,
                 Domain::Queue,
@@ -64,11 +61,8 @@ impl LibraryService {
         let owned = state.clone();
         state.tag_jobs.spawn_blocking(move |cancel| {
             cancel.check()?;
-            let target = owned
-                .app_db
-                .tag_target(&id)
-                .map_err(AppError::InvalidInput)?;
-            let path = target.regular_path().map_err(AppError::InvalidInput)?;
+            let target = owned.app_db.tag_target(&id).map_err(AppError::from)?;
+            let path = target.regular_path().map_err(AppError::from)?;
             editor::read(id, path).map_err(AppError::Failed)
         })
     }
@@ -140,8 +134,8 @@ impl LibraryService {
                     let target = worker
                         .app_db
                         .tag_target(&edit.media_id)
-                        .map_err(AppError::InvalidInput)?;
-                    let path = target.regular_path().map_err(AppError::InvalidInput)?;
+                        .map_err(AppError::from)?;
+                    let path = target.regular_path().map_err(AppError::from)?;
                     edit.version.verify(&path).map_err(AppError::Conflict)?;
                     let snapshot = editor::read(edit.media_id, path).map_err(AppError::Failed)?;
                     if snapshot.version != edit.version {
@@ -199,11 +193,15 @@ impl LibraryService {
                         .app_db
                         .commit_tag_edit(&prepared.original, &metadata, |target| {
                             if target.regular_path()? != prepared.original.path {
-                                return Err("File authorization changed".into());
+                                return Err(
+                                    crate::app_database::TagEditError::AuthorizationChanged,
+                                );
                             }
-                            prepared.replace()
+                            prepared
+                                .replace()
+                                .map_err(crate::app_database::TagEditError::FileOperation)
                         })
-                        .map_err(AppError::Failed)?;
+                        .map_err(AppError::from)?;
                     // Retry only the index, never the file replacement. A persistent
                     // failure stays explicit so a successful file is not resaved.
                     for delay in [100, 300] {
@@ -225,7 +223,7 @@ impl LibraryService {
                 };
                 let result = match saved {
                     Ok(Ok(())) => SaveState::Saved,
-                    Ok(Err(error)) => SaveState::FileSavedIndexPending(error),
+                    Ok(Err(error)) => SaveState::FileSavedIndexPending(error.to_string()),
                     Err(error) => SaveState::Failed(error.to_string()),
                 };
                 let playback_error = match resume {

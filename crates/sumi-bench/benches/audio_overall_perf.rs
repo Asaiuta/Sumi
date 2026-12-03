@@ -1,4 +1,5 @@
 use std::fmt;
+use sumi_bench::bench_gate;
 
 #[derive(Clone, Copy)]
 enum PathKind {
@@ -19,29 +20,32 @@ struct Metric {
     name: &'static str,
     kind: PathKind,
     unit: &'static str,
+    implementation: &'static str,
     current_ns: f64,
-    legacy_ns: f64,
-    original_ns: f64,
+    legacy_ns: Option<f64>,
+    original_ns: Option<f64>,
     first_pass_ns: Option<f64>,
     include_in_original_total: bool,
     include_in_incremental_total: bool,
 }
 
 impl Metric {
-    fn legacy_improvement_percent(&self) -> f64 {
-        (self.legacy_ns - self.current_ns) / self.legacy_ns * 100.0
+    fn legacy_improvement_percent(&self) -> Option<f64> {
+        self.legacy_ns
+            .map(|legacy| (legacy - self.current_ns) / legacy * 100.0)
     }
 
-    fn legacy_speedup(&self) -> f64 {
-        self.legacy_ns / self.current_ns
+    fn legacy_speedup(&self) -> Option<f64> {
+        self.legacy_ns.map(|legacy| legacy / self.current_ns)
     }
 
-    fn original_improvement_percent(&self) -> f64 {
-        (self.original_ns - self.current_ns) / self.original_ns * 100.0
+    fn original_improvement_percent(&self) -> Option<f64> {
+        self.original_ns
+            .map(|original| (original - self.current_ns) / original * 100.0)
     }
 
-    fn original_speedup(&self) -> f64 {
-        self.original_ns / self.current_ns
+    fn original_speedup(&self) -> Option<f64> {
+        self.original_ns.map(|original| original / self.current_ns)
     }
 }
 
@@ -49,7 +53,13 @@ fn main() {
     let args = std::env::args().collect::<Vec<_>>();
     let quick = args.iter().any(|arg| arg == "--quick");
     let heavy = args.iter().any(|arg| arg == "--heavy");
-    let enforce = args.iter().any(|arg| arg == "--enforce");
+    let bench_args = bench_gate::parse_report_check_args_or_exit(&args);
+    let candidate_regression_check = bench_args.candidate_regression_check;
+    if bench_args.gate_self_test {
+        bench_gate::gate_self_test().expect("gate self-test failed");
+        println!("bench_gate self_test=passed");
+        return;
+    }
 
     let mut metrics = Vec::new();
     metrics.extend(derived::sample_metrics(quick, heavy));
@@ -103,7 +113,7 @@ fn main() {
         BaselineKind::FirstPass,
     );
 
-    if enforce {
+    if candidate_regression_check {
         let (sample_current, sample_original, _) =
             total_for(&metrics, PathKind::Sample, BaselineKind::Original);
         assert!(
@@ -128,22 +138,41 @@ fn print_metrics(metrics: &[Metric]) {
             .first_pass_ns
             .map(|value| format!("{value:.3}"))
             .unwrap_or_else(|| "n/a".to_string());
+        let legacy = metric
+            .legacy_ns
+            .map(|value| format!("{value:.3}"))
+            .unwrap_or_else(|| "n/a".to_string());
+        let original = metric
+            .original_ns
+            .map(|value| format!("{value:.3}"))
+            .unwrap_or_else(|| "n/a".to_string());
+        let legacy_improvement = format_optional(metric.legacy_improvement_percent(), "%");
+        let original_improvement = format_optional(metric.original_improvement_percent(), "%");
+        let legacy_speedup = format_optional(metric.legacy_speedup(), "x");
+        let original_speedup = format_optional(metric.original_speedup(), "x");
         println!(
-            "overall_component name={} path={} unit={} current={:.3} legacy={:.3} first_pass={} original={:.3} legacy_improvement={:.2}% original_improvement={:.2}% legacy_speedup={:.2}x original_speedup={:.2}x total={}",
+            "overall_component name={} implementation={} path={} unit={} current={:.3} legacy={} first_pass={} original={} legacy_improvement={} original_improvement={} legacy_speedup={} original_speedup={} total={}",
             metric.name,
+            metric.implementation,
             metric.kind,
             metric.unit,
             metric.current_ns,
-            metric.legacy_ns,
+            legacy,
             first_pass,
-            metric.original_ns,
-            metric.legacy_improvement_percent(),
-            metric.original_improvement_percent(),
-            metric.legacy_speedup(),
-            metric.original_speedup(),
+            original,
+            legacy_improvement,
+            original_improvement,
+            legacy_speedup,
+            original_speedup,
             total_marker
         );
     }
+}
+
+fn format_optional(value: Option<f64>, suffix: &str) -> String {
+    value
+        .map(|value| format!("{value:.2}{suffix}"))
+        .unwrap_or_else(|| "n/a".to_string())
 }
 
 #[derive(Clone, Copy)]
@@ -162,14 +191,14 @@ fn print_total(
     let (current, baseline, components) = total_for(metrics, kind, baseline_kind);
     if components == 0 {
         println!(
-            "overall_summary name={} path={} baseline={} components=0 current_sum=0.000 baseline_sum=0.000 improvement=0.00% speedup=1.00x",
+            "overall_local_candidate_summary name={} path={} baseline={} components=0 current_sum=0.000 baseline_sum=0.000 improvement=0.00% speedup=1.00x",
             name, kind, baseline_name
         );
         return;
     }
 
     println!(
-        "overall_summary name={} path={} baseline={} components={} current_sum={:.3} baseline_sum={:.3} improvement={:.2}% speedup={:.2}x",
+        "overall_local_candidate_summary name={} path={} baseline={} components={} current_sum={:.3} baseline_sum={:.3} improvement={:.2}% speedup={:.2}x",
         name,
         kind,
         baseline_name,
@@ -197,7 +226,7 @@ fn total_for(metrics: &[Metric], kind: PathKind, baseline_kind: BaselineKind) ->
         })
         .filter_map(|metric| {
             let baseline = match baseline_kind {
-                BaselineKind::Original => Some(metric.original_ns),
+                BaselineKind::Original => metric.original_ns,
                 BaselineKind::FirstPass => metric.first_pass_ns,
             }?;
             Some((metric.current_ns, baseline))
@@ -219,9 +248,10 @@ fn metric(
         name,
         kind,
         unit,
+        implementation: "local candidate/reference",
         current_ns,
-        legacy_ns,
-        original_ns: legacy_ns,
+        legacy_ns: Some(legacy_ns),
+        original_ns: Some(legacy_ns),
         first_pass_ns: None,
         include_in_original_total: include_in_total,
         include_in_incremental_total: false,
@@ -241,9 +271,10 @@ fn metric_with_first_pass(
         name,
         kind,
         unit,
+        implementation: "local candidate/reference",
         current_ns,
-        legacy_ns: first_pass_ns,
-        original_ns,
+        legacy_ns: Some(first_pass_ns),
+        original_ns: Some(original_ns),
         first_pass_ns: Some(first_pass_ns),
         include_in_original_total,
         include_in_incremental_total: true,
@@ -263,10 +294,32 @@ fn detail_metric_with_baselines(
         name,
         kind,
         unit,
+        implementation: "local candidate/reference",
         current_ns,
-        legacy_ns,
-        original_ns,
+        legacy_ns: Some(legacy_ns),
+        original_ns: Some(original_ns),
         first_pass_ns,
+        include_in_original_total: false,
+        include_in_incremental_total: false,
+    }
+}
+
+fn measured_metric(
+    name: &'static str,
+    kind: PathKind,
+    unit: &'static str,
+    current_ns: f64,
+    implementation: &'static str,
+) -> Metric {
+    Metric {
+        name,
+        kind,
+        unit,
+        implementation,
+        current_ns,
+        legacy_ns: None,
+        original_ns: None,
+        first_pass_ns: None,
         include_in_original_total: false,
         include_in_incremental_total: false,
     }
@@ -360,9 +413,10 @@ mod derived {
             name,
             kind,
             unit,
+            implementation: "local candidate/reference",
             current_ns: report.current_ns_per_unit,
-            legacy_ns: report.legacy_ns_per_unit,
-            original_ns: report.original_ns_per_unit,
+            legacy_ns: Some(report.legacy_ns_per_unit),
+            original_ns: Some(report.original_ns_per_unit),
             first_pass_ns: report.first_pass_ns_per_unit,
             include_in_original_total: include_in_total,
             include_in_incremental_total: report.first_pass_ns_per_unit.is_some()
@@ -410,11 +464,18 @@ mod biquad {
         );
 
         vec![
+            super::measured_metric(
+                "production_iir_equalizer",
+                super::PathKind::Sample,
+                "sample",
+                eq.production_ns_per_sample,
+                "sumi_application::processor::IirEqualizer",
+            ),
             super::metric_with_first_pass(
                 "eq_flatten_and_settled_stereo_fast",
                 super::PathKind::Sample,
                 "sample",
-                eq.current_ns_per_sample,
+                eq.candidate_ns_per_sample,
                 eq.previous_flat_ns_per_sample,
                 eq.legacy_ns_per_sample,
                 true,
@@ -423,17 +484,38 @@ mod biquad {
                 "eq_settled_stereo_fast_delta",
                 super::PathKind::Sample,
                 "sample",
-                eq.current_ns_per_sample,
+                eq.candidate_ns_per_sample,
                 eq.previous_flat_ns_per_sample,
                 eq.legacy_ns_per_sample,
                 Some(eq.previous_flat_ns_per_sample),
+            ),
+            super::measured_metric(
+                "production_dynamic_loudness_transitioning",
+                super::PathKind::Sample,
+                "sample",
+                dl_transitioning.production_ns_per_sample,
+                "sumi_application::processor::DynamicLoudness",
             ),
             process_metric(
                 "dynamic_loudness_process_transitioning",
                 dl_transitioning,
                 false,
             ),
+            super::measured_metric(
+                "production_dynamic_loudness_max_active",
+                super::PathKind::Sample,
+                "sample",
+                dl_max_active.production_ns_per_sample,
+                "sumi_application::processor::DynamicLoudness",
+            ),
             process_metric("dynamic_loudness_process_max_active", dl_max_active, true),
+            super::measured_metric(
+                "production_dynamic_loudness_identity",
+                super::PathKind::Sample,
+                "sample",
+                dl_identity.production_ns_per_sample,
+                "sumi_application::processor::DynamicLoudness",
+            ),
             process_metric("dynamic_loudness_process_identity", dl_identity, false),
         ]
     }
@@ -466,7 +548,7 @@ mod biquad {
             name,
             super::PathKind::Sample,
             "sample",
-            report.current_ns_per_sample,
+            report.candidate_ns_per_sample,
             report.legacy_ns_per_sample,
             include_in_total,
         )
@@ -495,14 +577,23 @@ mod limiter {
         let corpus = deterministic_transient_corpus(frames, CHANNELS);
         let report = benchmark_limiter(&corpus, iterations);
 
-        vec![super::metric(
-            "limiter_monotonic_queue",
-            super::PathKind::Sample,
-            "sample",
-            report.monotonic_ns_per_sample,
-            report.legacy_ns_per_sample,
-            true,
-        )]
+        vec![
+            super::measured_metric(
+                "production_default_true_peak_limiter",
+                super::PathKind::Sample,
+                "sample",
+                report.production_ns_per_sample,
+                "sumi_application::processor::PeakLimiter",
+            ),
+            super::metric(
+                "limiter_monotonic_queue",
+                super::PathKind::Sample,
+                "sample",
+                report.monotonic_ns_per_sample,
+                report.legacy_ns_per_sample,
+                true,
+            ),
+        ]
     }
 }
 
@@ -577,14 +668,23 @@ mod truepeak {
         let corpus = synthetic_corpus(frames);
         let report = benchmark_true_peak(&corpus, iterations);
 
-        vec![super::metric(
-            "true_peak_fir_ring_slice",
-            super::PathKind::Sample,
-            "sample",
-            report.ring_slice_ns_per_sample,
-            report.legacy_ns_per_sample,
-            true,
-        )]
+        vec![
+            super::measured_metric(
+                "production_true_peak_detector",
+                super::PathKind::Sample,
+                "sample",
+                report.production_ns_per_sample,
+                "sumi_application::TruePeakDetector",
+            ),
+            super::metric(
+                "true_peak_fir_ring_slice",
+                super::PathKind::Sample,
+                "sample",
+                report.ring_slice_ns_per_sample,
+                report.legacy_ns_per_sample,
+                true,
+            ),
+        ]
     }
 }
 

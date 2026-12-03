@@ -6,9 +6,10 @@ use super::{changes::Domain, jobs::Ticket, state::AppState, AppError, AppService
 use std::sync::{atomic::Ordering, Arc};
 
 pub use crate::app_database::{
-    LibraryRootRecord, LibraryTrackDetailRecord, ListeningActivity, ListeningSummary,
-    ListeningTopTrack, LocalPlaylistDetailRecord, LocalPlaylistMutationError, LocalPlaylistRecord,
-    MediaItemRecord, PlaybackHistoryEntry, PlaybackSessionRecord,
+    LibraryRootDeleteError, LibraryRootRecord, LibraryTrackDetailRecord, ListeningActivity,
+    ListeningError, ListeningSummary, ListeningTopTrack, LocalPlaylistDetailRecord,
+    LocalPlaylistMutationError, LocalPlaylistRecord, MediaItemRecord, OnlineTrackSourceError,
+    PlaybackHistoryEntry, PlaybackSessionRecord,
 };
 
 use crate::library_catalog::{
@@ -37,6 +38,63 @@ impl From<LocalPlaylistMutationError> for AppError {
             | LocalPlaylistMutationError::TargetNotFound { .. } => AppError::NotFound(message),
             LocalPlaylistMutationError::StalePlaylist => AppError::Conflict(message),
             LocalPlaylistMutationError::Database(error) => AppError::Database(error),
+        }
+    }
+}
+
+impl From<LibraryRootDeleteError> for AppError {
+    fn from(error: LibraryRootDeleteError) -> Self {
+        match error {
+            LibraryRootDeleteError::ScanInProgress => AppError::Conflict(
+                "Library root cannot be deleted while a scan is in progress".into(),
+            ),
+            LibraryRootDeleteError::Database(error) => AppError::Database(error),
+        }
+    }
+}
+
+impl From<crate::app_database::TagEditError> for AppError {
+    fn from(error: crate::app_database::TagEditError) -> Self {
+        let message = error.to_string();
+        use crate::app_database::TagEditError;
+        match error {
+            TagEditError::Database(error) => Self::Database(error),
+            TagEditError::NotEditable
+            | TagEditError::CueVirtualTrack
+            | TagEditError::InvalidPath
+            | TagEditError::LinkedPath
+            | TagEditError::OutsideRoot => Self::InvalidInput(message),
+            TagEditError::AuthorizationChanged => Self::Conflict(message),
+            TagEditError::FileIo(_)
+            | TagEditError::FileVerification(_)
+            | TagEditError::FileOperation(_) => Self::Failed(message),
+        }
+    }
+}
+
+impl From<ListeningError> for AppError {
+    fn from(error: ListeningError) -> Self {
+        match error {
+            ListeningError::PlaybackSessionNotFound {
+                playback_session_id,
+            } => Self::NotFound(format!(
+                "Playback session {playback_session_id} disappeared before listening began"
+            )),
+            ListeningError::DurationOutOfRange => {
+                Self::InvalidInput("Listening duration exceeds the database storage range".into())
+            }
+            ListeningError::Database(error) => Self::Database(error),
+        }
+    }
+}
+
+impl From<OnlineTrackSourceError> for AppError {
+    fn from(error: OnlineTrackSourceError) -> Self {
+        match error {
+            OnlineTrackSourceError::ScrobbleDurationOutOfRange => {
+                Self::InvalidInput("Scrobble duration exceeds the database storage range".into())
+            }
+            OnlineTrackSourceError::Database(error) => Self::Database(error),
         }
     }
 }
@@ -142,11 +200,11 @@ impl LibraryService {
             state
                 .app_db
                 .set_library_root_cue_encoding(root_id, encoding)
-                .map_err(AppError::Failed)?;
+                .map_err(AppError::Database)?;
             state
                 .app_db
                 .library_root(root_id)
-                .map_err(AppError::Failed)?
+                .map_err(AppError::Database)?
                 .ok_or_else(|| AppError::NotFound("Library root not found".into()))
         })
     }
@@ -170,13 +228,7 @@ impl LibraryService {
                 let deleted = state
                     .app_db
                     .delete_library_root(root_id)
-                    .map_err(|error| {
-                        if error == crate::app_database::LIBRARY_ROOT_SCAN_IN_PROGRESS_ERROR {
-                            AppError::Conflict(error)
-                        } else {
-                            AppError::Failed(error)
-                        }
-                    })?
+                    .map_err(AppError::from)?
                     .ok_or_else(|| AppError::NotFound("Library root not found".into()))?;
                 super::playback::queue_order::reconcile_runtime_after_library_cleanup(
                     state,
@@ -193,7 +245,7 @@ impl LibraryService {
             state
                 .app_db
                 .recent_playback_history(limit.clamp(1, 500))
-                .map_err(AppError::Failed)
+                .map_err(AppError::Database)
         })
     }
 
@@ -205,7 +257,7 @@ impl LibraryService {
             state
                 .app_db
                 .recent_playback_tracks(limit.clamp(1, 1000))
-                .map_err(AppError::Failed)
+                .map_err(AppError::Database)
         })
     }
 
@@ -214,7 +266,7 @@ impl LibraryService {
             state
                 .app_db
                 .recent_playback_sessions(limit.clamp(1, 500))
-                .map_err(AppError::Failed)
+                .map_err(AppError::Database)
         })
     }
 
@@ -223,7 +275,7 @@ impl LibraryService {
             state
                 .app_db
                 .listening_summary(super::playback::now_epoch_secs())
-                .map_err(AppError::Failed)
+                .map_err(AppError::Database)
         })
     }
 
@@ -232,7 +284,7 @@ impl LibraryService {
             state
                 .app_db
                 .listening_activity(super::playback::now_epoch_secs())
-                .map_err(AppError::Failed)
+                .map_err(AppError::Database)
         })
     }
 
@@ -241,7 +293,7 @@ impl LibraryService {
             state
                 .app_db
                 .top_listened_tracks(limit.clamp(1, 100))
-                .map_err(AppError::Failed)
+                .map_err(AppError::Database)
         })
     }
 
@@ -250,7 +302,7 @@ impl LibraryService {
             let removed = state
                 .app_db
                 .clear_playback_history()
-                .map_err(AppError::Failed)?;
+                .map_err(AppError::Database)?;
             state.player_shared.events.event_flags.fetch_or(
                 crate::player::EVENT_PLAYBACK_HISTORY_UPDATED,
                 Ordering::Release,
@@ -264,7 +316,7 @@ impl LibraryService {
             state
                 .app_db
                 .local_liked_media_ids()
-                .map_err(AppError::Failed)
+                .map_err(AppError::Database)
         })
     }
 
@@ -280,9 +332,11 @@ impl LibraryService {
             let ids = state
                 .app_db
                 .set_local_track_liked(&media_id, liked)
-                .map_err(AppError::Failed)?
+                .map_err(AppError::Database)?
                 .ok_or_else(|| AppError::NotFound("Local track not found".into()))?;
-            super::events::publish(state, crate::application::messages::Event::LikesUpdated);
+            state
+                .changes
+                .publish_event(crate::application::messages::Event::LikesUpdated);
             Ok(ids)
         })
     }

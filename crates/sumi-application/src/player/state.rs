@@ -3,7 +3,7 @@
 //! Contains shared state, commands, and device info.
 
 use crate::config::ResampleQuality;
-use crate::processor::{AtomicVolumeParams, DspChain, NoiseShaperCurve};
+use crate::processor::{AtomicVolumeParams, NoiseShaperCurve};
 use arc_swap::{ArcSwap, ArcSwapOption};
 use crossbeam::queue::ArrayQueue;
 use parking_lot::{Mutex, RwLock};
@@ -18,6 +18,7 @@ mod groups;
 mod initialize;
 mod output;
 mod preload;
+pub(in crate::player) mod track;
 pub(crate) use preload::GaplessTrackPublicationAttempt;
 mod queue;
 mod realtime;
@@ -79,9 +80,6 @@ pub const OUTCOME_ABANDONED: u64 = 3;
 pub const AUDIO_COMMAND_CODE_STOP: u64 = 1;
 pub const AUDIO_COMMAND_CODE_STOP_FOR_LOAD: u64 = 2;
 pub const AUDIO_COMMAND_CODE_STREAMING_LOAD_READY: u64 = 3;
-pub const AUDIO_COMMAND_CODE_ENSURE_PLAYBACK_PROGRESS: u64 = 4;
-pub(crate) const PLAYBACK_PROGRESS_AFTER_PLAY_GRACE_MS: u64 = 300;
-pub(crate) const PLAYBACK_PROGRESS_REPLAY_GRACE_MS: u64 = 150;
 const NO_QUEUE_ENTRY_ID: i64 = -1;
 
 /// The generation-tagged claim serializes pending publication, manual intent,
@@ -467,14 +465,10 @@ impl RetiredAudioEntry {
 
 /// A heap-backed resource retired by the realtime audio callback.
 ///
-/// Dropping a large `Vec<f64>` or a `DspChain` frees heap memory, which can block
-/// on the allocator — forbidden on the audio thread (see backend quality
-/// guidelines). The callback hands these here via
-/// [`SharedState::retire_audio_resource`] and the audio command loop drops them
-/// off the realtime thread.
+/// Heap-backed playback resources can block on the allocator when dropped, which
+/// is forbidden on the audio thread. The callback hands displaced resources here
+/// via [`SharedState::retire_audio_resource`] for off-thread destruction.
 pub(crate) enum RetiredAudioResource {
-    /// A DSP chain replaced on a format change.
-    Chain { _chain: DspChain },
     /// A PCM window displaced from the callback's generation-local cache.
     Window {
         _window: Arc<super::streaming::pcm_window::PcmWindow>,
@@ -496,20 +490,6 @@ pub enum AudioCommand {
     Shutdown,
     Seek(f64),
     SetAbLoopRegion(Box<super::ab_loop::AbLoopRegionCommand>),
-    EnsurePlaybackProgress {
-        generation: u64,
-        replay_attempted: bool,
-    },
-    SetExternalIrConvolver {
-        ir_data: Vec<f64>,
-        channels: usize,
-    },
-    ClearExternalIrConvolver,
-    SetFirConvolver {
-        ir_data: Vec<f64>,
-        channels: usize,
-    },
-    ClearFirConvolver,
     ApplyEqualizer {
         request_id: u64,
         ir_data: Option<Vec<f64>>,
@@ -699,6 +679,7 @@ type BeforePublishHook = (PublishPoint, Box<dyn FnOnce() + Send>);
 
 /// Shared state between audio thread and main thread
 pub struct SharedState {
+    pub(in crate::player) identity: RwLock<track::TrackIdentity>,
     pub(crate) stretch: super::stretch::playback::State,
     pub state: AtomicPlayerState,
     pub(crate) playback_clock: PlaybackClock,
@@ -721,7 +702,6 @@ pub struct SharedState {
     pub prefer_default_output_config: AtomicBool,
     pub device_id: std::sync::atomic::AtomicI64,
     pub(super) volume_params: Arc<AtomicVolumeParams>,
-    pub file_path: RwLock<Option<String>>,
     pub(crate) cache_writes: parking_lot::RwLock<()>,
     pub(crate) dsp: DspState,
 
@@ -735,25 +715,16 @@ pub struct SharedState {
     // bridge alone consumes the bitmask with swap(0, AcqRel); adapters subscribe
     // to the resulting domain events.
     pub(crate) events: PlaybackEvents,
-    pub current_track_path: RwLock<Option<String>>, // Current track for notifications
     current_queue_entry_id: AtomicI64,
     pub repeat_mode: AtomicU8,
     pub shuffle_mode: AtomicU8,
 
     // Track metadata
-    pub track_metadata: RwLock<crate::decoder::TrackMetadata>,
     pub pending_metadata: RwLock<Option<crate::decoder::TrackMetadata>>,
-    pub current_cached_loudness: RwLock<Option<CachedLoudness>>,
     pub pending_cached_loudness: RwLock<Option<CachedLoudness>>,
 
-    // Output format info (Defect 37 fix: for NoiseShaper bit depth)
-
-    // H-channel fix: signal callback to swap in a prebuilt DspChain when format changes
-
-    // Realtime drop offload: the audio callback pushes heap-backed resources here
-    // (swapped-out buffers and replaced DSP chains) instead
-    // of dropping them inline; the audio command loop drains and drops them off the
-    // realtime thread. See `RetiredAudioResource`.
+    // The audio callback retires displaced windows and streaming views here for
+    // destruction by the audio control loop. See `RetiredAudioResource`.
     pub(crate) retired: RetiredAudioState,
     /// One-shot interleaving hooks. Never reached from a callback.
     #[cfg(test)]
@@ -770,13 +741,14 @@ impl SharedState {
     ) -> Option<T> {
         let _load = self.loading.load_publication.lock();
         let _preload = self.preload.preload_publication.lock();
-        let in_use = [&self.file_path, &self.preload.pending_file_path]
+        let identity = self.track_identity();
+        let pending = self.preload.pending_file_path.read();
+        let in_use = [identity.file_path.as_deref(), pending.as_deref()]
             .into_iter()
-            .any(|slot| {
-                slot.read()
-                    .as_deref()
-                    .is_some_and(|source| std::path::Path::new(source) == path)
-            });
+            .flatten()
+            .any(|source| std::path::Path::new(source) == path);
+        drop(pending);
+        drop(identity);
         if in_use {
             None
         } else {

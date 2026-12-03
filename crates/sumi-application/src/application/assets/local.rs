@@ -9,14 +9,13 @@ pub(super) fn runtime_cover_art_for_media(
     media_id: &str,
 ) -> Option<(String, Vec<u8>)> {
     let shared = &data.player_shared;
-    let current_track_path = shared.current_track_path.read().clone();
-    let file_path = shared.file_path.read().clone();
-    let current_path = current_track_path.or(file_path)?;
+    let identity = shared.track_identity();
+    let current_path = identity.path()?.to_owned();
     if !same_media_identity(&current_path, media_id) {
         return None;
     }
 
-    let metadata = shared.track_metadata.read();
+    let metadata = &identity.metadata;
     let bytes = metadata.cover_art.clone()?;
     let mime = metadata
         .cover_art_mime

@@ -1,6 +1,51 @@
-//! Display-only normalization from Next's default lyric renderer. Service data
-//! stays unchanged; segmentation runs once when a lyric snapshot is published.
-use crate::model::{LyricLine, Word};
+//! Shared lyric timeline data and display-only normalization. Service data stays
+//! unchanged; segmentation runs once when a lyric snapshot is published.
+
+pub type Word = sumi_application::application::lyrics::LyricWord;
+
+#[derive(Clone, Debug, serde::Serialize, PartialEq)]
+pub struct LyricLine {
+    pub time: f64,
+    pub end_time: Option<f64>,
+    pub text: String,
+    pub translated: Option<String>,
+    pub roman: Option<String>,
+    pub words: Vec<Word>,
+}
+
+pub fn active_line(lines: &[LyricLine], position: f64) -> Option<usize> {
+    lines
+        .partition_point(|line| line.time <= position)
+        .checked_sub(1)
+}
+
+pub fn validate_lyrics(lines: &[LyricLine]) -> bool {
+    let mut previous = -1.;
+    for line in lines {
+        if !line.time.is_finite() || line.time < previous || line.time < 0. {
+            return false;
+        }
+        if line
+            .end_time
+            .is_some_and(|end| !end.is_finite() || end < line.time)
+        {
+            return false;
+        }
+        previous = line.time;
+        let mut word_start = line.time;
+        for word in &line.words {
+            if !word.start_time.is_finite()
+                || !word.end_time.is_finite()
+                || word.start_time < word_start
+                || word.end_time < word.start_time
+            {
+                return false;
+            }
+            word_start = word.start_time;
+        }
+    }
+    true
+}
 
 /// The renderer and its measured row geometry consume the same secondary rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +106,18 @@ pub fn prepare(lines: Vec<LyricLine>) -> Vec<LyricLine> {
         .collect()
 }
 
+/// Supply a line-wide sweep only when the provider supplied no word timing.
+pub fn estimated_word(line: &LyricLine, fallback_end: f64) -> Option<Word> {
+    let end = line.end_time.unwrap_or(fallback_end);
+    (line.words.is_empty() && !line.text.is_empty() && end.is_finite() && end > line.time).then(
+        || Word {
+            text: line.text.clone(),
+            start_time: line.time,
+            end_time: end,
+        },
+    )
+}
+
 /// Published timed text is the concatenation of its normalized words. Derive
 /// UTF-8 offsets once without searching repeated text or cloning Word strings.
 pub fn word_spans(line: &LyricLine) -> impl Iterator<Item = (std::ops::Range<usize>, &Word)> {
@@ -119,6 +176,32 @@ fn split(word: &Word) -> Vec<Word> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lyric_lookup_handles_leading_silence_exact_boundary_and_backward_seek() {
+        let lines = [
+            LyricLine {
+                time: 2.,
+                end_time: None,
+                text: "first".into(),
+                translated: None,
+                roman: None,
+                words: vec![],
+            },
+            LyricLine {
+                time: 5.,
+                end_time: None,
+                text: "second".into(),
+                translated: None,
+                roman: None,
+                words: vec![],
+            },
+        ];
+        assert_eq!(active_line(&lines, 1.99), None);
+        assert_eq!(active_line(&lines, 2.), Some(0));
+        assert_eq!(active_line(&lines, 5.), Some(1));
+        assert_eq!(active_line(&lines, 4.), Some(0));
+    }
 
     #[test]
     fn cjk_atoms_keep_source_timing_while_whitespace_has_no_duration() {

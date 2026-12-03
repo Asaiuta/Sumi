@@ -125,9 +125,7 @@ fn library_track_facts_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Tra
 
 impl AppDatabase {
     pub fn recent_media_items(&self, limit: usize) -> DbResult<Vec<MediaItemRecord>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "reading recent media items",
-        })?;
+        let conn = self.read_snapshot("reading recent media items")?;
         let sql = format!(
             "{} ORDER BY updated_at DESC, media_id DESC LIMIT ?1",
             super::media_item_select_sql("", "media_items")
@@ -145,9 +143,7 @@ impl AppDatabase {
     }
 
     pub fn list_media_items(&self) -> DbResult<Vec<MediaItemRecord>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "listing media items",
-        })?;
+        let conn = self.read_snapshot("listing media items")?;
         let sql = format!(
             "{} ORDER BY lower(COALESCE(title, source_path)), media_id",
             super::media_item_select_sql("", "media_items")
@@ -165,9 +161,7 @@ impl AppDatabase {
     }
 
     pub fn library_summary_stats(&self) -> DbResult<LibrarySummaryStatsRecord> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "reading library summary stats",
-        })?;
+        let conn = self.read_snapshot("reading library summary stats")?;
         conn.query_row(&library_summary_stats_sql(), [], |row| {
             let total_count = row.get::<_, i64>(0)? as u64;
             let total_size_bytes = row.get::<_, i64>(1)? as u64;
@@ -202,13 +196,8 @@ impl AppDatabase {
 
     pub(crate) fn library_tracks_snapshot(&self) -> DbResult<(String, Vec<TrackFacts>)> {
         let snapshot = {
-            let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-                context: "reading library track snapshot",
-            })?;
-            let tx = conn
-                .unchecked_transaction()
-                .map_err(|source| DbError::sqlite("begin library track snapshot", source))?;
-            Self::library_track_snapshot_on(&tx, None)?
+            let conn = self.read_snapshot("reading library track snapshot")?;
+            Self::library_track_snapshot_on(&conn, None)?
         };
         snapshot.ok_or(DbError::Invariant("missing library catalog snapshot"))
     }
@@ -217,16 +206,11 @@ impl AppDatabase {
         &self,
         known: Option<&str>,
     ) -> DbResult<Option<LibraryCatalogSnapshot>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "reading library catalog",
-        })?;
-        let tx = conn
-            .unchecked_transaction()
-            .map_err(|source| DbError::sqlite("begin library catalog read", source))?;
-        let Some((revision, tracks)) = Self::library_track_snapshot_on(&tx, known)? else {
+        let conn = self.read_snapshot("reading library catalog")?;
+        let Some((revision, tracks)) = Self::library_track_snapshot_on(&conn, known)? else {
             return Ok(None);
         };
-        let roots = Self::library_roots_on(&tx)?;
+        let roots = Self::library_roots_on(&conn)?;
         Ok(Some(LibraryCatalogSnapshot {
             revision,
             tracks,
@@ -292,19 +276,14 @@ impl AppDatabase {
         start: usize,
         end: usize,
     ) -> DbResult<LibraryOrderedPage> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "reading library track view",
-        })?;
-        let tx = conn
-            .unchecked_transaction()
-            .map_err(|source| DbError::sqlite("begin library track view read", source))?;
+        let conn = self.read_snapshot("reading library track view")?;
         let mut cache = self
             .library_summary_cache
             .lock()
             .map_err(|_| DbError::LockPoisoned {
                 context: "reading library summary cache",
             })?;
-        let revision: i64 = tx
+        let revision: i64 = conn
             .query_row(
                 "SELECT revision FROM catalog_revision WHERE id = 1",
                 [],
@@ -314,7 +293,7 @@ impl AppDatabase {
         let summary = match cache.as_ref() {
             Some(cached) if cached.catalog_revision == revision => Arc::clone(&cached.summary),
             _ => {
-                let cached = Arc::new(Self::library_page_summary_on(&tx, revision)?);
+                let cached = Arc::new(Self::library_page_summary_on(&conn, revision)?);
                 let summary = Arc::clone(&cached.summary);
                 *cache = Some(cached);
                 summary
@@ -322,7 +301,7 @@ impl AppDatabase {
         };
         let limit = i64::try_from(end.saturating_sub(start)).unwrap_or(i64::MAX);
         let offset = i64::try_from(start).unwrap_or(i64::MAX);
-        let tracks = Self::library_tracks_on(&tx, Some((limit, offset)))?;
+        let tracks = Self::library_tracks_on(&conn, Some((limit, offset)))?;
         Ok(LibraryOrderedPage { summary, tracks })
     }
 
@@ -330,9 +309,7 @@ impl AppDatabase {
         &self,
         track_key: i64,
     ) -> DbResult<Option<LibraryTrackDetailRecord>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "reading library track detail",
-        })?;
+        let conn = self.read_snapshot("reading library track detail")?;
         let sql = format!(
             "{} WHERE rowid = ?1 AND EXISTS (
             SELECT 1
@@ -352,9 +329,7 @@ impl AppDatabase {
     }
 
     pub fn media_id_for_track_key(&self, track_key: i64) -> DbResult<Option<String>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "reading media id for library track",
-        })?;
+        let conn = self.read_snapshot("reading media id for library track")?;
         conn.query_row(
             r#"
             SELECT media_id
@@ -378,9 +353,7 @@ impl AppDatabase {
         &self,
         media_ids: &[String],
     ) -> DbResult<Vec<(String, String)>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "reading library source paths",
-        })?;
+        let conn = self.read_snapshot("reading library source paths")?;
         let mut path_by_media_id = HashMap::with_capacity(media_ids.len());
         for chunk in media_ids.chunks(500) {
             if chunk.is_empty() {
@@ -417,7 +390,7 @@ impl AppDatabase {
             .collect())
     }
 
-    pub fn delete_media_items(&self, media_ids: &[String]) -> Result<u64, String> {
+    pub fn delete_media_items(&self, media_ids: &[String]) -> DbResult<u64> {
         Ok(self
             .delete_media_items_with_cleanup_report(media_ids)?
             .removed_media_count)
@@ -426,16 +399,16 @@ impl AppDatabase {
     pub fn delete_media_items_with_cleanup_report(
         &self,
         media_ids: &[String],
-    ) -> Result<super::LibraryCleanupReport, String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> DbResult<super::LibraryCleanupReport> {
+        let mut conn = self.connection("deleting library media")?;
         let tx = conn
             .transaction()
-            .map_err(|e| format!("Failed to start complete media delete transaction: {}", e))?;
+            .map_err(|error| DbError::sqlite("start library media deletion", error))?;
         let targets = resolve_cleanup_targets_for_media_ids_tx(&tx, media_ids)?;
         let report = cleanup_media_targets_tx(&tx, &targets)?;
 
         tx.commit()
-            .map_err(|e| format!("Failed to commit complete media delete transaction: {}", e))?;
+            .map_err(|error| DbError::sqlite("commit library media deletion", error))?;
         Ok(report)
     }
 }

@@ -1,8 +1,13 @@
+use crate::preferences::PlayerLayout;
 use crate::theme::tokens;
 use crate::{
     assets::{Icon, icon},
-    model::{Playback, TrackPresentation as _, active_line},
-    service_adapter::{Client, Command, state::Snapshot},
+    local_catalog::TrackPresentation as _,
+    lyric_content::active_line,
+    service_adapter::{
+        Client, Command,
+        state::{Playback, Snapshot},
+    },
     theme::*,
 };
 mod ab_loop;
@@ -19,6 +24,8 @@ mod immersive;
 mod lyric_motion;
 mod lyric_text;
 mod lyrics;
+#[cfg(windows)]
+mod motion_cover;
 mod offset;
 mod output_info;
 mod sleep_timer;
@@ -28,6 +35,7 @@ mod timed_text;
 mod toolbox;
 use crate::track_menu;
 mod transport;
+pub(crate) use transport::repeat_label_key;
 mod volume;
 use crate::controls::{ease, spring_cover, tint};
 use crate::menu::MenuItem;
@@ -44,6 +52,7 @@ enum TransportLayout {
     Bar,
     Compact,
     Full,
+    Apple(full::AppleColumn),
 }
 
 fn delete_target(
@@ -74,6 +83,8 @@ pub struct PlayerView {
     subtitle: Entity<timed_text::TimedText>,
     lyric_view: Entity<lyrics::LyricView>,
     full_visuals: Entity<full::FullVisuals>,
+    #[cfg(windows)]
+    motion_cover: Entity<motion_cover::MotionCover>,
     spectrum: Entity<spectrum::Spectrum>,
     compact: bool,
     _bounds: Subscription,
@@ -86,7 +97,6 @@ pub struct PlayerView {
     _images: Subscription,
     ink: u32,
     pure: bool,
-    bar_hovered: bool,
     immersive: Entity<immersive::Mode>,
     _immersive: Subscription,
     focus: FocusHandle,
@@ -101,7 +111,7 @@ pub struct PlayerView {
     full_hovered: bool,
     offset: Entity<offset::OffsetControl>,
     copy_lyrics: Entity<copy_lyrics::CopyLyrics>,
-    playlist_picker: Entity<crate::playlist_picker::PlaylistPicker>,
+    playlist_picker: Option<Entity<crate::playlist_picker::PlaylistPicker>>,
     comments: Entity<comments::CommentsDialog>,
     delete_target: Option<(String, String)>,
     delete_restore: crate::modal::FocusRestore,
@@ -155,18 +165,20 @@ mod delete_target_tests {
 }
 
 impl PlayerView {
-    #[cfg(all(windows, feature = "native-probe"))]
-    pub(crate) fn probe_surfaces(&self) -> (bool, bool) {
-        (self.full && self.full_visible, self.queue)
-    }
-
-    #[cfg(feature = "native-probe")]
-    pub(crate) fn probe_speed(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if open {
-            self.toolbox.open(toolbox::Tool::Speed, window, cx);
-        } else {
-            self.toolbox.dismiss(window, cx);
-        }
+    fn add_to_playlist(
+        &mut self,
+        ids: Vec<crate::selection::TrackRef>,
+        user: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picker = self.playlist_picker.get_or_insert_with(|| {
+            cx.new(|cx| {
+                crate::playlist_picker::PlaylistPicker::new(self.client.clone(), window, cx)
+            })
+        });
+        picker.update(cx, |picker, cx| picker.open(ids, user, window, cx));
+        cx.notify();
     }
 
     pub fn dismiss_toolbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -235,7 +247,8 @@ impl PlayerView {
             move |confirmed, window, cx| {
                 let _ = view.update(cx, |this, cx| {
                     let target = this.delete_target.take();
-                    this.delete_restore.restore(window, cx);
+                    this.delete_restore
+                        .restore_if_owned_by(&this.focus, window, cx);
                     if confirmed
                         && this.delete_work.is_none()
                         && let Some((media_id, title)) = target
@@ -276,8 +289,6 @@ impl PlayerView {
     ) -> Self {
         let offset = cx.new(|cx| offset::OffsetControl::new(window, cx));
         let copy_lyrics = cx.new(copy_lyrics::CopyLyrics::new);
-        let playlist_picker =
-            cx.new(|cx| crate::playlist_picker::PlaylistPicker::new(client.clone(), window, cx));
         let comments = cx.new(|cx| comments::CommentsDialog::new(client.clone(), cx));
         let toolbox = toolbox::Toolbox::new(client.clone(), window, cx);
         let offset_subscription = cx.observe(&offset, |_, _, cx| cx.notify());
@@ -347,7 +358,6 @@ impl PlayerView {
             if !visible {
                 this.full_visible = false;
                 this.full_visuals.update(cx, |view, cx| view.clear(cx));
-                this.bar_hovered = false;
                 this.full_hovered = false;
             } else if this.full {
                 this.full_visible = true;
@@ -360,7 +370,10 @@ impl PlayerView {
             }
         });
         let updates = client.updates.subscribe(
-            crate::updates::PLAYBACK | crate::updates::CATALOG | crate::updates::ARTWORK,
+            crate::updates::PLAYBACK
+                | crate::updates::CATALOG
+                | crate::updates::ARTWORK
+                | crate::updates::LYRICS,
         );
         let updates_task = crate::updates::observe(updates, cx, Self::read_updates);
         let bar_transport =
@@ -388,17 +401,17 @@ impl PlayerView {
             _ab_open: ab_open,
             subtitle,
             lyric_view,
+            #[cfg(windows)]
+            motion_cover: cx.new(motion_cover::MotionCover::new),
             full_visuals: cx.new(|_| full::FullVisuals::default()),
             spectrum: cx.new(|cx| spectrum::Spectrum::new(&client, window, cx)),
             compact: compact_layout(window.viewport_size().width.into()),
             _bounds: cx.observe_window_bounds(window, |this, window, cx| {
                 this.viewport_size = window.viewport_size();
                 let compact = compact_layout(window.viewport_size().width.into());
-                if compact != this.compact {
-                    this.compact = compact;
-                    this.sync_controls(cx);
-                    cx.notify();
-                }
+                this.compact = compact;
+                this.sync_controls(cx);
+                cx.notify();
                 this.sync_background(cx);
             }),
             _theme: cx.observe_global::<crate::theme::Colors>(|this, cx| this.sync_controls(cx)),
@@ -410,7 +423,6 @@ impl PlayerView {
             _images: image_updates,
             ink: tokens::player::FALLBACK_INK,
             pure: false,
-            bar_hovered: false,
             immersive,
             _immersive: immersive_subscription,
             focus: cx.focus_handle(),
@@ -424,7 +436,7 @@ impl PlayerView {
             full_hovered: false,
             offset,
             copy_lyrics,
-            playlist_picker,
+            playlist_picker: None,
             comments,
             delete_target: None,
             delete_restore: crate::modal::FocusRestore::default(),
@@ -454,7 +466,8 @@ impl PlayerView {
         let library_changed = !Arc::ptr_eq(&next.catalog.library, &self.snapshot.catalog.library);
         let mut changed = (playback_changed
             && !same_presentation(&self.snapshot.playback, &next.playback))
-            || (library_changed && current_quality(&next) != current_quality(&self.snapshot));
+            || self.snapshot.lyrics.revision != next.lyrics.revision
+            || (library_changed && known_quality(&next) != known_quality(&self.snapshot));
         self.snapshot = next;
         let art = &self.snapshot.artwork;
         if art.revision != self.images.read(cx).revision() {
@@ -466,6 +479,10 @@ impl PlayerView {
             });
             changed = true;
         }
+        if changed {
+            #[cfg(windows)]
+            self.sync_motion_cover(cx);
+        }
         if playback_changed {
             self.sync_spectrum(cx);
         }
@@ -476,7 +493,6 @@ impl PlayerView {
     fn reset_immersive(&mut self, cx: &mut Context<Self>) {
         let enabled = self.full
             && self.visible
-            && !self.bar_hovered
             && cx
                 .global::<crate::preferences::Preferences>()
                 .auto_immersive;
@@ -527,7 +543,6 @@ impl PlayerView {
             self.full_visuals.update(cx, |view, cx| view.clear(cx));
         }
         self.immersive.update(cx, |mode, cx| mode.reveal(cx));
-        self.bar_hovered = false;
         self.reset_immersive(cx);
         self.sync_controls(cx);
         cx.notify();
@@ -545,10 +560,39 @@ impl PlayerView {
         self.sync_controls(cx);
         cx.notify();
     }
+    #[cfg(windows)]
+    fn sync_motion_cover(&self, cx: &mut Context<Self>) {
+        use sumi_application::application::assets::motion::{MotionCoverSource, MotionTrack};
+        let p = cx.global::<crate::preferences::Preferences>();
+        let playback = &self.snapshot.playback;
+        let eligible = self.visible
+            && self.full
+            && !p.reduce_motion
+            && playback.file_path.is_some()
+            && matches!(p.player_layout, PlayerLayout::Classic | PlayerLayout::Apple)
+            && p.motion_cover_source != MotionCoverSource::Off;
+        let selection = eligible.then(|| {
+            (
+                p.motion_cover_source,
+                MotionTrack {
+                    id: playback.track_id,
+                    title: playback.title.clone(),
+                    artist: playback.artist.clone(),
+                    album: playback.album.clone(),
+                    duration_secs: playback.duration.round() as u32,
+                },
+            )
+        });
+        self.motion_cover.update(cx, |motion, cx| {
+            motion.configure(selection, playback.playing, &self.client.services, cx)
+        });
+    }
     fn sync_background(&mut self, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        self.sync_motion_cover(cx);
         let (fullscreen_cover, uses_background) = {
             let preferences = cx.global::<crate::preferences::Preferences>();
-            let fullscreen_cover = preferences.fullscreen_cover;
+            let fullscreen_cover = preferences.player_layout == PlayerLayout::FullCover;
             (
                 fullscreen_cover,
                 preferences.player_background == crate::preferences::PlayerBackground::Blur
@@ -609,8 +653,21 @@ impl PlayerView {
                 cx,
             )
         });
+        let apple =
+            cx.global::<crate::preferences::Preferences>().player_layout == PlayerLayout::Apple;
         self.full_transport.update(cx, |view, cx| {
-            view.configure(TransportLayout::Full, self.ink, cx)
+            view.configure(
+                if apple {
+                    TransportLayout::Apple(full::AppleColumn::new(
+                        self.viewport_size.width.into(),
+                        self.viewport_size.height.into(),
+                    ))
+                } else {
+                    TransportLayout::Full
+                },
+                self.ink,
+                cx,
+            )
         });
         self.heading
             .update(cx, |view, cx| view.configure(compact, colors.accent, cx));
@@ -621,7 +678,13 @@ impl PlayerView {
         self.volume.update(cx, |control, cx| {
             control.configure(
                 if self.full { self.ink } else { colors.accent },
-                self.full,
+                if !self.full {
+                    volume::Presentation::Bar
+                } else if apple {
+                    volume::Presentation::Inline
+                } else {
+                    volume::Presentation::Full
+                },
                 self.visible,
                 cx,
             )
@@ -655,6 +718,9 @@ impl PlayerView {
             TransportLayout::Bar => (&self.bar_transport, 244., 44.),
             TransportLayout::Compact => (&self.bar_transport, 176., 40.),
             TransportLayout::Full => (&self.full_transport, 232., 40.),
+            TransportLayout::Apple(column) => {
+                (&self.full_transport, column.width, column.button_size())
+            }
         };
         view.clone()
             .cached(
@@ -708,85 +774,73 @@ impl PlayerView {
                     )
                     .on_click(|_, _, cx| crate::desktop_lyrics::toggle(cx)),
             )
-            .child(
-                button("queue", "account.play_queue", Icon::ListMusic)
-                    .fill(if self.queue { 0.08 } else { 0. })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.set_queue(!this.queue, window, cx);
-                    })),
-            )
+            .child(self.queue_button(
+                button("queue", "account.play_queue", Icon::ListMusic).fill(if self.queue {
+                    0.08
+                } else {
+                    0.
+                }),
+                cx,
+            ))
             .child(
                 button("more-controls", "assets.more_controls", Icon::MoreVertical)
                     .dropdown_menu({
                         let owner = cx.entity().downgrade();
                         move |menu, _, _| {
-                            let output = owner.clone();
-                            let equalizer = owner.clone();
-                            let speed = owner.clone();
-                            let ab_loop = owner.clone();
-                            let sleep_timer = owner.clone();
-                            menu.when(full, |menu| menu.cover(ink))
-                                .item(
-                                    MenuItem::new(crate::tr!("assets.output_information"))
-                                        .icon(Icon::AudioWaveform)
-                                        .on_click(move |_, window, cx| {
-                                            let _ = output.update(cx, |this, cx| {
-                                                this.toolbox.open(
-                                                    toolbox::Tool::Output,
-                                                    window,
-                                                    cx,
-                                                );
-                                            });
-                                        }),
-                                )
-                                .item(
-                                    MenuItem::new(crate::tr!("assets.equalizer"))
-                                        .icon(Icon::SlidersHorizontal)
-                                        .on_click(move |_, window, cx| {
-                                            let _ = equalizer.update(cx, |this, cx| {
-                                                this.toolbox.open(
-                                                    toolbox::Tool::Equalizer,
-                                                    window,
-                                                    cx,
-                                                );
-                                            });
-                                        }),
-                                )
-                                .item(
-                                    MenuItem::new(crate::tr!("speed.title"))
-                                        .icon(Icon::SlidersHorizontal)
-                                        .on_click(move |_, window, cx| {
-                                            let _ = speed.update(cx, |this, cx| {
-                                                this.toolbox.open(toolbox::Tool::Speed, window, cx)
-                                            });
-                                        }),
-                                )
-                                .item(
-                                    MenuItem::new(crate::tr!("player.a_b_loop"))
-                                        .icon(Icon::Repeat2)
-                                        .on_click(move |_, window, cx| {
-                                            let _ = ab_loop.update(cx, |this, cx| {
-                                                this.open_ab_loop(window, cx);
-                                            });
-                                        }),
-                                )
-                                .item(
-                                    MenuItem::new(crate::tr!("player.sleep_timer"))
-                                        .icon(Icon::Clock)
-                                        .on_click(move |_, window, cx| {
-                                            let _ = sleep_timer.update(cx, |this, cx| {
-                                                this.toolbox.open(
-                                                    toolbox::Tool::SleepTimer,
-                                                    window,
-                                                    cx,
-                                                );
-                                            });
-                                        }),
-                                )
+                            Self::utility_menu(menu.when(full, |menu| menu.cover(ink)), &owner)
                         }
                     })
                     .anchor(Anchor::BottomRight),
             )
+    }
+    fn queue_button(
+        &self,
+        button: crate::controls::ActionButton,
+        cx: &mut Context<Self>,
+    ) -> crate::controls::ActionButton {
+        button.on_click(cx.listener(|this, _, window, cx| this.set_queue(!this.queue, window, cx)))
+    }
+
+    fn utility_menu(mut menu: crate::menu::Menu, owner: &WeakEntity<Self>) -> crate::menu::Menu {
+        for (label, icon, tool) in [
+            (
+                crate::tr!("assets.output_information"),
+                Icon::AudioWaveform,
+                toolbox::Tool::Output,
+            ),
+            (
+                crate::tr!("assets.equalizer"),
+                Icon::SlidersHorizontal,
+                toolbox::Tool::Equalizer,
+            ),
+            (
+                crate::tr!("speed.title"),
+                Icon::SlidersHorizontal,
+                toolbox::Tool::Speed,
+            ),
+            (
+                crate::tr!("player.a_b_loop"),
+                Icon::Repeat2,
+                toolbox::Tool::AbLoop,
+            ),
+            (
+                crate::tr!("player.sleep_timer"),
+                Icon::Clock,
+                toolbox::Tool::SleepTimer,
+            ),
+        ] {
+            let owner = owner.clone();
+            menu = menu.item(
+                MenuItem::new(label)
+                    .icon(icon)
+                    .on_click(move |_, window, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            this.toolbox.open(tool.clone(), window, cx);
+                        });
+                    }),
+            );
+        }
+        menu
     }
 }
 
@@ -844,15 +898,15 @@ impl Render for PlayerView {
             .child(self.queue_view.clone())
             .child(self.copy_lyrics.clone())
             .children(self.toolbox.elements())
-            .child(self.playlist_picker.clone())
+            .children(self.playlist_picker.clone())
             .child(self.comments.clone())
             .child(self.delete_confirmation(cx))
     }
 }
 
-fn current_quality(snapshot: &Snapshot) -> &'static str {
+fn known_quality(snapshot: &Snapshot) -> Option<&'static str> {
     if snapshot.playback.track_id.is_some() {
-        return "—";
+        return None;
     }
     snapshot
         .playback
@@ -861,7 +915,6 @@ fn current_quality(snapshot: &Snapshot) -> &'static str {
         .and_then(|id| snapshot.catalog.collections.media_indices.get(id))
         .and_then(|&index| snapshot.catalog.library.tracks.get(index))
         .and_then(|track| track.quality())
-        .unwrap_or("SQ")
 }
 
 // Clock corrections and seek identity belong to the timed leaves; stable chrome
@@ -887,8 +940,8 @@ pub(crate) fn same_presentation(a: &Playback, b: &Playback) -> bool {
 #[cfg(test)]
 mod clock_tests {
     use super::same_presentation;
-    use crate::model::Playback;
     use crate::selection::TrackRef;
+    use crate::service_adapter::state::Playback;
     #[test]
     fn position_corrections_do_not_rebuild_stable_player_fields() {
         let first = Playback::default();
@@ -936,3 +989,6 @@ mod clock_tests {
         assert!(super::full::playlist_target(&playback).is_none());
     }
 }
+
+#[cfg(all(windows, feature = "native-probe"))]
+pub(crate) mod probe;

@@ -4,9 +4,9 @@ use crate::{
     application::{AppOptions, AppRuntime, AppServices},
     TrackId,
 };
-use ncm_api_rs::{ApiResponse, NcmError};
 use serde_json::json;
 use std::time::Duration;
+use sumi_ncm_api::{NcmApiError, NcmApiResponse};
 
 fn account(app: &AppServices, id: i64) -> u64 {
     app.accounts()
@@ -34,8 +34,8 @@ fn request(revision: u64) -> CloudMatchRequest {
     }
 }
 
-fn response(body: serde_json::Value) -> ApiResponse {
-    ApiResponse {
+fn response(body: serde_json::Value) -> NcmApiResponse {
+    NcmApiResponse {
         status: 200,
         body,
         cookie: vec![],
@@ -67,6 +67,7 @@ fn match_checks_business_response_and_publishes_only_confirmed_success() {
         let before = app.subscribe().unwrap().initial.providers;
         let result = app
             .ncm()
+            .0
             .perform(true, move |context| async move {
                 match_with(&context, request(revision), |query| async move {
                     assert_eq!(query.params["uid"], "7");
@@ -118,6 +119,7 @@ fn invalid_or_replaced_account_never_dispatches_match() {
     ] {
         let result = app
             .ncm()
+            .0
             .perform(true, move |context| async move {
                 match_with(
                     &context,
@@ -142,6 +144,7 @@ fn invalid_or_replaced_account_never_dispatches_match() {
     account(&app, 7);
     let result = app
         .ncm()
+        .0
         .perform(true, move |context| async move {
             match_with(&context, request(revision), |_| async {
                 panic!("old dialog reached provider")
@@ -166,6 +169,7 @@ fn held_match_success_and_failure_cannot_publish_after_account_round_trip() {
         let before = app.subscribe().unwrap().initial.providers;
         let pending = app
             .ncm()
+            .0
             .perform(true, move |context| async move {
                 match_with(&context, request(revision), |_| async move {
                     entered.send(()).unwrap();
@@ -173,9 +177,10 @@ fn held_match_success_and_failure_cannot_publish_after_account_round_trip() {
                     if success {
                         Ok(response(json!({"code":200})))
                     } else {
-                        Err(NcmError::Api {
-                            code: 403,
-                            msg: "held rejection".into(),
+                        Err(NcmApiError::Api {
+                            http_status: 200,
+                            api_code: Some(403),
+                            message: "held rejection".into(),
                         })
                     }
                 })
@@ -205,6 +210,7 @@ fn account_change_after_capture_rejects_before_dispatch() {
     let (release, wait) = tokio::sync::oneshot::channel();
     let pending = app
         .ncm()
+        .0
         .perform(true, move |context| async move {
             entered.send(()).unwrap();
             wait.await.unwrap();

@@ -2,7 +2,7 @@
 use crate::{
     actions::{self, Action},
     controls::{self, ActionButton},
-    modal::Presentation,
+    modal::{FocusRestore, Presentation},
     preferences::{self, CloseAction, Preferences},
 };
 use gpui_kit::{
@@ -15,7 +15,7 @@ pub struct CloseDialog {
     choice: CloseAction,
     remember: bool,
     focus: FocusHandle,
-    restore_focus: Option<FocusHandle>,
+    restore_focus: FocusRestore,
 }
 
 impl CloseDialog {
@@ -25,7 +25,7 @@ impl CloseDialog {
             choice: CloseAction::default(),
             remember: false,
             focus: cx.focus_handle(),
-            restore_focus: None,
+            restore_focus: FocusRestore::default(),
         }
     }
 
@@ -35,7 +35,7 @@ impl CloseDialog {
         }
         self.choice = cx.global::<Preferences>().close_action;
         self.remember = false;
-        self.restore_focus = window.focused(cx);
+        self.restore_focus.capture(window, cx);
         self.open = true;
         self.focus.focus(window, cx);
         cx.notify();
@@ -46,9 +46,8 @@ impl CloseDialog {
             return;
         }
         self.open = false;
-        if let Some(focus) = self.restore_focus.take() {
-            focus.focus(window, cx);
-        }
+        self.restore_focus
+            .restore_if_owned_by(&self.focus, window, cx);
         if confirm {
             if self.remember {
                 preferences::change(cx, |preferences| {

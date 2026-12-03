@@ -431,7 +431,7 @@ fn roots(directories: &[String]) -> Result<Vec<PathBuf>, AppError> {
     let mut roots = Vec::new();
     for dir in directories {
         let dir = dir.trim();
-        if dir.is_empty() || crate::application::analysis::library_root::is_http_url(dir) {
+        if dir.is_empty() || crate::source_policy::looks_like_http_url(dir) {
             continue;
         }
         if dir.len() > 4096 {

@@ -1,6 +1,9 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
+use sumi_application::processor::PeakLimiter;
+use sumi_bench::bench_gate;
+
 const CHANNELS: usize = 2;
 const SAMPLE_RATE: u32 = 48_000;
 const THRESHOLD_DB: f64 = -1.0;
@@ -10,7 +13,13 @@ const RELEASE_MS: f64 = 100.0;
 fn main() {
     let args = std::env::args().collect::<Vec<_>>();
     let quick = args.iter().any(|arg| arg == "--quick");
-    let enforce = args.iter().any(|arg| arg == "--enforce");
+    let bench_args = bench_gate::parse_report_check_args_or_exit(&args);
+    let candidate_regression_check = bench_args.candidate_regression_check;
+    if bench_args.gate_self_test {
+        bench_gate::gate_self_test().expect("gate self-test failed");
+        println!("bench_gate self_test=passed");
+        return;
+    }
 
     let frames = if quick { 12_000 } else { 96_000 };
     let iterations = if quick { 12 } else { 80 };
@@ -19,15 +28,19 @@ fn main() {
     let report = benchmark_limiter(&corpus, iterations);
     println!("audio_limiter_perf frames={frames} iterations={iterations}");
     println!(
-        "limiter monotonic={:.3} ns/sample legacy_scan={:.3} ns/sample speedup={:.2}x monotonic_peak={:.6} legacy_peak={:.6}",
+        "limiter local_candidate_monotonic={:.3} ns/sample local_reference_legacy_scan={:.3} ns/sample candidate_speedup={:.2}x candidate_peak={:.6} reference_peak={:.6}",
         report.monotonic_ns_per_sample,
         report.legacy_ns_per_sample,
         report.speedup,
         report.monotonic_peak,
         report.legacy_peak,
     );
+    println!(
+        "limiter production_default_true_peak={:.3} ns/sample production_peak={:.6}",
+        report.production_ns_per_sample, report.production_peak,
+    );
 
-    if enforce {
+    if candidate_regression_check {
         assert!(
             report.speedup >= 2.0,
             "limiter monotonic queue speedup below 2x: {:.2}x",
@@ -40,9 +53,11 @@ fn main() {
 struct LimiterReport {
     monotonic_ns_per_sample: f64,
     legacy_ns_per_sample: f64,
+    production_ns_per_sample: f64,
     speedup: f64,
     monotonic_peak: f64,
     legacy_peak: f64,
+    production_peak: f64,
 }
 
 fn benchmark_limiter(corpus: &[f64], iterations: usize) -> LimiterReport {
@@ -60,6 +75,14 @@ fn benchmark_limiter(corpus: &[f64], iterations: usize) -> LimiterReport {
         LOOKAHEAD_MS,
         RELEASE_MS,
     );
+    let mut production = PeakLimiter::new(
+        CHANNELS,
+        SAMPLE_RATE,
+        THRESHOLD_DB,
+        LOOKAHEAD_MS,
+        RELEASE_MS,
+    )
+    .expect("valid production limiter parameters");
 
     assert_outputs_match(&mut monotonic, &mut legacy, corpus);
 
@@ -81,6 +104,17 @@ fn benchmark_limiter(corpus: &[f64], iterations: usize) -> LimiterReport {
         },
         iterations,
     );
+    let production_duration = measure(
+        || {
+            let mut buffer = corpus.to_vec();
+            production.reset();
+            production
+                .process(black_box(&mut buffer), CHANNELS)
+                .expect("stereo corpus matches production limiter configuration");
+            black_box(max_abs(&buffer))
+        },
+        iterations,
+    );
 
     let samples = corpus.len() * iterations;
     let monotonic_ns_per_sample = nanos_per_unit(monotonic_duration, samples);
@@ -88,17 +122,24 @@ fn benchmark_limiter(corpus: &[f64], iterations: usize) -> LimiterReport {
 
     let mut monotonic_buffer = corpus.to_vec();
     let mut legacy_buffer = corpus.to_vec();
+    let mut production_buffer = corpus.to_vec();
     monotonic.reset();
     legacy.reset();
+    production.reset();
     monotonic.process(&mut monotonic_buffer);
     legacy.process(&mut legacy_buffer);
+    production
+        .process(&mut production_buffer, CHANNELS)
+        .expect("stereo corpus matches production limiter configuration");
 
     LimiterReport {
         monotonic_ns_per_sample,
         legacy_ns_per_sample,
+        production_ns_per_sample: nanos_per_unit(production_duration, samples),
         speedup: legacy_ns_per_sample / monotonic_ns_per_sample,
         monotonic_peak: max_abs(&monotonic_buffer),
         legacy_peak: max_abs(&legacy_buffer),
+        production_peak: max_abs(&production_buffer),
     }
 }
 

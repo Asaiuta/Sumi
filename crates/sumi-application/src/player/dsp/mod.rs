@@ -9,7 +9,7 @@ use crate::processor::{
     ProcessBuffers, ProcessError, ProcessProgress, StreamingProcessor,
 };
 use std::sync::{
-    atomic::{AtomicBool, AtomicU32, Ordering},
+    atomic::{AtomicBool, Ordering},
     Arc,
 };
 
@@ -40,8 +40,7 @@ pub(super) struct EqTransitionRequest {
 ///
 /// So the app tracks liveness itself. This wrapper owns the real convolver
 /// consumer, so it is moved, parked, and dropped exactly with it — including
-/// when the audio thread swaps a chain out and `RetiredAudioResource::Chain`
-/// frees it on the control thread. Its `Drop` clears the shared flag, which is
+/// with the owning DSP context. Its `Drop` clears the shared flag, which is
 /// the only signal [`LockfreeDspContext`] prunes on. Every trait method
 /// delegates unchanged and `name()` still reports `"Convolver"`, so the chain's
 /// stage identity and canonical order are unaffected.
@@ -110,7 +109,6 @@ struct RegisteredConvolver {
     chain_alive: Arc<AtomicBool>,
     eq_gate: Arc<EqGate>,
     pending_eq: Option<PendingEq>,
-    fir_active: bool,
 }
 
 impl RegisteredConvolver {
@@ -180,7 +178,7 @@ pub struct LockfreeDspContext {
     /// Control handles of every live `ConvolverProcessor` built for this context
     /// (main chain, WASAPI chain, fallback chains, rebuilds). The core owns the
     /// wait-free publish/adopt/retire hand-off; the publisher clones the handle
-    /// per chain, publishes merged kernels into every live control, and reclaims
+    /// per chain, publishes FIR EQ kernels into every live control, and reclaims
     /// retired kernels here so the audio thread never frees one. An entry is
     /// removed only after its owning chain has actually been dropped, tracked by
     /// [`TrackedConvolverProcessor`] rather than by probing core state. Only
@@ -192,19 +190,9 @@ pub struct LockfreeDspContext {
     /// Control-plane enabled state mirrored onto every new control handle.
     convolver_enabled: AtomicBool,
 
-    /// Sample rate of the currently published kernel domain, so a chain built
-    /// later can be seeded with the same kernel. Zero means no kernel.
-    convolver_published_rate_hz: AtomicU32,
-
-    /// IR kernel sources — only accessed from non-realtime command handling path.
-    /// Protected by Mutex because they are only read/written from the audio thread's
-    /// command processing loop (not from the audio callback itself).
-    external_ir_kernel: parking_lot::Mutex<Option<(Vec<f64>, usize)>>,
+    /// Current FIR EQ kernel, retained to seed chains built after publication.
+    /// Only accessed from control-side registration and command handling.
     fir_ir_kernel: parking_lot::Mutex<Option<(Vec<f64>, usize)>>,
-
-    /// Merged interleaved IR kept so a chain built after publication can adopt
-    /// the same kernel. Only touched from non-realtime paths.
-    merged_ir_kernel: parking_lot::Mutex<Option<(Vec<f64>, usize)>>,
 }
 
 impl LockfreeDspContext {
@@ -224,10 +212,7 @@ impl LockfreeDspContext {
             convolver_controls: parking_lot::Mutex::new(Vec::new()),
             eq_transition: parking_lot::Mutex::new(EqTransition::default()),
             convolver_enabled: AtomicBool::new(false),
-            convolver_published_rate_hz: AtomicU32::new(0),
-            external_ir_kernel: parking_lot::Mutex::new(None),
             fir_ir_kernel: parking_lot::Mutex::new(None),
-            merged_ir_kernel: parking_lot::Mutex::new(None),
         }
     }
 
@@ -244,17 +229,16 @@ impl LockfreeDspContext {
             chain_alive,
             eq_gate,
         } = registration;
-        let fir = self.fir_ir_kernel.lock().is_some();
-        let merged = self.merged_ir_kernel.lock().clone();
+        let source = self.fir_ir_kernel.lock().clone();
+        let fir = source.is_some();
         let mut entry = RegisteredConvolver {
             control,
             sample_rate_hz,
             chain_alive,
             eq_gate,
             pending_eq: None,
-            fir_active: false,
         };
-        let kernel = merged
+        let kernel = source
             .as_ref()
             .map(|(ir, channels)| FFTConvolver::new(ir, *channels))
             .transpose()
@@ -271,11 +255,7 @@ impl LockfreeDspContext {
                     }
                 }
             }
-            Ok(Some(kernel)) => match entry.control.publish_at_rate(kernel, sample_rate_hz) {
-                Ok(_) => entry.control.set_enabled(true),
-                Err(error) => log::warn!("Failed to seed convolver kernel for new chain: {error}"),
-            },
-            Ok(None) => entry.control.set_enabled(false),
+            Ok(_) => entry.control.set_enabled(false),
             Err(error) => {
                 // Fail closed if a required FIR seed cannot be constructed.
                 entry.eq_gate.hold(transition.epoch.max(1));
@@ -298,29 +278,13 @@ impl LockfreeDspContext {
     /// registration/maintenance are serialized by `eq_transition`, never RT.
     fn replace_convolver_plan(
         &self,
-        external: Option<(Vec<f64>, usize)>,
         fir: Option<(Vec<f64>, usize)>,
         transition: &mut EqTransition,
-        receipt: bool,
     ) -> Result<(), String> {
-        let merged = match (&external, &fir) {
-            (None, None) => None,
-            (Some(ir), None) | (None, Some(ir)) => Some(ir.clone()),
-            (Some((external, channels)), Some((fir, fir_channels))) => {
-                if channels != fir_channels {
-                    return Err(format!("Cannot merge kernels with different channels: external={channels}, fir={fir_channels}"));
-                }
-                Some((
-                    convolve_interleaved_ir(external, fir, *channels)?,
-                    *channels,
-                ))
-            }
-        };
         let mut controls = self.convolver_controls.lock();
         Self::prune_convolvers(&mut controls);
         let build = || {
-            merged
-                .as_ref()
+            fir.as_ref()
                 .map(|(ir, channels)| FFTConvolver::new(ir, *channels))
                 .transpose()
                 .map_err(|error| format!("Build convolver kernel: {error}"))
@@ -344,40 +308,15 @@ impl LockfreeDspContext {
         transition.fast_poll_until =
             Some(std::time::Instant::now() + std::time::Duration::from_millis(100));
         let has_fir = fir.is_some();
-        *self.external_ir_kernel.lock() = external;
         *self.fir_ir_kernel.lock() = fir;
-        *self.merged_ir_kernel.lock() = merged.clone();
-        self.convolver_enabled
-            .store(merged.is_some(), Ordering::Release);
-        self.convolver_published_rate_hz.store(
-            if merged.is_some() {
-                controls.last().map_or(0, |entry| entry.sample_rate_hz)
-            } else {
-                0
-            },
-            Ordering::Release,
-        );
+        self.convolver_enabled.store(has_fir, Ordering::Release);
         for (entry, kernel) in controls.iter_mut().zip(kernels) {
-            if !receipt && !has_fir && !entry.fir_active && entry.pending_eq.is_none() {
-                // External-only edits cannot introduce a second EQ path. Keep
-                // their existing immediate publication semantics.
-                if let Some(kernel) = kernel {
-                    entry
-                        .control
-                        .publish_at_rate(kernel, entry.sample_rate_hz)
-                        .map_err(|e| format!("Publish external kernel: {e}"))?;
-                    entry.control.set_enabled(true);
-                } else {
-                    entry.control.set_enabled(false);
-                }
-            } else {
-                entry.eq_gate.hold(epoch);
-                entry.pending_eq = Some(PendingEq::Hold {
-                    epoch,
-                    kernel,
-                    fir: has_fir,
-                });
-            }
+            entry.eq_gate.hold(epoch);
+            entry.pending_eq = Some(PendingEq::Hold {
+                epoch,
+                kernel,
+                fir: has_fir,
+            });
         }
         Ok(())
     }
@@ -396,9 +335,8 @@ impl LockfreeDspContext {
             preamp_gain,
         } = request;
         let mut transition = self.eq_transition.lock();
-        let external = self.external_ir_kernel.lock().clone();
         let fir = ir_data.map(|ir| (ir, channels));
-        if let Err(error) = self.replace_convolver_plan(external, fir, &mut transition, true) {
+        if let Err(error) = self.replace_convolver_plan(fir, &mut transition) {
             runtime.acknowledge_eq(request_id, Err(error));
             return;
         }
@@ -458,62 +396,6 @@ impl LockfreeDspContext {
                 .is_some_and(|until| std::time::Instant::now() < until)
     }
 
-    /// Load/update external IR convolver (non-realtime path)
-    pub fn set_external_ir_convolver(
-        &self,
-        ir_data: &[f64],
-        channels: usize,
-    ) -> Result<(), String> {
-        if ir_data.is_empty() {
-            return Err("IR data is empty".to_string());
-        }
-        let mut transition = self.eq_transition.lock();
-        let fir = self.fir_ir_kernel.lock().clone();
-        self.replace_convolver_plan(
-            Some((ir_data.to_vec(), channels)),
-            fir,
-            &mut transition,
-            false,
-        )
-    }
-
-    /// Disable and clear external IR convolver
-    pub fn clear_external_ir_convolver(&self) {
-        let mut transition = self.eq_transition.lock();
-        let fir = self.fir_ir_kernel.lock().clone();
-        if let Err(error) = self.replace_convolver_plan(None, fir, &mut transition, false) {
-            log::warn!("Failed to clear external IR: {error}");
-        }
-    }
-
-    /// Load/update FIR convolver (non-realtime path)
-    pub fn set_fir_convolver(&self, ir_data: &[f64], channels: usize) -> Result<(), String> {
-        if ir_data.is_empty() {
-            return Err("FIR data is empty".to_string());
-        }
-        let mut transition = self.eq_transition.lock();
-        let external = self.external_ir_kernel.lock().clone();
-        self.replace_convolver_plan(
-            external,
-            Some((ir_data.to_vec(), channels)),
-            &mut transition,
-            false,
-        )
-    }
-
-    /// Disable and clear FIR convolver
-    pub fn clear_fir_convolver(&self) {
-        if let Err(error) = self.try_clear_fir_convolver() {
-            log::warn!("Failed to clear FIR equalizer: {error}");
-        }
-    }
-
-    pub(super) fn try_clear_fir_convolver(&self) -> Result<(), String> {
-        let mut transition = self.eq_transition.lock();
-        let external = self.external_ir_kernel.lock().clone();
-        self.replace_convolver_plan(external, None, &mut transition, false)
-    }
-
     /// Get parameter references for main thread updates
     pub fn eq_params(&self) -> &Arc<AtomicIirEqParams> {
         &self.eq_params
@@ -554,36 +436,5 @@ impl LockfreeDspContext {
         self.convolver_controls.lock().len()
     }
 }
-fn convolve_interleaved_ir(a: &[f64], b: &[f64], channels: usize) -> Result<Vec<f64>, String> {
-    if channels == 0 {
-        return Err("channels must be > 0".to_string());
-    }
-    if a.is_empty() || b.is_empty() {
-        return Err("IR data must not be empty".to_string());
-    }
-    if !a.len().is_multiple_of(channels) || !b.len().is_multiple_of(channels) {
-        return Err("IR data length is not divisible by channels".to_string());
-    }
-
-    let a_len = a.len() / channels;
-    let b_len = b.len() / channels;
-    let out_len = a_len + b_len - 1;
-    let mut out = vec![0.0; out_len * channels];
-
-    for ch in 0..channels {
-        for i in 0..a_len {
-            let ai = a[i * channels + ch];
-            if ai == 0.0 {
-                continue;
-            }
-            for j in 0..b_len {
-                out[(i + j) * channels + ch] += ai * b[j * channels + ch];
-            }
-        }
-    }
-
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests;

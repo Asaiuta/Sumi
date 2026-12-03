@@ -3,8 +3,7 @@ use super::{
     browse::{self, Kind},
     cloud_page,
     collection::{self, CollectionKind, DetailRoute, PageItems, PageRequest},
-    favorites_page, ncm_id, perform_cancellable_request, perform_request, NcmCatalogService,
-    NcmCloudService, NcmPlaylistService, RequestContext,
+    favorites_page, ncm_id, NcmCatalogService, NcmCloudService, NcmPlaylistService, RequestContext,
 };
 use crate::application::catalog::{
     CatalogEntry, CatalogError, CatalogKind, CatalogPage, CatalogPageRequest, CatalogTrack,
@@ -17,9 +16,9 @@ use crate::{
     },
     TrackId,
 };
-use ncm_api_rs::{ApiResponse, CryptoType, Query, RequestOption};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use sumi_ncm_api::{NcmApiResponse, NcmCrypto, NcmQuery, NcmRequestOptions};
 
 #[derive(Clone, Debug, Default)]
 pub struct SubscriptionCounts {
@@ -42,7 +41,7 @@ pub struct UserPlaylist {
 
 impl NcmCatalogService {
     pub fn hot_search(&self) -> Result<Ticket<Vec<browse::HotWord>>, AppError> {
-        perform_request(&self.0, false, |context| async move {
+        self.0.perform(false, |context| async move {
             browse::hot_words(&checked(
                 context.client.search_hot_detail(&query(&context)).await?,
             )?)
@@ -53,7 +52,7 @@ impl NcmCatalogService {
         &self,
         keywords: String,
     ) -> Result<Ticket<Vec<CatalogEntry>>, AppError> {
-        perform_request(&self.0, false, |context| async move {
+        self.0.perform(false, |context| async move {
             let query = query(&context).param("keywords", keyword(&keywords)?);
             browse::suggestions(&checked(context.client.search_suggest(&query).await?)?)
         })
@@ -65,7 +64,7 @@ impl NcmCatalogService {
         kind: Kind,
         offset: usize,
     ) -> Result<Ticket<browse::Page>, AppError> {
-        perform_request(&self.0, false, move |context| {
+        self.0.perform(false, move |context| {
             search_catalog_request(context, keywords, kind, offset, 50)
         })
     }
@@ -77,7 +76,7 @@ impl NcmCatalogService {
         offset: usize,
         cancel: Cancellation,
     ) -> Result<Ticket<browse::Page>, AppError> {
-        perform_cancellable_request(&self.0, cancel, move |context| {
+        self.0.perform_cancellable(cancel, move |context| {
             search_catalog_request(context, keywords, kind, offset, 50)
         })
     }
@@ -87,63 +86,63 @@ impl NcmCatalogService {
         request: CatalogPageRequest,
         cancel: Cancellation,
     ) -> Result<Ticket<CatalogPage>, AppError> {
-        perform_cancellable_request(&self.0, cancel, move |context| async move {
-            let query = request.query();
-            if query.provider() != Provider::Ncm {
-                return Err(AppError::InvalidInput(
-                    "NCM catalog adapter received a different provider".into(),
-                ));
-            }
-            if query
-                .account_revision()
-                .is_some_and(|revision| revision != context.revision)
-            {
-                return Err(AppError::Conflict(
-                    "NCM account changed before catalog request started".into(),
-                ));
-            }
-            let offset = match request.position() {
-                crate::application::catalog::CatalogPosition::NcmOffset(offset) => {
-                    usize::try_from(offset).map_err(|_| {
-                        AppError::InvalidInput("NCM catalog offset is too large".into())
-                    })?
-                }
-                crate::application::catalog::CatalogPosition::Page(_) => {
+        self.0
+            .perform_cancellable(cancel, move |context| async move {
+                let query = request.query();
+                if query.provider() != Provider::Ncm {
                     return Err(AppError::InvalidInput(
-                        "NCM catalog continuation must use offsets".into(),
+                        "NCM catalog adapter received a different provider".into(),
                     ));
                 }
-            };
-            let kind = match query.kind() {
-                CatalogKind::Track => Kind::Song,
-                CatalogKind::Album => Kind::Album,
-                CatalogKind::Artist => Kind::Artist,
-                CatalogKind::Playlist => Kind::Playlist,
-            };
-            let page = search_catalog_request(
-                context,
-                query.keywords().to_owned(),
-                kind,
-                offset,
-                query.page_size(),
-            )
-            .await?;
-            let raw_item_count = page
-                .next_offset
-                .checked_sub(offset)
-                .ok_or_else(|| AppError::Upstream("NCM search offset moved backwards".into()))?;
-            let entries = page.items;
-            let has_more = page.more;
-            let rejected_count = raw_item_count.saturating_sub(entries.len());
-            let parsed = ParsedCatalogPage::new(entries, raw_item_count, rejected_count, None);
-            request
-                .finish_with_more(parsed, has_more)
-                .map_err(catalog_error_to_app)
-        })
+                if query
+                    .account_revision()
+                    .is_some_and(|revision| revision != context.revision)
+                {
+                    return Err(AppError::Conflict(
+                        "NCM account changed before catalog request started".into(),
+                    ));
+                }
+                let offset = match request.position() {
+                    crate::application::catalog::CatalogPosition::NcmOffset(offset) => {
+                        usize::try_from(offset).map_err(|_| {
+                            AppError::InvalidInput("NCM catalog offset is too large".into())
+                        })?
+                    }
+                    crate::application::catalog::CatalogPosition::Page(_) => {
+                        return Err(AppError::InvalidInput(
+                            "NCM catalog continuation must use offsets".into(),
+                        ));
+                    }
+                };
+                let kind = match query.kind() {
+                    CatalogKind::Track => Kind::Song,
+                    CatalogKind::Album => Kind::Album,
+                    CatalogKind::Artist => Kind::Artist,
+                    CatalogKind::Playlist => Kind::Playlist,
+                };
+                let page = search_catalog_request(
+                    context,
+                    query.keywords().to_owned(),
+                    kind,
+                    offset,
+                    query.page_size(),
+                )
+                .await?;
+                let raw_item_count = page.next_offset.checked_sub(offset).ok_or_else(|| {
+                    AppError::Upstream("NCM search offset moved backwards".into())
+                })?;
+                let entries = page.items;
+                let has_more = page.more;
+                let rejected_count = raw_item_count.saturating_sub(entries.len());
+                let parsed = ParsedCatalogPage::new(entries, raw_item_count, rejected_count, None);
+                request
+                    .finish_with_more(parsed, has_more)
+                    .map_err(catalog_error_to_app)
+            })
     }
 
     pub fn collection(&self, route: DetailRoute) -> Result<Ticket<collection::Detail>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             let query = query(&context).param("id", &positive(route.id)?.to_string());
             let response = match route.kind {
                 CollectionKind::Album => context.client.album(&query).await?,
@@ -176,7 +175,7 @@ impl NcmCatalogService {
         route: DetailRoute,
         request: PageRequest,
     ) -> Result<Ticket<collection::Page>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             collection_page(&context, route, request).await
         })
     }
@@ -186,7 +185,7 @@ impl NcmCatalogService {
         user: u64,
         route: DetailRoute,
     ) -> Result<Ticket<bool>, AppError> {
-        perform_request(&self.0, true, move |context| async move {
+        self.0.perform(true, move |context| async move {
             require_user(&context, user)?;
             let selected = subscribed(&context, route).await?;
             context.commit(|_| Ok(())).await?;
@@ -203,7 +202,7 @@ impl NcmCatalogService {
     }
 
     pub fn subscription_counts(&self, user: u64) -> Result<Ticket<SubscriptionCounts>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             require_user(&context, user)?;
             let value = checked(context.client.user_subcount(&query(&context)).await?)?;
             Ok(SubscriptionCounts {
@@ -223,7 +222,7 @@ impl NcmCatalogService {
         kind: Kind,
         offset: usize,
     ) -> Result<Ticket<favorites_page::Page>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             require_user(&context, user)?;
             let query = query(&context)
                 .param("uid", &user.to_string())
@@ -248,7 +247,7 @@ impl NcmCloudService {
         user: u64,
         offset: usize,
     ) -> Result<Ticket<cloud_page::Page>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             require_user(&context, user)?;
             let query = query(&context)
                 .param("limit", "200")
@@ -262,7 +261,7 @@ impl NcmCloudService {
         user: u64,
         ids: Vec<TrackId>,
     ) -> Result<Ticket<()>, AppError> {
-        perform_request(&self.0, true, move |context| async move {
+        self.0.perform(true, move |context| async move {
             require_user(&context, user)?;
             // The SDK's single-song helper wraps `id` in one array element;
             // passing a comma list there would delete neither requested song.
@@ -273,8 +272,8 @@ impl NcmCloudService {
                     .request(
                         "/api/cloud/del",
                         payload,
-                        RequestOption {
-                            crypto: CryptoType::Weapi,
+                        NcmRequestOptions {
+                            crypto: NcmCrypto::Weapi,
                             cookie: context.cookie.clone(),
                             ..Default::default()
                         },
@@ -286,7 +285,7 @@ impl NcmCloudService {
     }
 
     pub fn account_liked_ids(&self, user: u64) -> Result<Ticket<Vec<TrackId>>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             require_user(&context, user)?;
             let value = checked(
                 context
@@ -313,7 +312,7 @@ impl NcmCloudService {
         id: TrackId,
         liked: bool,
     ) -> Result<Ticket<()>, AppError> {
-        perform_request(&self.0, true, move |context| async move {
+        self.0.perform(true, move |context| async move {
             require_user(&context, user)?;
             let query = query(&context)
                 .param("id", &ncm_id(id)?.to_string())
@@ -331,7 +330,7 @@ impl NcmCatalogService {
         user: u64,
         ids: Vec<TrackId>,
     ) -> Result<Ticket<Vec<CatalogTrack>>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             require_user(&context, user)?;
             let value = checked(
                 context
@@ -354,7 +353,7 @@ impl NcmCatalogService {
 
 impl NcmPlaylistService {
     pub fn account_playlists(&self, user: u64) -> Result<Ticket<Vec<UserPlaylist>>, AppError> {
-        perform_request(&self.0, false, move |context| async move {
+        self.0.perform(false, move |context| async move {
             require_user(&context, user)?;
             let mut output = Vec::new();
             let mut seen = HashSet::new();
@@ -411,7 +410,7 @@ impl NcmPlaylistService {
         name: String,
         private: bool,
     ) -> Result<Ticket<u64>, AppError> {
-        perform_request(&self.0, true, move |context| async move {
+        self.0.perform(true, move |context| async move {
             require_user(&context, user)?;
             let query = query(&context)
                 .param("name", keyword(&name)?)
@@ -431,7 +430,7 @@ impl NcmPlaylistService {
         playlist: u64,
         ids: Vec<TrackId>,
     ) -> Result<Ticket<()>, AppError> {
-        perform_request(&self.0, true, move |context| async move {
+        self.0.perform(true, move |context| async move {
             require_user(&context, user)?;
             let query = query(&context)
                 .param("pid", &positive(playlist)?.to_string())
@@ -449,7 +448,7 @@ impl NcmPlaylistService {
         playlist: u64,
         edit: PlaylistEdit,
     ) -> Result<Ticket<()>, AppError> {
-        perform_request(&self.0, true, move |context| async move {
+        self.0.perform(true, move |context| async move {
             let data = &context;
             edit_playlist_with(
                 &context,
@@ -511,10 +510,10 @@ async fn edit_playlist_with<D, DF, M, MF>(
     mutate: M,
 ) -> Result<(), AppError>
 where
-    D: FnOnce(Query) -> DF,
-    DF: std::future::Future<Output = Result<ApiResponse, ncm_api_rs::NcmError>>,
-    M: FnOnce(PlaylistEdit, Query) -> MF,
-    MF: std::future::Future<Output = Result<ApiResponse, ncm_api_rs::NcmError>>,
+    D: FnOnce(NcmQuery) -> DF,
+    DF: std::future::Future<Output = Result<NcmApiResponse, sumi_ncm_api::NcmApiError>>,
+    M: FnOnce(PlaylistEdit, NcmQuery) -> MF,
+    MF: std::future::Future<Output = Result<NcmApiResponse, sumi_ncm_api::NcmApiError>>,
 {
     require_playlist_account(context, account)?;
     let id = positive(playlist)?.to_string();
@@ -566,8 +565,8 @@ fn require_playlist_account(context: &RequestContext, account: (u64, u64)) -> Re
 mod playlist_account_tests {
     use super::{edit_playlist_with, PlaylistEdit};
     use crate::application::{AppError, AppOptions, AppRuntime, AppServices};
-    use ncm_api_rs::ApiResponse;
     use serde_json::{json, Value};
+    use sumi_ncm_api::NcmApiResponse;
 
     fn account(app: &AppServices, id: i64) -> u64 {
         app.accounts()
@@ -585,8 +584,8 @@ mod playlist_account_tests {
             .unwrap()
             .revision
     }
-    fn response(body: Value) -> ApiResponse {
-        ApiResponse {
+    fn response(body: Value) -> NcmApiResponse {
+        NcmApiResponse {
             status: 200,
             body,
             cookie: vec![],
@@ -610,6 +609,7 @@ mod playlist_account_tests {
         ] {
             let result = app
                 .ncm()
+                .0
                 .perform(true, move |context| async move {
                     edit_playlist_with(
                         &context,
@@ -645,6 +645,7 @@ mod playlist_account_tests {
                 let before = app.subscribe().unwrap().initial;
                 let result = app
                     .ncm()
+                    .0
                     .perform(true, move |context| async move {
                         edit_playlist_with(
                             &context,
@@ -708,6 +709,7 @@ mod playlist_account_tests {
         let (release, wait) = tokio::sync::oneshot::channel();
         let pending = app
             .ncm()
+            .0
             .perform(true, move |context| async move {
                 edit_playlist_with(
                     &context,
@@ -795,7 +797,10 @@ mod playlist_account_tests {
     }
 }
 
-pub(super) fn require_user(context: &RequestContext, user: u64) -> Result<(), AppError> {
+pub(in crate::application) fn require_user(
+    context: &RequestContext,
+    user: u64,
+) -> Result<(), AppError> {
     if context.user_id != Some(positive(user)?) {
         return Err(AppError::Conflict("NCM account changed".into()));
     }
@@ -811,8 +816,8 @@ pub(super) fn require_user(context: &RequestContext, user: u64) -> Result<(), Ap
     Ok(())
 }
 
-fn query(context: &RequestContext) -> Query {
-    let mut query = Query::new();
+fn query(context: &RequestContext) -> NcmQuery {
+    let mut query = NcmQuery::new();
     query.cookie = context.cookie.clone();
     query
 }
@@ -844,7 +849,7 @@ fn id_list(ids: &[TrackId]) -> Result<String, AppError> {
         .map(|ids| ids.join(","))
 }
 
-pub(super) fn checked(response: ApiResponse) -> Result<Value, AppError> {
+pub(super) fn checked(response: NcmApiResponse) -> Result<Value, AppError> {
     if response.body["code"].as_i64() != Some(200) {
         return Err(AppError::Upstream(
             response.body["message"]

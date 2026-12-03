@@ -4,7 +4,7 @@ use super::{
     read_discover_playlist_categories, read_discover_toplists, read_page_has_more,
     read_top_song_tracks, types::*, AppError, RequestContext,
 };
-use ncm_api_rs::Query;
+use sumi_ncm_api::NcmQuery;
 
 pub(super) async fn list_ncm_discover_playlists(
     data: &RequestContext,
@@ -29,7 +29,7 @@ pub(super) async fn list_ncm_discover_playlists(
         .unwrap_or("全部歌单");
     let limit = request.limit.filter(|value| *value > 0).unwrap_or(50);
     let offset = request.offset.filter(|value| *value >= 0).unwrap_or(0);
-    let mut query = Query::new()
+    let mut query = NcmQuery::new()
         .param("cat", cat)
         .param("limit", &limit.to_string());
     if kind == "hq" {
@@ -72,7 +72,7 @@ pub(super) async fn list_ncm_discover_albums(
         .unwrap_or("ALL");
     let limit = request.limit.filter(|value| *value > 0).unwrap_or(50);
     let offset = request.offset.filter(|value| *value >= 0).unwrap_or(0);
-    let mut query = Query::new()
+    let mut query = NcmQuery::new()
         .param("area", area)
         .param("limit", &limit.to_string())
         .param("offset", &offset.to_string());
@@ -95,7 +95,7 @@ pub(super) async fn list_ncm_discover_artists(
     let request = body;
     let limit = request.limit.filter(|value| *value > 0).unwrap_or(50);
     let offset = request.offset.filter(|value| *value >= 0).unwrap_or(0);
-    let mut query = Query::new()
+    let mut query = NcmQuery::new()
         .param("type", &request.artist_type.unwrap_or(-1).to_string())
         .param("area", &request.area.unwrap_or(-1).to_string())
         .param("limit", &limit.to_string())
@@ -114,7 +114,7 @@ pub(super) async fn list_ncm_discover_artists(
 pub(super) async fn list_ncm_discover_toplists(
     data: &RequestContext,
 ) -> Result<Vec<NcmDiscoverToplist>, AppError> {
-    let mut query = Query::new();
+    let mut query = NcmQuery::new();
     inject_active_ncm_cookie(data, &mut query);
 
     match data.client.toplist_detail(&query).await {
@@ -132,7 +132,7 @@ pub(super) async fn list_ncm_discover_songs(
         return invalid("NCM discover song type is invalid");
     }
 
-    let mut query = Query::new().param("type", &song_type.to_string());
+    let mut query = NcmQuery::new().param("type", &song_type.to_string());
     inject_active_ncm_cookie(data, &mut query);
 
     match data.client.top_song(&query).await {
@@ -144,8 +144,8 @@ pub(super) async fn list_ncm_discover_songs(
 pub(super) async fn get_ncm_discover_playlist_categories(
     data: &RequestContext,
 ) -> Result<NcmDiscoverPlaylistCategories, AppError> {
-    let mut cat_query = Query::new();
-    let mut hq_query = Query::new();
+    let mut cat_query = NcmQuery::new();
+    let mut hq_query = NcmQuery::new();
     inject_active_ncm_cookie(data, &mut cat_query);
     inject_active_ncm_cookie(data, &mut hq_query);
 

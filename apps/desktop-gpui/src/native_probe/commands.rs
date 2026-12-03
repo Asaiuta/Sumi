@@ -119,6 +119,16 @@ pub(super) fn execute(
         Command::Scan { path } => {
             json!({"task": app.analysis().scan_library(LibraryScanRequest { path, display_name: None, source_key: None, mode: Default::default() })?.blocking_result()?})
         }
+        Command::ScanStatus { task_id } => {
+            let task = app
+                .analysis()
+                .task(
+                    task_id,
+                    sumi_application::application::analysis::tasks::TaskKind::LibraryScan,
+                )?
+                .blocking_result()?;
+            json!({"task": task})
+        }
         Command::Queue {
             media_ids,
             start_media_id,
@@ -416,4 +426,20 @@ fn catalog_lyrics(
         "first_line": lyrics.first().map(|line| &line.text),
         "timed_lines": lyrics.iter().filter(|line| line.time.is_finite()).count(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Command;
+
+    #[test]
+    fn scan_status_deserializes_a_typed_task_identity() {
+        let command: Command =
+            serde_json::from_str(r#"{"operation":"scan_status","task_id":17}"#).unwrap();
+        assert!(matches!(command, Command::ScanStatus { task_id: 17 }));
+        assert!(
+            serde_json::from_str::<Command>(r#"{"operation":"scan_status","task_id":"17"}"#)
+                .is_err()
+        );
+    }
 }

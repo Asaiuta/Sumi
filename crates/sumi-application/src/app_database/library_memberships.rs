@@ -2,7 +2,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    media_id_for_path, now_epoch_secs_i64, AppDatabase, LibraryCleanupReport,
+    media_id_for_path, now_epoch_secs_i64, AppDatabase, DbError, DbResult, LibraryCleanupReport,
     LibraryRootDeleteRecord, LibraryRootScanStatus, LibraryRootSourceKind,
     LibraryScanFinalizeRecord, LibraryScanSnapshotRecord,
 };
@@ -12,8 +12,13 @@ mod metadata_probe_failures;
 pub(super) use cleanup::{cleanup_media_targets_tx, LibraryCleanupTarget};
 pub(crate) use metadata_probe_failures::LocalMetadataProbeFailure;
 use metadata_probe_failures::{clear_probe_seen_on, prune_unseen_probe_failures_on};
-pub(crate) const LIBRARY_ROOT_SCAN_IN_PROGRESS_ERROR: &str =
-    "Library root cannot be deleted while a scan is in progress";
+#[derive(Debug, thiserror::Error)]
+pub enum LibraryRootDeleteError {
+    #[error("Library root cannot be deleted while a scan is in progress")]
+    ScanInProgress,
+    #[error(transparent)]
+    Database(#[from] DbError),
+}
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum LibraryScanFinalizeMode {
@@ -33,10 +38,10 @@ impl LibraryScanFinalizeMode {
 pub(super) fn resolve_cleanup_targets_for_media_ids_tx(
     conn: &Connection,
     media_ids: &[String],
-) -> Result<Vec<LibraryCleanupTarget>, String> {
+) -> DbResult<Vec<LibraryCleanupTarget>> {
     let mut stmt = conn
         .prepare("SELECT media_id, source_path FROM media_items WHERE media_id = ?1")
-        .map_err(|e| format!("Failed to prepare media cleanup target lookup: {e}"))?;
+        .map_err(|error| DbError::sqlite("prepare media cleanup target lookup", error))?;
     let mut targets = Vec::with_capacity(media_ids.len());
     let mut seen = HashSet::with_capacity(media_ids.len());
     for media_id in media_ids.iter().map(|value| value.trim()) {
@@ -51,7 +56,7 @@ pub(super) fn resolve_cleanup_targets_for_media_ids_tx(
                 })
             })
             .optional()
-            .map_err(|e| format!("Failed to resolve media cleanup target: {e}"))?;
+            .map_err(|error| DbError::sqlite("resolve media cleanup target", error))?;
         if let Some(target) = target {
             targets.push(target);
         }
@@ -62,7 +67,7 @@ pub(super) fn resolve_cleanup_targets_for_media_ids_tx(
 fn targets_without_memberships(
     conn: &Connection,
     mut targets: Vec<LibraryCleanupTarget>,
-) -> Result<Vec<LibraryCleanupTarget>, String> {
+) -> DbResult<Vec<LibraryCleanupTarget>> {
     // One bind parameter per candidate, well below SQLite's historical limit of 999.
     const BATCH_SIZE: usize = 256;
     let mut orphaned_ids = HashSet::new();
@@ -81,16 +86,16 @@ fn targets_without_memberships(
         );
         let mut stmt = conn
             .prepare_cached(&sql)
-            .map_err(|error| format!("Failed to prepare orphaned library media query: {error}"))?;
+            .map_err(|error| DbError::sqlite("prepare orphaned library media query", error))?;
         let rows = stmt
             .query_map(
                 rusqlite::params_from_iter(batch.iter().map(|target| target.media_id.as_str())),
                 |row| row.get::<_, String>(0),
             )
-            .map_err(|error| format!("Failed to query orphaned library media: {error}"))?;
+            .map_err(|error| DbError::sqlite("query orphaned library media", error))?;
         for row in rows {
             orphaned_ids.insert(
-                row.map_err(|error| format!("Failed to decode orphaned library media: {error}"))?,
+                row.map_err(|error| DbError::sqlite("decode orphaned library media", error))?,
             );
         }
     }
@@ -159,20 +164,20 @@ pub(super) fn reconcile_library_membership_identity(
 }
 
 impl AppDatabase {
-    pub fn begin_library_scan_seen_set(&self, scan_task_id: u64) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn begin_library_scan_seen_set(&self, scan_task_id: u64) -> DbResult<()> {
+        let conn = self.connection("starting a library scan")?;
         ensure_library_scan_seen_table(&conn)?;
         ensure_library_cue_scan_seen_table(&conn)?;
         conn.execute(
             "DELETE FROM temp.library_scan_seen WHERE task_id = ?1",
             params![scan_task_id as i64],
         )
-        .map_err(|e| format!("Failed to reset library scan seen set: {}", e))?;
+        .map_err(|error| DbError::sqlite("reset library scan seen set", error))?;
         conn.execute(
             "DELETE FROM temp.library_cue_scan_seen WHERE task_id = ?1",
             params![scan_task_id as i64],
         )
-        .map_err(|e| format!("Failed to reset library CUE scan seen set: {}", e))?;
+        .map_err(|error| DbError::sqlite("reset library CUE scan seen set", error))?;
         clear_probe_seen_on(&conn, scan_task_id)
     }
 
@@ -180,43 +185,43 @@ impl AppDatabase {
         &self,
         scan_task_id: u64,
         media_ids: &[String],
-    ) -> Result<(), String> {
+    ) -> DbResult<()> {
         if media_ids.is_empty() {
             return Ok(());
         }
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut conn = self.connection("recording library scan progress")?;
         ensure_library_scan_seen_table(&conn)?;
         let tx = conn
             .transaction()
-            .map_err(|e| format!("Failed to start library scan seen transaction: {}", e))?;
+            .map_err(|error| DbError::sqlite("start library scan transaction", error))?;
         mark_scan_media_seen_on(&tx, scan_task_id, media_ids)?;
         tx.commit()
-            .map_err(|e| format!("Failed to commit library scan seen set: {}", e))?;
+            .map_err(|error| DbError::sqlite("commit library scan seen set", error))?;
         Ok(())
     }
 
-    pub fn clear_library_scan_seen_set(&self, scan_task_id: u64) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn clear_library_scan_seen_set(&self, scan_task_id: u64) -> DbResult<()> {
+        let conn = self.connection("clearing library scan state")?;
         ensure_library_scan_seen_table(&conn)?;
         ensure_library_cue_scan_seen_table(&conn)?;
         conn.execute(
             "DELETE FROM temp.library_scan_seen WHERE task_id = ?1",
             params![scan_task_id as i64],
         )
-        .map_err(|e| format!("Failed to clear library scan seen set: {}", e))?;
+        .map_err(|error| DbError::sqlite("clear library scan seen set", error))?;
         conn.execute(
             "DELETE FROM temp.library_cue_scan_seen WHERE task_id = ?1",
             params![scan_task_id as i64],
         )
-        .map_err(|e| format!("Failed to clear library CUE scan seen set: {}", e))?;
+        .map_err(|error| DbError::sqlite("clear library CUE scan seen set", error))?;
         clear_probe_seen_on(&conn, scan_task_id)
     }
 
     pub fn load_library_scan_snapshot(
         &self,
         root_id: i64,
-    ) -> Result<HashMap<String, LibraryScanSnapshotRecord>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> DbResult<HashMap<String, LibraryScanSnapshotRecord>> {
+        let conn = self.read_snapshot("loading the library scan snapshot")?;
         let mut stmt = conn
             .prepare(
                 r#"
@@ -251,7 +256,7 @@ impl AppDatabase {
                   )
                 "#,
             )
-            .map_err(|e| format!("Failed to prepare root scan snapshot query: {}", e))?;
+            .map_err(|error| DbError::sqlite("prepare root scan snapshot query", error))?;
         let rows = stmt
             .query_map(
                 params![
@@ -272,9 +277,9 @@ impl AppDatabase {
                     ))
                 },
             )
-            .map_err(|e| format!("Failed to query root scan snapshot: {}", e))?;
+            .map_err(|error| DbError::sqlite("query root scan snapshot", error))?;
         rows.collect::<Result<HashMap<_, _>, _>>()
-            .map_err(|e| format!("Failed to decode root scan snapshot: {}", e))
+            .map_err(|error| DbError::sqlite("decode root scan snapshot", error))
     }
 
     pub fn finalize_library_root_scan(
@@ -282,7 +287,7 @@ impl AppDatabase {
         root_id: i64,
         scan_task_id: u64,
         finished_at: u64,
-    ) -> Result<LibraryScanFinalizeRecord, String> {
+    ) -> DbResult<LibraryScanFinalizeRecord> {
         self.finalize_library_root_scan_with_mode(
             root_id,
             scan_task_id,
@@ -296,7 +301,7 @@ impl AppDatabase {
         root_id: i64,
         scan_task_id: u64,
         finished_at: u64,
-    ) -> Result<LibraryScanFinalizeRecord, String> {
+    ) -> DbResult<LibraryScanFinalizeRecord> {
         self.finalize_library_root_scan_with_mode(
             root_id,
             scan_task_id,
@@ -311,13 +316,13 @@ impl AppDatabase {
         scan_task_id: u64,
         finished_at: u64,
         mode: LibraryScanFinalizeMode,
-    ) -> Result<LibraryScanFinalizeRecord, String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> DbResult<LibraryScanFinalizeRecord> {
+        let mut conn = self.connection("finalizing a library scan")?;
         ensure_library_scan_seen_table(&conn)?;
         ensure_library_cue_scan_seen_table(&conn)?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| format!("Failed to start library scan finalize transaction: {}", e))?;
+            .map_err(|error| DbError::sqlite("start library scan finalize transaction", error))?;
         let root_exists = tx
             .query_row(
                 "SELECT 1 FROM library_roots WHERE root_id = ?1",
@@ -325,9 +330,13 @@ impl AppDatabase {
                 |_| Ok(()),
             )
             .optional()
-            .map_err(|e| format!("Failed to inspect library root '{}': {}", root_id, e))?;
+            .map_err(|error| {
+                DbError::sqlite("inspect library root before finalizing scan", error)
+            })?;
         if root_exists.is_none() {
-            return Err(format!("Library root '{}' no longer exists", root_id));
+            return Err(DbError::Invariant(
+                "library root disappeared while finalizing scan",
+            ));
         }
 
         let stale_targets = if mode == LibraryScanFinalizeMode::Complete {
@@ -346,7 +355,7 @@ impl AppDatabase {
                       )
                     "#,
                 )
-                .map_err(|e| format!("Failed to prepare stale membership query: {}", e))?;
+                .map_err(|error| DbError::sqlite("prepare stale membership query", error))?;
             let rows = stmt
                 .query_map(params![root_id, scan_task_id as i64], |row| {
                     Ok(LibraryCleanupTarget {
@@ -354,9 +363,9 @@ impl AppDatabase {
                         source_path: row.get(1)?,
                     })
                 })
-                .map_err(|e| format!("Failed to query stale memberships: {}", e))?;
+                .map_err(|error| DbError::sqlite("query stale memberships", error))?;
             rows.collect::<Result<Vec<_>, _>>()
-                .map_err(|e| format!("Failed to decode stale memberships: {}", e))?
+                .map_err(|error| DbError::sqlite("decode stale memberships", error))?
         } else {
             Vec::new()
         };
@@ -371,7 +380,7 @@ impl AppDatabase {
             "#,
             params![root_id, scan_task_id as i64, now_epoch_secs_i64()],
         )
-        .map_err(|e| format!("Failed to commit seen CUE memberships: {e}"))?;
+        .map_err(|error| DbError::sqlite("commit seen CUE memberships", error))?;
         if mode == LibraryScanFinalizeMode::Complete {
             tx.execute(
                 r#"
@@ -384,12 +393,12 @@ impl AppDatabase {
                 "#,
                 params![root_id, scan_task_id as i64],
             )
-            .map_err(|e| format!("Failed to remove stale CUE memberships: {e}"))?;
+            .map_err(|error| DbError::sqlite("remove stale CUE memberships", error))?;
             tx.execute(
                 "DELETE FROM cue_sheets WHERE NOT EXISTS (SELECT 1 FROM cue_sheet_memberships WHERE cue_sheet_memberships.cue_id = cue_sheets.cue_id)",
                 [],
             )
-            .map_err(|e| format!("Failed to remove stale CUE sheets: {e}"))?;
+            .map_err(|error| DbError::sqlite("remove stale CUE sheets", error))?;
         }
         let now = now_epoch_secs_i64();
         tx.execute(
@@ -422,7 +431,7 @@ impl AppDatabase {
                 LibraryRootSourceKind::WebDav.as_db_str(),
             ],
         )
-        .map_err(|e| format!("Failed to commit seen library memberships: {}", e))?;
+        .map_err(|error| DbError::sqlite("commit seen library memberships", error))?;
         let cleanup = if mode == LibraryScanFinalizeMode::Complete {
             prune_unseen_probe_failures_on(&tx, root_id, scan_task_id)?;
             tx.execute(
@@ -438,7 +447,7 @@ impl AppDatabase {
                 "#,
                 params![root_id, scan_task_id as i64],
             )
-            .map_err(|e| format!("Failed to remove stale library memberships: {}", e))?;
+            .map_err(|error| DbError::sqlite("remove stale library memberships", error))?;
             let orphaned_targets = targets_without_memberships(&tx, stale_targets)?;
             cleanup_media_targets_tx(&tx, &orphaned_targets)?
         } else {
@@ -463,7 +472,7 @@ impl AppDatabase {
                 params![root_id],
                 |row| row.get::<_, i64>(0),
             )
-            .map_err(|e| format!("Failed to count finalized library memberships: {}", e))?
+            .map_err(|error| DbError::sqlite("count finalized library memberships", error))?
             as u64;
         tx.execute(
             r#"
@@ -482,20 +491,20 @@ impl AppDatabase {
                 now
             ],
         )
-        .map_err(|e| format!("Failed to finalize library root scan state: {}", e))?;
+        .map_err(|error| DbError::sqlite("finalize library root scan state", error))?;
         tx.execute(
             "DELETE FROM temp.library_scan_seen WHERE task_id = ?1",
             params![scan_task_id as i64],
         )
-        .map_err(|e| format!("Failed to clear finalized library scan seen set: {}", e))?;
+        .map_err(|error| DbError::sqlite("clear finalized library scan seen set", error))?;
         tx.execute(
             "DELETE FROM temp.library_cue_scan_seen WHERE task_id = ?1",
             params![scan_task_id as i64],
         )
-        .map_err(|e| format!("Failed to clear finalized CUE scan seen set: {e}"))?;
+        .map_err(|error| DbError::sqlite("clear finalized CUE scan seen set", error))?;
         clear_probe_seen_on(&tx, scan_task_id)?;
         tx.commit()
-            .map_err(|e| format!("Failed to commit library scan finalize transaction: {}", e))?;
+            .map_err(|error| DbError::sqlite("commit library scan finalize transaction", error))?;
         Ok(LibraryScanFinalizeRecord {
             track_count,
             cleanup,
@@ -505,11 +514,11 @@ impl AppDatabase {
     pub fn delete_library_root(
         &self,
         root_id: i64,
-    ) -> Result<Option<LibraryRootDeleteRecord>, String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> Result<Option<LibraryRootDeleteRecord>, LibraryRootDeleteError> {
+        let mut conn = self.connection("deleting a library root")?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| format!("Failed to start library root delete transaction: {}", e))?;
+            .map_err(|error| DbError::sqlite("start library root deletion", error))?;
         let root = tx
             .query_row(
                 "SELECT source_path, scan_status FROM library_roots WHERE root_id = ?1",
@@ -522,12 +531,12 @@ impl AppDatabase {
                 },
             )
             .optional()
-            .map_err(|e| format!("Failed to fetch library root '{}': {}", root_id, e))?;
+            .map_err(|error| DbError::sqlite("fetch library root for deletion", error))?;
         let Some((root_path, scan_status)) = root else {
             return Ok(None);
         };
         if scan_status == LibraryRootScanStatus::Scanning {
-            return Err(LIBRARY_ROOT_SCAN_IN_PROGRESS_ERROR.to_string());
+            return Err(LibraryRootDeleteError::ScanInProgress);
         }
         let candidates = {
             let mut stmt = tx
@@ -539,7 +548,7 @@ impl AppDatabase {
                     WHERE library_root_memberships.root_id = ?1
                     "#,
                 )
-                .map_err(|e| format!("Failed to prepare root member cleanup query: {}", e))?;
+                .map_err(|error| DbError::sqlite("prepare root member cleanup query", error))?;
             let rows = stmt
                 .query_map(params![root_id], |row| {
                     Ok(LibraryCleanupTarget {
@@ -547,24 +556,24 @@ impl AppDatabase {
                         source_path: row.get(1)?,
                     })
                 })
-                .map_err(|e| format!("Failed to query root members for cleanup: {}", e))?;
+                .map_err(|error| DbError::sqlite("query root members for cleanup", error))?;
             rows.collect::<Result<Vec<_>, _>>()
-                .map_err(|e| format!("Failed to decode root members for cleanup: {}", e))?
+                .map_err(|error| DbError::sqlite("decode root members for cleanup", error))?
         };
         tx.execute(
             "DELETE FROM library_roots WHERE root_id = ?1",
             params![root_id],
         )
-        .map_err(|e| format!("Failed to delete library root '{}': {}", root_id, e))?;
+        .map_err(|error| DbError::sqlite("delete library root", error))?;
         tx.execute(
             "DELETE FROM cue_sheets WHERE NOT EXISTS (SELECT 1 FROM cue_sheet_memberships WHERE cue_sheet_memberships.cue_id = cue_sheets.cue_id)",
             [],
         )
-        .map_err(|e| format!("Failed to delete orphaned CUE sheets: {e}"))?;
+        .map_err(|error| DbError::sqlite("delete orphaned CUE sheets", error))?;
         let orphaned_targets = targets_without_memberships(&tx, candidates)?;
         let cleanup = cleanup_media_targets_tx(&tx, &orphaned_targets)?;
         tx.commit()
-            .map_err(|e| format!("Failed to commit library root deletion: {}", e))?;
+            .map_err(|error| DbError::sqlite("commit library root deletion", error))?;
         Ok(Some(LibraryRootDeleteRecord { root_path, cleanup }))
     }
 }
@@ -573,20 +582,20 @@ pub(super) fn mark_scan_media_seen_on(
     conn: &Connection,
     scan_task_id: u64,
     media_ids: &[String],
-) -> Result<(), String> {
+) -> DbResult<()> {
     let mut stmt = conn
         .prepare_cached(
             "INSERT OR IGNORE INTO temp.library_scan_seen (task_id, media_id) VALUES (?1, ?2)",
         )
-        .map_err(|e| format!("Failed to prepare library scan seen insert: {e}"))?;
+        .map_err(|error| DbError::sqlite("prepare library scan seen insert", error))?;
     for media_id in media_ids {
         stmt.execute(params![scan_task_id as i64, media_id])
-            .map_err(|e| format!("Failed to mark media '{media_id}' seen: {e}"))?;
+            .map_err(|error| DbError::sqlite("mark library media seen", error))?;
     }
     Ok(())
 }
 
-fn ensure_library_scan_seen_table(conn: &Connection) -> Result<(), String> {
+fn ensure_library_scan_seen_table(conn: &Connection) -> DbResult<()> {
     conn.execute_batch(
         r#"
         CREATE TEMP TABLE IF NOT EXISTS library_scan_seen (
@@ -596,10 +605,10 @@ fn ensure_library_scan_seen_table(conn: &Connection) -> Result<(), String> {
         );
         "#,
     )
-    .map_err(|e| format!("Failed to prepare library scan seen table: {}", e))
+    .map_err(|error| DbError::sqlite("prepare library scan seen table", error))
 }
 
-fn ensure_library_cue_scan_seen_table(conn: &Connection) -> Result<(), String> {
+fn ensure_library_cue_scan_seen_table(conn: &Connection) -> DbResult<()> {
     conn.execute_batch(
         r#"
         CREATE TEMP TABLE IF NOT EXISTS library_cue_scan_seen (
@@ -609,5 +618,5 @@ fn ensure_library_cue_scan_seen_table(conn: &Connection) -> Result<(), String> {
         );
         "#,
     )
-    .map_err(|e| format!("Failed to prepare library CUE scan seen table: {e}"))
+    .map_err(|error| DbError::sqlite("prepare library CUE scan seen table", error))
 }

@@ -460,6 +460,13 @@ impl ActionButton {
         self.icon = Some(icon);
         self
     }
+    pub fn map_icon(
+        mut self,
+        map: impl FnOnce(crate::assets::Icon) -> crate::assets::Icon,
+    ) -> Self {
+        self.icon = self.icon.map(map);
+        self
+    }
     pub fn trailing_icon(mut self, icon: crate::assets::Icon) -> Self {
         self.trailing_icon = Some(icon);
         self

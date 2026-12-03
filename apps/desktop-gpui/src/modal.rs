@@ -12,25 +12,58 @@ use gpui_kit::{
 use std::time::Duration;
 
 #[derive(Default)]
-pub struct FocusRestore(Option<FocusHandle>);
+pub struct FocusRestore {
+    restore: Option<FocusHandle>,
+    pending: Option<FocusHandle>,
+}
 
 impl FocusRestore {
     pub fn capture(&mut self, window: &Window, cx: &App) {
-        self.0 = window.focused(cx);
-    }
-
-    pub fn restore(&mut self, window: &mut Window, cx: &mut App) {
-        self.restore_if(true, window, cx);
+        self.restore = window.focused(cx);
+        self.pending = None;
     }
 
     pub fn restore_if(&mut self, condition: bool, window: &mut Window, cx: &mut App) {
-        if condition {
-            if let Some(focus) = self.0.take() {
-                window.focus(&focus, cx);
-            }
-        } else {
-            self.0 = None;
+        if let Some(focus) = self.take_if(condition) {
+            window.focus(&focus, cx);
         }
+    }
+
+    pub fn restore_if_owned_by(&mut self, owner: &FocusHandle, window: &mut Window, cx: &mut App) {
+        self.restore_if(owner.contains_focused(window, cx), window, cx);
+    }
+
+    pub fn take_if(&mut self, condition: bool) -> Option<FocusHandle> {
+        let restore = self.restore.take()?;
+        condition.then_some(restore)
+    }
+
+    pub fn defer(&mut self) {
+        if let Some(restore) = self.restore.take() {
+            self.pending = Some(restore);
+        }
+    }
+
+    pub fn restore_pending_if_owned_by(
+        &mut self,
+        owner: &FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.restore_pending_if(owner.contains_focused(window, cx), window, cx);
+    }
+
+    pub fn restore_pending_if(&mut self, condition: bool, window: &mut Window, cx: &mut App) {
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        if condition {
+            window.focus(&pending, cx);
+        }
+    }
+
+    pub fn clear_pending(&mut self) {
+        self.pending = None;
     }
 }
 

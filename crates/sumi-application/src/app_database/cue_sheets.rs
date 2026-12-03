@@ -7,8 +7,18 @@ use super::library_memberships::{
 use super::media_items::{
     ensure_media_identity_in_conn, record_media_metadata_with_scan_info_in_conn,
 };
-use super::{media_id_for_path, now_epoch_secs_i64, AppDatabase, MediaMetadataScanInput};
+use super::{media_id_for_path, now_epoch_secs_i64, AppDatabase, DbError, MediaMetadataScanInput};
 use crate::cue_sheet::{virtual_source_path, CueSheet};
+
+#[derive(Debug, thiserror::Error)]
+pub enum CueSheetError {
+    #[error(transparent)]
+    Database(#[from] DbError),
+    #[error("CUE source validation failed: {0}")]
+    Validation(String),
+    #[error("Invalid CUE data: {0}")]
+    InvalidData(String),
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CuePlaybackSource {
@@ -42,26 +52,26 @@ impl AppDatabase {
         sheet: &CueSheet,
         probes: &[MediaMetadataScanInput<'_>],
         validate_files: impl FnOnce() -> Result<(), String>,
-    ) -> Result<super::LibraryCleanupReport, String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> Result<super::LibraryCleanupReport, CueSheetError> {
+        let _publication = self.media_publication()?;
+        validate_files().map_err(CueSheetError::Validation)?;
+        let mut conn = self.connection("storing scanned CUE sheet")?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| format!("Failed to start CUE sheet transaction: {error}"))?;
-        validate_files()?;
+            .map_err(|source| DbError::sqlite("begin CUE sheet transaction", source))?;
         let now = now_epoch_secs_i64();
         for probe in probes {
-            record_media_metadata_with_scan_info_in_conn(&tx, probe, now)
-                .map_err(|error| error.to_string())?;
+            record_media_metadata_with_scan_info_in_conn(&tx, probe, now)?;
         }
         let cue_id = &sheet.cue_id;
         let mut file_ids = HashMap::with_capacity(sheet.files.len());
         let mut tracks = Vec::with_capacity(sheet.tracks.len());
         for track in &sheet.tracks {
             let file = sheet.files.get(track.file_index).ok_or_else(|| {
-                format!(
+                CueSheetError::InvalidData(format!(
                     "CUE track {:02} references a missing FILE entry",
                     track.number
-                )
+                ))
             })?;
             let physical_path = file.path.to_string_lossy().into_owned();
             let physical_id = media_id_for_path(&physical_path);
@@ -69,9 +79,9 @@ impl AppDatabase {
                 .insert(physical_id, physical_path.clone())
                 .is_some_and(|existing| existing != physical_path)
             {
-                return Err(format!(
+                return Err(CueSheetError::InvalidData(format!(
                     "Distinct CUE FILE paths normalize to the same media identity: {physical_path}"
-                ));
+                )));
             }
             let source_path = virtual_source_path(&physical_path, cue_id, track.number);
             let media_id = media_id_for_path(&source_path);
@@ -83,13 +93,13 @@ impl AppDatabase {
         let stale_media_ids = {
             let mut stmt = tx
                 .prepare("SELECT media_id FROM cue_tracks WHERE cue_id = ?1")
-                .map_err(|error| format!("Failed to prepare stale CUE track lookup: {error}"))?;
+                .map_err(|source| DbError::sqlite("prepare stale CUE track lookup", source))?;
             let rows = stmt
                 .query_map(params![cue_id], |row| row.get::<_, String>(0))
-                .map_err(|error| format!("Failed to query CUE tracks: {error}"))?;
+                .map_err(|source| DbError::sqlite("query CUE tracks", source))?;
             let mut stale = rows
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| format!("Failed to decode CUE track: {error}"))?;
+                .map_err(|source| DbError::sqlite("decode CUE track", source))?;
             let current_ids = tracks.iter().map(|(.., id)| id).collect::<HashSet<_>>();
             stale.retain(|stored| !current_ids.contains(stored));
             stale
@@ -102,7 +112,7 @@ impl AppDatabase {
                     "DELETE FROM cue_tracks WHERE media_id = ?1",
                     params![media_id],
                 )
-                .map_err(|error| format!("Failed to remove stale CUE track: {error}"))?;
+                .map_err(|source| DbError::sqlite("remove stale CUE track", source))?;
             }
         }
         tx.execute(
@@ -125,13 +135,12 @@ impl AppDatabase {
                 now,
             ],
         )
-        .map_err(|error| format!("Failed to record CUE sheet: {error}"))?;
+        .map_err(|source| DbError::sqlite("record CUE sheet", source))?;
         let mut seen = Vec::with_capacity(sheet.files.len() + sheet.tracks.len());
         let mut physical_metadata = Vec::with_capacity(sheet.files.len());
         for file in &sheet.files {
             let physical_path = file.path.to_string_lossy().into_owned();
-            let physical_id = ensure_media_identity_in_conn(&tx, &physical_path, now)
-                .map_err(|error| error.to_string())?;
+            let physical_id = ensure_media_identity_in_conn(&tx, &physical_path, now)?;
             let physical = tx
                 .query_row(
                     r#"
@@ -158,9 +167,11 @@ impl AppDatabase {
                     },
                 )
                 .optional()
-                .map_err(|error| format!("Failed to inspect CUE audio file: {error}"))?
+                .map_err(|source| DbError::sqlite("inspect CUE audio file", source))?
                 .ok_or_else(|| {
-                    format!("CUE audio file has no indexed metadata: {physical_path}")
+                    CueSheetError::InvalidData(format!(
+                        "CUE audio file has no indexed metadata: {physical_path}"
+                    ))
                 })?;
             seen.push(physical_id.clone());
             physical_metadata.push((physical_id, physical));
@@ -168,41 +179,50 @@ impl AppDatabase {
 
         for (track, physical_path, source_path, media_id) in tracks {
             let (physical_id, physical) = &physical_metadata[track.file_index];
-            let duration_secs = physical
-                .duration_secs
-                .ok_or_else(|| format!("CUE audio duration is unknown: {physical_path}"))?;
-            let sample_rate = physical
-                .sample_rate
-                .ok_or_else(|| format!("CUE audio sample rate is unknown: {physical_path}"))?;
+            let duration_secs = physical.duration_secs.ok_or_else(|| {
+                CueSheetError::InvalidData(format!(
+                    "CUE audio duration is unknown: {physical_path}"
+                ))
+            })?;
+            let sample_rate = physical.sample_rate.ok_or_else(|| {
+                CueSheetError::InvalidData(format!(
+                    "CUE audio sample rate is unknown: {physical_path}"
+                ))
+            })?;
             if !duration_secs.is_finite() || duration_secs <= 0.0 || sample_rate <= 0 {
-                return Err(format!("CUE audio metadata is invalid: {physical_path}"));
+                return Err(CueSheetError::InvalidData(format!(
+                    "CUE audio metadata is invalid: {physical_path}"
+                )));
             }
             if track
                 .end_frame
                 .is_some_and(|end_tick| end_tick <= track.start_frame)
             {
-                return Err(format!(
+                return Err(CueSheetError::InvalidData(format!(
                     "CUE track {:02} extends beyond its audio file",
                     track.number
-                ));
+                )));
             }
             let segment_duration = track.end_frame.map_or_else(
                 || duration_secs - track.start_frame as f64 / 75.0,
                 |end_tick| (end_tick - track.start_frame) as f64 / 75.0,
             );
             if !segment_duration.is_finite() || segment_duration <= 0.0 {
-                return Err(format!(
+                return Err(CueSheetError::InvalidData(format!(
                     "CUE track {:02} extends beyond its audio file",
                     track.number
-                ));
+                )));
             }
-            let start_tick = i64::try_from(track.start_frame)
-                .map_err(|_| "CUE track start exceeds the database range".to_string())?;
+            let start_tick = i64::try_from(track.start_frame).map_err(|_| {
+                CueSheetError::InvalidData("CUE track start exceeds the database range".into())
+            })?;
             let end_tick = track
                 .end_frame
                 .map(i64::try_from)
                 .transpose()
-                .map_err(|_| "CUE track end exceeds the database range".to_string())?;
+                .map_err(|_| {
+                    CueSheetError::InvalidData("CUE track end exceeds the database range".into())
+                })?;
 
             let track_title = track
                 .title
@@ -259,7 +279,7 @@ impl AppDatabase {
                     physical.codec,
                 ],
             )
-            .map_err(|error| format!("Failed to record virtual CUE track: {error}"))?;
+            .map_err(|source| DbError::sqlite("record virtual CUE track", source))?;
             tx.execute(
                 r#"
                 INSERT INTO cue_tracks (
@@ -290,12 +310,12 @@ impl AppDatabase {
                     track_artist,
                 ],
             )
-            .map_err(|error| format!("Failed to map virtual CUE track: {error}"))?;
+            .map_err(|source| DbError::sqlite("map virtual CUE track", source))?;
             tx.execute(
                 "DELETE FROM cover_art_cache WHERE cover_art_id = ?1",
                 params![format!("{media_id}:cover")],
             )
-            .map_err(|error| format!("Failed to refresh virtual CUE artwork: {error}"))?;
+            .map_err(|source| DbError::sqlite("refresh virtual CUE artwork", source))?;
             tx.execute(
                 r#"
                 INSERT INTO cover_art_cache (
@@ -309,7 +329,7 @@ impl AppDatabase {
                 "#,
                 params![format!("{media_id}:cover"), media_id, physical_id],
             )
-            .map_err(|error| format!("Failed to share physical CUE artwork: {error}"))?;
+            .map_err(|source| DbError::sqlite("share physical CUE artwork", source))?;
             seen.push(media_id);
         }
 
@@ -318,17 +338,17 @@ impl AppDatabase {
             "INSERT OR IGNORE INTO temp.library_cue_scan_seen (task_id, cue_id) VALUES (?1, ?2)",
             params![scan_task_id as i64, cue_id],
         )
-        .map_err(|error| format!("Failed to mark CUE sheet '{cue_id}' seen: {error}"))?;
+        .map_err(|source| DbError::sqlite("mark CUE sheet seen", source))?;
         tx.commit()
-            .map_err(|error| format!("Failed to commit CUE sheet: {error}"))?;
+            .map_err(|source| DbError::sqlite("commit CUE sheet transaction", source))?;
         Ok(cleanup)
     }
 
     pub fn cue_playback_source(
         &self,
         source_path: &str,
-    ) -> Result<Option<CuePlaybackSource>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> Result<Option<CuePlaybackSource>, CueSheetError> {
+        let conn = self.read_snapshot("reading CUE playback source")?;
         let source = conn
             .query_row(
                 r#"
@@ -351,30 +371,35 @@ impl AppDatabase {
                 },
             )
             .optional()
-            .map_err(|error| format!("Failed to resolve CUE playback source: {error}"))?;
+            .map_err(|source| DbError::sqlite("resolve CUE playback source", source))?;
         source
             .map(
                 |(physical_path, start_tick, end_tick, sample_rate, duration_secs)| {
-                    let start_tick = u64::try_from(start_tick)
-                        .map_err(|_| "CUE track start is invalid".to_string())?;
-                    let end_tick = end_tick
-                        .map(u64::try_from)
-                        .transpose()
-                        .map_err(|_| "CUE track end is invalid".to_string())?;
+                    let start_tick = u64::try_from(start_tick).map_err(|_| {
+                        CueSheetError::InvalidData("CUE track start is invalid".into())
+                    })?;
+                    let end_tick = end_tick.map(u64::try_from).transpose().map_err(|_| {
+                        CueSheetError::InvalidData("CUE track end is invalid".into())
+                    })?;
                     let sample_rate = sample_rate
                         .and_then(|rate| u32::try_from(rate).ok())
                         .filter(|rate| *rate > 0)
-                        .ok_or_else(|| "CUE audio sample rate is unknown".to_string())?;
+                        .ok_or_else(|| {
+                            CueSheetError::InvalidData("CUE audio sample rate is unknown".into())
+                        })?;
                     let duration_secs = duration_secs
                         .filter(|duration| duration.is_finite() && *duration > 0.0)
-                        .ok_or_else(|| "CUE audio duration is unknown".to_string())?;
+                        .ok_or_else(|| {
+                            CueSheetError::InvalidData("CUE audio duration is unknown".into())
+                        })?;
                     let frame_range = crate::cue_sheet::frame_range_for_audio(
                         start_tick,
                         end_tick,
                         sample_rate,
                         None,
                         Some(duration_secs),
-                    )?;
+                    )
+                    .map_err(CueSheetError::InvalidData)?;
                     Ok(CuePlaybackSource {
                         physical_path,
                         start_tick,
@@ -498,8 +523,44 @@ mod tests {
         let error = db
             .store_scanned_cue_sheet(1, &sheet, &[], || Ok(()))
             .unwrap_err();
-        assert!(error.contains("normalize to the same media identity"));
+        assert!(matches!(
+            error,
+            CueSheetError::InvalidData(message)
+                if message.contains("normalize to the same media identity")
+        ));
         assert_eq!(table_row_count(&db, "media_items"), 0);
+    }
+
+    #[test]
+    fn cue_database_failures_preserve_sqlite_sources() {
+        let db = AppDatabase::in_memory().unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER reject_cue_insert BEFORE INSERT ON cue_sheets BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;",
+            )
+            .unwrap();
+        let sheet = CueSheet {
+            cue_id: "database-error-cue".into(),
+            source_path: PathBuf::from("D:/Music/database-error.cue"),
+            encoding: CueTextEncoding::Utf8,
+            title: None,
+            performer: None,
+            files: Vec::new(),
+            tracks: Vec::new(),
+        };
+
+        let error = db
+            .store_scanned_cue_sheet(1, &sheet, &[], || Ok(()))
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            CueSheetError::Database(DbError::Sqlite {
+                context: "record CUE sheet",
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -622,9 +683,18 @@ mod tests {
             cover_art_file: None,
         };
         let error = db
-            .store_scanned_cue_sheet(1, &sheet, &[probe], || Err("file changed".into()))
+            .store_scanned_cue_sheet(1, &sheet, &[probe], || {
+                assert!(
+                    db.conn.try_lock().is_ok(),
+                    "CUE validation must not hold SQLite"
+                );
+                Err("file changed".into())
+            })
             .unwrap_err();
-        assert_eq!(error, "file changed");
+        assert!(matches!(
+            error,
+            CueSheetError::Validation(message) if message == "file changed"
+        ));
         assert_eq!(table_row_count(&db, "media_items"), 0);
         assert_eq!(table_row_count(&db, "cue_sheets"), 0);
     }
@@ -681,7 +751,13 @@ mod tests {
         let error = db
             .store_scanned_cue_sheet(1, &sheet, &[probe], || Ok(()))
             .unwrap_err();
-        assert!(error.contains("injected CUE seen failure"));
+        assert!(matches!(
+            error,
+            CueSheetError::Database(DbError::Sqlite {
+                context: "mark CUE sheet seen",
+                ..
+            })
+        ));
         let conn = db.conn.lock().unwrap();
         for table in [
             "media_items",

@@ -65,7 +65,7 @@ impl FmDialog {
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
-        self.restore.restore(window, cx);
+        self.restore.restore_if_owned_by(&self.focus, window, cx);
         cx.notify();
     }
     fn apply(&mut self, options: FmOptions, cx: &mut Context<Self>) {

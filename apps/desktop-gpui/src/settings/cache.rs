@@ -1,6 +1,6 @@
 use super::*;
 use crate::assets::Icon;
-use crate::model::format_bytes;
+use crate::formatting::format_bytes;
 use crate::theme::tokens;
 use sumi_application::application::{
     AppServices,
@@ -20,16 +20,6 @@ pub(super) struct Usage {
 }
 
 impl Usage {
-    #[cfg(all(windows, feature = "native-probe"))]
-    pub(super) fn probe_state(&self) -> serde_json::Value {
-        serde_json::json!({
-            "busy": self.request.is_some(),
-            "confirmation": self.confirm.map(|category| format!("{category:?}")),
-            "bytes": self.snapshot.as_ref().map(|usage| [usage.song_bytes, usage.lyric_bytes]),
-            "error": self.error.as_ref().map(ToString::to_string),
-        })
-    }
-
     pub(super) fn new(services: AppServices, cx: &mut Context<Self>) -> Self {
         Self {
             services,
@@ -121,8 +111,7 @@ impl Usage {
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.confirm.take().is_some() {
-            self.restore
-                .restore_if(self.focus.contains_focused(window, cx), window, cx);
+            self.restore.restore_if_owned_by(&self.focus, window, cx);
             cx.notify();
         }
         // Closing the presentation does not cancel an accepted cache mutation.
@@ -569,3 +558,6 @@ fn cache_limit(view: &SettingsView, cx: &App) -> SharedString {
     )
     .into()
 }
+
+#[cfg(all(windows, feature = "native-probe"))]
+pub(in crate::settings) mod probe;

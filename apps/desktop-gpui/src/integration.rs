@@ -1,6 +1,5 @@
 //! Real embedded application tests using isolated local PCM, lyrics and SQLite.
 mod equalizer;
-use crate::model::QueueEntryPresentation as _;
 use crate::service_adapter::{Client, Command};
 use anyhow::{Context, Result, anyhow};
 use std::{
@@ -352,8 +351,11 @@ impl EmbeddedPlaybackScenario {
         {
             let playback = self.client.state.snapshot().playback.clone();
             let catalog = self.client.state.snapshot().catalog.clone();
-            assert!(!catalog.queue[0].is_current(&playback));
-            assert!(catalog.queue[1].is_current(&playback));
+            assert!(!crate::queue::entry_is_current(
+                &catalog.queue[0],
+                &playback
+            ));
+            assert!(crate::queue::entry_is_current(&catalog.queue[1], &playback));
         }
         self.client.send(Command::RemoveQueue(first));
         eventually(
@@ -569,8 +571,8 @@ impl EmbeddedPlaybackScenario {
             || {
                 let playback = self.client.state.snapshot().playback.clone();
                 Ok(!playback.playing
-                    && playback.repeat == crate::model::RepeatMode::One
-                    && playback.shuffle == crate::model::ShuffleMode::Off)
+                    && playback.repeat == crate::service_adapter::state::RepeatMode::One
+                    && playback.shuffle == crate::service_adapter::state::ShuffleMode::Off)
             },
             "rapid relative controls execute once each against current service state",
         )?;
@@ -694,15 +696,14 @@ impl EmbeddedPlaybackScenario {
         };
         let catalog = self.client.state.snapshot().catalog.clone();
         let visible = thread::spawn(move || {
-            let scope = crate::local_catalog::TrackFilter {
+            let scope = crate::local_catalog::TrackScope {
                 route: crate::navigation::Route::Folders,
                 folder_path: Some(folder_path),
-                ..Default::default()
             };
             let index = catalog
                 .collections
                 .search
-                .scoped(catalog.library.clone(), scope);
+                .in_order(scope.indices(&catalog.library));
             let visible = index.sorted_order(crate::track_sort::Sort::default());
             visible
                 .iter()
@@ -885,7 +886,10 @@ impl EmbeddedPlaybackScenario {
         );
         let restored = services.settings().snapshot()?.blocking_result()?;
         assert!(!restored.desired.eq_enabled);
-        assert_eq!(restored.desired.eq_type, "FIR");
+        assert_eq!(
+            restored.desired.eq_type,
+            sumi_application::config::EqType::Fir
+        );
         assert_eq!(restored.desired.eq_preamp_db, -2.);
         runtime.shutdown()?;
         directory.cleanup()?;

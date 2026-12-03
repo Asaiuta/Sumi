@@ -10,16 +10,19 @@ use std::sync::{Arc, Mutex};
 
 mod analysis_tasks;
 mod control_query;
-pub use control_query::ControlTrack;
+pub use control_query::{ControlQueryError, ControlTrack};
 mod cue_sheets;
-pub use cue_sheets::CuePlaybackSource;
+pub use cue_sheets::{CuePlaybackSource, CueSheetError};
 mod daily_archive;
+pub use daily_archive::DailyArchiveError;
 mod downloads;
 mod library_media;
 mod library_memberships;
+pub use library_memberships::LibraryRootDeleteError;
 mod library_roots;
 pub(crate) use library_memberships::LocalMetadataProbeFailure;
 mod listening;
+pub use listening::ListeningError;
 mod listening_activity;
 mod local_playlists;
 pub use local_playlists::LocalPlaylistMutationError;
@@ -27,23 +30,29 @@ mod local_track_likes;
 mod maintenance;
 mod media_items;
 mod ncm_accounts;
+pub use ncm_accounts::NcmAccountError;
 mod online_queue;
 mod online_track_sources;
+pub use online_track_sources::OnlineTrackSourceError;
 mod playback_activity;
 mod queue_entries;
+pub use queue_entries::{QueueEntryError, QueueEntryResult};
 mod runtime_state;
 mod schema;
 mod tag_edit;
+pub use tag_edit::TagEditError;
 mod webdav_sources;
 
 mod types;
 
 pub use types::*;
 
-pub(crate) use library_memberships::LIBRARY_ROOT_SCAN_IN_PROGRESS_ERROR;
-
 pub struct AppDatabase {
     conn: Mutex<Connection>,
+    reader: Option<Mutex<Connection>>,
+    // Always acquire before the writer. Only file replacement and scan publication
+    // participate; unrelated database work never waits for bulk filesystem checks.
+    media_publication: Mutex<()>,
     library_summary_cache: Mutex<Option<Arc<library_media::LibraryPageSummaryCache>>>,
     db_path: PathBuf,
 }
@@ -110,21 +119,72 @@ pub(super) fn media_item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<M
     })
 }
 
+/// A read transaction keeps multi-query results coherent while WAL writes proceed.
+struct ReadSnapshot<'a>(std::sync::MutexGuard<'a, Connection>);
+
+impl std::ops::Deref for ReadSnapshot<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.0
+    }
+}
+
+impl Drop for ReadSnapshot<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.execute_batch("ROLLBACK") {
+            log::error!("Could not release app database read snapshot: {error}");
+        }
+    }
+}
+
 impl AppDatabase {
-    pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, String> {
+    fn read_snapshot(&self, context: &'static str) -> DbResult<ReadSnapshot<'_>> {
+        // Pure in-memory unit fixtures have one connection; file databases use WAL.
+        let conn = self
+            .reader
+            .as_ref()
+            .unwrap_or(&self.conn)
+            .lock()
+            .map_err(|_| DbError::LockPoisoned { context })?;
+        conn.execute_batch("BEGIN DEFERRED")
+            .map_err(|error| DbError::sqlite("begin app database read snapshot", error))?;
+        Ok(ReadSnapshot(conn))
+    }
+
+    fn media_publication(&self) -> DbResult<std::sync::MutexGuard<'_, ()>> {
+        self.media_publication
+            .lock()
+            .map_err(|_| DbError::LockPoisoned {
+                context: "publishing local media metadata",
+            })
+    }
+
+    fn connection(&self, context: &'static str) -> DbResult<std::sync::MutexGuard<'_, Connection>> {
+        self.conn
+            .lock()
+            .map_err(|_| DbError::LockPoisoned { context })
+    }
+
+    pub fn open<P: AsRef<Path>>(path: P) -> DbResult<Self> {
         let db_path = path.as_ref().to_path_buf();
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create app database directory: {}", e))?;
+                .map_err(|error| DbError::io("create app database directory", error))?;
         }
 
         let conn = Connection::open(&db_path)
-            .map_err(|e| format!("Failed to open app database: {}", e))?;
+            .map_err(|error| DbError::sqlite("open app database", error))?;
         let conn = prepare_connection(conn, true)?;
         schema::initialize(&conn)?;
 
+        let reader =
+            Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|error| DbError::sqlite("open app database reader", error))?;
+        schema::register_collation(&reader)?;
         let db = Self {
             conn: Mutex::new(conn),
+            reader: Some(Mutex::new(reader)),
+            media_publication: Mutex::new(()),
             library_summary_cache: Mutex::new(None),
             db_path,
         };
@@ -133,13 +193,15 @@ impl AppDatabase {
     }
 
     #[cfg(test)]
-    pub fn in_memory() -> Result<Self, String> {
+    pub fn in_memory() -> DbResult<Self> {
         let conn = Connection::open_in_memory()
-            .map_err(|e| format!("Failed to create in-memory app database: {}", e))?;
+            .map_err(|error| DbError::sqlite("create in-memory app database", error))?;
         let conn = prepare_connection(conn, false)?;
         schema::initialize(&conn)?;
         let db = Self {
             conn: Mutex::new(conn),
+            reader: None,
+            media_publication: Mutex::new(()),
             library_summary_cache: Mutex::new(None),
             db_path: PathBuf::from(":memory:"),
         };
@@ -223,7 +285,8 @@ mod query_plan_tests {
         );
         for plan in [&summary_plan, &track_plan, &cache_miss_plan] {
             assert!(
-                plan.iter().any(|detail| detail.contains("idx_cue_tracks_physical_media_id")),
+                plan.iter()
+                    .any(|detail| detail.contains("idx_cue_tracks_physical_media_id")),
                 "CUE visibility must probe by physical ID before checking root membership: {plan:#?}"
             );
             assert!(
@@ -237,19 +300,14 @@ mod query_plan_tests {
     }
 }
 
-fn prepare_connection(conn: Connection, enable_wal: bool) -> Result<Connection, String> {
+fn prepare_connection(conn: Connection, enable_wal: bool) -> DbResult<Connection> {
     conn.execute_batch("PRAGMA foreign_keys = ON;")
-        .map_err(|e| format!("Failed to enable app database foreign keys: {}", e))?;
+        .map_err(|error| DbError::sqlite("enable app database foreign keys", error))?;
     if enable_wal {
         conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(|e| format!("Failed to enable app database WAL mode: {}", e))?;
+            .map_err(|error| DbError::sqlite("enable app database WAL mode", error))?;
         conn.pragma_update(None, "synchronous", "NORMAL")
-            .map_err(|e| {
-                format!(
-                    "Failed to set app database WAL synchronous mode to NORMAL: {}",
-                    e
-                )
-            })?;
+            .map_err(|error| DbError::sqlite("set app database WAL synchronous mode", error))?;
     }
     Ok(conn)
 }
@@ -278,3 +336,5 @@ fn bool_to_sqlite(value: bool) -> i64 {
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) use downloads::DownloadStorageError;

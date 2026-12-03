@@ -9,7 +9,7 @@
 //! never renumber an existing entry.
 
 #[cfg_attr(not(feature = "native-probe"), allow(dead_code))]
-pub const SURFACES: [&str; 14] = [
+pub const SURFACES: [&str; 17] = [
     "desktop",
     "shell",
     "header",
@@ -24,6 +24,9 @@ pub const SURFACES: [&str; 14] = [
     "row",
     "spectrum",
     "spectrum_read",
+    "motion_decode",
+    "motion_present",
+    "palette_sample",
 ];
 
 pub const DESKTOP: usize = 0;
@@ -40,6 +43,9 @@ pub const RECENT: usize = 10;
 pub const ROW: usize = 11;
 pub const SPECTRUM: usize = 12;
 pub const SPECTRUM_READ: usize = 13;
+pub const MOTION_DECODE: usize = 14;
+pub const MOTION_PRESENT: usize = 15;
+pub const PALETTE_SAMPLE: usize = 16;
 
 #[cfg(feature = "native-probe")]
 mod queue_frames {
@@ -91,15 +97,17 @@ mod queue_frames {
     }
 }
 
+/// Observe only frames the real queue already schedules during a drag.
 #[cfg(feature = "native-probe")]
-pub fn queue_frame_measure_enabled() -> bool {
-    queue_frames::enabled()
+pub fn observe_queue_frame(dragging: bool, window: &mut gpui_kit::Window) {
+    if dragging && queue_frames::enabled() {
+        window.on_next_frame(|_, _| queue_frames::record_frame());
+    }
 }
 
-#[cfg(feature = "native-probe")]
-pub fn record_queue_frame() {
-    queue_frames::record_frame();
-}
+#[cfg(not(feature = "native-probe"))]
+#[inline(always)]
+pub fn observe_queue_frame(_: bool, _: &mut gpui_kit::Window) {}
 
 #[cfg(feature = "native-probe")]
 pub fn start_queue_frame_measure() {
@@ -148,4 +156,22 @@ pub fn reset() {
     for count in counters::COUNT.iter() {
         count.store(0, Ordering::Relaxed);
     }
+}
+
+#[cfg(feature = "native-probe")]
+static PLAYLIST_PICKERS_CREATED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(feature = "native-probe")]
+pub fn record_playlist_picker() {
+    PLAYLIST_PICKERS_CREATED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(not(feature = "native-probe"))]
+#[inline(always)]
+pub fn record_playlist_picker() {}
+
+#[cfg(feature = "native-probe")]
+pub fn playlist_pickers_created() -> usize {
+    PLAYLIST_PICKERS_CREATED.load(std::sync::atomic::Ordering::Relaxed)
 }

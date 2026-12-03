@@ -53,6 +53,26 @@ def product(source):
     return ''.join(chars)
 
 
+def native_probe_fixture(path):
+    """Recognize split probe files through their feature-gated module owner."""
+    if path.name != 'probe.rs':
+        return False
+    for owner in (path.parent / 'mod.rs', path.parent.with_suffix('.rs')):
+        if not owner.is_file():
+            continue
+        source = owner.read_text(encoding='utf-8')
+        source = TOKEN.sub(
+            lambda match: ' ' * len(match[0]) if match[0].startswith(('//', '/*')) else match[0],
+            source,
+        )
+        return bool(re.search(
+            r'#\[cfg\(all\(windows,\s*feature\s*=\s*"native-probe"\)\)\]\s*'
+            r'(?:pub(?:\([^)]*\))?\s+)?mod\s+probe\s*;',
+            source,
+        ))
+    return False
+
+
 def check():
     catalogs = {locale: json.loads((APP / 'locales' / f'{locale}.json').read_text(encoding='utf-8'))
                 for locale in ('zh-CN', 'en-US')}
@@ -70,7 +90,8 @@ def check():
     used = set()
     for path in sorted((APP / 'src').rglob('*.rs')):
         # These modules are compiled only as fixtures/tests, not product UI.
-        if path.stem in ('tests', 'integration', 'native_probe') or 'integration' in path.parts:
+        if (path.stem in ('tests', 'integration', 'native_probe') or 'integration' in path.parts
+                or native_probe_fixture(path)):
             continue
         files += 1
         source = product(path.read_text(encoding='utf-8'))

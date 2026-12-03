@@ -2,7 +2,6 @@ use super::super::{jobs::Cancellation, transfer_client, AppError};
 use super::Progress;
 use futures_util::TryStreamExt;
 use md5::{Digest, Md5};
-use ncm_api_rs::{ApiClient, ApiResponse, CryptoType, RequestOption};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use reqwest::{header, Body, Url};
 use serde_json::{json, Value};
@@ -13,6 +12,7 @@ use std::{
     pin::Pin,
     time::{Duration, Instant},
 };
+use sumi_ncm_api::{NcmApiClient, NcmApiResponse, NcmCrypto, NcmRequestOptions};
 use tokio::io::AsyncReadExt;
 
 const BUCKET: &str = "jd-musicrep-privatecloud-audio-public";
@@ -166,19 +166,19 @@ fn mime(extension: &str) -> &'static str {
     }
 }
 
-type ApiFuture<'a> = Pin<Box<dyn Future<Output = Result<ApiResponse, AppError>> + Send + 'a>>;
+type ApiFuture<'a> = Pin<Box<dyn Future<Output = Result<NcmApiResponse, AppError>> + Send + 'a>>;
 
 pub(super) trait Api {
     fn request<'a>(
         &'a self,
         endpoint: &'static str,
         payload: Value,
-        crypto: CryptoType,
+        crypto: NcmCrypto,
     ) -> ApiFuture<'a>;
 }
 
 pub(super) struct Ncm<'a> {
-    pub client: &'a ApiClient,
+    pub client: &'a NcmApiClient,
     pub cookie: String,
 }
 
@@ -187,14 +187,14 @@ impl Api for Ncm<'_> {
         &'a self,
         endpoint: &'static str,
         payload: Value,
-        crypto: CryptoType,
+        crypto: NcmCrypto,
     ) -> ApiFuture<'a> {
         Box::pin(async move {
             self.client
                 .request(
                     endpoint,
                     payload,
-                    RequestOption {
+                    NcmRequestOptions {
                         crypto,
                         cookie: Some(self.cookie.clone()),
                         ..Default::default()
@@ -259,7 +259,7 @@ async fn execute(
             "bitrate": "999000", "ext": "", "length": prepared.size,
             "md5": prepared.md5, "songId": "0", "version": 1,
         }),
-        CryptoType::Eapi,
+        NcmCrypto::Eapi,
     )
     .await?;
     let need_upload = check["needUpload"]
@@ -279,7 +279,7 @@ async fn execute(
             json!({
                 "uploadType": 0, "songs": songs.to_string(),
             }),
-            CryptoType::Eapi,
+            NcmCrypto::Eapi,
         )
         .await?;
         let matched = check["data"]
@@ -293,7 +293,9 @@ async fn execute(
             ));
         }
         if numeric(&matched["upload"]) == Some(2) {
-            return Err(AppError::Upstream("该歌曲无法导入云盘".into()));
+            return Err(AppError::Upstream(
+                "This track cannot be imported to the cloud".into(),
+            ));
         }
         let import = json!([{
             "songId": song_id, "bitrate": 999000, "song": prepared.title,
@@ -307,7 +309,7 @@ async fn execute(
             json!({
                 "uploadType": 0, "songs": import.to_string(),
             }),
-            CryptoType::Eapi,
+            NcmCrypto::Eapi,
         )
         .await?;
         return Ok(Outcome {
@@ -335,7 +337,7 @@ async fn execute(
             "bucket": BUCKET, "ext": prepared.extension, "filename": filename,
             "local": false, "nos_product": 3, "type": "audio", "md5": prepared.md5,
         }),
-        CryptoType::Weapi,
+        NcmCrypto::Weapi,
     )
     .await?;
     let result = &token["result"];
@@ -378,7 +380,7 @@ async fn execute(
             "song": prepared.title, "album": prepared.album, "artist": prepared.artist,
             "bitrate": "999000", "resourceId": resource_id,
         }),
-        CryptoType::Eapi,
+        NcmCrypto::Eapi,
     )
     .await?;
     let song_id = info["songId"].clone();
@@ -392,7 +394,7 @@ async fn execute(
         cancel,
         "/api/cloud/pub/v2",
         json!({ "songid": song_id }),
-        CryptoType::Eapi,
+        NcmCrypto::Eapi,
     )
     .await?;
     Ok(Outcome {
@@ -406,7 +408,7 @@ async fn call(
     cancel: &Cancellation,
     endpoint: &'static str,
     payload: Value,
-    crypto: CryptoType,
+    crypto: NcmCrypto,
 ) -> Result<Value, AppError> {
     cancel.check()?;
     let response = tokio::select! {
@@ -648,12 +650,12 @@ mod tests {
     };
 
     struct FixtureApi {
-        calls: Mutex<Vec<(String, Value, CryptoType)>>,
-        responses: Mutex<VecDeque<ApiResponse>>,
+        calls: Mutex<Vec<(String, Value, NcmCrypto)>>,
+        responses: Mutex<VecDeque<NcmApiResponse>>,
     }
 
     impl FixtureApi {
-        fn new(responses: impl IntoIterator<Item = ApiResponse>) -> Self {
+        fn new(responses: impl IntoIterator<Item = NcmApiResponse>) -> Self {
             Self {
                 calls: Mutex::default(),
                 responses: Mutex::new(responses.into_iter().collect()),
@@ -666,7 +668,7 @@ mod tests {
             &'a self,
             endpoint: &'static str,
             payload: Value,
-            crypto: CryptoType,
+            crypto: NcmCrypto,
         ) -> ApiFuture<'a> {
             self.calls.lock().push((endpoint.into(), payload, crypto));
             let response = self
@@ -678,8 +680,8 @@ mod tests {
         }
     }
 
-    fn response(body: Value) -> ApiResponse {
-        ApiResponse {
+    fn response(body: Value) -> NcmApiResponse {
+        NcmApiResponse {
             status: 200,
             body,
             cookie: Vec::new(),
@@ -709,7 +711,7 @@ mod tests {
         .unwrap()
     }
 
-    fn success_responses() -> [ApiResponse; 4] {
+    fn success_responses() -> [NcmApiResponse; 4] {
         [
             response(json!({"code": 200, "needUpload": true, "songId": "42"})),
             response(json!({"code": 200, "result": {
@@ -826,7 +828,7 @@ mod tests {
                 "/api/cloud/pub/v2",
             ]
         );
-        assert_eq!(calls[1].2, CryptoType::Weapi);
+        assert_eq!(calls[1].2, NcmCrypto::Weapi);
         assert_eq!(calls[0].1["length"], json!(b"fixture-audio-body".len()));
         assert_eq!(calls[2].1["songid"], "42");
         std::fs::remove_file(path).unwrap();
@@ -856,7 +858,7 @@ mod tests {
         assert!(result.instant);
         assert_eq!(api.calls.lock().len(), 3);
 
-        let denied = FixtureApi::new([ApiResponse {
+        let denied = FixtureApi::new([NcmApiResponse {
             status: 200,
             body: json!({"code": 503, "message": "fixture rejected"}),
             cookie: Vec::new(),

@@ -258,18 +258,15 @@ mod tests {
             fs::write(file, [1]).unwrap();
         }
         let shared = crate::player::SharedState::new();
-        for (slot, name) in [
-            (&shared.file_path, fixtures[0]),
-            (&shared.preload.pending_file_path, fixtures[1]),
-        ] {
-            *slot.write() = Some(
-                root.join(name)
-                    .canonicalize()
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned(),
-            );
-        }
+        let source = |name| {
+            root.join(name)
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        };
+        shared.test_track_identity().file_path = Some(source(fixtures[0]));
+        *shared.preload.pending_file_path.write() = Some(source(fixtures[1]));
         for (category, remaining) in [
             (ClearCache::Lyrics, 3),
             (ClearCache::Songs, 2),

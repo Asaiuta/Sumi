@@ -229,85 +229,18 @@ fn eq_handoff_parked_fir_chain_does_not_block_active_and_resumes_safely() {
 }
 
 #[test]
-fn eq_handoff_external_ir_change_cannot_bypass_pending_hold() {
+fn eq_off_and_iir_switch_retire_the_fir_response() {
     let ctx = context();
     let runtime = RuntimeSettingsState::default();
     let mut chain = Chain::new(&ctx);
-    let mut inflight = [0.25; 128];
-    chain.preamp(&mut inflight);
-    request(&ctx, &runtime, 1, Some(2.), 1.);
-    ctx.set_external_ir_convolver(&[0.5, 0.5], 2).unwrap();
-    assert_eq!(chain.control.status().latest_published_generation, 0);
-    chain.remainder(&mut inflight);
-    assert_eq!(inflight, [0.5; 128]);
-    drive(&ctx, &runtime, &mut chain, 0.25);
-    request(&ctx, &runtime, 2, None, 2.);
-    drive(&ctx, &runtime, &mut chain, 0.25);
-    assert_eq!(
-        ctx.external_ir_kernel.lock().as_ref().unwrap().0,
-        vec![0.5, 0.5]
-    );
-    assert_eq!(runtime.eq_acknowledgement(2), Some(Ok(())));
-}
-
-#[test]
-fn eq_off_and_mode_switch_preserve_external_room_ir() {
-    let ctx = context();
-    let runtime = RuntimeSettingsState::default();
-    let mut chain = Chain::new(&ctx);
-    let external = [0.5, 0.5];
-    let fir = vec![0.75, 0.75];
-    ctx.set_external_ir_convolver(&external, 2).unwrap();
-
-    request_and_settle(&ctx, &runtime, &mut chain, 1, Some(fir.clone()), false);
-    assert_eq!(
-        ctx.external_ir_kernel
-            .lock()
-            .as_ref()
-            .map(|(ir, channels)| (ir.as_slice(), *channels)),
-        Some((external.as_slice(), 2))
-    );
-    assert_ne!(
-        ctx.merged_ir_kernel
-            .lock()
-            .as_ref()
-            .map(|(ir, channels)| (ir.as_slice(), *channels)),
-        Some((external.as_slice(), 2))
-    );
+    request_and_settle(&ctx, &runtime, &mut chain, 1, Some(vec![0.75, 0.75]), false);
+    drive(&ctx, &runtime, &mut chain, 0.1875);
 
     request_and_settle(&ctx, &runtime, &mut chain, 2, None, false);
-    assert_eq!(
-        ctx.merged_ir_kernel
-            .lock()
-            .as_ref()
-            .map(|(ir, channels)| (ir.as_slice(), *channels)),
-        Some((external.as_slice(), 2))
-    );
+    drive(&ctx, &runtime, &mut chain, 0.25);
 
     request_and_settle(&ctx, &runtime, &mut chain, 3, None, true);
-    assert_eq!(
-        ctx.merged_ir_kernel
-            .lock()
-            .as_ref()
-            .map(|(ir, channels)| (ir.as_slice(), *channels)),
-        Some((external.as_slice(), 2))
-    );
-
-    request_and_settle(&ctx, &runtime, &mut chain, 4, Some(fir), false);
-    assert_eq!(
-        ctx.external_ir_kernel
-            .lock()
-            .as_ref()
-            .map(|(ir, channels)| (ir.as_slice(), *channels)),
-        Some((external.as_slice(), 2))
-    );
-    assert_ne!(
-        ctx.merged_ir_kernel
-            .lock()
-            .as_ref()
-            .map(|(ir, channels)| (ir.as_slice(), *channels)),
-        Some((external.as_slice(), 2))
-    );
+    drive(&ctx, &runtime, &mut chain, 0.5);
 }
 
 #[test]
@@ -325,52 +258,42 @@ fn eq_handoff_superseded_fir_is_discarded_before_publication() {
 
 #[test]
 fn eq_handoff_new_iir_seed_applies_target_on_first_block() {
-    for external in [false, true] {
-        let ctx = context();
-        let runtime = RuntimeSettingsState::default();
-        let mut old = Chain::new(&ctx);
-        if external {
-            ctx.set_external_ir_convolver(&[0.5, 0.5], 2).unwrap();
-        }
-        request_and_settle(&ctx, &runtime, &mut old, 1, Some(vec![2., 2.]), false);
-        request(&ctx, &runtime, 2, None, 3.);
-        assert!(runtime.eq_acknowledgement(2).is_none());
+    let ctx = context();
+    let runtime = RuntimeSettingsState::default();
+    let mut old = Chain::new(&ctx);
+    request_and_settle(&ctx, &runtime, &mut old, 1, Some(vec![2., 2.]), false);
+    request(&ctx, &runtime, 2, None, 3.);
+    assert!(runtime.eq_acknowledgement(2).is_none());
 
-        let mut fresh = Chain::new(&ctx);
-        let mut block = [0.25; 128];
-        fresh.preamp(&mut block);
-        assert!(fresh.head.allowed);
-        assert_eq!(block, [0.75; 128]);
-        fresh.remainder(&mut block);
-        let expected = if external { 0.375 } else { 0.75 };
-        assert!(block.iter().all(|sample| (sample - expected).abs() < 1e-9));
-        // The next block must not start a ramp after an initial unity block.
-        block.fill(0.25);
-        fresh.block(&mut block);
-        assert!(block.iter().all(|sample| (sample - expected).abs() < 1e-9));
-        ctx.maintain_eq_transition(&runtime);
-        assert_eq!(runtime.eq_acknowledgement(2), Some(Ok(())));
+    let mut fresh = Chain::new(&ctx);
+    let mut block = [0.25; 128];
+    fresh.preamp(&mut block);
+    assert!(fresh.head.allowed);
+    assert_eq!(block, [0.75; 128]);
+    fresh.remainder(&mut block);
+    let expected = 0.75;
+    assert!(block.iter().all(|sample| (sample - expected).abs() < 1e-9));
+    // The next block must not start a ramp after an initial unity block.
+    block.fill(0.25);
+    fresh.block(&mut block);
+    assert!(block.iter().all(|sample| (sample - expected).abs() < 1e-9));
+    ctx.maintain_eq_transition(&runtime);
+    assert_eq!(runtime.eq_acknowledgement(2), Some(Ok(())));
 
-        // Initial authorization must not open a later mode transition.
-        let published = fresh.control.status().latest_published_generation;
-        request(&ctx, &runtime, 3, Some(2.), 1.);
-        assert_eq!(
-            fresh.control.status().latest_published_generation,
-            published
-        );
-        block.fill(0.25);
-        fresh.preamp(&mut block);
-        assert!(!fresh.head.allowed);
-        assert_eq!(block, [0.25; 128]);
-        ctx.maintain_eq_transition(&runtime);
-        fresh.remainder(&mut block);
-        drive(
-            &ctx,
-            &runtime,
-            &mut fresh,
-            if external { 0.25 } else { 0.5 },
-        );
-    }
+    // Initial authorization must not open a later mode transition.
+    let published = fresh.control.status().latest_published_generation;
+    request(&ctx, &runtime, 3, Some(2.), 1.);
+    assert_eq!(
+        fresh.control.status().latest_published_generation,
+        published
+    );
+    block.fill(0.25);
+    fresh.preamp(&mut block);
+    assert!(!fresh.head.allowed);
+    assert_eq!(block, [0.25; 128]);
+    ctx.maintain_eq_transition(&runtime);
+    fresh.remainder(&mut block);
+    drive(&ctx, &runtime, &mut fresh, 0.5);
 }
 
 #[test]
@@ -441,8 +364,20 @@ fn eq_handoff_failed_kernel_keeps_previous_plan_and_iir_edit_is_direct() {
     ctx.eq_preamp_params.set_gain(3.);
     drive(&ctx, &runtime, &mut chain, 0.75);
     assert_eq!(chain.gate.requested.load(Ordering::Acquire), 0);
-    assert!(ctx.set_external_ir_convolver(&[1.], 0).is_err());
-    assert!(ctx.external_ir_kernel.lock().is_none());
+    runtime.eq_requested.store(1, Ordering::Release);
+    ctx.begin_eq_transition(
+        super::super::EqTransitionRequest {
+            request_id: 1,
+            ir_data: Some(vec![1.]),
+            channels: 0,
+            gains: [0.; 10],
+            iir_enabled: false,
+            preamp_gain: 1.,
+        },
+        &runtime,
+    );
+    assert!(matches!(runtime.eq_acknowledgement(1), Some(Err(_))));
+    assert!(ctx.fir_ir_kernel.lock().is_none());
     assert_eq!(chain.gate.requested.load(Ordering::Acquire), 0);
     drive(&ctx, &runtime, &mut chain, 0.75);
 }

@@ -19,7 +19,7 @@ pub use output::FinalNoiseShaper;
 use output::OutputPath;
 use render::render_audio_output;
 pub(crate) use render::RenderContext;
-use stages::{rebuild_dsp_chain_if_requested, reset_dsp_state_if_requested};
+use stages::reset_dsp_state_if_requested;
 use transport::{consume_pending_seek_slot, request_gapless_preload_if_needed};
 
 pub const AUDIO_PROCESS_BUFFER_FRAMES: usize = 8192;
@@ -143,12 +143,6 @@ pub fn audio_callback_lockfree(data: &mut [f32], context: CallbackContext<'_>) {
             }
         }
     }
-    rebuild_dsp_chain_if_requested(
-        shared,
-        dsp_chain,
-        final_noise_shaper.as_deref_mut(),
-        resampler,
-    );
     reset_dsp_state_if_requested(
         shared,
         dsp_chain,

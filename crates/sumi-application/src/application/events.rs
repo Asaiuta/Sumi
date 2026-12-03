@@ -40,7 +40,7 @@ pub(crate) fn spawn_engine_event_bridge(state: &Arc<AppState>) -> tokio::task::J
                     }
                     let Some(state) = weak_state.upgrade() else { break };
                     let snapshot = settings_rx.borrow_and_update().clone();
-                    publish(&state, Event::SettingsChanged(Arc::new(snapshot)));
+                    state.changes.publish_event( Event::SettingsChanged(Arc::new(snapshot)));
                     continue;
                 }
                 _ = timer.tick() => {}
@@ -63,13 +63,10 @@ pub(crate) fn spawn_engine_event_bridge(state: &Arc<AppState>) -> tokio::task::J
                 position_ticks += 1;
                 if position_ticks >= 20 {
                     position_ticks = 0;
-                    publish(
-                        &data,
-                        Event::Position {
-                            position: shared_state.current_time_secs(),
-                            timestamp: now_millis(),
-                        },
-                    );
+                    data.changes.publish_event(Event::Position {
+                        position: shared_state.current_time_secs(),
+                        timestamp: now_millis(),
+                    });
                 }
             } else {
                 position_ticks = 0;
@@ -164,7 +161,7 @@ async fn handle_control_events(
     }
 
     for payload in payloads {
-        publish(data.as_ref(), payload);
+        data.changes.publish_event(payload);
     }
 }
 
@@ -184,7 +181,7 @@ async fn handle_load_complete_event(
     shared_state: &Arc<crate::player::SharedState>,
 ) -> Event {
     let error = shared_state.loading.load_error.read().clone();
-    let file_path = shared_state.file_path.read().clone();
+    let file_path = shared_state.track_identity().file_path.clone();
     if error.is_none() {
         persist_current_runtime_metadata(data, shared_state, file_path.as_deref(), true).await;
     }
@@ -205,7 +202,7 @@ async fn handle_track_changed_event(
 ) -> Event {
     let gapless = apply_gapless_swap_side_effects(data, shared_state).await;
 
-    let file_path = shared_state.current_track_path.read().clone();
+    let file_path = shared_state.track_identity().current_path.clone();
     persist_current_runtime_metadata(data, shared_state, file_path.as_deref(), gapless).await;
     let raw_state = {
         let player = data.player.lock();
@@ -303,32 +300,24 @@ async fn persist_current_runtime_metadata(
     let Some(path) = path else {
         return;
     };
-    // Owned, `Send` snapshot taken on the tick thread (no lock crosses await).
-    let path = path.to_string();
-    let metadata = shared_state.track_metadata.read().clone();
-    let duration_secs = shared_state.duration_secs();
-    let sample_rate = shared_state.sample_rate.load(Ordering::Relaxed) as u32;
-    let channels = shared_state.channels.load(Ordering::Relaxed) as usize;
+    let Some(captured) = shared_state.capture_track_metadata(path) else {
+        return;
+    };
+    let path = path.to_owned();
     let owned = data.clone();
     let shared = shared_state.clone();
-    let generation = shared.loading.load_generation.load(Ordering::Acquire);
-    let entry_id = shared.current_queue_entry_id();
     run_event_job(data, move || {
-        let mut metadata = metadata;
+        let mut metadata = captured.metadata;
         if enrich_lofty {
             match crate::metadata::extract_lofty_metadata(&path) {
                 Ok(Some(lofty)) => {
                     crate::metadata::merge_lofty_into(&mut metadata, &lofty);
-                    // Explicit load, repeated queue occurrence, and same-path replay
-                    // each have identity guards. Commit while holding the player
-                    // control lock so a concurrent load cannot pass the old check.
-                    let _player = owned.player.lock();
-                    if shared.loading.load_generation.load(Ordering::Acquire) == generation
-                        && shared.current_queue_entry_id() == entry_id
-                        && shared.current_track_path.read().as_deref() == Some(&path)
-                    {
-                        *shared.track_metadata.write() = metadata.clone();
-                    }
+                    shared.publish_enriched_metadata(
+                        captured.generation,
+                        captured.entry_id,
+                        &path,
+                        metadata.clone(),
+                    );
                 }
                 Ok(None) => {}
                 Err(error) => log::warn!("Lofty enrichment failed for '{path}': {error}"),
@@ -339,9 +328,9 @@ async fn persist_current_runtime_metadata(
             .record_media_metadata(
                 &path,
                 &metadata,
-                Some(duration_secs),
-                Some(sample_rate),
-                Some(channels),
+                Some(captured.duration_secs),
+                Some(captured.sample_rate),
+                Some(captured.channels),
             )
             .map_err(AppError::Database)
     })
@@ -360,26 +349,6 @@ async fn run_event_job<T: Send + 'static>(
         log::error!("Engine event persistence failed: {error}");
         data.event_failure.lock().get_or_insert(error);
     }
-}
-
-pub(crate) fn publish(data: &AppState, event: Event) {
-    let domains: &[Domain] = match &event {
-        Event::LoadComplete { .. } | Event::TrackChanged(_) => {
-            &[Domain::Transport, Domain::Clock, Domain::Catalog]
-        }
-        Event::LoadError(_) => &[Domain::Transport],
-        Event::Play { .. } | Event::Pause { .. } | Event::Stop { .. } | Event::PlaybackEnded(_) => {
-            &[Domain::Transport, Domain::Clock]
-        }
-        Event::Position { .. } => &[Domain::Clock],
-        Event::Seek { .. } => &[Domain::Transport, Domain::Clock],
-        Event::QueueUpdated | Event::PreloadReset => &[Domain::Queue],
-        Event::HistoryUpdated(_) => &[Domain::History, Domain::Listening],
-        Event::LikesUpdated => &[Domain::Likes],
-        Event::SettingsChanged(_) => &[Domain::Settings],
-    };
-    data.changes.publish(domains);
-    let _ = data.playback.events.send(event);
 }
 
 #[cfg(test)]
@@ -428,7 +397,7 @@ mod tests {
         shared.total_frames.store(480_000, Ordering::Relaxed);
         shared.state.store(crate::player::PlayerState::Playing);
         let mut revisions = state.changes.subscribe();
-        assert_eq!(state.playback.events.receiver_count(), 0);
+        assert_eq!(state.changes.event_receiver_count(), 0);
         let bridge = spawn_engine_event_bridge(&state);
         let next = tokio::time::timeout(Duration::from_secs(3), revisions.changed())
             .await
@@ -436,7 +405,7 @@ mod tests {
             .unwrap();
         assert!(next.clock > revisions.initial.clock);
         assert_eq!(next.transport, revisions.initial.transport);
-        let mut events = state.playback.events.subscribe();
+        let mut events = state.changes.subscribe_events();
         let event = tokio::time::timeout(Duration::from_secs(3), events.recv())
             .await
             .unwrap()
@@ -483,13 +452,13 @@ mod tests {
             .load_generation
             .fetch_add(1, Ordering::AcqRel);
         state.player.lock().cancel_preload();
-        *shared.current_track_path.write() = Some("replacement.wav".into());
+        shared.test_track_identity().current_path = Some("replacement.wav".into());
         release.send(()).unwrap();
         blocker.result().await.unwrap();
         assert!(!publication.as_mut().await);
         drop(publication);
         assert_eq!(
-            shared.current_track_path.read().as_deref(),
+            shared.track_identity().current_path.as_deref(),
             Some("replacement.wav")
         );
         assert!(state.event_failure.lock().is_none());
@@ -511,7 +480,7 @@ mod tests {
             .unwrap();
         let entries = state.app_db.list_queue_entries("active").unwrap();
         let shared = Arc::clone(&state.player_shared);
-        *shared.current_track_path.write() = Some("first.wav".into());
+        shared.test_track_identity().current_path = Some("first.wav".into());
         shared.set_current_queue_entry_id(Some(entries[0].entry_id));
         stage_ready_gapless_preload(&shared, "second.wav", entries[1].entry_id);
 
@@ -530,7 +499,7 @@ mod tests {
         apply_gapless_swap_side_effects(&state, &shared).await;
 
         assert_eq!(
-            shared.current_track_path.read().as_deref(),
+            shared.track_identity().current_path.as_deref(),
             Some("second.wav"),
             "audio moved to the next track but its path was never published"
         );
@@ -549,7 +518,7 @@ mod tests {
             std::env::temp_dir().join(format!("sumi-gapless-no-swap-{}", rand::random::<u64>()));
         let state = crate::application::test_support::test_app_state_for_analysis(&root, 1, 1);
         let shared = Arc::clone(&state.player_shared);
-        *shared.current_track_path.write() = Some("first.wav".into());
+        shared.test_track_identity().current_path = Some("first.wav".into());
         stage_ready_gapless_preload(&shared, "second.wav", 2);
 
         // Every completed load raises a track change too. On a track shorter
@@ -564,7 +533,7 @@ mod tests {
             "a track change that swapped nothing withdrew the staged preload: {output:?}"
         );
         assert_eq!(
-            shared.current_track_path.read().as_deref(),
+            shared.track_identity().current_path.as_deref(),
             Some("first.wav")
         );
         drop(state);
@@ -595,7 +564,7 @@ mod tests {
                 ..Default::default()
             });
         finish_test_gapless_owner_install(&shared, token);
-        assert_eq!(state.playback.events.receiver_count(), 0);
+        assert_eq!(state.changes.event_receiver_count(), 0);
         assert!(apply_gapless_swap_side_effects(&state, &shared).await);
         assert_eq!(
             super::super::playback::load::publish_gapless_swap_for_playback(
@@ -606,11 +575,11 @@ mod tests {
         );
         assert_eq!(shared.current_queue_entry_id(), Some(entries[1].entry_id));
         assert_eq!(
-            shared.current_track_path.read().as_deref(),
+            shared.track_identity().current_path.as_deref(),
             Some(path.as_str())
         );
         assert_eq!(
-            shared.track_metadata.read().title.as_deref(),
+            shared.track_identity().metadata.title.as_deref(),
             Some("Second occurrence")
         );
         let saved = state.app_db.list_queue_entries("active").unwrap();
@@ -651,7 +620,7 @@ mod tests {
             .output_bits
             .store(16, Ordering::Relaxed);
         assert!(capture_player_state(&data.player.lock()).output.is_none());
-        let mut events = data.playback.events.subscribe();
+        let mut events = data.changes.subscribe_events();
         shared.state.store(PlayerState::Playing);
         handle_control_events(&data, &shared, EVENT_PLAYBACK_STARTED).await;
         assert!(matches!(events.try_recv().unwrap(), Event::Play { .. }));
@@ -732,8 +701,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("sumi-event-order-{}", rand::random::<u64>()));
         let data = crate::application::test_support::test_app_state_for_analysis(&root, 30, 1);
         let shared = Arc::clone(&data.player_shared);
-        let mut first = data.playback.events.subscribe();
-        let mut second = data.playback.events.subscribe();
+        let mut first = data.changes.subscribe_events();
+        let mut second = data.changes.subscribe_events();
         let flags = EVENT_QUEUE_UPDATED
             | EVENT_PLAYBACK_STARTED
             | EVENT_PLAYBACK_PAUSED
@@ -779,8 +748,8 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("sumi-settings-fanout-{}", rand::random::<u64>()));
         let state = crate::application::test_support::test_app_state_for_analysis(&root, 1, 1);
-        let mut first = state.playback.events.subscribe();
-        let mut second = state.playback.events.subscribe();
+        let mut first = state.changes.subscribe_events();
+        let mut second = state.changes.subscribe_events();
         let coordinator = spawn_engine_event_bridge(&state);
         {
             let mut player = state.player.lock();
@@ -842,12 +811,12 @@ mod tests {
             .join("local-fixture.wav")
             .to_string_lossy()
             .into_owned();
-        *shared.file_path.write() = Some(path.clone());
-        *shared.current_track_path.write() = Some(path.clone());
-        shared.track_metadata.write().title = Some("Owned event fixture".into());
+        shared.test_track_identity().file_path = Some(path.clone());
+        shared.test_track_identity().current_path = Some(path.clone());
+        shared.test_track_identity().metadata.title = Some("Owned event fixture".into());
         shared.total_frames.store(48_000, Ordering::Release);
         shared.sample_rate.store(48_000, Ordering::Release);
-        assert_eq!(state.playback.events.receiver_count(), 0);
+        assert_eq!(state.changes.event_receiver_count(), 0);
         let bridge = spawn_engine_event_bridge(&state);
         shared
             .events
@@ -871,7 +840,7 @@ mod tests {
         state.closing.cancel();
         bridge.await.unwrap();
         assert!(state.event_failure.lock().is_none());
-        assert_eq!(state.playback.events.receiver_count(), 0);
+        assert_eq!(state.changes.event_receiver_count(), 0);
         drop(state);
         std::fs::remove_dir_all(root).unwrap();
     }

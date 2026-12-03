@@ -341,11 +341,6 @@ pub struct ResolveNcmTrackLyricsRequest {
     pub song_id: TrackId,
 }
 
-pub struct PlayedNcmTrack {
-    pub track: ResolvedNcmTrack,
-    pub state: crate::application::playback::PlaybackSnapshot,
-}
-
 /// The account whose NetEase rows the caller selected, including guest mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NcmAccountIdentity {

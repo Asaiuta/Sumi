@@ -131,9 +131,7 @@ impl Shell {
                                 "search.search_songs_artists_or_albums"
                             ))),
                     )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.search.update(cx, |search, cx| search.open(window, cx))
-                    })),
+                    .on_click(cx.listener(|this, _, window, cx| this.open_search(window, cx))),
             )
             .child(
                 button(

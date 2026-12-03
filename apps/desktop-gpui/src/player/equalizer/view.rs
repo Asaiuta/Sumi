@@ -49,7 +49,7 @@ impl EqualizerDialog {
                 .into_any_element();
         };
         let enabled = snapshot.desired.eq_enabled;
-        let fir = snapshot.desired.eq_type.eq_ignore_ascii_case("FIR");
+        let fir = snapshot.desired.eq_type == sumi_application::config::EqType::Fir;
         let busy = self.terminal || self.gesture.is_some();
         let pending = snapshot
             .apply_status

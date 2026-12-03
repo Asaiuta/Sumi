@@ -6,30 +6,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{io::Read, path::Path};
 use sumi_application::{
-    application::online::OnlineSettings, config::EngineSettings, runtime::RuntimePaths,
+    application::{maintenance::PortableSettings, online::OnlineSettings},
+    config::EngineSettings,
+    runtime::RuntimePaths,
 };
 const LIMIT: u64 = 512 * 1024;
 const FORMAT: &str = "sumi-gpui-preferences";
 const VERSION: u32 = 2;
-const PORTABLE: &[&str] = &[
-    "resample_quality",
-    "phase_response",
-    "preemptive_resample",
-    "streaming_pcm_window_limit_mib",
-    "use_next_prefetch",
-    "eq_type",
-    "eq_enabled",
-    "eq_preamp_db",
-    "volume",
-    "loudness",
-    "dynamic_loudness",
-    "saturation",
-    "crossfeed",
-    "dither",
-    "eq_bands",
-    "fir_taps",
-    "output_bits",
-];
 #[derive(Serialize, Deserialize)]
 pub struct Backup {
     format: String,
@@ -46,14 +29,10 @@ impl Backup {
         online: OnlineSettings,
         history: Vec<String>,
     ) -> Result<Self> {
-        let mut fields = serde_json::to_value(audio)?;
-        fields
-            .as_object_mut()
-            .context(crate::tm!("preferences.invalid_audio_settings_format"))?
-            .retain(|key, _| PORTABLE.contains(&key.as_str()));
+        let (fields, online) = PortableSettings::capture(audio, online)?.values()?;
         let domains = [
             ("audio".into(), fields),
-            ("online".into(), serde_json::to_value(online)?),
+            ("online".into(), online),
             ("search_history".into(), serde_json::to_value(history)?),
         ]
         .into_iter()
@@ -68,28 +47,15 @@ impl Backup {
         Ok(backup)
     }
 
-    fn audio(&self, base: EngineSettings) -> Result<EngineSettings> {
-        let fields = self
-            .domains
-            .get("audio")
-            .and_then(Value::as_object)
-            .context(crate::tm!("preferences.audio_settings_are_missing"))?;
-        ensure!(
-            fields.len() == PORTABLE.len() && PORTABLE.iter().all(|key| fields.contains_key(*key)),
-            crate::tr!("preferences.invalid_audio_settings_field")
-        );
-        let mut value = serde_json::to_value(base)?;
-        value.as_object_mut().unwrap().extend(fields.clone());
-        let settings: EngineSettings = serde_json::from_value(value.clone())?;
-        let settings = settings.normalized();
-        ensure!(
-            serde_json::to_value(&settings)? == value
-                && matches!(settings.eq_type.as_str(), "IIR" | "FIR")
-                && matches!(settings.output_bits, 16 | 24 | 32)
-                && settings.fir_taps != Some(0),
-            crate::tr!("preferences.invalid_audio_settings_value")
-        );
-        Ok(settings)
+    fn service_settings(&self) -> Result<PortableSettings> {
+        Ok(PortableSettings::parse(
+            self.domains
+                .get("audio")
+                .context(crate::tm!("preferences.audio_settings_are_missing"))?,
+            self.domains
+                .get("online")
+                .context(crate::tm!("preferences.online_settings_are_missing"))?,
+        )?)
     }
 
     pub(super) fn validate(&self) -> Result<()> {
@@ -108,16 +74,7 @@ impl Backup {
             self.domains.len() == 3,
             crate::tr!("preferences.invalid_backup_settings_section")
         );
-        self.audio(EngineSettings::application_defaults())?;
-        let online = self
-            .domains
-            .get("online")
-            .context(crate::tm!("preferences.online_settings_are_missing"))?;
-        let parsed: OnlineSettings = serde_json::from_value(online.clone())?;
-        ensure!(
-            parsed.valid_for_backup() && serde_json::to_value(parsed)? == *online,
-            crate::tr!("preferences.invalid_online_settings_value")
-        );
+        self.service_settings()?;
         let history: Vec<String> = serde_json::from_value(
             self.domains
                 .get("search_history")
@@ -136,27 +93,11 @@ impl Backup {
     }
 
     pub fn apply(&self, paths: &RuntimePaths) -> Result<()> {
-        let online = self
-            .domains
-            .get("online")
-            .context(crate::tm!("preferences.online_settings_are_missing"))?;
         let history = self
             .domains
             .get("search_history")
             .context(crate::tm!("preferences.search_history_is_missing"))?;
-        let current = sumi_application::settings::load_or_create(
-            &paths.settings_path,
-            EngineSettings::application_defaults(),
-        )
-        .map_err(anyhow::Error::msg)?;
-        sumi_application::settings::save(&paths.settings_path, &self.audio(current)?)
-            .map_err(anyhow::Error::msg)?;
-        crate::json_store::write(
-            &paths
-                .app_data_dir
-                .join(sumi_application::runtime::FILE_ONLINE_SETTINGS),
-            online,
-        )?;
+        self.service_settings()?.restore(paths)?;
         crate::json_store::write(&paths.app_data_dir.join("search-history.json"), history)?;
         crate::json_store::write(
             &paths.app_data_dir.join("preferences.json"),
@@ -202,6 +143,30 @@ mod tests {
             restored.domains["search_history"],
             serde_json::json!(["search term"])
         );
+    }
+
+    #[test]
+    fn prior_v2_online_settings_restore_with_reporting_enabled() {
+        let mut backup = Backup::capture(
+            Preferences::default(),
+            EngineSettings::application_defaults(),
+            OnlineSettings::default(),
+            Vec::new(),
+        )
+        .unwrap();
+        backup.domains["online"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ncm_scrobble_enabled");
+        let restored = decode(&serde_json::to_vec(&backup).unwrap()).unwrap();
+        let settings: OnlineSettings =
+            serde_json::from_value(restored.domains["online"].clone()).unwrap();
+        assert!(settings.ncm_scrobble_enabled);
+        backup.domains["online"]
+            .as_object_mut()
+            .unwrap()
+            .remove("default_level");
+        assert!(backup.validate().is_err());
     }
 
     #[test]

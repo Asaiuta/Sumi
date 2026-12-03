@@ -1,7 +1,7 @@
 use super::{native_operations::checked, ncm_id, parsers::*, types::*, AppError, RequestContext};
 use crate::application::providers::metadata_match::MetadataMatch;
 use crate::application::{changes::Domain, lyrics};
-use ncm_api_rs::{NcmError, Query};
+use sumi_ncm_api::{NcmApiError, NcmQuery};
 
 mod resolve;
 pub(super) use resolve::resolve;
@@ -61,8 +61,8 @@ async fn fetch_ncm_url_info(
     song_id: u64,
     level: &str,
     cookie: Option<&str>,
-) -> Result<Option<NcmUrlInfo>, NcmError> {
-    let mut query = Query::new()
+) -> Result<Option<NcmUrlInfo>, NcmApiError> {
+    let mut query = NcmQuery::new()
         .param("id", &song_id.to_string())
         .param("level", level);
     if let Some(cookie) = cookie {
@@ -85,8 +85,7 @@ fn accept_ncm_url(info: Option<NcmUrlInfo>, allow_trial: bool) -> Option<NcmUrlI
 
 /// Whether a resolved stream source is a remote URL (vs a local cache file path).
 fn is_remote_url(stream_url: &str) -> bool {
-    let lower = stream_url.trim_start().to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://")
+    crate::source_policy::looks_like_http_url(stream_url.trim_start())
 }
 
 /// Fetches song detail metadata (title/artist/album/cover), tolerating upstream
@@ -96,7 +95,7 @@ async fn fetch_ncm_detail(
     song_id: u64,
     cookie: Option<&str>,
 ) -> NcmTrackDetail {
-    let mut query = Query::new().param("ids", &song_id.to_string());
+    let mut query = NcmQuery::new().param("ids", &song_id.to_string());
     if let Some(cookie) = cookie {
         query.cookie = Some(cookie.to_string());
     }
@@ -123,8 +122,8 @@ pub(super) async fn resolve_ncm_track_supplement(
     let ncm = ncm_id(request.song_id)?;
 
     let cookie = data.cookie.clone();
-    let mut detail_query = Query::new().param("ids", &ncm.to_string());
-    let mut dynamic_cover_query = Query::new().param("id", &ncm.to_string());
+    let mut detail_query = NcmQuery::new().param("ids", &ncm.to_string());
+    let mut dynamic_cover_query = NcmQuery::new().param("id", &ncm.to_string());
     if let Some(cookie) = cookie.as_deref() {
         detail_query.cookie = Some(cookie.to_string());
         dynamic_cover_query.cookie = Some(cookie.to_string());
@@ -200,7 +199,7 @@ pub(super) async fn resolve_ncm_track_lyrics(
     let ncm = ncm_id(request.song_id)?;
 
     let cookie = data.cookie.clone();
-    let mut lyrics_query = Query::new().param("id", &ncm.to_string());
+    let mut lyrics_query = NcmQuery::new().param("id", &ncm.to_string());
     if let Some(cookie) = cookie.as_deref() {
         lyrics_query.cookie = Some(cookie.to_string());
     }
@@ -248,7 +247,7 @@ pub(super) async fn search_ncm_song_for_metadata(
         None => title.to_string(),
     };
 
-    let mut search_query = Query::new()
+    let mut search_query = NcmQuery::new()
         .param("keywords", &keywords)
         .param("type", "1")
         .param("limit", &limit.to_string());
@@ -277,7 +276,7 @@ pub(super) async fn fetch_online_lyrics_for_metadata(
         }
     };
 
-    let mut lyric_query = Query::new().param("id", &song_id.local());
+    let mut lyric_query = NcmQuery::new().param("id", &song_id.local());
     super::inject_active_ncm_cookie(data, &mut lyric_query);
     match data.client.lyric_new(&lyric_query).await {
         Ok(response) => crate::application::lyrics::read_lyric_lines_from_payload(&response.body)

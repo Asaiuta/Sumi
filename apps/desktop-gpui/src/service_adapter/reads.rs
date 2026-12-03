@@ -1,6 +1,7 @@
 //! Auxiliary reads never occupy the ordered playback mutation worker.
+use super::projection::fetch_playback_artwork;
 use super::*;
-use crate::model::Playback;
+use crate::service_adapter::state::Playback;
 use std::{
     collections::HashSet,
     sync::Mutex,
@@ -8,8 +9,8 @@ use std::{
 };
 use sumi_application::application::assets::LyricsRequestControl;
 
-use crate::model::QueueEntryPresentation;
 use crate::updates::{ARTWORK, CATALOG, LYRICS, PLAYBACK, QUEUE, TRACK, Updates};
+use sumi_application::app_database::QueueEntryRecord;
 
 #[cfg(test)]
 mod tests;
@@ -24,11 +25,11 @@ struct Intent {
 }
 
 fn merge_queue_entries(
-    current: &[Arc<QueueEntry>],
-    changed: Vec<QueueEntry>,
-) -> Arc<Vec<Arc<QueueEntry>>> {
+    current: &[Arc<QueueEntryRecord>],
+    changed: Vec<QueueEntryRecord>,
+) -> Arc<Vec<Arc<QueueEntryRecord>>> {
     let mut incoming = changed.into_iter().map(Arc::new).collect::<Vec<_>>();
-    incoming.sort_unstable_by_key(|entry| (entry.order_index(), entry.entry_id));
+    incoming.sort_unstable_by_key(|entry| (queue_order_index(entry), entry.entry_id));
 
     if incoming.len() == 1 {
         let entry = incoming.remove(0);
@@ -40,7 +41,8 @@ fn merge_queue_entries(
             merged.remove(index);
         }
         let index = merged.partition_point(|existing| {
-            (existing.order_index(), existing.entry_id) < (entry.order_index(), entry.entry_id)
+            (queue_order_index(existing), existing.entry_id)
+                < (queue_order_index(&entry), entry.entry_id)
         });
         merged.insert(index, entry);
         return Arc::new(merged);
@@ -60,7 +62,9 @@ fn merge_queue_entries(
     while current_index < retained.len() && changed_index < incoming.len() {
         let existing = &retained[current_index];
         let next = &incoming[changed_index];
-        if (existing.order_index(), existing.entry_id) <= (next.order_index(), next.entry_id) {
+        if (queue_order_index(existing), existing.entry_id)
+            <= (queue_order_index(next), next.entry_id)
+        {
             merged.push(Arc::clone(existing));
             current_index += 1;
         } else {
@@ -71,6 +75,20 @@ fn merge_queue_entries(
     merged.extend(retained.into_iter().skip(current_index));
     merged.extend(incoming.into_iter().skip(changed_index));
     Arc::new(merged)
+}
+
+fn queue_order_index(entry: &QueueEntryRecord) -> i64 {
+    entry.shuffle_index.unwrap_or(entry.position_index)
+}
+
+fn same_queue_projection(left: &QueueEntryRecord, right: &QueueEntryRecord) -> bool {
+    left.entry_id == right.entry_id
+        && queue_order_index(left) == queue_order_index(right)
+        && left.source == right.source
+        && left.title == right.title
+        && left.artist == right.artist
+        && left.media_id == right.media_id
+        && left.external_artwork_url == right.external_artwork_url
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -95,6 +113,8 @@ impl TrackIdentity {
 struct MetadataRequest {
     identity: TrackIdentity,
     generation: u64,
+    artwork_url: Option<String>,
+    artwork_revision: u64,
     lyrics: LyricsRequestControl,
     lyric_revision: u64,
     lyric_dirs: Arc<Vec<String>>,
@@ -104,6 +124,10 @@ impl MetadataRequest {
         self.identity = identity;
         self.generation += 1;
         self.invalidate_lyrics();
+    }
+    fn replace_artwork_url(&mut self, artwork_url: Option<String>) {
+        self.artwork_url = artwork_url;
+        self.artwork_revision += 1;
     }
     fn invalidate_lyrics(&mut self) {
         self.lyrics.cancel();
@@ -273,7 +297,7 @@ impl ReadService {
         });
     }
     fn metadata_changed(&self, force: bool) {
-        let (changed, cursor_changed) = {
+        let (lyrics_changed, artwork_changed, cursor_changed) = {
             let playback = self.0.state.snapshot().playback.clone();
             if let Ok(mut track) = self.0.track.lock() {
                 if self.stopped() {
@@ -288,45 +312,62 @@ impl ReadService {
                     false
                 };
                 let key = TrackIdentity::read(&playback);
-                if force || track.identity != key {
+                let identity_changed = force || track.identity != key;
+                let artwork_url = playback.external_artwork_url.clone();
+                let artwork_changed = identity_changed || track.artwork_url != artwork_url;
+                if identity_changed || artwork_changed {
                     // Publish the empty new-track snapshots before any slow read finishes.
-                    let cleared = self.0.state.update(|snapshot| {
-                        if TrackIdentity::read(&snapshot.playback) != key {
-                            return false;
-                        }
-                        let lyrics = Arc::make_mut(&mut snapshot.lyrics);
-                        lyrics.track = key.path.clone();
-                        lyrics.lines = Arc::default();
-                        lyrics.format = None;
-                        lyrics.source = None;
-                        lyrics.error = None;
-                        lyrics.revision += 1;
-                        let art = Arc::make_mut(&mut snapshot.artwork);
-                        art.media_id = key.media.clone();
-                        art.bytes = Arc::default();
-                        art.revision += 1;
-                        true
-                    });
+                    let cleared = self
+                        .0
+                        .state
+                        .update_track_if(
+                            |playback| {
+                                TrackIdentity::read(playback) == key
+                                    && playback.external_artwork_url == artwork_url
+                            },
+                            |lyrics, art| {
+                                if identity_changed {
+                                    lyrics.track = key.path.clone();
+                                    lyrics.lines = Arc::default();
+                                    lyrics.format = None;
+                                    lyrics.source = None;
+                                    lyrics.error = None;
+                                    lyrics.revision += 1;
+                                }
+                                art.media_id = key.media.clone();
+                                art.bytes = Arc::default();
+                                art.revision += 1;
+                            },
+                        )
+                        .is_some();
                     if cleared {
-                        track.replace(key);
-                        (true, cursor_changed)
+                        if identity_changed {
+                            track.replace(key);
+                        }
+                        if artwork_changed {
+                            track.replace_artwork_url(artwork_url);
+                        }
+                        (identity_changed, true, cursor_changed)
                     } else {
-                        (false, cursor_changed)
+                        (false, false, cursor_changed)
                     }
                 } else {
-                    (false, cursor_changed)
+                    (false, false, cursor_changed)
                 }
             } else {
-                (false, false)
+                (false, false, false)
             }
         };
         self.0.updates.publish(
             PLAYBACK
-                | if changed { TRACK | LYRICS | ARTWORK } else { 0 }
+                | if lyrics_changed { TRACK | LYRICS } else { 0 }
+                | if artwork_changed { ARTWORK } else { 0 }
                 | if cursor_changed { QUEUE } else { 0 },
         );
-        if changed {
+        if artwork_changed {
             let _ = self.0.artwork_wake.try_send(());
+        }
+        if lyrics_changed {
             let _ = self.0.lyrics_wake.try_send(());
         }
     }
@@ -369,7 +410,7 @@ impl ReadService {
             || current
                 .iter()
                 .zip(&entries)
-                .any(|(old, new)| !old.same_projection(new));
+                .any(|(old, new)| !same_queue_projection(old, new));
         let rows = changed.then(|| Arc::new(entries));
         self.publish_queue(&base, revision, rows);
     }
@@ -378,7 +419,7 @@ impl ReadService {
         &self,
         base: &state::Snapshot,
         revision: u64,
-        rows: Option<Arc<Vec<Arc<QueueEntry>>>>,
+        rows: Option<Arc<Vec<Arc<QueueEntryRecord>>>>,
     ) {
         if self.stopped() {
             return;
@@ -510,6 +551,7 @@ impl ReadService {
                 lyrics: control,
                 lyric_revision,
                 lyric_dirs,
+                ..
             } = request;
             if self.stopped() {
                 break;
@@ -530,8 +572,7 @@ impl ReadService {
                         Some(AppError::InvalidInput(_))
                     )
                 });
-                if !self.publish_current(&key, generation, Some(lyric_revision), |snapshot| {
-                    let lyrics = Arc::make_mut(&mut snapshot.lyrics);
+                if !self.publish_current(&key, generation, Some(lyric_revision), |lyrics, _| {
                     match result {
                         Ok(value) => {
                             lyrics.lines = value.lines;
@@ -555,10 +596,10 @@ impl ReadService {
     }
 
     // Artwork must not wait for local/online lyric lookup or its cancellation.
-    // Both lanes coalesce one wake and share identity/generation publication guards.
+    // Both lanes coalesce one wake and guard publication against stale requests.
     fn artwork(&self, rx: mpsc::Receiver<()>) {
         let mut retry: Option<Instant> = None;
-        let mut loaded_generation = None;
+        let mut loaded_revision = None;
         let mut need_art = false;
         loop {
             let wake = match retry {
@@ -572,24 +613,43 @@ impl ReadService {
                 break;
             };
             let key = request.identity;
-            if loaded_generation != Some(request.generation) {
-                loaded_generation = Some(request.generation);
-                need_art = key.cover && key.media.is_some();
+            let artwork_url = request.artwork_url.clone();
+            if loaded_revision != Some(request.artwork_revision) {
+                loaded_revision = Some(request.artwork_revision);
+                need_art = (key.cover && key.media.is_some()) || artwork_url.is_some();
             }
             retry = None;
-            if !need_art || !self.publish_current(&key, request.generation, None, |_| {}) {
+            if !need_art
+                || !self.publish_artwork_current(
+                    &key,
+                    request.generation,
+                    request.artwork_revision,
+                    artwork_url.as_deref(),
+                    |_| {},
+                )
+            {
                 continue;
             }
-            let result = fetch_artwork(&self.0.app, key.media.as_deref().unwrap_or_default());
+            let result = fetch_playback_artwork(
+                &self.0.app,
+                key.media.as_deref(),
+                artwork_url.as_deref(),
+                key.cover,
+            );
             need_art = result.is_err();
-            if !self.publish_current(&key, request.generation, None, |snapshot| {
-                if let Ok(image) = result {
-                    let art = Arc::make_mut(&mut snapshot.artwork);
-                    art.bytes = image.unwrap_or_default();
-                    art.revision += 1;
-                    self.0.updates.publish(ARTWORK);
-                }
-            }) {
+            if !self.publish_artwork_current(
+                &key,
+                request.generation,
+                request.artwork_revision,
+                artwork_url.as_deref(),
+                |art| {
+                    if let Ok(image) = result {
+                        art.bytes = image.unwrap_or_default();
+                        art.revision += 1;
+                        self.0.updates.publish(ARTWORK);
+                    }
+                },
+            ) {
                 continue;
             }
             if need_art {
@@ -603,7 +663,7 @@ impl ReadService {
         key: &TrackIdentity,
         generation: u64,
         lyric_revision: Option<u64>,
-        publish: impl FnOnce(&mut state::Snapshot),
+        publish: impl FnOnce(&mut super::Lyrics, &mut super::Artwork),
     ) -> bool {
         let Ok(track) = self.0.track.lock() else {
             return false;
@@ -616,12 +676,39 @@ impl ReadService {
         {
             return false;
         }
-        self.0.state.update(|snapshot| {
-            if TrackIdentity::read(&snapshot.playback) != *key {
-                return false;
-            }
-            publish(snapshot);
-            true
-        })
+        self.0
+            .state
+            .update_track_if(|playback| TrackIdentity::read(playback) == *key, publish)
+            .is_some()
+    }
+
+    fn publish_artwork_current(
+        &self,
+        key: &TrackIdentity,
+        generation: u64,
+        artwork_revision: u64,
+        artwork_url: Option<&str>,
+        publish: impl FnOnce(&mut super::Artwork),
+    ) -> bool {
+        let Ok(track) = self.0.track.lock() else {
+            return false;
+        };
+        if self.stopped()
+            || track.generation != generation
+            || track.artwork_revision != artwork_revision
+            || track.artwork_url.as_deref() != artwork_url
+        {
+            return false;
+        }
+        self.0
+            .state
+            .update_track_if(
+                |playback| {
+                    TrackIdentity::read(playback) == *key
+                        && playback.external_artwork_url.as_deref() == artwork_url
+                },
+                |_, artwork| publish(artwork),
+            )
+            .is_some()
     }
 }

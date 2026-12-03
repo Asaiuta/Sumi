@@ -740,8 +740,8 @@ mod tests {
             title: String::new(),
             playing: false,
             liked: false,
-            repeat: crate::model::RepeatMode::Off,
-            shuffle: crate::model::ShuffleMode::Off,
+            repeat: crate::service_adapter::state::RepeatMode::Off,
+            shuffle: crate::service_adapter::state::ShuffleMode::Off,
             desktop_lyrics: false,
         })
     }
@@ -768,7 +768,9 @@ mod tests {
         nav.step(&entries, true);
         assert_eq!(
             nav.enter(&entries),
-            Some(MenuAction::SetShuffle(crate::model::ShuffleMode::Off))
+            Some(MenuAction::SetShuffle(
+                crate::service_adapter::state::ShuffleMode::Off
+            ))
         );
         assert!(nav.back());
         assert!(!nav.in_child && nav.submenu.is_none());

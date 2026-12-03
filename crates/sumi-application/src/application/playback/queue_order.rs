@@ -1,6 +1,6 @@
 use super::source_access::same_media_identity;
 use crate::app_database::{
-    LibraryCleanupReport, QueueEntryInput, QueueEntryRecord, QueueEntryStatus,
+    LibraryCleanupReport, QueueEntryInput, QueueEntryRecord, QueueEntryResult, QueueEntryStatus,
 };
 use crate::application::state::AppState;
 use crate::player::{PendingPromotionReadiness, SharedState};
@@ -11,10 +11,10 @@ pub(crate) fn sync_queue_snapshot_from_shared(
     data: &Arc<AppState>,
     shared_state: &Arc<SharedState>,
 ) {
-    if data.online.radio.active() {
+    if data.playback.radio.active() {
         return;
     }
-    let current_track_path = shared_state.current_track_path.read().clone();
+    let current_track_path = shared_state.track_identity().current_path.clone();
     let pending_track_path = shared_state.preload.pending_file_path.read().clone();
     let needs_preload = shared_state.preload.needs_preload.load(Ordering::Acquire);
     let pending_ready =
@@ -45,36 +45,7 @@ pub(crate) fn reconcile_runtime_after_library_cleanup(
     let shared_state = {
         let mut player = data.player.lock();
         let shared = player.shared_state();
-        let current_path = shared.current_track_path.read().clone();
-        let file_path = shared.file_path.read().clone();
-        let pending_path = shared.preload.pending_file_path.read().clone();
-        let current_was_removed = current_path
-            .as_deref()
-            .or(file_path.as_deref())
-            .is_some_and(path_was_removed);
-        let pending_was_removed = pending_path.as_deref().is_some_and(path_was_removed);
-
-        if pending_was_removed {
-            player.cancel_preload();
-        }
-        if current_was_removed {
-            let stopped_loading = shared.loading.is_loading.load(Ordering::Acquire);
-            if stopped_loading {
-                player.stop();
-            }
-            {
-                let mut current = shared.current_track_path.write();
-                if current.as_deref().is_some_and(path_was_removed) {
-                    *current = None;
-                }
-            }
-            if stopped_loading {
-                let mut file = shared.file_path.write();
-                if file.as_deref().is_some_and(path_was_removed) {
-                    *file = None;
-                }
-            }
-        }
+        player.reconcile_removed_sources(path_was_removed);
         shared
     };
 
@@ -110,10 +81,8 @@ pub(crate) fn reconcile_runtime_after_library_cleanup(
     // Deleting media cascades into local_track_likes. Notify every consumer,
     // including clients that did not initiate the cleanup.
     if cleanup.removed_media_count > 0 {
-        crate::application::events::publish(
-            data,
-            crate::application::messages::Event::LikesUpdated,
-        );
+        data.changes
+            .publish_event(crate::application::messages::Event::LikesUpdated);
     }
 }
 
@@ -222,10 +191,7 @@ pub(crate) fn queue_order_changed_with_projection(
         data.changes
             .publish(&[crate::application::changes::Domain::Queue]);
     }
-    let _ = data
-        .playback
-        .events
-        .send(crate::application::messages::Event::QueueUpdated);
+    data.changes.notify_queue_updated();
     projected_entries
 }
 
@@ -243,7 +209,7 @@ pub(crate) fn current_queue_cursor_entry_id(data: &Arc<AppState>) -> Option<i64>
 pub(crate) fn append_queue_entries_with_sources_to_persistent_queue(
     data: &Arc<AppState>,
     entries: &[QueueEntryInput],
-) -> Result<(), String> {
+) -> QueueEntryResult<()> {
     data.app_db
         .append_queue_entries_with_sources("active", entries)?;
     queue_order_changed(data);
@@ -264,8 +230,8 @@ mod tests {
             let player = data.player.lock();
             player.shared_state()
         };
-        *shared.current_track_path.write() = Some(removed_path.to_string());
-        *shared.file_path.write() = Some(removed_path.to_string());
+        shared.test_track_identity().current_path = Some(removed_path.to_string());
+        shared.test_track_identity().file_path = Some(removed_path.to_string());
         shared
             .begin_preload(r"D:\Music\Legacy.flac".to_string(), None)
             .unwrap();
@@ -289,8 +255,11 @@ mod tests {
         };
         reconcile_runtime_after_library_cleanup(&data, &cleanup);
 
-        assert!(shared.current_track_path.read().is_none());
-        assert_eq!(shared.file_path.read().as_deref(), Some(removed_path));
+        assert!(shared.track_identity().current_path.is_none());
+        assert_eq!(
+            shared.track_identity().file_path.as_deref(),
+            Some(removed_path)
+        );
         assert!(shared.preload.pending_file_path.read().is_none());
         assert!(!shared.preload.needs_preload.load(Ordering::Acquire));
         assert_eq!(
@@ -320,8 +289,8 @@ mod tests {
             let player = data.player.lock();
             player.shared_state()
         };
-        *shared.current_track_path.write() = Some(removed_path.to_string());
-        *shared.file_path.write() = Some(removed_path.to_string());
+        shared.test_track_identity().current_path = Some(removed_path.to_string());
+        shared.test_track_identity().file_path = Some(removed_path.to_string());
         shared.state.store(PlayerState::Playing);
         shared.loading.is_loading.store(true, Ordering::Release);
         let load_generation = shared.loading.load_generation.load(Ordering::Acquire);
@@ -338,8 +307,8 @@ mod tests {
             shared.loading.load_generation.load(Ordering::Acquire),
             load_generation + 1
         );
-        assert!(shared.current_track_path.read().is_none());
-        assert!(shared.file_path.read().is_none());
+        assert!(shared.track_identity().current_path.is_none());
+        assert!(shared.track_identity().file_path.is_none());
 
         drop(data);
         let _ = std::fs::remove_dir_all(temp_dir);

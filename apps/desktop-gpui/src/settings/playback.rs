@@ -30,7 +30,7 @@ impl SettingsView {
                 ids.len() - 1
             });
         let exclusive = values.is_some_and(|v| v.exclusive_mode);
-        let normalization = values.is_some_and(|v| v.loudness_enabled);
+        let normalization = values.is_some_and(|v| v.loudness.enabled);
         let prefetch = values.is_some_and(|v| v.use_next_prefetch);
         let mut sections = Vec::new();
         if settings::SETTINGS_COULD_NOT_BE_UPDATED.is_available(self, cx) {
@@ -183,7 +183,7 @@ impl SettingsView {
                                     return;
                                 }
                                 if index == 1 {
-                                    this.audio_restore_focus = window.focused(cx);
+                                    this.audio_restore_focus.capture(window, cx);
                                     this.exclusive_confirm = true;
                                     this.audio_confirm_focus.focus(window, cx);
                                     cx.notify();
@@ -211,9 +211,9 @@ impl SettingsView {
         let current = value.as_ref();
         let level = current.map(|v| v.default_level.as_str());
         let mut labels: Vec<String> = online::labels().iter().map(|v| (*v).to_owned()).collect();
-        let selected = online::LEVELS
+        let selected = sumi_application::stream_quality::QualityPreference::COMMON
             .iter()
-            .position(|v| Some(*v) == level)
+            .position(|v| Some(v.ncm().code()) == level)
             .unwrap_or_else(|| {
                 if let Some(level) = level {
                     // Preserve a service tier not present in this reference's five options.
@@ -224,36 +224,53 @@ impl SettingsView {
                 }
             });
         let quality_model = self.online.clone();
-        let trial_model = self.online.clone();
-        let mut rows = vec![
-            self.row(
-                settings::ONLINE_AUDIO_QUALITY,
-                |_window, _cx| {
-                    crate::select_field::SelectField::new(
-                        "online-quality",
-                        crate::i18n::text(settings::ONLINE_AUDIO_QUALITY.key),
-                        &labels,
-                        selected,
-                    )
-                    .scaled(self.scale)
-                    .disabled(disabled)
-                    .on_change(move |index, _, cx| {
-                        if let Some(level) = online::LEVELS.get(index) {
-                            quality_model
-                                .update(cx, |m, cx| m.change(online::Change::Quality(level), cx));
-                        }
-                    })
-                },
-                cx,
-                window,
-            ),
-            self.row(
+
+        let mut rows = vec![self.row(
+            settings::ONLINE_AUDIO_QUALITY,
+            |_window, _cx| {
+                crate::select_field::SelectField::new(
+                    "online-quality",
+                    crate::i18n::text(settings::ONLINE_AUDIO_QUALITY.key),
+                    &labels,
+                    selected,
+                )
+                .scaled(self.scale)
+                .disabled(disabled)
+                .on_change(move |index, _, cx| {
+                    if let Some(level) =
+                        sumi_application::stream_quality::QualityPreference::COMMON.get(index)
+                    {
+                        quality_model.update(cx, |m, cx| {
+                            m.change(online::Change::Quality(level.ncm().code()), cx)
+                        });
+                    }
+                })
+            },
+            cx,
+            window,
+        )];
+        for (setting, id, enabled, change) in [
+            (
                 settings::ALLOW_TRIAL_PLAYBACK,
+                "online-trial",
+                current.is_some_and(|v| v.allow_trial_playback),
+                online::Change::Trial as fn(bool) -> online::Change,
+            ),
+            (
+                settings::NCM_SCROBBLE,
+                "online-scrobble",
+                current.is_some_and(|v| v.ncm_scrobble_enabled),
+                online::Change::Scrobble,
+            ),
+        ] {
+            let model = self.online.clone();
+            rows.push(self.row(
+                setting,
                 |window, cx| {
                     crate::controls::toggle_scaled(
-                        "online-trial",
-                        crate::i18n::text(settings::ALLOW_TRIAL_PLAYBACK.key),
-                        current.is_some_and(|v| v.allow_trial_playback),
+                        id,
+                        crate::i18n::text(setting.key),
+                        enabled,
                         self.scale,
                         window,
                         cx,
@@ -261,13 +278,13 @@ impl SettingsView {
                     .disabled(disabled)
                     .when(disabled, |el| el.opacity(0.5))
                     .on_change(move |value, _, _, cx| {
-                        trial_model.update(cx, |m, cx| m.change(online::Change::Trial(value), cx));
+                        model.update(cx, |m, cx| m.change(change(value), cx))
                     })
                 },
                 cx,
                 window,
-            ),
-        ];
+            ));
+        }
         if settings::AUDIO_SOURCE_SETTINGS_COULD_NOT_BE_UPDATED.is_available(self, cx) {
             let model = self.online.clone();
             rows.push(self.row(
@@ -300,9 +317,11 @@ impl SettingsView {
             move |confirmed, window, cx| {
                 let _ = owner.update(cx, |this, cx| {
                     this.exclusive_confirm = false;
-                    if let Some(focus) = this.audio_restore_focus.take() {
-                        focus.focus(window, cx);
-                    }
+                    this.audio_restore_focus.restore_if_owned_by(
+                        &this.audio_confirm_focus,
+                        window,
+                        cx,
+                    );
                     if confirmed {
                         this.audio
                             .update(cx, |m, cx| m.change(Change::Exclusive(true), cx));
@@ -316,6 +335,8 @@ impl SettingsView {
 }
 
 describe_settings! {
+    NCM_SCROBBLE = Setting::text(Category::Player, "settings.ncm_scrobble", "settings.ncm_scrobble_help").with_status(Status::Beta);
+
     SETTINGS_COULD_NOT_BE_UPDATED = Setting::text(
         Category::Player,
         "settings.settings_could_not_be_updated",

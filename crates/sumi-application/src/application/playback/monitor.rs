@@ -1,4 +1,4 @@
-//! Read-only live telemetry. Handles neither expose nor retain player ownership.
+//! Live telemetry handles neither expose nor retain player ownership.
 use super::PlaybackService;
 use crate::{
     application::AppError,
@@ -45,19 +45,6 @@ impl PlaybackMonitor {
             remaining_secs: total.saturating_sub(position) as f64 / rate as f64,
             spectrum: spectrum.then(|| shared.streaming.spectrum_data.load_full()),
         })
-    }
-
-    /// Adapter counters describe successful deliveries, never generated samples.
-    #[cfg(feature = "api-adapter")]
-    pub fn record_websocket_delivery(&self, spectrum: bool) {
-        if let Some(shared) = self.0.upgrade() {
-            let counter = if spectrum {
-                &shared.realtime_metrics.ws_spectrum_event_count
-            } else {
-                &shared.realtime_metrics.ws_position_event_count
-            };
-            counter.fetch_add(1, Ordering::Relaxed);
-        }
     }
 }
 

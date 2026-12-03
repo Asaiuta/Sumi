@@ -43,6 +43,12 @@ impl<K: Copy + Eq + Hash> Selection<K> {
         self.selected.clear();
         self.selected_visible = 0;
     }
+    /// An asynchronous action may only clear the selection session it captured.
+    pub fn complete(&mut self, epoch: u64) {
+        if self.epoch == epoch {
+            self.exit();
+        }
+    }
     pub fn len(&self) -> usize {
         self.selected.len()
     }
@@ -157,6 +163,13 @@ mod tests {
         assert!(!selection.contains(31));
         selection.enter();
         assert_ne!(selection.epoch, previous);
+        selection.toggle_visible(31);
+        selection.complete(previous);
+        assert!(selection.active);
+        assert!(selection.contains(31));
+        selection.complete(selection.epoch);
+        assert!(!selection.active);
+        selection.enter();
         assert!(selection.active);
         assert_eq!(selection.len(), 0);
         assert!(!selection.all_visible(1));

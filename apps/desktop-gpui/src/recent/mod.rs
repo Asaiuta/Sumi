@@ -2,15 +2,13 @@ mod data;
 mod view;
 
 use crate::{
-    model::TrackPresentation as _,
+    local_catalog::TrackPresentation as _,
+    modal::FocusRestore,
     paged_list::PagedList,
     service_adapter::{Client, Command, state::Snapshot},
 };
 use data::Track;
-use gpui_kit::{
-    component::input::{InputEvent, InputState},
-    *,
-};
+use gpui_kit::{component::input::InputState, *};
 use std::sync::Arc;
 
 pub struct RecentView {
@@ -24,8 +22,7 @@ pub struct RecentView {
     _filter: Subscription,
     current_row: Option<usize>,
     snapshot: Arc<Snapshot>,
-    input: Entity<InputState>,
-    query: String,
+    pub(super) input: Entity<InputState>,
     scroll: PagedList,
     error: Option<crate::i18n::Message>,
     loading: bool,
@@ -35,22 +32,17 @@ pub struct RecentView {
     prepare: Option<Task<()>>,
     confirm: bool,
     confirm_focus: FocusHandle,
-    restore_focus: Option<FocusHandle>,
+    restore_focus: FocusRestore,
     _input: Subscription,
     _changes: Task<()>,
     _visuals: Task<()>,
     _downloads: Subscription,
 }
 
-probe_content!(RecentView, |view| (
-    view.loading,
-    view.error.is_some(),
-    !view.tracks.is_empty()
-));
 impl RecentView {
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| crate::text_input::localized_state("assets.search", window, cx));
-        let filter = cx.new(|_| crate::track_filter::TrackFilter::default());
+        let filter = cx.new(|cx| crate::track_filter::TrackFilter::new(window, cx));
+        let input = filter.read(cx).input.clone();
         let filter_sub = cx.subscribe(
             &filter,
             |this, filter, _: &crate::track_filter::Changed, cx| {
@@ -61,14 +53,13 @@ impl RecentView {
                 }
             },
         );
-        let input_changes = cx.subscribe(&input, |this, input, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.query = input.read(cx).value().trim().to_lowercase();
-                this.filter(cx);
+        let input_changes = cx.subscribe(
+            &filter,
+            |this, _, _: &crate::track_filter::QueryChanged, cx| {
                 this.scroll.reset();
                 cx.notify();
-            }
-        });
+            },
+        );
         let changes = client.updates.subscribe(crate::updates::HISTORY);
         let changes_task = crate::updates::observe(changes, cx, |this, cx| {
             if this.active {
@@ -85,9 +76,12 @@ impl RecentView {
             }
         });
         Self {
-            _downloads: cx.observe(&crate::downloads::owner(cx), |_, _, cx| cx.notify()),
-            row_actions: cx
-                .new(|cx| crate::list_actions::ListActions::new(client.clone(), window, cx)),
+            _downloads: cx.observe(&crate::downloads::owner(cx), |this, _, cx| {
+                if this.active {
+                    cx.notify();
+                }
+            }),
+            row_actions: cx.new(|cx| crate::list_actions::ListActions::new(client.clone(), cx)),
             client: client.clone(),
             active: false,
             tracks: vec![],
@@ -98,7 +92,6 @@ impl RecentView {
             current_row: None,
             snapshot: client.state.snapshot(),
             input,
-            query: String::new(),
             scroll: PagedList::default(),
             error: None,
             loading: false,
@@ -108,7 +101,7 @@ impl RecentView {
             prepare: None,
             confirm: false,
             confirm_focus: cx.focus_handle(),
-            restore_focus: None,
+            restore_focus: FocusRestore::default(),
             _input: input_changes,
             _changes: changes_task,
             _visuals: visuals_task,
@@ -134,7 +127,7 @@ impl RecentView {
     fn filter(&mut self, cx: &mut Context<Self>) {
         let sort = crate::track_sort::preference("history", true, cx);
         self.filter.update(cx, |filter, cx| {
-            filter.configure_sorted(self.index.clone(), &self.query, sort, cx)
+            filter.configure_sorted(self.index.clone(), sort, cx)
         });
     }
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -276,3 +269,6 @@ impl RecentView {
         cx.notify();
     }
 }
+
+#[cfg(all(windows, feature = "native-probe"))]
+pub(crate) mod probe;

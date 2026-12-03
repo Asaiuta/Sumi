@@ -10,9 +10,12 @@ pub mod maintenance;
 pub use color::Color;
 pub mod fonts;
 mod invalidation;
+mod player_layout;
 pub use desktop_lyric::Placement as DesktopLyricPlacement;
 pub use desktop_lyric::{DesktopAlignment, DesktopLyric};
 pub use invalidation::{Scope, observe, observe_in};
+pub use player_layout::PlayerLayout;
+pub use sumi_application::application::assets::motion::MotionCoverSource;
 mod local_lyrics;
 pub use local_lyrics::LocalLyricLibrary;
 mod lyric_offsets;
@@ -20,103 +23,97 @@ mod lyrics;
 pub use lyric_offsets::LyricOffsets;
 pub use lyrics::{LyricAlignment, LyricStyle};
 
-#[derive(Clone, Serialize, Deserialize, PartialEq)]
-pub struct Preferences {
-    pub locale: crate::i18n::Locale,
-    pub track_sorts: std::collections::BTreeMap<String, crate::track_sort::Sort>,
-    pub color_mode: ColorMode,
-    pub theme_source: ThemeSource,
-    pub custom_color: u32,
-    pub global_tint: bool,
-    pub follow_cover_color: bool,
-    pub reduce_motion: bool,
-    pub route_fade: bool,
-    pub collapsed_sidebar: bool,
-    pub media_sources_enabled: bool,
-    pub online_playlists: bool,
-    pub sidebar_playlist_cover: bool,
-    pub compact_tracks: bool,
-    pub bar_lyrics: bool,
-    pub progress_tooltip: bool,
-    pub progress_lyrics: bool,
-    pub snap_to_lyric: bool,
-    pub time_format: TimeFormat,
-    pub auto_center_cover: bool,
-    pub auto_immersive: bool,
-    pub spectrum_enabled: bool,
-    pub spectrum_bar_width: u8,
-    pub spectrum_reverse: bool,
-    pub player_background: PlayerBackground,
-    pub fullscreen_cover: bool,
-    pub cover_ratio: f32,
-    pub lyrics: LyricStyle,
-    pub local_lyrics: LocalLyricLibrary,
-    pub lyric_offsets: LyricOffsets,
-    pub fonts: fonts::FontPreferences,
-    pub desktop_lyric: DesktopLyric,
-    pub shortcuts: crate::shortcuts::Bindings,
-    pub global_shortcuts: crate::shortcuts::Bindings,
-    pub global_enabled: bool,
-    pub remember_window_state: bool,
-    pub close_action: CloseAction,
-    pub remember_close_choice: bool,
-    pub system_media_controls: bool,
-    pub taskbar_progress: bool,
-    pub taskbar_cover_preview: bool,
-    pub sleep_timer_minutes: u16,
-    pub sleep_timer_wait_track_end: bool,
-    pub fm_options: sumi_application::application::ncm::radio::FmOptions,
-}
-impl Default for Preferences {
-    fn default() -> Self {
-        Self {
-            locale: crate::i18n::Locale::default(),
-            track_sorts: Default::default(),
-            color_mode: ColorMode::System,
-            theme_source: ThemeSource::Default,
-            custom_color: tokens::DEFAULT_PRIMARY,
-            global_tint: false,
-            follow_cover_color: true,
-            reduce_motion: false,
-            route_fade: true,
-            collapsed_sidebar: false,
-            media_sources_enabled: true,
-            online_playlists: false,
-            sidebar_playlist_cover: false,
-            compact_tracks: false,
-            bar_lyrics: false,
-            progress_tooltip: true,
-            progress_lyrics: false,
-            snap_to_lyric: false,
-            time_format: TimeFormat::default(),
-            auto_center_cover: true,
-            auto_immersive: false,
-            spectrum_enabled: false,
-            spectrum_bar_width: 4,
-            spectrum_reverse: false,
-            player_background: PlayerBackground::default(),
-            fullscreen_cover: false,
-            cover_ratio: 0.45,
-            lyrics: LyricStyle::default(),
-            local_lyrics: LocalLyricLibrary::default(),
-            lyric_offsets: LyricOffsets::default(),
-            fonts: fonts::FontPreferences::default(),
-            desktop_lyric: DesktopLyric::default(),
-            shortcuts: crate::shortcuts::Bindings::default(),
-            global_shortcuts: crate::shortcuts::Bindings::default(),
-            global_enabled: true,
-            remember_window_state: true,
-            close_action: CloseAction::default(),
-            remember_close_choice: false,
-            system_media_controls: true,
-            taskbar_progress: true,
-            taskbar_cover_preview: true,
-            sleep_timer_minutes: 30,
-            sleep_timer_wait_track_end: false,
-            fm_options: Default::default(),
+// Each persisted field declares its default and its consumer notification in one place.
+// Passive fields are observed globally or read when their action is invoked.
+macro_rules! preferences {
+    ($( $(#[$attr:meta])* $field:ident: $ty:ty = $default:expr => $impact:ident; )*) => {
+        #[derive(Clone, Serialize, Deserialize, PartialEq)]
+        pub struct Preferences { $( $(#[$attr])* pub $field: $ty,)* }
+        impl Default for Preferences {
+            fn default() -> Self { Self { $($field: $default,)* } }
+        }
+        impl Preferences {
+            fn changes(&self, next: &Self) -> invalidation::Changes {
+                let mut changes = invalidation::Changes::default();
+                $(if self.$field != next.$field {
+                    changes.include(invalidation::Impact::$impact, self, next);
+                })*
+                changes
+            }
         }
     }
 }
+
+preferences! {
+    locale: crate::i18n::Locale = crate::i18n::Locale::default() => Locale;
+    track_sorts: std::collections::BTreeMap<String, crate::track_sort::Sort> = Default::default() => Passive;
+    color_mode: ColorMode = ColorMode::System => Theme;
+    theme_source: ThemeSource = ThemeSource::Default => Theme;
+    custom_color: u32 = tokens::DEFAULT_PRIMARY => Theme;
+    global_tint: bool = false => Theme;
+    follow_cover_color: bool = true => FollowCover;
+    reduce_motion: bool = false => Motion;
+    route_fade: bool = true => Shell;
+    collapsed_sidebar: bool = false => Shell;
+    media_sources_enabled: bool = true => Shell;
+    online_playlists: bool = false => Shell;
+    sidebar_playlist_cover: bool = false => Shell;
+    compact_tracks: bool = false => Shell;
+    bar_lyrics: bool = false => Player;
+    #[serde(default)]
+    bar_lyric_mode: BarLyricMode = BarLyricMode::Original => Player;
+    #[serde(default)]
+    show_bar_quality_switch: bool = false => Player;
+    #[serde(default = "show_source_by_default")]
+    show_playback_source: bool = show_source_by_default() => Player;
+    #[serde(default)]
+    keep_screen_awake: bool = false => Passive;
+    progress_tooltip: bool = true => Player;
+    progress_lyrics: bool = false => Player;
+    snap_to_lyric: bool = false => Player;
+    time_format: TimeFormat = TimeFormat::default() => Player;
+    auto_center_cover: bool = true => Player;
+    auto_immersive: bool = false => Player;
+    spectrum_enabled: bool = false => Player;
+    spectrum_bar_width: u8 = 4 => Player;
+    spectrum_reverse: bool = false => Player;
+    #[serde(default)]
+    motion_cover_source: MotionCoverSource = MotionCoverSource::Off => Player;
+    player_background: PlayerBackground = PlayerBackground::default() => Player;
+    #[serde(default)]
+    player_layout: PlayerLayout = PlayerLayout::Classic => Player;
+    cover_ratio: f32 = 0.45 => Player;
+    lyrics: LyricStyle = LyricStyle::default() => Player;
+    local_lyrics: LocalLyricLibrary = LocalLyricLibrary::default() => LyricLibrary;
+    lyric_offsets: LyricOffsets = LyricOffsets::default() => Lyrics;
+    fonts: fonts::FontPreferences = fonts::FontPreferences::default() => Fonts;
+    desktop_lyric: DesktopLyric = DesktopLyric::default() => DesktopLyrics;
+    shortcuts: crate::shortcuts::Bindings = crate::shortcuts::Bindings::default() => Shortcuts;
+    global_shortcuts: crate::shortcuts::Bindings = crate::shortcuts::Bindings::default() => Shortcuts;
+    global_enabled: bool = true => Shortcuts;
+    remember_window_state: bool = true => Passive;
+    close_action: CloseAction = CloseAction::default() => Passive;
+    remember_close_choice: bool = false => Passive;
+    system_media_controls: bool = true => Passive;
+    taskbar_progress: bool = true => Passive;
+    taskbar_cover_preview: bool = true => Passive;
+    sleep_timer_minutes: u16 = 30 => Passive;
+    sleep_timer_wait_track_end: bool = false => Passive;
+    fm_options: sumi_application::application::ncm::radio::FmOptions = Default::default() => Passive;
+}
+fn show_source_by_default() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BarLyricMode {
+    #[default]
+    Original,
+    Translation,
+    Word,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CloseAction {
@@ -241,7 +238,7 @@ impl TimeFormat {
         Self::ALL[(self.index() + 1) % Self::ALL.len()]
     }
     pub fn display(self, position: f64, duration: f64) -> [String; 2] {
-        use crate::model::timestamp;
+        use crate::formatting::timestamp;
         let position = position.clamp(0., duration.max(0.));
         let remaining = || format!("-{}", timestamp((duration - position).max(0.)));
         match self {
@@ -303,5 +300,36 @@ pub fn preview(cx: &mut App, edit: impl FnOnce(&mut Preferences)) {
     changes.publish(cx);
     if changes.refresh {
         cx.refresh_windows();
+    }
+}
+
+#[cfg(test)]
+mod playback_preference_tests {
+    use super::{BarLyricMode, Preferences};
+
+    #[test]
+    fn older_documents_keep_the_original_playback_presentation() {
+        let mut document = serde_json::to_value(Preferences::default()).unwrap();
+        let fields = document.as_object_mut().unwrap();
+        for key in [
+            "bar_lyric_mode",
+            "show_bar_quality_switch",
+            "show_playback_source",
+            "keep_screen_awake",
+        ] {
+            fields.remove(key);
+        }
+        fields
+            .get_mut("lyrics")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("auto_timing");
+        let loaded: Preferences = serde_json::from_value(document).unwrap();
+        assert!(loaded.bar_lyric_mode == BarLyricMode::Original);
+        assert!(loaded.show_playback_source);
+        assert!(!loaded.show_bar_quality_switch);
+        assert!(!loaded.keep_screen_awake);
+        assert!(!loaded.lyrics.auto_timing);
     }
 }

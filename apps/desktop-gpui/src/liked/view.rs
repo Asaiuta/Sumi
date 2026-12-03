@@ -209,8 +209,8 @@ impl LikedView {
         });
         let artist = link(
             ("liked-artist", crate::local_track::element_key(t.track_key)).into(),
-            crate::local_catalog::artist(t).into(),
-            Route::Artist(crate::local_catalog::artist(t).into()),
+            crate::local_catalog::artist_credit(t).into(),
+            Route::Artist(crate::local_catalog::artist_credit(t).into()),
             cx,
         )
         .into_any_element();
@@ -257,7 +257,7 @@ impl LikedView {
         .into_any_element()
     }
     fn empty(&self, cx: &App) -> Div {
-        if !self.query.is_empty()
+        if !self.input.read(cx).value().trim().is_empty()
             && !self.loading
             && self.error.is_none()
             && if self.online {
@@ -376,7 +376,6 @@ impl Render for LikedView {
             .flex_col()
             .child(self.heading(window, cx))
             .child(self.row_actions.clone())
-            .child(self.picker.clone())
             .child(self.deletion_dialog(cx));
         if count == 0 || (self.online && self.user.is_none()) {
             return page.child(self.empty(cx));

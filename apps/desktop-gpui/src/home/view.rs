@@ -1,5 +1,5 @@
 use super::{HomeView, data};
-use crate::model::TrackPresentation as _;
+use crate::local_catalog::TrackPresentation as _;
 use crate::surface::{card, hover_card};
 use crate::theme::tokens;
 use crate::{

@@ -4,7 +4,7 @@ use super::{
 };
 use crate::lyric_timing::Wake;
 use crate::theme::tokens;
-use crate::{model::LyricLine, service_adapter::Lyrics};
+use crate::{lyric_content::LyricLine, service_adapter::Lyrics};
 
 type RowSample = (usize, f32, f32, f32, f32);
 
@@ -134,12 +134,19 @@ impl Layout {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct LyricGeometry {
+    width: f32,
+    height: f32,
+    viewport_height: f32,
+}
+
 pub(super) struct LyricView {
     client: Arc<Client>,
     playback: Arc<Playback>,
     lyrics: Arc<Lyrics>,
     ink: u32,
-    geometry: [f32; 4],
+    geometry: LyricGeometry,
     active: bool,
     visible: bool,
     wake: Option<(Instant, Task<()>)>,
@@ -190,7 +197,7 @@ impl LyricView {
             playback: Arc::new(Playback::default()),
             lyrics: Arc::new(Lyrics::default()),
             ink: 0,
-            geometry: [0.; 4],
+            geometry: LyricGeometry::default(),
             active: false,
             visible: crate::visibility::is_visible(window, cx),
             wake: None,
@@ -228,7 +235,7 @@ impl LyricView {
 
     pub fn configure(
         &mut self,
-        geometry: [f32; 4],
+        geometry: LyricGeometry,
         ink: u32,
         active: bool,
         cx: &mut Context<Self>,
@@ -290,14 +297,16 @@ impl LyricView {
     }
 
     fn frame(&self, cx: &App) -> Frame<'_> {
-        let [left, width, height, top] = self.geometry;
-        let panel_width = width - left - 80.;
-        let panel_height = (height - top - 80.).max(1.);
+        let LyricGeometry {
+            width: panel_width,
+            height: panel_height,
+            viewport_height,
+        } = self.geometry;
         let preferences = cx.global::<crate::preferences::Preferences>();
         let style = preferences.lyrics;
         let resolved = cx.global::<crate::preferences::fonts::ResolvedFonts>();
         let fonts = resolved.lyrics.weighted(style.weight);
-        let (font_size, secondary_size) = style.sizes(height);
+        let (font_size, secondary_size) = style.sizes(viewport_height);
         let offset = preferences.lyric_offsets.get(&self.playback);
         let clock = crate::lyric_clock::LyricClock::new(&self.playback, offset);
         let position = clock.at(Instant::now());
@@ -334,6 +343,7 @@ impl LyricView {
             || layout.read(cx).width != frame.text_width
             || layout.read(cx).measured_sizes != (frame.font_size, frame.secondary_size)
             || layout.read(cx).style.weight != frame.style.weight
+            || layout.read(cx).style.auto_timing != frame.style.auto_timing
             || layout.read(cx).style.translation != frame.style.translation
             || layout.read(cx).style.romanization != frame.style.romanization
             || layout.read(cx).font_revision != frame.font_revision;
@@ -526,13 +536,19 @@ impl LyricView {
             .child(
                 if frame.active == Some(index)
                     && frame.style.word_highlight
-                    && !line.words.is_empty()
+                    && (!line.words.is_empty() || frame.style.auto_timing)
                 {
                     let (element, word_wake) = layout.update(cx, |layout, _| {
                         super::lyric_text::karaoke(
                             &mut layout.karaoke,
                             index,
                             line,
+                            frame.style.auto_timing.then(|| {
+                                self.lyrics
+                                    .lines
+                                    .get(index + 1)
+                                    .map_or(self.playback.duration, |next| next.time)
+                            }),
                             frame.position,
                             text_style,
                             window,
@@ -677,18 +693,23 @@ impl PlayerView {
         width: f32,
         height: f32,
         top: f32,
-        _window: &mut Window,
+        bottom: f32,
         cx: &mut Context<Self>,
     ) -> Div {
+        let geometry = LyricGeometry {
+            width: (width - left - 80.).max(1.),
+            height: (height - top - bottom).max(1.),
+            viewport_height: height,
+        };
         self.lyric_view.update(cx, |view, cx| {
-            view.configure([left, width, height, top], self.ink, self.full, cx)
+            view.configure(geometry, self.ink, self.full, cx)
         });
         div()
             .absolute()
             .left(px(left))
             .top(px(top))
-            .w(px(width - left - 80.))
-            .h(px((height - top - 80.).max(1.)))
+            .w(px(geometry.width))
+            .h(px(geometry.height))
             .child(self.lyric_view.clone())
     }
 }

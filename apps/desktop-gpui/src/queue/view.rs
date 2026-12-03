@@ -72,12 +72,10 @@ impl QueueView {
                         .hover_fill(if full { 0.22 } else { 0.08 })
                         .disabled(empty)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(index) = this
-                                .snapshot
-                                .catalog
-                                .queue
-                                .iter()
-                                .position(|e| e.is_current(&this.snapshot.playback))
+                            if let Some(index) =
+                                this.snapshot.catalog.queue.iter().position(|entry| {
+                                    super::entry_is_current(entry, &this.snapshot.playback)
+                                })
                             {
                                 this.scroll.scroll_to_item(
                                     index + usize::from(full),
@@ -268,10 +266,7 @@ impl QueueView {
 impl Render for QueueView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dragging = cx.has_active_drag();
-        #[cfg(feature = "native-probe")]
-        if dragging && crate::render_probe::queue_frame_measure_enabled() {
-            window.on_next_frame(|_, _| crate::render_probe::record_queue_frame());
-        }
+        crate::render_probe::observe_queue_frame(dragging, window);
         if !dragging {
             self.drag.finish();
         }
@@ -291,11 +286,9 @@ impl Render for QueueView {
         };
         let full = self.full;
         let preferences = cx.global::<crate::preferences::Preferences>();
-        let cover_ratio = if preferences.fullscreen_cover {
-            0.5
-        } else {
-            preferences.cover_ratio
-        };
+        let cover_ratio = preferences
+            .player_layout
+            .split_ratio(preferences.cover_ratio);
         let panel = div()
             .id("queue-panel")
             .flex()

@@ -48,17 +48,16 @@ impl QueueService {
             state
                 .app_db
                 .replace_queue_entries_with_sources("active", &entries)
-                .map_err(AppError::Failed)?;
+                .map_err(AppError::from)?;
             queue_order::queue_order_changed(state);
             let entry = state
                 .app_db
                 .queue_entry_at_position("active", index as i64)
-                .map_err(AppError::Failed)?
+                .map_err(AppError::from)?
                 .ok_or_else(|| {
                     AppError::NotFound("Queue entry not found after replacing library queue".into())
                 })?;
-            let (snapshot, _) = load::load_queue_entry_for_playback(state, entry, true)
-                .map_err(AppError::Failed)?;
+            let (snapshot, _) = load::load_queue_entry_for_playback(state, entry, true)?;
             Ok(LibraryQueuePlayback {
                 state: snapshot,
                 queued_count: entries.len(),
@@ -86,7 +85,7 @@ impl QueueService {
                 .collect::<Vec<_>>();
             let entries = resolve_inputs(state, &sources)?;
             queue_order::append_queue_entries_with_sources_to_persistent_queue(state, &entries)
-                .map_err(AppError::Failed)
+                .map_err(AppError::from)
         })
     }
 
@@ -129,7 +128,7 @@ impl QueueService {
                     &entries,
                     move_single_existing,
                 )
-                .map_err(AppError::Failed)?;
+                .map_err(AppError::from)?;
             if !result.entry_ids.is_empty() {
                 super::queue_order_changed_for_entries(
                     state,
@@ -148,79 +147,76 @@ impl QueueService {
     ) -> Result<Ticket<crate::playlist::PlaylistLoadResult>, AppError> {
         let state = self.0.state()?;
         let owned = state.clone();
-        let (start, prepared) =
-            tokio::sync::oneshot::channel::<Result<Ticket<Option<u64>>, AppError>>();
-        let ticket = state.playback.jobs.spawn_drain(async move {
-            let intent = prepared
-                .await
-                .map_err(|_| AppError::Failed("Playlist admission terminated".into()))??
-                .result()
-                .await?;
-            let parsed = owned
-                .db_jobs
-                .spawn_blocking(move |cancel| {
-                    cancel.check()?;
-                    crate::playlist::load_playlist(&path, crate::source_policy::validate_path)
-                        .map_err(AppError::InvalidInput)
-                })?
-                .result()
-                .await?;
-            if matches!(mode, PlaylistLoadMode::ParseOnly) {
-                return Ok(parsed);
-            }
-            let commit = owned.clone();
-            owned
-                .control
-                .submit_wait(move || {
-                    if commit.closing.is_cancelled() {
-                        return Err(AppError::Closing);
-                    }
-                    if intent
-                        != Some(
-                            commit
-                                .playback
-                                .intent
-                                .load(std::sync::atomic::Ordering::Acquire),
-                        )
-                    {
-                        return Err(AppError::Conflict("Playlist request was superseded".into()));
-                    }
-                    let entries = public_playlist_queue_entries(&parsed.entries);
-                    if matches!(mode, PlaylistLoadMode::Replace) {
-                        super::cancel_pending_entry_before_queue_mutation(&commit, None)?;
-                    }
-                    match mode {
-                        PlaylistLoadMode::Append => commit
-                            .app_db
-                            .append_queue_entries_with_sources("active", &entries),
-                        PlaylistLoadMode::Replace => commit
-                            .app_db
-                            .replace_queue_entries_with_sources("active", &entries),
-                        PlaylistLoadMode::ParseOnly => Ok(()),
-                    }
-                    .map_err(AppError::Failed)?;
-                    queue_order::queue_order_changed(&commit);
-                    Ok(parsed)
-                })
-                .await?
-                .result()
-                .await
-        })?;
         let prepare = state.clone();
-        let captured = state.control.submit(move || {
-            Ok(match mode {
-                PlaylistLoadMode::ParseOnly => None,
-                _ => Some(
-                    prepare
-                        .playback
-                        .intent
-                        .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
-                        + 1,
-                ),
-            })
-        });
-        let _ = start.send(captured);
-        Ok(ticket)
+        state.playback.jobs.spawn_prepared(
+            &state.control,
+            move || {
+                Ok(match mode {
+                    PlaylistLoadMode::ParseOnly => None,
+                    _ => Some(
+                        prepare
+                            .playback
+                            .intent
+                            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+                            + 1,
+                    ),
+                })
+            },
+            move |prepared| async move {
+                let intent = prepared?.result().await?;
+                let parsed = owned
+                    .db_jobs
+                    .spawn_blocking(move |cancel| {
+                        cancel.check()?;
+                        crate::playlist::load_playlist(&path, crate::source_policy::validate_path)
+                            .map_err(AppError::InvalidInput)
+                    })?
+                    .result()
+                    .await?;
+                if matches!(mode, PlaylistLoadMode::ParseOnly) {
+                    return Ok(parsed);
+                }
+                let commit = owned.clone();
+                owned
+                    .control
+                    .submit_wait(move || {
+                        if commit.closing.is_cancelled() {
+                            return Err(AppError::Closing);
+                        }
+                        if intent
+                            != Some(
+                                commit
+                                    .playback
+                                    .intent
+                                    .load(std::sync::atomic::Ordering::Acquire),
+                            )
+                        {
+                            return Err(AppError::Conflict(
+                                "Playlist request was superseded".into(),
+                            ));
+                        }
+                        let entries = public_playlist_queue_entries(&parsed.entries);
+                        if matches!(mode, PlaylistLoadMode::Replace) {
+                            super::cancel_pending_entry_before_queue_mutation(&commit, None)?;
+                        }
+                        match mode {
+                            PlaylistLoadMode::Append => commit
+                                .app_db
+                                .append_queue_entries_with_sources("active", &entries),
+                            PlaylistLoadMode::Replace => commit
+                                .app_db
+                                .replace_queue_entries_with_sources("active", &entries),
+                            PlaylistLoadMode::ParseOnly => Ok(()),
+                        }
+                        .map_err(AppError::from)?;
+                        queue_order::queue_order_changed(&commit);
+                        Ok(parsed)
+                    })
+                    .await?
+                    .result()
+                    .await
+            },
+        )
     }
 }
 

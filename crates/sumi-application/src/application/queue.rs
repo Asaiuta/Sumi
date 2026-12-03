@@ -7,9 +7,10 @@ use super::{
 };
 #[cfg(test)]
 use crate::app_database::QueueEntryRecord;
-use crate::app_database::{QueueEntryInput, QueueSourceSelection};
+use crate::app_database::{QueueEntryError, QueueEntryInput, QueueSourceSelection};
 use std::sync::Arc;
 
+mod heartbeat;
 pub mod library;
 mod persistence;
 mod playback;
@@ -36,6 +37,17 @@ pub struct QueueStart {
 
 #[derive(Clone)]
 pub struct QueueService(AppServices);
+
+impl From<QueueEntryError> for AppError {
+    fn from(error: QueueEntryError) -> Self {
+        match error {
+            QueueEntryError::Database(error) => Self::Database(error),
+            QueueEntryError::InvalidInput(message) => Self::InvalidInput(message),
+            QueueEntryError::NotFound(message) => Self::NotFound(message),
+            QueueEntryError::Conflict(message) => Self::Conflict(message),
+        }
+    }
+}
 
 impl QueueService {
     pub(crate) fn new(services: AppServices) -> Self {
@@ -114,8 +126,7 @@ fn resolve_inputs(
                 &state.app_db,
                 &source.path,
                 source.source_key.as_deref(),
-            )
-            .map_err(AppError::InvalidInput)?;
+            )?;
             let selection = resolved.source_key.map_or(
                 QueueSourceSelection::Public,
                 QueueSourceSelection::WebDavExplicit,
@@ -265,7 +276,7 @@ mod tests {
     fn gapless_publication_requires_a_nonzero_matching_generation_and_entry() {
         let shared = crate::player::SharedState::new();
         shared.set_current_queue_entry_id(Some(9));
-        *shared.current_track_path.write() = Some("next.wav".into());
+        shared.test_track_identity().current_path = Some("next.wav".into());
         let entry = Some(("next.wav", 9));
 
         assert!(!shared.gapless_generation_published(0, entry));
@@ -298,7 +309,7 @@ mod tests {
         let entries = state.app_db.list_queue_entries("active").unwrap();
         let shared = &state.player_shared;
         shared.set_current_queue_entry_id(Some(entries[0].entry_id));
-        *shared.current_track_path.write() = Some("first.wav".into());
+        shared.test_track_identity().current_path = Some("first.wav".into());
         shared.state.store(PlayerState::Playing);
         shared
             .begin_preload("second.wav".into(), Some(entries[1].entry_id))
@@ -313,7 +324,7 @@ mod tests {
         assert!(paused.is_paused);
         assert!(matches!(next.result().await, Err(AppError::Conflict(_))));
         assert_eq!(
-            shared.current_track_path.read().as_deref(),
+            shared.track_identity().current_path.as_deref(),
             Some("first.wav")
         );
         assert_eq!(shared.loading.load_generation.load(Ordering::Acquire), 0);
@@ -345,7 +356,8 @@ mod tests {
         let entries = state.app_db.list_queue_entries("active").unwrap();
         let shared = std::sync::Arc::clone(&state.player_shared);
         shared.set_current_queue_entry_id(Some(entries[0].entry_id));
-        *shared.current_track_path.write() = Some(entries[0].source.path().unwrap().to_owned());
+        shared.test_track_identity().current_path =
+            Some(entries[0].source.path().unwrap().to_owned());
         super::queue_order::sync_queue_snapshot_from_shared(&state, &shared);
         crate::application::test_support::stage_ready_gapless_preload(
             &shared,

@@ -90,7 +90,10 @@ impl WebDavService {
         let state = self.0.state()?;
         state.db_jobs.clone().spawn_blocking(move |cancel| {
             cancel.check()?;
-            state.app_db.list_webdav_sources().map_err(AppError::Failed)
+            state
+                .app_db
+                .list_webdav_sources()
+                .map_err(AppError::Database)
         })
     }
 
@@ -114,7 +117,7 @@ impl WebDavService {
             state
                 .app_db
                 .upsert_webdav_source(&key, &name, &config, input.make_default)
-                .map_err(AppError::Failed)?;
+                .map_err(AppError::Database)?;
             let source = find_source(state, &key)?;
             // Updating an already-default source must also replace its runtime
             // credentials when the save request does not set make_default.
@@ -131,7 +134,7 @@ impl WebDavService {
             let config = state
                 .app_db
                 .set_default_webdav_source(&key)
-                .map_err(AppError::Failed)?
+                .map_err(AppError::Database)?
                 .ok_or_else(|| AppError::NotFound("WebDAV source not found".into()))?;
             state.webdav.replace_default(config);
             find_source(state, &key)
@@ -146,7 +149,7 @@ impl WebDavService {
             let fallback = state
                 .app_db
                 .delete_webdav_source(&key)
-                .map_err(AppError::Failed)?;
+                .map_err(AppError::Database)?;
             if let Some(fallback) = fallback {
                 state.webdav.replace_default(fallback);
             }
@@ -178,9 +181,9 @@ fn ensure_source_editable(state: &AppState, key: &str, deleting: bool) -> Result
     }) {
         return Err(AppError::Conflict(
             if deleting {
-                "请先移除此媒体源的曲库目录，再删除媒体源"
+                "Remove this source's library folders before deleting the source"
             } else {
-                "此媒体源有扫描或排队任务，请完成或取消扫描后再修改"
+                "This source has queued or running scans. Finish or cancel them before making changes"
             }
             .into(),
         ));
@@ -192,7 +195,7 @@ fn find_source(state: &AppState, key: &str) -> Result<WebDavSourceRecord, AppErr
     state
         .app_db
         .get_webdav_source(key)
-        .map_err(AppError::Failed)?
+        .map_err(AppError::Database)?
         .ok_or_else(|| AppError::NotFound("WebDAV source not found".into()))
 }
 
@@ -342,6 +345,36 @@ mod tests {
 mod service_tests {
     use super::*;
     use crate::application::{AppOptions, AppRuntime};
+
+    #[test]
+    fn testing_a_draft_reads_the_root_without_registering_a_source() {
+        use crate::application::test_support::{playback_test_state, serve_http_once};
+        let (state, path) = playback_test_state("webdav-connection-test");
+        let webdav = AppServices::from_state(&state).webdav();
+        let (base_url, server) = serve_http_once(207, r#"<d:multistatus xmlns:d="DAV:"/>"#);
+        webdav
+            .test_connection(SaveSource {
+                source_key: "draft".into(),
+                display_name: None,
+                base_url,
+                username: None,
+                password: None,
+                make_default: true,
+            })
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        let request = server.join().unwrap();
+        assert!(request.starts_with(b"PROPFIND "));
+        assert!(webdav
+            .sources()
+            .unwrap()
+            .blocking_result()
+            .unwrap()
+            .is_empty());
+        drop(state);
+        let _ = std::fs::remove_dir_all(path);
+    }
 
     #[test]
     fn editing_default_source_updates_runtime_credentials_without_new_default_flag() {

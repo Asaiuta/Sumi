@@ -10,10 +10,24 @@ use super::{
 
 pub(super) const QUEUE_ORDER_KEY_STEP: i64 = 1_i64 << 32;
 
+#[derive(Debug, thiserror::Error)]
+pub enum QueueEntryError {
+    #[error(transparent)]
+    Database(#[from] DbError),
+    #[error("Invalid queue input: {0}")]
+    InvalidInput(String),
+    #[error("Queue entry not found: {0}")]
+    NotFound(String),
+    #[error("Queue state conflict: {0}")]
+    Conflict(String),
+}
+
+pub type QueueEntryResult<T> = Result<T, QueueEntryError>;
+
 fn resolve_queue_source_key_tx(
     conn: &rusqlite::Connection,
     source: &QueueEntryInput,
-) -> Result<(Option<String>, &'static str), String> {
+) -> QueueEntryResult<(Option<String>, &'static str)> {
     match source {
         QueueEntryInput::OnlinePending(_) => Ok((None, "public")),
         QueueEntryInput::Path {
@@ -28,20 +42,25 @@ fn resolve_queue_source_key_tx(
                         |_| Ok(()),
                     )
                     .optional()
-                    .map_err(|error| format!("Failed to validate queue WebDAV source: {error}"))?
+                    .map_err(|error| DbError::sqlite("validate queue WebDAV source", error))?
                     .is_some();
                 if !exists {
-                    return Err(format!("WebDAV source '{}' does not exist", source_key));
+                    return Err(QueueEntryError::NotFound(format!(
+                        "WebDAV source '{source_key}' does not exist"
+                    )));
                 }
                 Ok((Some(source_key.clone()), "webdav"))
             }
             QueueSourceSelection::WebDavInfer => {
                 let source_keys =
-                    super::webdav_sources::webdav_source_keys_for_media_path_tx(conn, path)?;
+                    super::webdav_sources::webdav_source_keys_for_media_path_tx(conn, path)
+                        .map_err(QueueEntryError::from)?;
                 match source_keys.as_slice() {
                     [] => Ok((None, "infer")),
                     [source_key] => Ok((Some(source_key.clone()), "webdav")),
-                    _ => Err("Queue entry has ambiguous WebDAV source ownership".to_string()),
+                    _ => Err(QueueEntryError::InvalidInput(
+                        "Queue entry has ambiguous WebDAV source ownership".into(),
+                    )),
                 }
             }
         },
@@ -175,14 +194,14 @@ fn queue_is_shuffled_tx(conn: &rusqlite::Connection, queue_id: &str) -> DbResult
     .map_err(|source| DbError::sqlite("read queue shuffle state", source))
 }
 
-fn queue_cursor_tx(conn: &rusqlite::Connection, queue_id: &str) -> Result<Option<i64>, String> {
+fn queue_cursor_tx(conn: &rusqlite::Connection, queue_id: &str) -> QueueEntryResult<Option<i64>> {
     conn.query_row(
         "SELECT current_entry_id FROM playback_queue_state WHERE queue_key = ?1",
         params![queue_id],
         |row| row.get(0),
     )
     .optional()
-    .map_err(|error| format!("Failed to read queue cursor: {error}"))
+    .map_err(|error| DbError::sqlite("read queue cursor", error).into())
     .map(Option::flatten)
 }
 
@@ -190,17 +209,17 @@ fn set_queue_shuffle_tx(
     tx: &rusqlite::Transaction<'_>,
     queue_id: &str,
     enabled: bool,
-) -> Result<(), String> {
+) -> QueueEntryResult<()> {
     tx.execute(
         "INSERT OR IGNORE INTO playback_queue_state (queue_key, updated_at) VALUES (?1, ?2)",
         params![queue_id, now_epoch_secs_i64()],
     )
-    .map_err(|error| format!("Failed to create queue state: {error}"))?;
+    .map_err(|error| DbError::sqlite("create queue state", error))?;
     tx.execute(
         "UPDATE playback_queue_state SET shuffle_enabled = ?2, updated_at = ?3 WHERE queue_key = ?1",
         params![queue_id, enabled as i64, now_epoch_secs_i64()],
     )
-    .map_err(|error| format!("Failed to persist queue shuffle state: {error}"))?;
+    .map_err(|error| DbError::sqlite("persist queue shuffle state", error))?;
     Ok(())
 }
 
@@ -209,7 +228,7 @@ fn queue_key_for_entry_tx(
     queue_id: &str,
     column: &str,
     entry_id: i64,
-) -> Result<Option<i64>, String> {
+) -> QueueEntryResult<Option<i64>> {
     conn.query_row(
         &format!(
             "SELECT {column} FROM playback_queue_entries WHERE queue_id = ?1 AND entry_id = ?2"
@@ -218,7 +237,7 @@ fn queue_key_for_entry_tx(
         |row| row.get(0),
     )
     .optional()
-    .map_err(|error| format!("Failed to find queue entry {entry_id}: {error}"))
+    .map_err(|error| DbError::sqlite("find queue entry ordering key", error).into())
 }
 
 fn queue_key_extreme_tx(
@@ -227,7 +246,7 @@ fn queue_key_extreme_tx(
     column: &str,
     aggregate: &str,
     excluded_entry_id: Option<i64>,
-) -> Result<Option<i64>, String> {
+) -> QueueEntryResult<Option<i64>> {
     let exclusion = if excluded_entry_id.is_some() {
         " AND entry_id <> ?2"
     } else {
@@ -240,7 +259,7 @@ fn queue_key_extreme_tx(
         Some(entry_id) => conn.query_row(&sql, params![queue_id, entry_id], |row| row.get(0)),
         None => conn.query_row(&sql, params![queue_id], |row| row.get(0)),
     }
-    .map_err(|error| format!("Failed to find queue key bound: {error}"))
+    .map_err(|error| DbError::sqlite("find queue key bound", error).into())
 }
 
 fn queue_key_neighbor_tx(
@@ -250,7 +269,7 @@ fn queue_key_neighbor_tx(
     comparison: &str,
     anchor_key: i64,
     excluded_entry_id: Option<i64>,
-) -> Result<Option<i64>, String> {
+) -> QueueEntryResult<Option<i64>> {
     let exclusion = if excluded_entry_id.is_some() {
         " AND entry_id <> ?3"
     } else {
@@ -266,7 +285,7 @@ fn queue_key_neighbor_tx(
         }),
         None => conn.query_row(&sql, params![queue_id, anchor_key], |row| row.get(0)),
     }
-    .map_err(|error| format!("Failed to find adjacent queue key: {error}"))
+    .map_err(|error| DbError::sqlite("find adjacent queue key", error).into())
 }
 
 fn queue_key_bounds_tx(
@@ -275,7 +294,7 @@ fn queue_key_bounds_tx(
     column: &str,
     placement: QueueKeyPlacement,
     excluded_entry_id: Option<i64>,
-) -> Result<(Option<i64>, Option<i64>), String> {
+) -> QueueEntryResult<(Option<i64>, Option<i64>)> {
     match placement {
         QueueKeyPlacement::Start => Ok((
             None,
@@ -287,10 +306,16 @@ fn queue_key_bounds_tx(
         )),
         QueueKeyPlacement::Before(anchor_id) | QueueKeyPlacement::After(anchor_id) => {
             if Some(anchor_id) == excluded_entry_id {
-                return Err("Queue entry cannot be its own placement anchor".to_string());
+                return Err(QueueEntryError::InvalidInput(
+                    "Queue entry cannot be its own placement anchor".into(),
+                ));
             }
             let anchor_key = queue_key_for_entry_tx(conn, queue_id, column, anchor_id)?
-                .ok_or_else(|| format!("Queue placement anchor {anchor_id} does not exist"))?;
+                .ok_or_else(|| {
+                    QueueEntryError::NotFound(format!(
+                        "Queue placement anchor {anchor_id} does not exist"
+                    ))
+                })?;
             if matches!(placement, QueueKeyPlacement::Before(_)) {
                 let lower = queue_key_neighbor_tx(
                     conn,
@@ -320,7 +345,7 @@ fn reindex_queue_keys_tx(
     conn: &rusqlite::Connection,
     queue_id: &str,
     column: &str,
-) -> Result<(), String> {
+) -> QueueEntryResult<()> {
     conn.execute(
         &format!(
             "WITH ranked AS MATERIALIZED (
@@ -335,7 +360,7 @@ fn reindex_queue_keys_tx(
         ),
         params![queue_id, now_epoch_secs_i64()],
     )
-    .map_err(|error| format!("Failed to rebalance queue order keys: {error}"))?;
+    .map_err(|error| DbError::sqlite("rebalance queue ordering keys", error))?;
     Ok(())
 }
 
@@ -375,7 +400,7 @@ fn allocate_queue_keys_tx(
     placement: QueueKeyPlacement,
     excluded_entry_id: Option<i64>,
     count: usize,
-) -> Result<(Vec<i64>, bool), String> {
+) -> QueueEntryResult<(Vec<i64>, bool)> {
     let mut rebalanced = false;
     for attempt in 0..=1 {
         let (lower, upper) =
@@ -389,7 +414,7 @@ fn allocate_queue_keys_tx(
         reindex_queue_keys_tx(conn, queue_id, column)?;
         rebalanced = true;
     }
-    Err("Queue order-key gap is still exhausted after rebalance".to_string())
+    Err(DbError::Invariant("queue order-key gap remains exhausted after rebalance").into())
 }
 
 enum QueueNextAction<'entries> {
@@ -400,14 +425,14 @@ enum QueueNextAction<'entries> {
 fn queue_track_id_for_media_tx(
     conn: &rusqlite::Connection,
     media_id: &str,
-) -> Result<Option<String>, String> {
+) -> QueueEntryResult<Option<String>> {
     conn.query_row(
         "SELECT provider || ':' || track_id FROM online_track_sources WHERE media_id = ?1",
         params![media_id],
         |row| row.get(0),
     )
     .optional()
-    .map_err(|error| format!("Failed to read queue track identity: {error}"))
+    .map_err(|error| DbError::sqlite("read queue track identity", error).into())
 }
 
 fn queue_entry_id_by_identity_tx(
@@ -417,7 +442,7 @@ fn queue_entry_id_by_identity_tx(
     identity_column: &str,
     identity: &str,
     excluded_entry_id: Option<i64>,
-) -> Result<Option<i64>, String> {
+) -> QueueEntryResult<Option<i64>> {
     let exclusion = excluded_entry_id
         .map(|_| " AND entry_id <> ?3")
         .unwrap_or_default();
@@ -434,7 +459,7 @@ fn queue_entry_id_by_identity_tx(
     };
     result
         .optional()
-        .map_err(|error| format!("Failed to find queued identity: {error}"))
+        .map_err(|error| DbError::sqlite("find queued identity", error).into())
 }
 
 fn move_queue_entry_tx(
@@ -442,18 +467,22 @@ fn move_queue_entry_tx(
     queue_id: &str,
     entry_id: i64,
     placement: QueueMovePlacement,
-) -> Result<bool, String> {
-    let shuffled = queue_is_shuffled_tx(tx, queue_id).map_err(|error| error.to_string())?;
+) -> QueueEntryResult<bool> {
+    let shuffled = queue_is_shuffled_tx(tx, queue_id)?;
     let order_column = if shuffled {
         "shuffle_index"
     } else {
         "position_index"
     };
-    let current_key = queue_key_for_entry_tx(tx, queue_id, order_column, entry_id)?
-        .ok_or_else(|| format!("Queue entry {entry_id} does not exist"))?;
+    let current_key =
+        queue_key_for_entry_tx(tx, queue_id, order_column, entry_id)?.ok_or_else(|| {
+            QueueEntryError::NotFound(format!("Queue entry {entry_id} does not exist"))
+        })?;
     let current_entry_id = queue_cursor_tx(tx, queue_id)?;
     if placement == QueueMovePlacement::Next && current_entry_id == Some(entry_id) {
-        return Err("Current queue entry cannot be moved to next".to_string());
+        return Err(QueueEntryError::Conflict(
+            "Current queue entry cannot be moved to next".into(),
+        ));
     }
     let key_placement = match placement {
         QueueMovePlacement::End => QueueKeyPlacement::End,
@@ -483,15 +512,18 @@ fn move_queue_entry_tx(
     } else {
         None
     };
-    if current_key == key
-        && position_key.is_none_or(|position| {
-            queue_key_for_entry_tx(tx, queue_id, "position_index", entry_id)
-                .ok()
-                .flatten()
-                == Some(position)
-        })
-    {
-        return Err("Queue entry is already at the requested position".to_string());
+    if current_key == key {
+        let already_at_position = match position_key {
+            Some(position) => {
+                queue_key_for_entry_tx(tx, queue_id, "position_index", entry_id)? == Some(position)
+            }
+            None => true,
+        };
+        if already_at_position {
+            return Err(QueueEntryError::Conflict(
+                "Queue entry is already at the requested position".into(),
+            ));
+        }
     }
     tx.execute(
         &format!(
@@ -517,7 +549,7 @@ fn move_queue_entry_tx(
         ),
         params![queue_id, entry_id, key, position_key, now_epoch_secs_i64()],
     )
-    .map_err(|error| format!("Failed to move queue entry {entry_id}: {error}"))?;
+    .map_err(|error| DbError::sqlite("move queue entry", error))?;
     Ok(rebalanced)
 }
 
@@ -526,11 +558,11 @@ fn insert_queue_entries_tx(
     queue_id: &str,
     entries: &[QueueEntryInput],
     placement: QueuePlacement,
-) -> Result<QueueMutationResult, String> {
+) -> QueueEntryResult<QueueMutationResult> {
     if entries.is_empty() {
         return Ok(QueueMutationResult::default());
     }
-    let shuffled = queue_is_shuffled_tx(tx, queue_id).map_err(|error| error.to_string())?;
+    let shuffled = queue_is_shuffled_tx(tx, queue_id)?;
     let order_column = if shuffled {
         "shuffle_index"
     } else {
@@ -605,13 +637,16 @@ fn insert_queue_entries_tx(
                 if !track.provider_metadata.matches_track(track.track_id)
                     || (track.user_id.is_some() && track.track_id.ncm().is_none())
                 {
-                    return Err(
-                        "Queue provider identity does not match its metadata or account"
-                            .to_string(),
-                    );
+                    return Err(QueueEntryError::InvalidInput(
+                        "Queue provider identity does not match its metadata or account".into(),
+                    ));
                 }
-                serde_json::to_string(&track.provider_metadata)
-                    .map_err(|error| format!("Could not encode queue provider metadata: {error}"))
+                serde_json::to_string(&track.provider_metadata).map_err(|error| {
+                    QueueEntryError::Database(DbError::json(
+                        "encode queue provider metadata",
+                        error,
+                    ))
+                })
             })
             .transpose()?;
         tx.execute(
@@ -647,7 +682,7 @@ fn insert_queue_entries_tx(
                 provider_metadata,
             ],
         )
-        .map_err(|error| format!("Failed to insert queue entry: {error}"))?;
+        .map_err(|error| DbError::sqlite("insert queue entry", error))?;
         entry_ids.push(tx.last_insert_rowid());
     }
     Ok(QueueMutationResult {
@@ -662,9 +697,7 @@ impl AppDatabase {
         queue_id: &str,
         entry_id: i64,
     ) -> DbResult<Option<QueueEntryRecord>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "reading queue entry by ID",
-        })?;
+        let conn = self.read_snapshot("reading queue entry by ID")?;
         let sql =
             format!("{QUEUE_ENTRY_SELECT_WITH_METADATA} WHERE q.queue_id = ?1 AND q.entry_id = ?2");
         conn.query_row(&sql, params![queue_id, entry_id], queue_entry_from_row)
@@ -673,9 +706,7 @@ impl AppDatabase {
     }
 
     pub fn queue_entry_exists(&self, queue_id: &str, entry_id: i64) -> DbResult<bool> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "checking whether a queue entry exists",
-        })?;
+        let conn = self.read_snapshot("checking whether a queue entry exists")?;
         conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM playback_queue_entries WHERE queue_id = ?1 AND entry_id = ?2)",
             params![queue_id, entry_id],
@@ -690,10 +721,10 @@ impl AppDatabase {
         entry_id: i64,
         expected_source_path: Option<&str>,
         source_path: &str,
-    ) -> Result<bool, String> {
+    ) -> QueueEntryResult<bool> {
         let media_id = media_id_for_path(source_path);
         let updated_at = now_epoch_secs_i64();
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.connection("refreshing queue entry source")?;
         let updated = conn
             .execute(
                 r#"
@@ -714,7 +745,7 @@ impl AppDatabase {
                     expected_source_path.unwrap_or_default()
                 ],
             )
-            .map_err(|error| format!("Failed to refresh queue entry {entry_id}: {error}"))?;
+            .map_err(|error| DbError::sqlite("refresh queue entry source", error))?;
         Ok(updated != 0)
     }
 
@@ -722,14 +753,13 @@ impl AppDatabase {
         &self,
         queue_id: &str,
         position_index: i64,
-    ) -> Result<Option<QueueEntryRecord>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let order_column =
-            if queue_is_shuffled_tx(&conn, queue_id).map_err(|error| error.to_string())? {
-                "shuffle_index"
-            } else {
-                "position_index"
-            };
+    ) -> QueueEntryResult<Option<QueueEntryRecord>> {
+        let conn = self.read_snapshot("reading queue entry at position")?;
+        let order_column = if queue_is_shuffled_tx(&conn, queue_id)? {
+            "shuffle_index"
+        } else {
+            "position_index"
+        };
         let sql = format!(
             r#"
             {}
@@ -745,15 +775,14 @@ impl AppDatabase {
             queue_entry_from_row,
         )
         .optional()
-        .map_err(|e| {
-            format!(
-                "Failed to read queue entry at position {}: {}",
-                position_index, e
-            )
-        })
+        .map_err(|error| DbError::sqlite("read queue entry at position", error).into())
     }
 
-    pub fn replace_queue_entries(&self, queue_id: &str, entries: &[String]) -> Result<(), String> {
+    pub fn replace_queue_entries(
+        &self,
+        queue_id: &str,
+        entries: &[String],
+    ) -> QueueEntryResult<()> {
         let inputs = entries
             .iter()
             .cloned()
@@ -768,7 +797,7 @@ impl AppDatabase {
         &self,
         queue_id: &str,
         entries: &[QueueEntryInput],
-    ) -> Result<(), String> {
+    ) -> QueueEntryResult<()> {
         self.replace_online_queue(queue_id, entries, None)
             .map(|_| ())
     }
@@ -778,21 +807,21 @@ impl AppDatabase {
         queue_id: &str,
         entries: &[QueueEntryInput],
         heartbeat_user: Option<u64>,
-    ) -> Result<Vec<i64>, String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> QueueEntryResult<Vec<i64>> {
+        let mut conn = self.connection("replacing queue entries")?;
         let tx = conn
             .transaction()
-            .map_err(|e| format!("Failed to start queue transaction: {}", e))?;
+            .map_err(|error| DbError::sqlite("start queue replacement transaction", error))?;
         tx.execute(
             "DELETE FROM playback_queue_entries WHERE queue_id = ?1",
             params![queue_id],
         )
-        .map_err(|e| format!("Failed to clear queue entries: {}", e))?;
+        .map_err(|error| DbError::sqlite("clear queue entries before replacement", error))?;
         tx.execute(
             "UPDATE playback_queue_state SET current_entry_id = NULL, heartbeat_user_id = NULL WHERE queue_key = ?1",
             params![queue_id],
         )
-        .map_err(|e| format!("Failed to clear queue cursor: {e}"))?;
+        .map_err(|error| DbError::sqlite("clear queue cursor before replacement", error))?;
         if heartbeat_user.is_some() {
             set_queue_shuffle_tx(&tx, queue_id, false)?;
         }
@@ -802,14 +831,14 @@ impl AppDatabase {
             "UPDATE playback_queue_state SET heartbeat_user_id = ?2 WHERE queue_key = ?1",
             params![queue_id, heartbeat_user],
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|error| DbError::sqlite("set replacement queue account", error))?;
 
         tx.commit()
-            .map_err(|e| format!("Failed to commit queue transaction: {}", e))?;
+            .map_err(|error| DbError::sqlite("commit queue replacement", error))?;
         Ok(inserted.entry_ids)
     }
 
-    pub fn append_queue_entry(&self, queue_id: &str, source_path: &str) -> Result<(), String> {
+    pub fn append_queue_entry(&self, queue_id: &str, source_path: &str) -> QueueEntryResult<()> {
         self.append_queue_entry_with_source(
             queue_id,
             &QueueEntryInput::path(source_path, QueueSourceSelection::WebDavInfer),
@@ -820,11 +849,11 @@ impl AppDatabase {
         &self,
         queue_id: &str,
         entry: &QueueEntryInput,
-    ) -> Result<(), String> {
+    ) -> QueueEntryResult<()> {
         self.append_queue_entries_with_sources(queue_id, std::slice::from_ref(entry))
     }
 
-    pub fn append_queue_entries(&self, queue_id: &str, entries: &[String]) -> Result<(), String> {
+    pub fn append_queue_entries(&self, queue_id: &str, entries: &[String]) -> QueueEntryResult<()> {
         let inputs = entries
             .iter()
             .cloned()
@@ -839,15 +868,15 @@ impl AppDatabase {
         &self,
         queue_id: &str,
         entries: &[QueueEntryInput],
-    ) -> Result<(), String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> QueueEntryResult<()> {
+        let mut conn = self.connection("appending queue entries")?;
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|e| format!("Failed to start queue append transaction: {}", e))?;
+            .map_err(|error| DbError::sqlite("start queue append transaction", error))?;
         insert_queue_entries_tx(&tx, queue_id, entries, QueuePlacement::End)?;
 
         tx.commit()
-            .map_err(|e| format!("Failed to commit queue append transaction: {}", e))?;
+            .map_err(|error| DbError::sqlite("commit queue append", error))?;
         Ok(())
     }
 
@@ -856,14 +885,14 @@ impl AppDatabase {
         queue_id: &str,
         entries: &[QueueEntryInput],
         placement: QueuePlacement,
-    ) -> Result<QueueMutationResult, String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> QueueEntryResult<QueueMutationResult> {
+        let mut conn = self.connection("inserting queue entries")?;
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| format!("Failed to start queue insertion transaction: {error}"))?;
+            .map_err(|error| DbError::sqlite("start queue insertion transaction", error))?;
         let result = insert_queue_entries_tx(&tx, queue_id, entries, placement)?;
         tx.commit()
-            .map_err(|error| format!("Failed to commit queue insertion: {error}"))?;
+            .map_err(|error| DbError::sqlite("commit queue insertion", error))?;
         Ok(result)
     }
 
@@ -872,15 +901,15 @@ impl AppDatabase {
         queue_id: &str,
         entries: &[QueueEntryInput],
         move_single_existing: bool,
-    ) -> Result<QueueMutationResult, String> {
+    ) -> QueueEntryResult<QueueMutationResult> {
         if entries.is_empty() {
             return Ok(QueueMutationResult::default());
         }
-        let mut conn = self.conn.lock().map_err(|error| error.to_string())?;
+        let mut conn = self.connection("inserting or moving queue entries")?;
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| format!("Failed to start queue insertion transaction: {error}"))?;
-        let shuffled = queue_is_shuffled_tx(&tx, queue_id).map_err(|error| error.to_string())?;
+            .map_err(|error| DbError::sqlite("start queue insertion transaction", error))?;
+        let shuffled = queue_is_shuffled_tx(&tx, queue_id)?;
         let order_column = if shuffled {
             "shuffle_index"
         } else {
@@ -965,7 +994,7 @@ impl AppDatabase {
         }
         result.entry_ids.reverse();
         tx.commit()
-            .map_err(|error| format!("Failed to commit queue insertion: {error}"))?;
+            .map_err(|error| DbError::sqlite("commit queue insertion", error))?;
         Ok(result)
     }
 
@@ -974,61 +1003,59 @@ impl AppDatabase {
         queue_id: &str,
         entry_id: i64,
         placement: QueueMovePlacement,
-    ) -> Result<bool, String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> QueueEntryResult<bool> {
+        let mut conn = self.connection("moving queue entry")?;
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| format!("Failed to start queue move transaction: {error}"))?;
+            .map_err(|error| DbError::sqlite("start queue move transaction", error))?;
         let rebalanced = move_queue_entry_tx(&tx, queue_id, entry_id, placement)?;
         tx.commit()
-            .map_err(|error| format!("Failed to commit queue move: {error}"))?;
+            .map_err(|error| DbError::sqlite("commit queue move", error))?;
         Ok(rebalanced)
     }
 
-    pub fn remove_queue_entry(&self, queue_id: &str, entry_id: i64) -> Result<(), String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn remove_queue_entry(&self, queue_id: &str, entry_id: i64) -> QueueEntryResult<()> {
+        let mut conn = self.connection("removing queue entry")?;
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| format!("Failed to start queue remove transaction: {error}"))?;
+            .map_err(|error| DbError::sqlite("start queue removal transaction", error))?;
         tx.execute(
             "DELETE FROM playback_queue_entries WHERE queue_id = ?1 AND entry_id = ?2",
             params![queue_id, entry_id],
         )
-        .map_err(|e| format!("Failed to remove queue entry: {}", e))?;
+        .map_err(|error| DbError::sqlite("remove queue entry", error))?;
         tx.execute(
             "UPDATE playback_queue_state SET current_entry_id = NULL, heartbeat_user_id = NULL WHERE queue_key = ?1 AND current_entry_id = ?2",
             params![queue_id, entry_id],
         )
-        .map_err(|e| format!("Failed to clear removed queue cursor: {e}"))?;
+        .map_err(|error| DbError::sqlite("clear removed queue cursor", error))?;
         tx.commit()
-            .map_err(|error| format!("Failed to commit queue remove: {error}"))?;
+            .map_err(|error| DbError::sqlite("commit queue removal", error))?;
         Ok(())
     }
 
-    pub fn clear_queue(&self, queue_id: &str) -> Result<(), String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn clear_queue(&self, queue_id: &str) -> QueueEntryResult<()> {
+        let mut conn = self.connection("clearing queue")?;
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| format!("Failed to start queue clear transaction: {error}"))?;
+            .map_err(|error| DbError::sqlite("start queue clear transaction", error))?;
         tx.execute(
             "DELETE FROM playback_queue_entries WHERE queue_id = ?1",
             params![queue_id],
         )
-        .map_err(|e| format!("Failed to clear queue: {}", e))?;
+        .map_err(|error| DbError::sqlite("clear queue entries", error))?;
         tx.execute(
             "UPDATE playback_queue_state SET current_entry_id = NULL, heartbeat_user_id = NULL WHERE queue_key = ?1",
             params![queue_id],
         )
-        .map_err(|error| format!("Failed to clear queue cursor: {error}"))?;
+        .map_err(|error| DbError::sqlite("clear queue cursor", error))?;
         tx.commit()
-            .map_err(|error| format!("Failed to commit queue clear: {error}"))?;
+            .map_err(|error| DbError::sqlite("commit queue clear", error))?;
         Ok(())
     }
 
     pub fn list_queue_entries(&self, queue_id: &str) -> DbResult<Vec<QueueEntryRecord>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "listing queue entries",
-        })?;
+        let conn = self.read_snapshot("listing queue entries")?;
         let order_column = if queue_is_shuffled_tx(&conn, queue_id)? {
             "shuffle_index"
         } else {
@@ -1059,9 +1086,7 @@ impl AppDatabase {
         queue_id: &str,
         source_path: &str,
     ) -> DbResult<Option<QueueEntryRecord>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "finding queue entry by path",
-        })?;
+        let conn = self.read_snapshot("finding queue entry by path")?;
         let order_column = if queue_is_shuffled_tx(&conn, queue_id)? {
             "shuffle_index"
         } else {
@@ -1089,9 +1114,7 @@ impl AppDatabase {
         queue_id: &str,
         after_entry_id: Option<i64>,
     ) -> DbResult<Option<QueueEntryRecord>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "peeking next queue entry",
-        })?;
+        let conn = self.read_snapshot("peeking next queue entry")?;
         let order_column = if queue_is_shuffled_tx(&conn, queue_id)? {
             "shuffle_index"
         } else {
@@ -1153,9 +1176,7 @@ impl AppDatabase {
             return Ok(None);
         };
 
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "peeking previous queue entry",
-        })?;
+        let conn = self.read_snapshot("peeking previous queue entry")?;
         let order_column = if queue_is_shuffled_tx(&conn, queue_id)? {
             "shuffle_index"
         } else {
@@ -1182,7 +1203,7 @@ impl AppDatabase {
         .map_err(|source| DbError::sqlite("peek previous queue entry", source))
     }
 
-    pub fn shuffle_entries(&self, queue_id: &str) -> Result<(), String> {
+    pub fn shuffle_entries(&self, queue_id: &str) -> QueueEntryResult<()> {
         self.shuffle_entries_with_current(queue_id, None)
     }
 
@@ -1190,11 +1211,11 @@ impl AppDatabase {
         &self,
         queue_id: &str,
         current_entry_id: Option<i64>,
-    ) -> Result<(), String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> QueueEntryResult<()> {
+        let mut conn = self.connection("shuffling queue entries")?;
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|e| format!("Failed to start shuffle transaction: {}", e))?;
+            .map_err(|error| DbError::sqlite("start queue shuffle transaction", error))?;
 
         let mut entries = {
             let mut stmt = tx
@@ -1206,12 +1227,12 @@ impl AppDatabase {
                     ORDER BY position_index ASC, entry_id ASC
                     "#,
                 )
-                .map_err(|e| format!("Failed to prepare shuffle query: {}", e))?;
+                .map_err(|error| DbError::sqlite("prepare queue shuffle query", error))?;
             let rows = stmt
                 .query_map(params![queue_id], |row| row.get::<_, i64>(0))
-                .map_err(|e| format!("Failed to query shuffle entries: {}", e))?
+                .map_err(|error| DbError::sqlite("query queue entries for shuffle", error))?
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| format!("Failed to decode shuffle entries: {}", e))?;
+                .map_err(|error| DbError::sqlite("decode queue entries for shuffle", error))?;
             rows
         };
 
@@ -1236,7 +1257,11 @@ impl AppDatabase {
             let shuffle_key = i64::try_from(index)
                 .ok()
                 .and_then(|index| index.checked_mul(QUEUE_ORDER_KEY_STEP))
-                .ok_or_else(|| "Queue is too large for sparse shuffle keys".to_string())?;
+                .ok_or_else(|| {
+                    QueueEntryError::InvalidInput(
+                        "Queue is too large for sparse shuffle keys".into(),
+                    )
+                })?;
             tx.execute(
                 r#"
                 UPDATE playback_queue_entries
@@ -1246,20 +1271,20 @@ impl AppDatabase {
                 "#,
                 params![queue_id, entry_id, shuffle_key, now],
             )
-            .map_err(|e| format!("Failed to update shuffle index: {}", e))?;
+            .map_err(|error| DbError::sqlite("update queue shuffle index", error))?;
         }
         set_queue_shuffle_tx(&tx, queue_id, true)?;
 
         tx.commit()
-            .map_err(|e| format!("Failed to commit shuffle transaction: {}", e))?;
+            .map_err(|error| DbError::sqlite("commit queue shuffle", error))?;
         Ok(())
     }
 
-    pub fn unshuffle_entries(&self, queue_id: &str) -> Result<(), String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn unshuffle_entries(&self, queue_id: &str) -> QueueEntryResult<()> {
+        let mut conn = self.connection("unshuffling queue entries")?;
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| format!("Failed to start unshuffle transaction: {error}"))?;
+            .map_err(|error| DbError::sqlite("start queue unshuffle transaction", error))?;
         tx.execute(
             r#"
             UPDATE playback_queue_entries
@@ -1269,10 +1294,10 @@ impl AppDatabase {
             "#,
             params![queue_id, now_epoch_secs_i64()],
         )
-        .map_err(|e| format!("Failed to clear shuffle indexes: {}", e))?;
+        .map_err(|error| DbError::sqlite("clear queue shuffle indexes", error))?;
         set_queue_shuffle_tx(&tx, queue_id, false)?;
         tx.commit()
-            .map_err(|error| format!("Failed to commit unshuffle: {error}"))?;
+            .map_err(|error| DbError::sqlite("commit queue unshuffle", error))?;
         Ok(())
     }
 
@@ -1280,9 +1305,7 @@ impl AppDatabase {
         &self,
         queue_id: &str,
     ) -> DbResult<Option<QueueEntryRecord>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "resetting queue cycle for repeat all",
-        })?;
+        let conn = self.connection("resetting queue cycle for repeat all")?;
         conn.execute(
             r#"
             UPDATE playback_queue_entries
@@ -1305,9 +1328,7 @@ impl AppDatabase {
         entry_id: i64,
         status: QueueEntryStatus,
     ) -> DbResult<()> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "updating queue entry status",
-        })?;
+        let conn = self.connection("updating queue entry status")?;
         conn.execute(
             r#"
             UPDATE playback_queue_entries
@@ -1322,9 +1343,7 @@ impl AppDatabase {
     }
 
     pub fn requeue_preloading_entry(&self, queue_id: &str, entry_id: i64) -> DbResult<bool> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "requeueing preloading queue entry",
-        })?;
+        let conn = self.connection("requeueing preloading queue entry")?;
         let updated = conn
             .execute(
                 r#"
@@ -1339,9 +1358,7 @@ impl AppDatabase {
     }
 
     pub fn mark_queue_entry_playing(&self, queue_id: &str, entry_id: i64) -> DbResult<()> {
-        let mut conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "marking queue entry as playing",
-        })?;
+        let mut conn = self.connection("marking queue entry as playing")?;
         let tx = conn
             .transaction()
             .map_err(|source| DbError::sqlite("start queue status transaction", source))?;
@@ -1374,5 +1391,34 @@ impl AppDatabase {
         tx.commit()
             .map_err(|source| DbError::sqlite("commit queue status transaction", source))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppDatabase, QueueEntryError, QueueEntryInput, QueueSourceSelection};
+
+    #[test]
+    fn queue_mutations_distinguish_database_errors_from_queue_semantics() {
+        let db = AppDatabase::in_memory().unwrap();
+        let entry = QueueEntryInput::path(
+            "song.flac",
+            QueueSourceSelection::WebDavExplicit("missing-source".into()),
+        );
+
+        assert!(matches!(
+            db.append_queue_entry_with_source("active", &entry),
+            Err(QueueEntryError::NotFound(_))
+        ));
+
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TABLE playback_queue_state")
+            .unwrap();
+        assert!(matches!(
+            db.append_queue_entry("active", "song.flac"),
+            Err(QueueEntryError::Database(super::DbError::Sqlite { .. }))
+        ));
     }
 }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::TrackPresentation as _;
+use crate::local_catalog::TrackPresentation as _;
 use crate::{
     batch_toolbar::{Action, BatchToolbar},
     selection::{SelectionKey, TrackRef},
@@ -72,21 +72,19 @@ impl LikedView {
                 .collect();
             let app = self.client.services.clone();
             let epoch = self.selection.epoch;
-            let work = cx
-                .background_executor()
-                .spawn(async move { app.queue().insert_media_batch_next(ids)?.result().await });
-            self.prepare = Some(cx.spawn(async move |this, cx| {
-                let result = work.await;
-                let _ = this.update(cx, |this, cx| {
+            self.prepare = Some(crate::local_actions::enqueue_next(
+                app,
+                ids,
+                cx,
+                move |this, result, cx| {
                     this.prepare = None;
                     match result {
-                        Ok(()) if this.selection.epoch == epoch => this.selection.exit(),
+                        Ok(()) => this.selection.complete(epoch),
                         Err(error) => crate::feedback::show(crate::i18n::error(&error), true, cx),
-                        _ => {}
                     }
                     cx.notify();
-                });
-            }));
+                },
+            ));
             cx.notify();
             return;
         }
@@ -116,7 +114,7 @@ impl LikedView {
             move |this, result, cx| {
                 this.prepare = None;
                 match result {
-                    Ok(Some(())) if this.selection.epoch == epoch => this.selection.exit(),
+                    Ok(Some(())) => this.selection.complete(epoch),
                     Ok(_) => {}
                     Err(e) => crate::feedback::show(crate::i18n::error(&e), true, cx),
                 }
@@ -145,7 +143,7 @@ impl LikedView {
         if self.confirm.is_empty() {
             return;
         }
-        self.restore_focus = window.focused(cx);
+        self.restore_focus.capture(window, cx);
         window.focus(&self.confirm_focus, cx);
         cx.notify();
     }
@@ -245,8 +243,9 @@ impl LikedView {
             Action::EnqueueNext => self.enqueue_selected_next(cx),
             Action::AddToPlaylist => {
                 let ids = self.selected_ids();
-                self.picker
-                    .update(cx, |picker, cx| picker.open(ids, self.user, window, cx));
+                self.row_actions.update(cx, |actions, cx| {
+                    actions.add_to_playlist(ids, self.user, window, cx)
+                });
             }
             Action::Delete => self.request_delete(window, cx),
             Action::RemoveLibrary => self.remove_from_library(cx),
@@ -330,9 +329,8 @@ impl LikedView {
             move |confirmed, window, cx| {
                 let _ = view.update(cx, |this, cx| {
                     let targets = std::mem::take(&mut this.confirm);
-                    if let Some(focus) = this.restore_focus.take() {
-                        window.focus(&focus, cx);
-                    }
+                    this.restore_focus
+                        .restore_if_owned_by(&this.confirm_focus, window, cx);
                     if confirmed && this.mutation.is_none() {
                         this.delete_selected(targets, cx);
                     }

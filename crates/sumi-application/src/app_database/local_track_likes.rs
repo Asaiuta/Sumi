@@ -1,9 +1,9 @@
-use super::AppDatabase;
+use super::{AppDatabase, DbError, DbResult};
 use rusqlite::{params, Connection, TransactionBehavior};
 
 impl AppDatabase {
-    pub fn local_liked_media_ids(&self) -> Result<Vec<String>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+    pub fn local_liked_media_ids(&self) -> DbResult<Vec<String>> {
+        let conn = self.read_snapshot("read local liked tracks")?;
         ordered_ids(&conn)
     }
 
@@ -13,15 +13,15 @@ impl AppDatabase {
         &self,
         media_id: &str,
         liked: bool,
-    ) -> Result<Option<Vec<String>>, String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+    ) -> DbResult<Option<Vec<String>>> {
+        let mut conn = self.connection("update local track like")?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| format!("Failed to begin local like update: {e}"))?;
+            .map_err(|source| DbError::sqlite("begin local like update", source))?;
         let local: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM media_items WHERE media_id = ?1 AND source_kind = 'local')",
             [media_id], |row| row.get(0),
-        ).map_err(|e| format!("Failed to identify liked local track: {e}"))?;
+        ).map_err(|source| DbError::sqlite("identify liked local track", source))?;
         if !local {
             return Ok(None);
         }
@@ -33,34 +33,34 @@ impl AppDatabase {
                  ON CONFLICT(media_id) DO NOTHING",
                 [media_id],
             )
-            .map_err(|e| format!("Failed to like local track: {e}"))?;
+            .map_err(|source| DbError::sqlite("like local track", source))?;
         } else {
             tx.execute(
                 "DELETE FROM local_track_likes WHERE media_id = ?1",
                 [media_id],
             )
-            .map_err(|e| format!("Failed to unlike local track: {e}"))?;
+            .map_err(|source| DbError::sqlite("unlike local track", source))?;
         }
         let ids = ordered_ids(&tx)?;
         tx.commit()
-            .map_err(|e| format!("Failed to commit local like update: {e}"))?;
+            .map_err(|source| DbError::sqlite("commit local like update", source))?;
         Ok(Some(ids))
     }
 }
 
-fn ordered_ids(conn: &Connection) -> Result<Vec<String>, String> {
+fn ordered_ids(conn: &Connection) -> DbResult<Vec<String>> {
     let mut statement = conn
         .prepare(
             "SELECT l.media_id FROM local_track_likes l
          JOIN media_items m ON m.media_id = l.media_id
          WHERE m.source_kind = 'local' ORDER BY l.liked_order DESC, l.media_id",
         )
-        .map_err(|e| format!("Failed to prepare local likes: {e}"))?;
+        .map_err(|source| DbError::sqlite("prepare local likes", source))?;
     let rows = statement
         .query_map([], |row| row.get(0))
-        .map_err(|e| format!("Failed to query local likes: {e}"))?
+        .map_err(|source| DbError::sqlite("query local likes", source))?
         .collect::<Result<_, _>>()
-        .map_err(|e| format!("Failed to read local likes: {e}"));
+        .map_err(|source| DbError::sqlite("read local likes", source));
     rows
 }
 

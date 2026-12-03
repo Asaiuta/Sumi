@@ -1,7 +1,27 @@
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum DownloadStorageError {
+    #[error(transparent)]
+    Database(#[from] crate::app_database::DbError),
+    #[error("The download queue is full")]
+    QueueFull,
+    #[error("Download history is full. Remove failed tasks you no longer need")]
+    HistoryFull,
+}
+
+impl Filter {
+    pub(crate) fn sql(self) -> &'static str {
+        match self {
+            Self::Pending => "status IN ('queued','downloading','paused')",
+            Self::Errors => "status IN ('failed','cancelled')",
+            Self::Done => "status='done'",
+        }
+    }
+}
+
 use super::{AppDatabase, DbError};
-use crate::application::downloads::{
-    AdmissionTrack, DownloadBatch, DownloadJob, DownloadPage, DownloadStorageError, Enqueued,
-    Filter, Status, StoredDownloadFile, MAX_PENDING,
+use crate::download::{
+    AdmissionTrack, DownloadBatch, DownloadJob, DownloadPage, Enqueued, Filter, Status,
+    StoredDownloadFile, MAX_PENDING,
 };
 use rusqlite::{params, OptionalExtension};
 
@@ -27,9 +47,7 @@ impl AppDatabase {
         &self,
         track: Option<crate::TrackId>,
     ) -> DownloadResult<Vec<StoredDownloadFile>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "read downloaded file records",
-        })?;
+        let conn = self.read_snapshot("read downloaded file records")?;
         let sql = if track.is_some() {
             "SELECT track_id, path, quality, fingerprint FROM downloaded_files WHERE track_id=?1 ORDER BY path"
         } else {
@@ -72,9 +90,7 @@ impl AppDatabase {
     }
 
     pub(crate) fn download_publications(&self) -> DownloadResult<Vec<DownloadJob>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "read download publications",
-        })?;
+        let conn = self.read_snapshot("read download publications")?;
         let mut query = conn.prepare("SELECT payload FROM download_jobs WHERE json_type(payload, '$.publication') = 'object'").map_err(sqlite("read download publications"))?;
         let rows = query
             .query_map([], |r| r.get::<_, String>(0))
@@ -85,9 +101,7 @@ impl AppDatabase {
     }
 
     pub(crate) fn download_scan_roots(&self) -> DownloadResult<Vec<i64>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "list download scan roots",
-        })?;
+        let conn = self.read_snapshot("list download scan roots")?;
         let mut query = conn
             .prepare("SELECT root_id FROM download_scan_roots ORDER BY root_id")
             .map_err(sqlite("list download scan roots"))?;
@@ -100,20 +114,14 @@ impl AppDatabase {
     }
 
     pub(crate) fn finish_download_scan(&self, id: i64) -> DownloadResult<()> {
-        self.conn
-            .lock()
-            .map_err(|_| DbError::LockPoisoned {
-                context: "finish download scan",
-            })?
+        self.connection("finish download scan")?
             .execute("DELETE FROM download_scan_roots WHERE root_id=?1", [id])
             .map_err(sqlite("finish download scan"))?;
         Ok(())
     }
 
     pub(crate) fn invalidate_download_account(&self, user: Option<i64>) -> DownloadResult<()> {
-        let mut conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "invalidate download account",
-        })?;
+        let mut conn = self.connection("invalidate download account")?;
         let tx = conn
             .transaction()
             .map_err(sqlite("invalidate download account"))?;
@@ -146,9 +154,7 @@ impl AppDatabase {
             settings,
             user_id: user,
         } = batch;
-        let mut conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "enqueue downloads",
-        })?;
+        let mut conn = self.connection("enqueue downloads")?;
         let tx = conn.transaction().map_err(sqlite("enqueue downloads"))?;
         let pending: usize = tx.query_row("SELECT count(*) FROM download_jobs WHERE status IN ('queued','downloading','paused')", [], |r|r.get(0)).map_err(sqlite("enqueue downloads"))?;
         let mut result = Enqueued::default();
@@ -196,9 +202,7 @@ impl AppDatabase {
     }
 
     pub(crate) fn download_job(&self, id: i64) -> DownloadResult<Option<DownloadJob>> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "read download job",
-        })?;
+        let conn = self.read_snapshot("read download job")?;
         let text: Option<String> = conn
             .query_row("SELECT payload FROM download_jobs WHERE id=?1", [id], |r| {
                 r.get(0)
@@ -214,9 +218,7 @@ impl AppDatabase {
         offset: usize,
         limit: usize,
     ) -> DownloadResult<DownloadPage> {
-        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "read download page",
-        })?;
+        let conn = self.read_snapshot("read download page")?;
         let count = |predicate: &str| {
             conn.query_row(
                 &format!("SELECT count(*) FROM download_jobs WHERE {predicate}"),
@@ -246,9 +248,7 @@ impl AppDatabase {
     }
 
     pub(crate) fn claim_download(&self, user: Option<i64>) -> DownloadResult<Option<DownloadJob>> {
-        let mut conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "claim download",
-        })?;
+        let mut conn = self.connection("claim download")?;
         let tx = conn.transaction().map_err(sqlite("claim download"))?;
         let texts = {
             let mut query = tx
@@ -282,9 +282,7 @@ impl AppDatabase {
     }
 
     pub(crate) fn store_download(&self, job: &DownloadJob) -> DownloadResult<bool> {
-        let mut guard = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "store download state",
-        })?;
+        let mut guard = self.connection("store download state")?;
         let conn = guard
             .transaction()
             .map_err(sqlite("store download state"))?;
@@ -325,9 +323,7 @@ impl AppDatabase {
     }
 
     pub(crate) fn recover_downloads(&self) -> DownloadResult<()> {
-        let mut conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "recover downloads",
-        })?;
+        let mut conn = self.connection("recover downloads")?;
         let tx = conn.transaction().map_err(sqlite("recover downloads"))?;
         let texts = {
             let mut q = tx
@@ -353,9 +349,7 @@ impl AppDatabase {
     }
 
     pub(crate) fn remove_download_record(&self, id: i64) -> DownloadResult<()> {
-        let mut conn = self.conn.lock().map_err(|_| DbError::LockPoisoned {
-            context: "remove download record",
-        })?;
+        let mut conn = self.connection("remove download record")?;
         let tx = conn
             .transaction()
             .map_err(sqlite("remove download record"))?;
@@ -393,11 +387,7 @@ impl AppDatabase {
         tx.commit().map_err(sqlite("remove download record"))
     }
     pub(crate) fn clear_completed_downloads(&self) -> DownloadResult<()> {
-        self.conn
-            .lock()
-            .map_err(|_| DbError::LockPoisoned {
-                context: "clear completed downloads",
-            })?
+        self.connection("clear completed downloads")?
             .execute("DELETE FROM download_jobs WHERE status='done'", [])
             .map(|_| ())
             .map_err(sqlite("clear completed downloads"))
@@ -407,7 +397,7 @@ impl AppDatabase {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::downloads::{DownloadSettings, DownloadTrack};
+    use crate::download::{DownloadSettings, DownloadTrack};
 
     fn track(id: u64) -> DownloadTrack {
         DownloadTrack {
@@ -464,7 +454,7 @@ mod tests {
         let invalidated = db.download_page(Filter::Errors, 0, 100).unwrap();
         assert_eq!(invalidated.total, 2);
         assert!(invalidated.jobs.iter().all(|job| {
-            job.status.error() == Some("账号已切换，请在当前账号下重试")
+            job.status.error() == Some("The account changed. Retry with the current account")
         }));
         db.recover_downloads().unwrap();
         let resumed = db.claim_download(Some(10)).unwrap().unwrap();
@@ -548,7 +538,7 @@ mod tests {
         let mut cancelled = restored;
         cancelled.received = 128;
         cancelled.total = Some(1024);
-        cancelled.stopped(crate::application::downloads::StopIntent::Cancel);
+        cancelled.stopped(crate::download::StopIntent::Cancel);
         db.store_download(&cancelled).unwrap();
         let mut retried = db.download_job(cancelled.id).unwrap().unwrap();
         assert_eq!(retried.status, Status::Cancelled);

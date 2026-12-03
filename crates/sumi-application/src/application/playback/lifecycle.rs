@@ -4,8 +4,8 @@ use super::ncm_scrobble::finish_ncm_scrobble_session;
 use super::queue_order::emit_queue_updated_from_shared;
 use super::queue_preload::requeue_failed_preload_candidate;
 use crate::app_database::{PlaybackRuntimeSnapshot, QueueEntryStatus};
-use crate::application::state::AppState;
 use crate::application::state_view::build_runtime_snapshot;
+use crate::application::{state::AppState, AppError};
 use crate::player::{RepeatMode, SharedState};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -25,7 +25,7 @@ pub(crate) fn append_playback_history_and_emit(
     event_type: &str,
     position_secs: Option<f64>,
     payload: Option<&serde_json::Value>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     data.app_db.append_playback_history(
         session_id,
         source_path,
@@ -66,8 +66,10 @@ fn finish_active_session_on_natural_end(data: &Arc<AppState>) {
         let player = data.player.lock();
         let shared = player.shared_state();
         let snapshot = build_runtime_snapshot(&player);
-        let current_path = shared.current_track_path.read().clone();
-        let file_path = shared.file_path.read().clone();
+        let (current_path, file_path) = {
+            let identity = shared.track_identity();
+            (identity.current_path.clone(), identity.file_path.clone())
+        };
         let current_entry_id = shared.current_queue_entry_id();
         (
             snapshot,
@@ -121,9 +123,9 @@ pub(crate) fn handle_natural_playback_end(data: &Arc<AppState>) {
         finish_active_session_on_natural_end(data);
         return;
     }
-    if data.online.radio.active() {
+    if data.playback.radio.active() {
         finish_active_session_on_natural_end(data);
-        crate::application::ncm::radio::advance_on_end(data);
+        crate::application::playback::radio::advance_on_end(data);
         return;
     }
     if super::ab_loop::handle_natural_end(data) {
@@ -138,11 +140,7 @@ pub(crate) fn handle_natural_playback_end(data: &Arc<AppState>) {
         player.shared_state()
     };
     let repeat_mode = shared_state.repeat_mode();
-    let current_path = shared_state
-        .current_track_path
-        .read()
-        .clone()
-        .or_else(|| shared_state.file_path.read().clone());
+    let current_path = shared_state.track_identity().path().map(str::to_owned);
     let current_entry_id = shared_state.current_queue_entry_id();
 
     if repeat_mode == RepeatMode::One {
@@ -208,7 +206,7 @@ pub(crate) fn handle_natural_playback_end(data: &Arc<AppState>) {
 pub(super) fn finish_replaced_session(
     data: &Arc<AppState>,
     snapshot: &PlaybackRuntimeSnapshot,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let previous_session = { data.playback.active_session_id.lock().take() };
     super::listening::finish(data)?;
     if let Some(session_id) = previous_session {

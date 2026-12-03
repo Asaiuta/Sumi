@@ -271,3 +271,16 @@ mod tests {
         );
     }
 }
+
+pub(in crate::application::catalog) fn first_normalized_text(
+    value: &Value,
+    fields: &[&str],
+) -> Option<String> {
+    fields.iter().find_map(|field| {
+        value
+            .get(*field)
+            .and_then(Value::as_str)
+            .map(normalize_provider_text)
+            .filter(|text| !text.is_empty())
+    })
+}

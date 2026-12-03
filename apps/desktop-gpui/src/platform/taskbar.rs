@@ -3,7 +3,7 @@ use super::{
     native::OwnedIcon,
     tray::{self, Icon},
 };
-use crate::{actions, model::Playback, shortcuts::Action as Shortcut};
+use crate::{actions, service_adapter::state::Playback, shortcuts::Action as Shortcut};
 use anyhow::Result;
 use windows::Win32::{
     Foundation::HWND,

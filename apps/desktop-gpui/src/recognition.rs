@@ -82,7 +82,8 @@ impl RecognitionDialog {
         self.generation = self.generation.wrapping_add(1);
         self.open = false;
         self.cancel_work();
-        self.restore_focus.restore(window, cx);
+        self.restore_focus
+            .restore_if_owned_by(&self.focus, window, cx);
         cx.notify();
     }
 

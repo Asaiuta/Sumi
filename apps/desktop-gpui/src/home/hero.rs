@@ -93,7 +93,7 @@ impl HomeView {
                 work.await;
             let _ = this.update(cx, |this, cx| {
                 this.hero_task = None;
-                this.sync_account();
+                this.sync_account(cx);
                 if this.hero_lane.finish(generation) {
                     match result {
                         Ok(hero) => this.online_hero = hero,

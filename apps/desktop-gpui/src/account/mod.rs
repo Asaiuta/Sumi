@@ -4,7 +4,7 @@ mod popup;
 mod tests;
 mod trigger;
 mod view;
-use crate::{latest_request::LatestRequest, service_adapter::Client};
+use crate::{latest_request::LatestRequest, modal::FocusRestore, service_adapter::Client};
 use gpui_kit::{
     component::input::{InputEvent, TextareaState},
     *,
@@ -19,7 +19,7 @@ pub struct AccountView {
     counts: data::Counts,
     popup_open: bool,
     popup_focus: FocusHandle,
-    popup_restore: Option<FocusHandle>,
+    popup_restore: FocusRestore,
     trigger_bounds: crate::popup::TriggerBounds,
     logout_confirm: bool,
     logout_focus: FocusHandle,
@@ -35,7 +35,7 @@ pub struct AccountView {
     window: AnyWindowHandle,
     focus: FocusHandle,
     manual_focus: FocusHandle,
-    restore_focus: Option<FocusHandle>,
+    restore_focus: FocusRestore,
     lane: LatestRequest<data::Job>,
     cancelled: sumi_application::application::jobs::Cancellation,
     work: Option<Task<()>>,
@@ -48,22 +48,6 @@ pub struct AccountView {
 impl EventEmitter<Changed> for AccountView {}
 impl EventEmitter<OpenCollection> for AccountView {}
 impl AccountView {
-    #[cfg(all(windows, feature = "native-probe"))]
-    pub(crate) fn probe_surfaces(&self) -> (bool, bool) {
-        (self.open, self.popup_open)
-    }
-
-    #[cfg(all(windows, feature = "native-probe"))]
-    pub(crate) fn probe_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if open && self.active_user_id().is_none() && !self.open {
-            self.open(window, cx);
-        } else if !open && self.open {
-            self.close(window, cx);
-        } else if self.active_user_id().is_some() && self.popup_open != open {
-            self.toggle_popup(window, cx);
-        }
-    }
-
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -107,7 +91,7 @@ impl AccountView {
             counts: data::Counts::default(),
             popup_open: false,
             popup_focus: cx.focus_handle(),
-            popup_restore: None,
+            popup_restore: FocusRestore::default(),
             trigger_bounds: Default::default(),
             logout_confirm: false,
             logout_focus: cx.focus_handle(),
@@ -123,7 +107,7 @@ impl AccountView {
             window: window.window_handle(),
             focus: cx.focus_handle(),
             manual_focus: cx.focus_handle(),
-            restore_focus: None,
+            restore_focus: FocusRestore::default(),
             lane: LatestRequest::default(),
             cancelled: data::cancellation(),
             work: None,
@@ -162,7 +146,7 @@ impl AccountView {
         self.accounts.revision
     }
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.restore_focus = window.focused(cx);
+        self.restore_focus.capture(window, cx);
         self.open = true;
         self.manual = false;
         self.error = None;
@@ -185,9 +169,12 @@ impl AccountView {
         if let Some(image) = self.image.take() {
             cx.drop_image(image, Some(window));
         }
-        if let Some(focus) = self.restore_focus.take() {
-            window.focus(&focus, cx);
-        }
+        self.restore_focus.restore_if(
+            self.focus.contains_focused(window, cx)
+                || self.manual_focus.contains_focused(window, cx),
+            window,
+            cx,
+        );
         cx.notify();
     }
     fn manual(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -344,3 +331,6 @@ impl AccountView {
         }));
     }
 }
+
+#[cfg(all(windows, feature = "native-probe"))]
+pub(crate) mod probe;

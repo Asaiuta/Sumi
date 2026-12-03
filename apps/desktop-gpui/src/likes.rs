@@ -3,7 +3,7 @@
 //! acknowledged state, and failures preserve the visible collection.
 use crate::assets::Icon;
 use crate::{
-    model::Playback,
+    service_adapter::state::Playback,
     updates::{self, Updates},
 };
 use anyhow::{Context, Result};

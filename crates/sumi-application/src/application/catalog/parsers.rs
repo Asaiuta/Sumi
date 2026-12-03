@@ -4,7 +4,7 @@ pub(super) mod common;
 pub(super) mod kugou;
 pub(super) mod qq;
 
-pub(super) use common::{normalize_provider_text, read_count, secure_url};
+pub(super) use common::{read_count, secure_url};
 pub(super) use kugou::{
     kugou_cover, parse_kugou_page, read_kugou_playlist_track, read_kugou_resource_track,
 };

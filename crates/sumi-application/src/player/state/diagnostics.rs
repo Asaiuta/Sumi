@@ -35,31 +35,11 @@ impl SharedState {
             .store(0, Ordering::Relaxed);
 
         self.diagnostics
-            .decode_started_ms
-            .store(0, Ordering::Relaxed);
-
-        self.diagnostics
-            .decode_finished_ms
-            .store(0, Ordering::Relaxed);
-
-        self.diagnostics
             .loudness_started_ms
             .store(0, Ordering::Relaxed);
 
         self.diagnostics
             .loudness_finished_ms
-            .store(0, Ordering::Relaxed);
-
-        self.diagnostics
-            .background_loudness_started_ms
-            .store(0, Ordering::Relaxed);
-
-        self.diagnostics
-            .background_loudness_finished_ms
-            .store(0, Ordering::Relaxed);
-
-        self.diagnostics
-            .background_loudness_applied_ms
             .store(0, Ordering::Relaxed);
 
         self.diagnostics
@@ -88,34 +68,6 @@ impl SharedState {
 
         self.diagnostics
             .stream_play_generation
-            .store(0, Ordering::Relaxed);
-
-        self.diagnostics
-            .streaming_ready_play_requested_ms
-            .store(0, Ordering::Relaxed);
-
-        self.diagnostics
-            .streaming_ready_play_completed_ms
-            .store(0, Ordering::Relaxed);
-
-        self.diagnostics
-            .streaming_ready_play_start_playback_ms
-            .store(0, Ordering::Relaxed);
-
-        self.diagnostics
-            .streaming_ready_play_skipped_ms
-            .store(0, Ordering::Relaxed);
-
-        self.diagnostics
-            .audio_command_ensure_progress_received_ms
-            .store(0, Ordering::Relaxed);
-
-        self.diagnostics
-            .audio_command_ensure_progress_completed_ms
-            .store(0, Ordering::Relaxed);
-
-        self.diagnostics
-            .playback_recovery_requested_ms
             .store(0, Ordering::Relaxed);
 
         self.realtime_metrics
@@ -162,22 +114,6 @@ impl SharedState {
 
         self.diagnostics
             .seek_generation_applied_ms
-            .store(0, Ordering::Relaxed);
-
-        self.diagnostics
-            .seek_decoder_open_started_ms
-            .store(0, Ordering::Relaxed);
-
-        self.diagnostics
-            .seek_decoder_open_finished_ms
-            .store(0, Ordering::Relaxed);
-
-        self.diagnostics
-            .seek_decoder_seek_started_ms
-            .store(0, Ordering::Relaxed);
-
-        self.diagnostics
-            .seek_decoder_seek_finished_ms
             .store(0, Ordering::Relaxed);
 
         self.diagnostics
@@ -233,39 +169,6 @@ impl SharedState {
                 .load(Ordering::Acquire)
                 == generation
     }
-
-    pub fn mark_seek_decoder_open_started(&self, generation: u64) {
-        if self.is_seek_phase_generation(generation) {
-            self.diagnostics
-                .seek_decoder_open_started_ms
-                .store(playback_phase_time_ms(), Ordering::Relaxed);
-        }
-    }
-
-    pub fn mark_seek_decoder_open_finished(&self, generation: u64) {
-        if self.is_seek_phase_generation(generation) {
-            self.diagnostics
-                .seek_decoder_open_finished_ms
-                .store(playback_phase_time_ms(), Ordering::Relaxed);
-        }
-    }
-
-    pub fn mark_seek_decoder_seek_started(&self, generation: u64) {
-        if self.is_seek_phase_generation(generation) {
-            self.diagnostics
-                .seek_decoder_seek_started_ms
-                .store(playback_phase_time_ms(), Ordering::Relaxed);
-        }
-    }
-
-    pub fn mark_seek_decoder_seek_finished(&self, generation: u64) {
-        if self.is_seek_phase_generation(generation) {
-            self.diagnostics
-                .seek_decoder_seek_finished_ms
-                .store(playback_phase_time_ms(), Ordering::Relaxed);
-        }
-    }
-
     pub fn mark_seek_first_chunk(&self, generation: u64) {
         if self.is_seek_phase_generation(generation) {
             let _ = self.diagnostics.seek_first_chunk_ms.compare_exchange(
@@ -292,19 +195,6 @@ impl SharedState {
                 .store(playback_phase_time_ms(), Ordering::Relaxed);
         }
     }
-
-    pub fn mark_decode_started(&self) {
-        self.diagnostics
-            .decode_started_ms
-            .store(playback_phase_time_ms(), Ordering::Relaxed);
-    }
-
-    pub fn mark_decode_finished(&self) {
-        self.diagnostics
-            .decode_finished_ms
-            .store(playback_phase_time_ms(), Ordering::Relaxed);
-    }
-
     pub fn mark_streaming_first_chunk(&self) {
         let _ = self.diagnostics.streaming_first_chunk_ms.compare_exchange(
             0,
@@ -343,25 +233,6 @@ impl SharedState {
             .loudness_finished_ms
             .store(playback_phase_time_ms(), Ordering::Relaxed);
     }
-
-    pub fn mark_background_loudness_started(&self) {
-        self.diagnostics
-            .background_loudness_started_ms
-            .store(playback_phase_time_ms(), Ordering::Relaxed);
-    }
-
-    pub fn mark_background_loudness_finished(&self) {
-        self.diagnostics
-            .background_loudness_finished_ms
-            .store(playback_phase_time_ms(), Ordering::Relaxed);
-    }
-
-    pub fn mark_background_loudness_applied(&self) {
-        self.diagnostics
-            .background_loudness_applied_ms
-            .store(playback_phase_time_ms(), Ordering::Relaxed);
-    }
-
     pub fn mark_load_complete_applied(&self) {
         self.diagnostics
             .load_complete_applied_ms
@@ -414,31 +285,6 @@ impl SharedState {
             Ordering::Release,
         );
     }
-
-    pub fn mark_streaming_ready_play_requested(&self) {
-        self.diagnostics
-            .streaming_ready_play_requested_ms
-            .store(playback_phase_time_ms(), Ordering::Relaxed);
-    }
-
-    pub fn mark_streaming_ready_play_completed(&self) {
-        self.diagnostics
-            .streaming_ready_play_completed_ms
-            .store(playback_phase_time_ms(), Ordering::Relaxed);
-    }
-
-    pub fn mark_streaming_ready_play_start_playback(&self) {
-        self.diagnostics
-            .streaming_ready_play_start_playback_ms
-            .store(playback_phase_time_ms(), Ordering::Relaxed);
-    }
-
-    pub fn mark_streaming_ready_play_skipped(&self) {
-        self.diagnostics
-            .streaming_ready_play_skipped_ms
-            .store(playback_phase_time_ms(), Ordering::Relaxed);
-    }
-
     fn mark_audio_command_received(&self, code: u64) {
         self.diagnostics
             .audio_command_received_count
@@ -504,32 +350,6 @@ impl SharedState {
 
         self.diagnostics
             .audio_command_streaming_ready_completed_ms
-            .store(playback_phase_time_ms(), Ordering::Relaxed);
-    }
-
-    pub fn mark_audio_command_ensure_progress_received(&self) {
-        self.mark_audio_command_received(AUDIO_COMMAND_CODE_ENSURE_PLAYBACK_PROGRESS);
-
-        self.diagnostics
-            .audio_command_ensure_progress_received_ms
-            .store(playback_phase_time_ms(), Ordering::Relaxed);
-    }
-
-    pub fn mark_audio_command_ensure_progress_completed(&self) {
-        self.mark_audio_command_completed(AUDIO_COMMAND_CODE_ENSURE_PLAYBACK_PROGRESS);
-
-        self.diagnostics
-            .audio_command_ensure_progress_completed_ms
-            .store(playback_phase_time_ms(), Ordering::Relaxed);
-    }
-
-    pub fn mark_playback_recovery_requested(&self) {
-        self.diagnostics
-            .playback_recovery_count
-            .fetch_add(1, Ordering::Relaxed);
-
-        self.diagnostics
-            .playback_recovery_requested_ms
             .store(playback_phase_time_ms(), Ordering::Relaxed);
     }
 }

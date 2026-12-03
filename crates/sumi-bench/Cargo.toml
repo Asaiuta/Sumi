@@ -60,11 +60,7 @@ name = "audio_quality_measurements"
 harness = false
 
 [[bench]]
-name = "backend_ws_event_fanout_perf"
-harness = false
-
-[[bench]]
-name = "backend_library_scan_perf"
+name = "backend_library_scan_probe"
 harness = false
 
 [[bench]]
@@ -101,17 +97,16 @@ harness = false
 
 
 [dependencies]
-cpal = "0.15"
-crossbeam = "0.8"
+cpal = { workspace = true }
+crossbeam = { workspace = true }
 ebur128 = "0.1"
-hex = "0.4"
-image = { version = "0.25.9", default-features = false, features = ["jpeg", "png"] }
-jwalk = "0.8"
-rand = "0.8"
-rusqlite = { version = "0.32", features = ["bundled", "collation"] }
+hex = { workspace = true }
+image = { workspace = true, features = ["jpeg", "png"] }
+jwalk = { workspace = true }
+rand = { workspace = true }
+rusqlite = { workspace = true, features = ["bundled", "collation"] }
 rustfft = "6.2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.10"
-sumi-application = { path = "../sumi-application" }
-tokio = { version = "1", features = ["rt", "sync"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+sumi-application = { workspace = true }

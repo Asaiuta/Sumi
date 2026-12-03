@@ -4,6 +4,33 @@ use super::summary::{folders_for_tracks, unique_media_size_bytes};
 use super::*;
 use std::collections::HashMap;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LibraryTrackSearchFields<'a> {
+    pub title: Option<&'a str>,
+    pub artist: Option<&'a str>,
+    pub album: Option<&'a str>,
+    pub file_name: &'a str,
+    pub folder_label: &'a str,
+}
+
+pub fn track_search_fields(track: &LibraryTrackSummaryRecord) -> LibraryTrackSearchFields<'_> {
+    LibraryTrackSearchFields {
+        title: track.title.as_deref(),
+        artist: track.artist.as_deref(),
+        album: track.album.as_deref(),
+        file_name: &track.file_name,
+        folder_label: &track.folder_label,
+    }
+}
+
+pub fn split_artist_names(artist: Option<&str>) -> impl Iterator<Item = &str> {
+    artist
+        .into_iter()
+        .flat_map(|value| value.split(['/', '、', '，', ',', ';', '&']))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
 impl LibraryTrackViewQuery {
     pub(crate) fn plain_page(&self) -> Option<LibraryTrackViewRange> {
         let plain_page = self
@@ -120,13 +147,14 @@ fn track_matches_queries(
     if queries.is_empty() {
         return true;
     }
+    let fields = track_search_fields(track);
     query_matches_fields(
         [
-            track.title.as_deref(),
-            track.artist.as_deref(),
-            track.album.as_deref(),
-            Some(track.file_name.as_str()),
-            Some(track.folder_label.as_str()),
+            fields.title,
+            fields.artist,
+            fields.album,
+            Some(fields.file_name),
+            Some(fields.folder_label),
         ],
         queries,
         haystack,
@@ -172,13 +200,7 @@ fn fallback_group_key(kind: LibraryTrackGroupKind) -> &'static str {
 }
 
 fn split_artist_groups(artist: Option<&str>, fallback_key: &str) -> Vec<(String, Option<String>)> {
-    let Some(artist) = artist.map(str::trim).filter(|value| !value.is_empty()) else {
-        return vec![(fallback_key.to_string(), None)];
-    };
-    let groups = artist
-        .split(['/', '、', '，', ',', ';', '&'])
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+    let groups = split_artist_names(artist)
         .map(|value| (value.to_string(), Some(value.to_string())))
         .collect::<Vec<_>>();
     if groups.is_empty() {
@@ -388,6 +410,32 @@ mod query_matching_tests {
             updated_at_epoch_secs: 0,
         }
         .into_summary()
+    }
+
+    #[test]
+    fn artist_splitter_owns_separator_and_empty_segment_rules() {
+        assert_eq!(
+            split_artist_names(Some(" A /、 B，, C; & D ")).collect::<Vec<_>>(),
+            ["A", "B", "C", "D"]
+        );
+        assert!(split_artist_names(None).next().is_none());
+        assert!(split_artist_names(Some(" /、，,; & ")).next().is_none());
+    }
+
+    #[test]
+    fn search_fields_include_optional_metadata_and_local_path_labels() {
+        let mut track = track(1, "/music/record.flac", "", 1000);
+        track.title = None;
+        track.artist = Some("Artist".into());
+        track.album = None;
+
+        let fields = track_search_fields(&track);
+
+        assert_eq!(fields.title, None);
+        assert_eq!(fields.artist, Some("Artist"));
+        assert_eq!(fields.album, None);
+        assert_eq!(fields.file_name, "record.flac");
+        assert_eq!(fields.folder_label, "music");
     }
 
     #[test]

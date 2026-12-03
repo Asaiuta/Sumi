@@ -47,3 +47,15 @@ pub enum CatalogError {
     #[error("The provider repeated a page without returning any new catalog identities")]
     RepeatedPage,
 }
+
+pub(crate) fn catalog_error(error: CatalogError) -> crate::application::AppError {
+    use crate::application::AppError;
+
+    match error {
+        CatalogError::ContinuationMismatch => AppError::Conflict(error.to_string()),
+        CatalogError::InvalidPageSize | CatalogError::EmptyKeywords => {
+            AppError::InvalidInput(error.to_string())
+        }
+        _ => AppError::Upstream(error.to_string()),
+    }
+}

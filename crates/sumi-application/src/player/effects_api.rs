@@ -24,7 +24,6 @@ impl AudioPlayer {
 
     pub fn set_loudness_enabled(&mut self, enabled: bool) {
         log::info!("set_loudness_enabled called with enabled={}", enabled);
-        self.loudness_enabled = enabled;
         self.config.loudness.enabled = enabled;
         self.loudness_normalizer.lock().set_enabled(enabled);
     }
@@ -46,12 +45,6 @@ impl AudioPlayer {
         }
         if let Err(e) = self.cmd_tx.send(super::AudioCommand::RefreshLoadedLoudness) {
             log::warn!("Failed to send RefreshLoadedLoudness command: {}", e);
-        }
-    }
-
-    pub fn set_album_gain(&self, gain_db: f64) {
-        if let Err(error) = self.loudness_normalizer.lock().set_album_gain(gain_db) {
-            log::warn!("Rejected album gain {gain_db} dB: {error}");
         }
     }
 

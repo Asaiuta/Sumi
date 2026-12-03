@@ -3,7 +3,7 @@ use super::data::Playlist;
 use crate::theme::tokens;
 use crate::{
     controls::ActionButton,
-    modal::Presentation,
+    modal::{FocusRestore, Presentation},
     navigation::{Navigate, Route},
     service_adapter::Client,
 };
@@ -28,7 +28,7 @@ pub struct PlaylistEditor {
     name: Entity<InputState>,
     description: Entity<InputState>,
     focus: FocusHandle,
-    restore: Option<FocusHandle>,
+    restore: FocusRestore,
     task: Option<Task<()>>,
     error: Option<crate::i18n::Message>,
     _inputs: Vec<Subscription>,
@@ -56,7 +56,7 @@ impl PlaylistEditor {
             name,
             description,
             focus: cx.focus_handle(),
-            restore: None,
+            restore: FocusRestore::default(),
             task: None,
             error: None,
             _inputs: inputs,
@@ -81,7 +81,7 @@ impl PlaylistEditor {
         self.open = true;
         self.mode = if delete { Mode::Delete } else { Mode::Edit };
         self.error = None;
-        self.restore = window.focused(cx);
+        self.restore.capture(window, cx);
         let focus = if delete {
             self.focus.clone()
         } else {
@@ -95,9 +95,13 @@ impl PlaylistEditor {
             return;
         }
         self.open = false;
-        if let Some(focus) = self.restore.take() {
-            window.focus(&focus, cx);
-        }
+        let owns_focus = self.focus.contains_focused(window, cx)
+            || self.name.focus_handle(cx).contains_focused(window, cx)
+            || self
+                .description
+                .focus_handle(cx)
+                .contains_focused(window, cx);
+        self.restore.restore_if(owns_focus, window, cx);
         cx.notify();
     }
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
