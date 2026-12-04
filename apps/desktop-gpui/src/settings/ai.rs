@@ -444,12 +444,15 @@ impl SettingsView {
                 window,
             ));
         }
-        vec![Section {
-            title: "MCP",
-            beta: true,
-            note: None,
-            rows,
-        }]
+        vec![
+            unavailable::section("settings.group_models", self, cx),
+            Section {
+                title: "MCP",
+                beta: true,
+                note: None,
+                rows,
+            },
+        ]
     }
 }
 

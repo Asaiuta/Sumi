@@ -365,6 +365,7 @@ impl SettingsView {
                     cx,
                     window,
                 ),
+                unavailable::row("settings.option_cache_streaming", self, cx),
                 self.row(
                     settings::SIZE_LIMIT,
                     |_window, _cx| {
@@ -455,6 +456,7 @@ impl SettingsView {
             usage.update(cx, |usage, cx| usage.confirm(ClearCache::All, window, cx));
         };
         let mut management = vec![
+            unavailable::row("settings.option_motion_cover_size_limit", self, cx),
             directory,
             self.block(settings::USAGE, || {
                 div().w_full().child(UsageCard {
@@ -462,6 +464,9 @@ impl SettingsView {
                     scale,
                 })
             }),
+            unavailable::row("settings.option_clear_motion_cover", self, cx),
+            unavailable::row("settings.option_clear_artist", self, cx),
+            unavailable::row("settings.option_clear_background", self, cx),
             self.row(
                 settings::CLEAR_FILE_CACHES,
                 move |_window, _cx| {
@@ -499,6 +504,13 @@ impl SettingsView {
         vec![
             songs,
             self.section("settings.cache_management", management, cx),
+            unavailable::section_with_keys(
+                "settings.database_management",
+                "settings.requires_server_cache",
+                &["settings.option_clear_ttml", "settings.option_clear_match"],
+                self,
+                cx,
+            ),
         ]
     }
 }

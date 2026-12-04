@@ -477,9 +477,15 @@ impl Render for Hotkeys {
         );
         let views = self.group(
             crate::tr!("settings.views"),
-            Action::ALL
-                .into_iter()
-                .filter(|action| action.group() == ActionGroup::Views),
+            [
+                Action::OpenPlayer,
+                Action::ClosePlayer,
+                Action::Queue,
+                Action::Search,
+                Action::FindInPage,
+                Action::Settings,
+            ]
+            .into_iter(),
             window,
             cx,
         );
@@ -575,14 +581,17 @@ impl Render for Hotkeys {
 }
 impl SettingsView {
     pub(super) fn hotkeys(&self, cx: &App) -> Vec<Section> {
-        vec![self.section(
-            "settings.keyboard_shortcuts",
-            [SettingRow::block(
-                settings::HOTKEY_SETTINGS,
-                div().w_full().child(self.hotkeys.clone()),
-            )],
-            cx,
-        )]
+        vec![
+            self.section(
+                "settings.keyboard_shortcuts",
+                [SettingRow::block(
+                    settings::HOTKEY_SETTINGS,
+                    div().w_full().child(self.hotkeys.clone()),
+                )],
+                cx,
+            ),
+            unavailable::section("settings.group_extra_shortcuts", self, cx),
+        ]
     }
 }
 

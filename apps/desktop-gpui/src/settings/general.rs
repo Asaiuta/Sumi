@@ -341,6 +341,7 @@ impl SettingsView {
                         window,
                         cx,
                     ),
+                    unavailable::row("settings.option_orpheus_protocol", self, cx),
                     self.row(
                         settings::CLOSE_BUTTON_ACTION,
                         |_window, cx| {
@@ -381,6 +382,7 @@ impl SettingsView {
                 ],
                 cx,
             ),
+            unavailable::section("settings.group_perf", self, cx),
             self.section(
                 "settings.backup_reset",
                 [

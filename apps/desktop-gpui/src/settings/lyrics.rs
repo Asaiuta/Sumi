@@ -165,6 +165,7 @@ impl SettingsView {
                 ),
                 self.lyric_range(Range::Secondary, window, cx),
                 self.lyric_range(Range::Weight, window, cx),
+                unavailable::row("settings.option_lyric_blend_mode", self, cx),
                 self.toggle(
                     "lyric-translation",
                     settings::SHOW_TRANSLATION,
@@ -173,6 +174,7 @@ impl SettingsView {
                     window,
                     cx,
                 ),
+                unavailable::row("settings.option_show_ruby", self, cx),
                 self.toggle(
                     "lyric-romanization",
                     settings::SHOW_LINE_ROMANIZATION,
@@ -181,6 +183,7 @@ impl SettingsView {
                     window,
                     cx,
                 ),
+                unavailable::row("settings.option_show_word_romanization", self, cx),
             ],
             cx,
         );
@@ -211,19 +214,22 @@ impl SettingsView {
             "settings.display_effects",
             [
                 alignment,
-                self.toggle(
-                    "main-auto-timing",
-                    settings::MAIN_AUTO_TIMING,
-                    |p| p.lyrics.auto_timing,
-                    |p, v| p.lyrics.auto_timing = v,
-                    window,
-                    cx,
-                ),
+                unavailable::row("settings.option_auto_lyric_align", self, cx),
                 self.toggle(
                     "lyric-scale",
                     settings::LYRIC_SCALE,
                     |p| p.lyrics.scale,
                     |p, v| p.lyrics.scale = v,
+                    window,
+                    cx,
+                ),
+                unavailable::row("settings.option_bg_always_below", self, cx),
+                unavailable::row("settings.option_enable_balanced_wrap", self, cx),
+                self.toggle(
+                    "main-auto-timing",
+                    settings::MAIN_AUTO_TIMING,
+                    |p| p.lyrics.auto_timing,
+                    |p, v| p.lyrics.auto_timing = v,
                     window,
                     cx,
                 ),
@@ -235,6 +241,9 @@ impl SettingsView {
                     window,
                     cx,
                 ),
+                unavailable::row("settings.option_enable_float_animation", self, cx),
+                unavailable::row("settings.option_enable_emphasize_effect", self, cx),
+                unavailable::row("settings.option_enable_blur", self, cx),
                 self.toggle(
                     "lyric-hide",
                     settings::HIDE_PASSED_LINES,
@@ -289,8 +298,35 @@ impl SettingsView {
             ],
             cx,
         );
+        let lyric_content = unavailable::section_with_keys(
+            "settings.group_sources",
+            "settings.requires_sources",
+            &[
+                "settings.option_lyric_source_preference",
+                "settings.option_smart_prefer_online",
+                "settings.option_prefer_plugin_lyric",
+                "settings.option_lyric_source_order",
+                "settings.option_lyric_format_order",
+                "settings.option_detect_background_lyrics",
+                "settings.option_cjk_transform",
+            ],
+            self,
+            cx,
+        );
+        let lyric_exclude = unavailable::section_with_keys(
+            "settings.lyric_exclude",
+            "settings.requires_lyric_content",
+            &[
+                "settings.option_enable_exclude_lyrics",
+                "settings.option_exclude_lyrics_rules",
+            ],
+            self,
+            cx,
+        );
         vec![
+            lyric_content,
             self.lyric_repository(window, cx),
+            lyric_exclude,
             content,
             effects,
             spring,

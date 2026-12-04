@@ -21,29 +21,40 @@ pub(super) fn settings() -> impl Iterator<Item = Setting> {
     GROUPS.iter().flat_map(Group::settings)
 }
 
-pub(super) fn append_sections(
-    sections: &mut Vec<Section>,
-    category: Category,
+pub(super) fn row(key: &'static str, view: &SettingsView, cx: &App) -> SettingRow {
+    let setting = settings()
+        .find(|setting| setting.key == key)
+        .unwrap_or_else(|| panic!("missing unavailable setting {key}"));
+    view.render_row(setting, div(), div(), cx)
+}
+
+pub(super) fn section(title: &'static str, view: &SettingsView, cx: &App) -> Section {
+    let group = GROUPS
+        .iter()
+        .find(|group| group.title == title)
+        .unwrap_or_else(|| panic!("missing unavailable group {title}"));
+    let rows = group
+        .settings()
+        .map(|setting| view.render_row(setting, div(), div(), cx));
+    let mut section = view.section(group.title, rows, cx);
+    section.note = Some(group.reason);
+    section
+}
+
+pub(super) fn section_with_keys(
+    title: &'static str,
+    reason: &'static str,
+    keys: &[&'static str],
     view: &SettingsView,
     cx: &App,
-) {
-    for group in GROUPS.iter().filter(|group| group.category == category) {
-        let rows = group
-            .settings()
-            .map(|setting| view.render_row(setting, div(), div(), cx));
-        let mut section = view.section(group.title, rows, cx);
-        section.note = Some(group.reason);
-        sections.push(section);
-    }
+) -> Section {
+    let rows = keys.iter().map(|key| row(key, view, cx));
+    let mut section = view.section(title, rows, cx);
+    section.note = Some(reason);
+    section
 }
 
 const GROUPS: &[Group] = &[
-    Group {
-        category: Category::General,
-        title: "settings.group_system",
-        reason: "settings.requires_system",
-        keys: &["settings.option_borderless_window"],
-    },
     Group {
         category: Category::General,
         title: "settings.group_protocol",
@@ -115,8 +126,6 @@ const GROUPS: &[Group] = &[
             "settings.option_remember_last_track",
             "settings.option_fade_enabled",
             "settings.option_fade_duration",
-            "settings.option_search_play_behavior",
-            "settings.option_song_list_play_behavior",
         ],
     },
     Group {

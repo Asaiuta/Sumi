@@ -172,6 +172,7 @@ impl SettingsView {
                 cx,
             ),
             self.section("settings.media_source_management", rows, cx),
+            unavailable::section("settings.group_servers", self, cx),
         ]
     }
 }

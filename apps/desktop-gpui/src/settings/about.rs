@@ -120,6 +120,7 @@ impl SettingsView {
                 [self.block(settings::APPLICATION_VERSION, brand)],
                 cx,
             ),
+            unavailable::section("settings.group_updates", self, cx),
             self.section(
                 "settings.special_thanks",
                 [self.block(settings::OPEN_SOURCE_PROJECTS, cards)],

@@ -2,18 +2,24 @@ use super::*;
 
 impl SettingsView {
     pub(super) fn services(&self, window: &mut Window, cx: &mut App) -> Vec<Section> {
-        vec![self.section(
-            "settings.media_controls",
-            [self.toggle(
-                "system-media-controls",
-                settings::SYSTEM_MEDIA_CONTROLS,
-                |p| p.system_media_controls,
-                |p, enabled| p.system_media_controls = enabled,
-                window,
+        vec![
+            unavailable::section("settings.group_proxy", self, cx),
+            self.section(
+                "settings.media_controls",
+                [self.toggle(
+                    "system-media-controls",
+                    settings::SYSTEM_MEDIA_CONTROLS,
+                    |p| p.system_media_controls,
+                    |p, enabled| p.system_media_controls = enabled,
+                    window,
+                    cx,
+                )],
                 cx,
-            )],
-            cx,
-        )]
+            ),
+            unavailable::section("settings.group_presence", self, cx),
+            unavailable::section("settings.group_lastfm", self, cx),
+            unavailable::section("settings.group_remote", self, cx),
+        ]
     }
 }
 

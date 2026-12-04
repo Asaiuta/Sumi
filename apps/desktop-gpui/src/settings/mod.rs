@@ -345,7 +345,7 @@ impl SettingsView {
             usage,
             spectrum_width,
             cache_dragging: false,
-            category: Category::Appearance,
+            category: Category::General,
             search_index: search::SearchIndex::default(),
             lyric_ranges: lyrics::Ranges::new(cx),
             external_fields: external_lyrics::Fields::new(window, cx),
@@ -566,7 +566,7 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Section> {
-        let mut sections = match category {
+        match category {
             Category::General => self.general(window, cx),
             Category::Appearance => self.appearance(window, cx),
             Category::Player => self.playback(window, cx),
@@ -582,9 +582,7 @@ impl SettingsView {
             Category::Downloads => self.download_settings(window, cx),
             Category::LocalCache => self.cache(window, cx),
             Category::About => self.about(cx),
-        };
-        unavailable::append_sections(&mut sections, category, self, cx);
-        sections
+        }
     }
 }
 

@@ -232,7 +232,6 @@ impl DownloadPage<'_> {
             self.filename(window, cx),
             self.folders(window, cx),
             self.overwrite(window, cx),
-            self.lyric_format(window, cx),
         ];
         self.view.section("settings.download_options", rows, cx)
     }
@@ -405,41 +404,45 @@ impl DownloadPage<'_> {
     }
 
     fn tags(&self, window: &mut Window, cx: &mut App) -> Section {
-        let rows = [
-            (
-                "download-cover",
-                settings::EMBED_COVER,
-                self.values.embed_cover,
-                SettingsChange::EmbedCover as fn(bool) -> SettingsChange,
-            ),
-            (
-                "download-meta",
-                settings::EMBED_METADATA,
-                self.values.embed_meta,
-                SettingsChange::EmbedMeta,
-            ),
-            (
-                "download-lyric",
-                settings::EMBED_LYRICS,
-                self.values.embed_lyric,
-                SettingsChange::EmbedLyric,
-            ),
-            (
-                "download-lrc",
-                settings::SAVE_LYRIC_FILE,
-                self.values.write_lrc,
-                SettingsChange::WriteLrc,
-            ),
-            (
-                "download-ttml",
-                settings::ALSO_SAVE_AS_TTML,
-                self.values.save_ttml,
-                SettingsChange::SaveTtml,
-            ),
-        ]
-        .into_iter()
-        .map(|(id, setting, value, change)| self.toggle((id, setting), value, change, window, cx))
-        .collect::<Vec<_>>();
+        let mut rows = vec![self.lyric_format(window, cx)];
+        rows.extend(
+            [
+                (
+                    "download-cover",
+                    settings::EMBED_COVER,
+                    self.values.embed_cover,
+                    SettingsChange::EmbedCover as fn(bool) -> SettingsChange,
+                ),
+                (
+                    "download-meta",
+                    settings::EMBED_METADATA,
+                    self.values.embed_meta,
+                    SettingsChange::EmbedMeta,
+                ),
+                (
+                    "download-lyric",
+                    settings::EMBED_LYRICS,
+                    self.values.embed_lyric,
+                    SettingsChange::EmbedLyric,
+                ),
+                (
+                    "download-lrc",
+                    settings::SAVE_LYRIC_FILE,
+                    self.values.write_lrc,
+                    SettingsChange::WriteLrc,
+                ),
+                (
+                    "download-ttml",
+                    settings::ALSO_SAVE_AS_TTML,
+                    self.values.save_ttml,
+                    SettingsChange::SaveTtml,
+                ),
+            ]
+            .into_iter()
+            .map(|(id, setting, value, change)| {
+                self.toggle((id, setting), value, change, window, cx)
+            }),
+        );
         self.view.section("settings.file_tags_and_lyrics", rows, cx)
     }
 }

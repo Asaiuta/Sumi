@@ -215,7 +215,11 @@ impl SettingsView {
                 cx,
             ),
         ];
-        vec![self.section("assets.desktop_lyric", rows, cx)]
+        vec![
+            self.section("assets.desktop_lyric", rows, cx),
+            unavailable::section("settings.group_island", self, cx),
+            unavailable::section("settings.group_taskbar", self, cx),
+        ]
     }
 }
 

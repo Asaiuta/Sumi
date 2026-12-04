@@ -67,21 +67,86 @@ impl SettingsView {
             };
         sections.push(self.section(
             "settings.playback_control",
-            [self.row(
-                settings::LOUDNESS_NORMALIZATION,
-                |window, cx| {
-                    toggle(
-                        "audio-normalization",
-                        crate::i18n::text(settings::LOUDNESS_NORMALIZATION.key),
-                        normalization,
-                        Change::Loudness,
-                        window,
-                        cx,
-                    )
-                },
-                cx,
-                window,
-            )],
+            [
+                unavailable::row("settings.option_auto_play", self, cx),
+                unavailable::row("settings.option_remember_last_track", self, cx),
+                unavailable::row("settings.option_fade_enabled", self, cx),
+                unavailable::row("settings.option_fade_duration", self, cx),
+                self.row(
+                    settings::LOUDNESS_NORMALIZATION,
+                    |window, cx| {
+                        toggle(
+                            "audio-normalization",
+                            crate::i18n::text(settings::LOUDNESS_NORMALIZATION.key),
+                            normalization,
+                            Change::Loudness,
+                            window,
+                            cx,
+                        )
+                    },
+                    cx,
+                    window,
+                ),
+            ],
+            cx,
+        ));
+        use preferences::PlayScope;
+        let play_scope = |id: &'static str,
+                          setting: Setting,
+                          read: fn(&Preferences) -> PlayScope,
+                          write: fn(&mut Preferences, PlayScope),
+                          cx: &mut App| {
+            crate::select_field::SelectField::new(
+                id,
+                crate::i18n::text(setting.key),
+                &[
+                    crate::tr!("settings.play_current_song"),
+                    crate::tr!("settings.play_from_list"),
+                ],
+                usize::from(read(cx.global::<Preferences>()) == PlayScope::List),
+            )
+            .scaled(self.scale)
+            .on_change(move |index, _, cx| {
+                let scope = if index == 0 {
+                    PlayScope::Track
+                } else {
+                    PlayScope::List
+                };
+                preferences::change(cx, |p| write(p, scope));
+            })
+        };
+        sections.push(self.section(
+            "settings.group_transport",
+            [
+                self.row(
+                    settings::SEARCH_PLAY_BEHAVIOR,
+                    |_window, cx| {
+                        play_scope(
+                            "search-play-scope",
+                            settings::SEARCH_PLAY_BEHAVIOR,
+                            |p| p.search_play_scope,
+                            |p, scope| p.search_play_scope = scope,
+                            cx,
+                        )
+                    },
+                    cx,
+                    window,
+                ),
+                self.row(
+                    settings::SONG_LIST_PLAY_BEHAVIOR,
+                    |_window, cx| {
+                        play_scope(
+                            "song-list-play-scope",
+                            settings::SONG_LIST_PLAY_BEHAVIOR,
+                            |p| p.song_list_play_scope,
+                            |p, scope| p.song_list_play_scope = scope,
+                            cx,
+                        )
+                    },
+                    cx,
+                    window,
+                ),
+            ],
             cx,
         ));
         let mut sources = self.online_rows(window, cx);
@@ -100,7 +165,37 @@ impl SettingsView {
             cx,
             window,
         ));
+        if settings::AUDIO_SOURCE_SETTINGS_COULD_NOT_BE_UPDATED.is_available(self, cx) {
+            let model = self.online.clone();
+            let online_busy = self.online.read(cx).busy();
+            sources.push(self.row(
+                settings::AUDIO_SOURCE_SETTINGS_COULD_NOT_BE_UPDATED,
+                |_window, _cx| {
+                    crate::controls::ActionButton::labeled(
+                        "online-retry",
+                        crate::tr!("cloud.retry"),
+                        32.,
+                    )
+                    .scaled(self.scale)
+                    .disabled(online_busy)
+                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.refresh(cx)))
+                },
+                cx,
+                window,
+            ));
+        }
         sections.push(self.section("settings.audio_source", sources, cx));
+        sections.push(unavailable::section("settings.group_mix", self, cx));
+        let mut scrobble = self.section(
+            "settings.scrobble",
+            [
+                self.scrobble_row(window, cx),
+                unavailable::row("settings.option_netease_scrobble_mode", self, cx),
+            ],
+            cx,
+        );
+        scrobble.beta = true;
+        sections.push(scrobble);
         let width = cx.global::<Preferences>().spectrum_bar_width as f32;
         slider::sync(&self.spectrum_width.state, width, window, cx);
         let mut spectrum = self.section(
@@ -163,6 +258,7 @@ impl SettingsView {
                     cx,
                     window,
                 ),
+                unavailable::row("settings.option_remember_device_volume", self, cx),
                 self.row(
                     settings::AUDIO_OUTPUT_MODE,
                     move |_window, _cx| {
@@ -197,16 +293,46 @@ impl SettingsView {
                     cx,
                     window,
                 ),
+                unavailable::row("settings.option_pause_on_device_switch", self, cx),
             ],
             cx,
         ));
         sections
     }
 
+    fn scrobble_row(&self, window: &mut Window, cx: &mut Context<Self>) -> SettingRow {
+        let online = self.online.read(cx);
+        let disabled = online.disabled();
+        let enabled = online
+            .value
+            .as_ref()
+            .is_some_and(|v| v.ncm_scrobble_enabled);
+        let model = self.online.clone();
+        self.row(
+            settings::NCM_SCROBBLE,
+            |window, cx| {
+                crate::controls::toggle_scaled(
+                    "online-scrobble",
+                    crate::i18n::text(settings::NCM_SCROBBLE.key),
+                    enabled,
+                    self.scale,
+                    window,
+                    cx,
+                )
+                .disabled(disabled)
+                .when(disabled, |el| el.opacity(0.5))
+                .on_change(move |value, _, _, cx| {
+                    model.update(cx, |m, cx| m.change(online::Change::Scrobble(value), cx))
+                })
+            },
+            cx,
+            window,
+        )
+    }
+
     fn online_rows(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<SettingRow> {
         let online = self.online.read(cx);
         let disabled = online.disabled();
-        let busy = online.busy();
         let value = online.value.clone();
         let current = value.as_ref();
         let level = current.map(|v| v.default_level.as_str());
@@ -224,53 +350,40 @@ impl SettingsView {
                 }
             });
         let quality_model = self.online.clone();
+        let trial_model = self.online.clone();
 
-        let mut rows = vec![self.row(
-            settings::ONLINE_AUDIO_QUALITY,
-            |_window, _cx| {
-                crate::select_field::SelectField::new(
-                    "online-quality",
-                    crate::i18n::text(settings::ONLINE_AUDIO_QUALITY.key),
-                    &labels,
-                    selected,
-                )
-                .scaled(self.scale)
-                .disabled(disabled)
-                .on_change(move |index, _, cx| {
-                    if let Some(level) =
-                        sumi_application::stream_quality::QualityPreference::COMMON.get(index)
-                    {
-                        quality_model.update(cx, |m, cx| {
-                            m.change(online::Change::Quality(level.ncm().code()), cx)
-                        });
-                    }
-                })
-            },
-            cx,
-            window,
-        )];
-        for (setting, id, enabled, change) in [
-            (
+        vec![
+            self.row(
+                settings::ONLINE_AUDIO_QUALITY,
+                |_window, _cx| {
+                    crate::select_field::SelectField::new(
+                        "online-quality",
+                        crate::i18n::text(settings::ONLINE_AUDIO_QUALITY.key),
+                        &labels,
+                        selected,
+                    )
+                    .scaled(self.scale)
+                    .disabled(disabled)
+                    .on_change(move |index, _, cx| {
+                        if let Some(level) =
+                            sumi_application::stream_quality::QualityPreference::COMMON.get(index)
+                        {
+                            quality_model.update(cx, |m, cx| {
+                                m.change(online::Change::Quality(level.ncm().code()), cx)
+                            });
+                        }
+                    })
+                },
+                cx,
+                window,
+            ),
+            self.row(
                 settings::ALLOW_TRIAL_PLAYBACK,
-                "online-trial",
-                current.is_some_and(|v| v.allow_trial_playback),
-                online::Change::Trial as fn(bool) -> online::Change,
-            ),
-            (
-                settings::NCM_SCROBBLE,
-                "online-scrobble",
-                current.is_some_and(|v| v.ncm_scrobble_enabled),
-                online::Change::Scrobble,
-            ),
-        ] {
-            let model = self.online.clone();
-            rows.push(self.row(
-                setting,
                 |window, cx| {
                     crate::controls::toggle_scaled(
-                        id,
-                        crate::i18n::text(setting.key),
-                        enabled,
+                        "online-trial",
+                        crate::i18n::text(settings::ALLOW_TRIAL_PLAYBACK.key),
+                        current.is_some_and(|v| v.allow_trial_playback),
                         self.scale,
                         window,
                         cx,
@@ -278,32 +391,13 @@ impl SettingsView {
                     .disabled(disabled)
                     .when(disabled, |el| el.opacity(0.5))
                     .on_change(move |value, _, _, cx| {
-                        model.update(cx, |m, cx| m.change(change(value), cx))
+                        trial_model.update(cx, |m, cx| m.change(online::Change::Trial(value), cx))
                     })
                 },
                 cx,
                 window,
-            ));
-        }
-        if settings::AUDIO_SOURCE_SETTINGS_COULD_NOT_BE_UPDATED.is_available(self, cx) {
-            let model = self.online.clone();
-            rows.push(self.row(
-                settings::AUDIO_SOURCE_SETTINGS_COULD_NOT_BE_UPDATED,
-                |_window, _cx| {
-                    crate::controls::ActionButton::labeled(
-                        "online-retry",
-                        crate::tr!("cloud.retry"),
-                        32.,
-                    )
-                    .scaled(self.scale)
-                    .disabled(busy)
-                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.refresh(cx)))
-                },
-                cx,
-                window,
-            ));
-        }
-        rows
+            ),
+        ]
     }
 
     pub(super) fn audio_confirmation(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -335,6 +429,8 @@ impl SettingsView {
 }
 
 describe_settings! {
+    SEARCH_PLAY_BEHAVIOR = Setting::text(Category::Player, "settings.option_search_play_behavior", "settings.search_play_behavior_help");
+    SONG_LIST_PLAY_BEHAVIOR = Setting::text(Category::Player, "settings.option_song_list_play_behavior", "settings.song_list_play_behavior_help");
     NCM_SCROBBLE = Setting::text(Category::Player, "settings.ncm_scrobble", "settings.ncm_scrobble_help").with_status(Status::Beta);
 
     SETTINGS_COULD_NOT_BE_UPDATED = Setting::text(

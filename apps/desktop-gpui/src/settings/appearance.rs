@@ -8,11 +8,13 @@ impl SettingsView {
             .update(cx, |field, cx| field.configure(self.scale, window, cx));
         vec![
             self.appearance_theme(window, cx),
+            unavailable::section("settings.group_wallpaper", self, cx),
             self.appearance_fonts(window, cx),
             self.appearance_layout(window, cx),
             self.appearance_motion(window, cx),
             self.appearance_bar(window, cx),
             self.appearance_player(window, cx),
+            self.appearance_player_background(window, cx),
         ]
     }
 
@@ -122,6 +124,7 @@ impl SettingsView {
         self.section(
             "settings.layout",
             [
+                unavailable::row("settings.option_layout_mode", self, cx),
                 self.row(
                     settings::SONG_LIST_STYLE,
                     |_window, cx| {
@@ -214,7 +217,17 @@ impl SettingsView {
             cx,
             window,
         );
-        self.section("settings.transitions_animations", [reduce, route], cx)
+        self.section(
+            "settings.transitions_animations",
+            [
+                reduce,
+                route,
+                unavailable::row("settings.option_route_slide", self, cx),
+                unavailable::row("settings.option_route_zoom", self, cx),
+                unavailable::row("settings.option_seamless_transition", self, cx),
+            ],
+            cx,
+        )
     }
 
     fn appearance_bar(&self, window: &mut Window, cx: &mut App) -> Section {
@@ -327,23 +340,49 @@ impl SettingsView {
             "settings.player_view",
             [
                 self.row(
-                    settings::PLAYER_BACKGROUND,
+                    settings::PLAYER_LAYOUT,
                     |_window, cx| {
                         crate::select_field::SelectField::new(
-                            "player-background",
-                            crate::i18n::text(settings::PLAYER_BACKGROUND.key),
-                            &preferences::PlayerBackground::labels(),
-                            cx.global::<Preferences>().player_background.index(),
+                            "cover-layout",
+                            crate::i18n::text(settings::PLAYER_LAYOUT.key),
+                            &preferences::PlayerLayout::ALL.map(preferences::PlayerLayout::label),
+                            cx.global::<Preferences>().player_layout as usize,
                         )
                         .scaled(self.scale)
                         .on_change(|index, _, cx| {
                             preferences::change(cx, |p| {
-                                p.player_background = preferences::PlayerBackground::ALL[index]
+                                p.player_layout = preferences::PlayerLayout::ALL[index]
                             })
                         })
                     },
                     cx,
                     window,
+                ),
+                ratio,
+                self.toggle(
+                    "auto-center",
+                    settings::AUTO_CENTER_COVER,
+                    |p| p.auto_center_cover,
+                    |p, v| p.auto_center_cover = v,
+                    window,
+                    cx,
+                ),
+                self.toggle(
+                    "show-playback-source",
+                    settings::SOURCE_BADGE,
+                    |p| p.show_playback_source,
+                    |p, v| p.show_playback_source = v,
+                    window,
+                    cx,
+                ),
+                unavailable::row("settings.option_playback_source_link", self, cx),
+                self.toggle(
+                    "follow-cover-color",
+                    settings::FOLLOW_COVER_COLOR,
+                    |p| p.follow_cover_color,
+                    |p, v| p.follow_cover_color = v,
+                    window,
+                    cx,
                 ),
                 #[cfg(windows)]
                 self.row(
@@ -374,31 +413,13 @@ impl SettingsView {
                     cx,
                     window,
                 ),
-                self.row(
-                    settings::PLAYER_LAYOUT,
-                    |_window, cx| {
-                        crate::select_field::SelectField::new(
-                            "cover-layout",
-                            crate::i18n::text(settings::PLAYER_LAYOUT.key),
-                            &preferences::PlayerLayout::ALL.map(preferences::PlayerLayout::label),
-                            cx.global::<Preferences>().player_layout as usize,
-                        )
-                        .scaled(self.scale)
-                        .on_change(|index, _, cx| {
-                            preferences::change(cx, |p| {
-                                p.player_layout = preferences::PlayerLayout::ALL[index]
-                            })
-                        })
-                    },
-                    cx,
-                    window,
-                ),
-                ratio,
+                #[cfg(not(windows))]
+                unavailable::row("settings.option_motion_cover", self, cx),
                 self.toggle(
-                    "show-playback-source",
-                    settings::SOURCE_BADGE,
-                    |p| p.show_playback_source,
-                    |p, v| p.show_playback_source = v,
+                    "auto-immersive",
+                    settings::AUTO_IMMERSIVE_MODE,
+                    |p| p.auto_immersive,
+                    |p, v| p.auto_immersive = v,
                     window,
                     cx,
                 ),
@@ -410,30 +431,41 @@ impl SettingsView {
                     window,
                     cx,
                 ),
-                self.toggle(
-                    "auto-center",
-                    settings::AUTO_CENTER_COVER,
-                    |p| p.auto_center_cover,
-                    |p, v| p.auto_center_cover = v,
-                    window,
+            ],
+            cx,
+        )
+    }
+
+    fn appearance_player_background(&self, window: &mut Window, cx: &mut App) -> Section {
+        self.section(
+            "settings.player_background",
+            [
+                self.row(
+                    settings::PLAYER_BACKGROUND,
+                    |_window, cx| {
+                        crate::select_field::SelectField::new(
+                            "player-background",
+                            crate::i18n::text(settings::PLAYER_BACKGROUND.key),
+                            &preferences::PlayerBackground::labels(),
+                            cx.global::<Preferences>().player_background.index(),
+                        )
+                        .scaled(self.scale)
+                        .on_change(|index, _, cx| {
+                            preferences::change(cx, |p| {
+                                p.player_background = preferences::PlayerBackground::ALL[index]
+                            })
+                        })
+                    },
                     cx,
-                ),
-                self.toggle(
-                    "follow-cover-color",
-                    settings::FOLLOW_COVER_COLOR,
-                    |p| p.follow_cover_color,
-                    |p, v| p.follow_cover_color = v,
                     window,
-                    cx,
                 ),
-                self.toggle(
-                    "auto-immersive",
-                    settings::AUTO_IMMERSIVE_MODE,
-                    |p| p.auto_immersive,
-                    |p, v| p.auto_immersive = v,
-                    window,
-                    cx,
-                ),
+                unavailable::row("settings.option_animated_background", self, cx),
+                unavailable::row("settings.option_player_bg_renderer", self, cx),
+                unavailable::row("settings.option_player_bg_flow_speed", self, cx),
+                unavailable::row("settings.option_player_bg_render_scale", self, cx),
+                unavailable::row("settings.option_player_bg_fps", self, cx),
+                unavailable::row("settings.option_player_bg_freeze_on_pause", self, cx),
+                unavailable::row("settings.option_player_bg_beat", self, cx),
             ],
             cx,
         )
