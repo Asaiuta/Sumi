@@ -123,7 +123,16 @@ impl Shell {
         let playlists = cx
             .new(|cx| crate::playlists::PlaylistSidebar::new(client.clone(), account.clone(), cx));
         let history = cx.new(|_| History::default());
-        let sidebar = cx.new(|cx| Sidebar::new(playlists.clone(), history.clone(), window, cx));
+        let sidebar_config = settings.read(cx).sidebar_config.clone();
+        let sidebar = cx.new(|cx| {
+            Sidebar::new(
+                playlists.clone(),
+                history.clone(),
+                sidebar_config.clone(),
+                window,
+                cx,
+            )
+        });
         let navigation = vec![
             Self::subscribe_navigation(&sidebar, window, cx),
             Self::subscribe_navigation(&playlists, window, cx),

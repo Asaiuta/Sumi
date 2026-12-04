@@ -1,5 +1,6 @@
 use super::*;
 use crate::assets::Icon;
+use crate::menu::ContextMenuExt;
 use crate::{
     controls::{ActionButton, standard, tint},
     navigation::{PlaylistKey, Route, SidebarSelection},
@@ -11,18 +12,18 @@ use gpui_kit::{
 
 impl PlaylistSidebar {
     pub fn sidebar_sizes(&mut self, expansion: f32, cx: &App) -> std::rc::Rc<Vec<Size<Pixels>>> {
+        let preferences = cx.global::<crate::preferences::Preferences>();
         self.layout.sync(
             &self.groups,
             self.online,
             self.error.is_some(),
             expansion,
-            cx.global::<crate::preferences::Preferences>()
-                .sidebar_playlist_cover,
+            preferences.sidebar_playlist_cover,
             (
-                cx.global::<crate::preferences::Preferences>()
-                    .media_sources_enabled,
+                preferences.media_sources_enabled,
                 crate::downloads::enabled(cx),
             ),
+            &preferences.sidebar,
         );
         self.layout.sizes.clone()
     }
@@ -31,6 +32,7 @@ impl PlaylistSidebar {
         index: usize,
         selection: Option<&SidebarSelection>,
         expanded: f32,
+        config: Entity<crate::sidebar_config::Config>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -38,8 +40,22 @@ impl PlaylistSidebar {
         match self.layout.rows[index] {
             Row::Navigation => div().into_any_element(),
             Row::Heading => self.heading(expanded, cx).into_any_element(),
-            Row::Owned(i) => self.row(&self.groups.owned[i], selection, expanded, window, cx),
-            Row::Saved(i) => self.row(&self.groups.saved[i], selection, expanded, window, cx),
+            Row::Owned(i) => self.row(
+                &self.groups.owned[i],
+                selection,
+                expanded,
+                config,
+                window,
+                cx,
+            ),
+            Row::Saved(i) => self.row(
+                &self.groups.saved[i],
+                selection,
+                expanded,
+                config,
+                window,
+                cx,
+            ),
             Row::SavedHeading => self.saved_heading(expanded, cx).into_any_element(),
             Row::Retry => ActionButton::labeled(
                 "playlist-retry",
@@ -127,6 +143,7 @@ impl PlaylistSidebar {
         playlist: &data::Playlist,
         selection: Option<&SidebarSelection>,
         expanded: f32,
+        config: Entity<crate::sidebar_config::Config>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -148,7 +165,7 @@ impl PlaylistSidebar {
                 Route::Playlist(playlist.playlist_id.clone()),
             )
         };
-        let selected = selection == Some(&SidebarSelection::Playlist(key));
+        let selected = selection == Some(&SidebarSelection::Playlist(key.clone()));
         let show_cover = cx
             .global::<crate::preferences::Preferences>()
             .sidebar_playlist_cover;
@@ -255,6 +272,11 @@ impl PlaylistSidebar {
                 })
             })
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(Navigate(route.clone()))));
+        let menu_key = key.route_key();
+        let config = config.downgrade();
+        let row = row.context_menu(move |menu, _, _| {
+            crate::sidebar_config::menu(menu, config.clone(), Some(menu_key.clone()))
+        });
         if expanded < 0.5 {
             crate::tooltip::hint(
                 (id.clone(), "hint"),

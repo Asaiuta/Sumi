@@ -72,10 +72,7 @@ const GROUPS: &[Group] = &[
         category: Category::Appearance,
         title: "settings.group_navigation",
         reason: "settings.requires_navigation",
-        keys: &[
-            "settings.option_layout_mode",
-            "settings.option_sidebar_customize",
-        ],
+        keys: &["settings.option_layout_mode"],
     },
     Group {
         category: Category::Appearance,

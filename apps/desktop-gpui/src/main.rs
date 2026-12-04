@@ -80,6 +80,8 @@ mod service_config;
 mod settings;
 mod shell;
 mod shortcuts;
+mod sidebar_config;
+mod sidebar_preferences;
 mod statistics;
 mod surface;
 mod text_input;

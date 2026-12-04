@@ -55,6 +55,8 @@ preferences! {
     reduce_motion: bool = false => Motion;
     route_fade: bool = true => Shell;
     collapsed_sidebar: bool = false => Shell;
+    #[serde(flatten)]
+    sidebar: crate::sidebar_preferences::SidebarPreferences = Default::default() => Shell;
     media_sources_enabled: bool = true => Shell;
     online_playlists: bool = false => Shell;
     sidebar_playlist_cover: bool = false => Shell;
@@ -151,6 +153,7 @@ impl Preferences {
         self.local_lyrics.normalize();
         self.lyric_offsets.normalize();
         self.desktop_lyric.normalize();
+        self.sidebar.normalize();
         self.shortcuts.normalize();
         self.global_shortcuts
             .normalize_for(crate::shortcuts::Scope::Global);
@@ -276,6 +279,7 @@ pub fn preview(cx: &mut App, edit: impl FnOnce(&mut Preferences)) {
     let previous = cx.global::<Preferences>().clone();
     let mut values = previous.clone();
     edit(&mut values);
+    values.sidebar.normalize();
     if previous == values {
         return;
     }
@@ -304,7 +308,7 @@ pub fn preview(cx: &mut App, edit: impl FnOnce(&mut Preferences)) {
 }
 
 #[cfg(test)]
-mod playback_preference_tests {
+mod preference_compatibility_tests {
     use super::{BarLyricMode, Preferences};
 
     #[test]
@@ -331,5 +335,38 @@ mod playback_preference_tests {
         assert!(!loaded.show_bar_quality_switch);
         assert!(!loaded.keep_screen_awake);
         assert!(!loaded.lyrics.auto_timing);
+    }
+
+    #[test]
+    fn legacy_sidebar_json_flattens_into_one_sidebar_state() {
+        let mut document = serde_json::to_value(Preferences::default()).unwrap();
+        let fields = document.as_object_mut().unwrap();
+        fields.insert(
+            "sidebar_hidden_keys".into(),
+            serde_json::json!(["/history", "group-my-playlists"]),
+        );
+        for key in [
+            "sidebar_nav_groups",
+            "sidebar_keep_empty_divider",
+            "sidebar_name_with_divider",
+            "sidebar_playlist_order",
+        ] {
+            fields.remove(key);
+        }
+
+        let mut loaded: Preferences = serde_json::from_value(document).unwrap();
+        loaded.normalize();
+        assert!(loaded.sidebar.hidden_keys.contains("/history"));
+        assert!(loaded.sidebar.hidden_keys.contains("group-my-playlists"));
+        assert_eq!(
+            loaded.sidebar.nav_groups,
+            crate::sidebar_preferences::default_navigation_groups()
+        );
+
+        let serialized = serde_json::to_value(loaded).unwrap();
+        let fields = serialized.as_object().unwrap();
+        assert!(fields.contains_key("sidebar_hidden_keys"));
+        assert!(fields.contains_key("sidebar_nav_groups"));
+        assert!(!fields.contains_key("sidebar"));
     }
 }

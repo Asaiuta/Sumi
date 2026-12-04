@@ -1,9 +1,10 @@
 use super::*;
 use crate::assets::Icon;
-use crate::playlists::layout::navigation_height;
+use crate::menu::ContextMenuExt;
 use gpui_kit::base::v_virtual_list;
 pub(super) struct Sidebar {
     playlists: Entity<crate::playlists::PlaylistSidebar>,
+    config: Entity<crate::sidebar_config::Config>,
     history: Entity<History>,
     _history: Subscription,
     expansion: motion::TransitionState<f32>,
@@ -19,6 +20,7 @@ impl Sidebar {
     pub(super) fn new(
         playlists: Entity<crate::playlists::PlaylistSidebar>,
         history: Entity<History>,
+        config: Entity<crate::sidebar_config::Config>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -35,6 +37,7 @@ impl Sidebar {
             ),
             _bounds: cx.observe_window_bounds(window, |_, _, cx| cx.notify()),
             playlists,
+            config,
             _history: cx.observe(&history, |_, _, cx| cx.notify()),
             history,
             expansion: motion::TransitionState::default(),
@@ -52,7 +55,7 @@ impl Sidebar {
             .sample(if collapsed { 0. } else { 1. }, standard(300), window, cx)
             .value
     }
-    fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let expanded = self.expansion(window, cx);
         let collapsed = narrow_sidebar(window.viewport_size().width.into())
             || cx
@@ -73,8 +76,16 @@ impl Sidebar {
                             this.sidebar_navigation(window, cx).into_any_element()
                         } else {
                             let expanded = this.expansion(window, cx);
+                            let config = this.config.clone();
                             this.playlists.update(cx, |view, cx| {
-                                view.sidebar_row(index, selection.as_ref(), expanded, window, cx)
+                                view.sidebar_row(
+                                    index,
+                                    selection.as_ref(),
+                                    expanded,
+                                    config,
+                                    window,
+                                    cx,
+                                )
                             })
                         }
                     })
@@ -85,6 +96,7 @@ impl Sidebar {
         .with_sizing_behavior(ListSizingBehavior::Auto)
         .h_full();
         div()
+            .id("shell-sidebar")
             .size_full()
             .flex_shrink_0()
             .bg(rgb(crate::theme::colors(cx).panel))
@@ -99,59 +111,75 @@ impl Sidebar {
                     crate::theme::colors(cx).ink,
                 ))
             })
+            .context_menu({
+                let config = self.config.downgrade();
+                move |menu, _, _| crate::sidebar_config::menu(menu, config.clone(), None)
+            })
+            .into_any_element()
     }
-    fn sidebar_navigation(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn sidebar_navigation(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let expanded = self.expansion(window, cx);
         let collapsed = narrow_sidebar(window.viewport_size().width.into())
             || cx
                 .global::<crate::preferences::Preferences>()
                 .collapsed_sidebar;
-        let sources_enabled = cx
-            .global::<crate::preferences::Preferences>()
-            .media_sources_enabled;
+        let preferences = cx.global::<crate::preferences::Preferences>().clone();
+        let sources_enabled = preferences.media_sources_enabled;
+        let downloads_enabled = crate::downloads::enabled(cx);
+        let sections = preferences
+            .sidebar
+            .navigation_sections(sources_enabled, downloads_enabled);
+        let navigation_height = crate::sidebar_preferences::navigation_height(&sections, expanded);
         let mut items = div()
+            .id("sidebar-navigation")
             .w_full()
-            .h(px(navigation_height(
-                sources_enabled,
-                crate::downloads::enabled(cx),
-            )))
+            .h(px(navigation_height))
             .flex()
             .flex_col();
         let selection = self.history.read(cx).current.sidebar_selection();
-        for item in SidebarItem::ORDERED {
-            let label = item.label();
-            if item == SidebarItem::Downloads && !crate::downloads::enabled(cx) {
-                continue;
-            }
-            if item == SidebarItem::MediaSources && !sources_enabled {
-                continue;
-            }
-            let selected = selection == Some(SidebarSelection::Navigation(item));
-            if item == SidebarItem::Liked {
+        for section in sections {
+            if section.divider_before {
                 items = items.child(
                     div()
                         .mx(px(12. + 4. * expanded))
-                        .mt(px(0.))
-                        .mb(px(4.))
                         .h(px(1.))
+                        .mb(px(5.))
                         .flex_shrink_0()
                         .bg(rgb(crate::theme::colors(cx).border)),
                 );
             }
-            let hover_key = ElementId::from((ElementId::Name("nav-hover".into()), label));
-            let fill_key = ElementId::from((ElementId::Name("nav-fill".into()), label));
-            let (hover, alpha) = crate::surface::hover_progress(
-                hover_key,
-                (fill_key, "value").into(),
-                0. ..=0.05,
-                selected.then_some(0.1),
-                250,
-                window,
-                cx,
-            );
-            items = items.child(
-                div()
-                    .id(ElementId::from((ElementId::Name("nav".into()), label)))
+            if let Some(title) = section.title {
+                items = items.child(
+                    div()
+                        .h(px(40. * expanded))
+                        .overflow_hidden()
+                        .flex_shrink_0()
+                        .opacity(expanded)
+                        .px(px(20. + 4. * expanded))
+                        .flex()
+                        .items_center()
+                        .text_size(px(13.))
+                        .text_color(tint(crate::theme::colors(cx).muted, 0.72))
+                        .child(crate::typography::label(title)),
+                );
+            }
+            for item in section.items {
+                let label_key = item.label();
+                let label = crate::i18n::text(label_key);
+                let selected = selection == Some(SidebarSelection::Navigation(item));
+                let hover_key = ElementId::from((ElementId::Name("nav-hover".into()), label_key));
+                let fill_key = ElementId::from((ElementId::Name("nav-fill".into()), label_key));
+                let (hover, alpha) = crate::surface::hover_progress(
+                    hover_key,
+                    (fill_key, "value").into(),
+                    0. ..=0.05,
+                    selected.then_some(0.1),
+                    250,
+                    window,
+                    cx,
+                );
+                let row = div()
+                    .id(ElementId::from((ElementId::Name("nav".into()), label_key)))
                     .ml(px(8. + 4. * expanded))
                     .mr(px(8. + 10. * expanded))
                     .overflow_hidden()
@@ -199,7 +227,7 @@ impl Sidebar {
                             .min_w_0()
                             .whitespace_nowrap()
                             .opacity(expanded)
-                            .child(crate::i18n::text(label)),
+                            .child(label),
                     )
                     .when(item == SidebarItem::Liked && !collapsed, |el| {
                         el.child(div().flex_1()).child(
@@ -248,12 +276,12 @@ impl Sidebar {
                     })
                     .when(collapsed, |row| {
                         crate::tooltip::hint(
-                            ElementId::from((ElementId::Name("nav-hint".into()), label)),
+                            ElementId::from((ElementId::Name("nav-hint".into()), label_key)),
                             row.child(
                                 div()
                                     .id(ElementId::from((
                                         ElementId::Name("nav-hover-region".into()),
-                                        label,
+                                        label_key,
                                     )))
                                     .absolute()
                                     .inset_0()
@@ -266,22 +294,33 @@ impl Sidebar {
                             window,
                             cx,
                         )
-                    }),
-            );
+                    });
+                let config = self.config.downgrade();
+                items = items.child(row.context_menu(move |menu, _, _| {
+                    crate::sidebar_config::menu(menu, config.clone(), Some(item.key().to_owned()))
+                }));
+            }
         }
-        items.child(
-            div()
-                .mx(px(12. + 4. * expanded))
-                .h(px(1.))
-                .flex_shrink_0()
-                .bg(rgb(crate::theme::colors(cx).border)),
-        )
+        let config = self.config.downgrade();
+        items
+            .child(
+                div()
+                    .mx(px(12. + 4. * expanded))
+                    .h(px(1.))
+                    .flex_shrink_0()
+                    .bg(rgb(crate::theme::colors(cx).border)),
+            )
+            .context_menu(move |menu, _, _| crate::sidebar_config::menu(menu, config.clone(), None))
+            .into_any_element()
     }
 }
 
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::render_probe::record(crate::render_probe::SIDEBAR);
-        self.sidebar(window, cx)
+        div()
+            .size_full()
+            .relative()
+            .child(self.sidebar(window, cx))
     }
 }

@@ -166,6 +166,7 @@ pub struct SettingsView {
     input: Entity<InputState>,
     custom_color: Entity<color::ColorField>,
     fonts: Entity<fonts::FontDialog>,
+    pub(crate) sidebar_config: Entity<crate::sidebar_config::Config>,
     lyric_repository: Entity<local_lyrics::RepositoryDialog>,
     hotkeys: Entity<hotkeys::Hotkeys>,
     data_settings: Entity<general::DataSettings>,
@@ -241,6 +242,7 @@ impl SettingsView {
             cx.new(|cx| crate::text_input::localized_state("settings.search_settings", window, cx));
         let custom_color = cx.new(|cx| color::ColorField::new(color::Target::Theme, window, cx));
         let fonts = cx.new(|cx| fonts::FontDialog::new(window, cx));
+        let sidebar_config = cx.new(|cx| crate::sidebar_config::Config::new(client.clone(), cx));
         let lyric_repository = cx.new(|cx| local_lyrics::RepositoryDialog::new(client.clone(), cx));
         let hotkeys = cx.new(|cx| hotkeys::Hotkeys::new(window, cx));
         let data_settings = cx.new(|cx| general::DataSettings::new(client.services.clone(), cx));
@@ -291,6 +293,7 @@ impl SettingsView {
                 cx.notify();
             }),
             cx.observe(&usage, |_, _, cx| cx.notify()),
+            cx.observe(&sidebar_config, |_, _, cx| cx.notify()),
             cx.observe(&data_settings, |_, _, cx| cx.notify()),
             cx.observe(&sources, |_, _, cx| cx.notify()),
             cx.observe(&audio, |_, _, cx| cx.notify()),
@@ -329,6 +332,7 @@ impl SettingsView {
             input,
             custom_color,
             fonts,
+            sidebar_config,
             lyric_repository,
             hotkeys,
             data_settings,
@@ -385,6 +389,11 @@ impl SettingsView {
         self.input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.open(window, cx);
+    }
+
+    pub(crate) fn open_sidebar_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_category(Category::Appearance, window, cx);
+        self.locate = Some(search::Locate::new("sidebar.customize_sidebar"));
     }
     fn select_category(&mut self, category: Category, cx: &mut Context<Self>) {
         if self.category != category && category == Category::LocalCache {
@@ -763,6 +772,7 @@ impl Render for SettingsView {
                         hotkeys_topmost
                             && !self.usage.read(cx).confirming()
                             && !self.ai.read(cx).is_open()
+                            && !self.sidebar_config.read(cx).is_open()
                             && !self.lyric_repository.read(cx).is_open(),
                     )
                     .focus_handle(self.focus.clone())
@@ -773,6 +783,7 @@ impl Render for SettingsView {
             )
             .child(hotkey_confirmation)
             .child(self.fonts.clone())
+            .child(self.sidebar_config.clone())
             .child(self.lyric_repository.clone())
             .child(self.audio_confirmation(cx))
             .child(self.usage.clone())

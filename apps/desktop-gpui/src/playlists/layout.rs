@@ -1,10 +1,20 @@
 //! Sidebar geometry is data. Only native virtual-list callbacks build row elements.
 use super::data::Groups;
+use crate::sidebar_preferences::{
+    MY_PLAYLISTS_KEY, SUBSCRIBED_PLAYLISTS_KEY, SidebarPreferences, navigation_height as height_of,
+    ordered_indices,
+};
 use gpui_kit::{Pixels, Size, px, size};
 use std::rc::Rc;
 
-pub fn navigation_height(sources: bool, downloads: bool) -> f32 {
-    (if sources { 512. } else { 466. }) + if downloads { 46. } else { 0. }
+pub fn navigation_height(
+    sources: bool,
+    downloads: bool,
+    expansion: f32,
+    sidebar: &SidebarPreferences,
+) -> f32 {
+    let sections = sidebar.navigation_sections(sources, downloads);
+    height_of(&sections, expansion)
 }
 
 #[derive(Clone, Copy)]
@@ -22,7 +32,7 @@ pub enum Row {
 pub struct Layout {
     pub rows: Vec<Row>,
     pub sizes: Rc<Vec<Size<Pixels>>>,
-    key: Option<(f32, bool, bool, bool)>,
+    key: Option<(f32, bool, bool, bool, bool, SidebarPreferences)>,
 }
 impl Layout {
     pub fn invalidate(&mut self) {
@@ -36,25 +46,68 @@ impl Layout {
         expansion: f32,
         covers: bool,
         navigation: (bool, bool),
+        sidebar: &SidebarPreferences,
     ) {
         let (sources, downloads) = navigation;
-        if self.key == Some((expansion, covers, sources, downloads)) {
+        let key = (
+            expansion,
+            covers,
+            online,
+            sources,
+            downloads,
+            sidebar.clone(),
+        );
+        if self.key == Some(key.clone()) {
             return;
         }
-        self.key = Some((expansion, covers, sources, downloads));
+        self.key = Some(key);
         self.rows.clear();
-        self.rows.extend([Row::Navigation, Row::Heading]);
-        self.rows.extend(
-            groups
+        self.rows.push(Row::Navigation);
+        if !sidebar.hidden_keys.contains(MY_PLAYLISTS_KEY) {
+            self.rows.push(Row::Heading);
+            let visible: Vec<_> = groups
                 .owned
                 .iter()
                 .enumerate()
-                .filter(|(_, p)| !online || !p.favorite)
-                .map(|(i, _)| Row::Owned(i)),
-        );
-        if online && !groups.saved.is_empty() {
-            self.rows.push(Row::SavedHeading);
-            self.rows.extend((0..groups.saved.len()).map(Row::Saved));
+                .filter(|(_, playlist)| !online || !playlist.favorite)
+                .filter(|(_, playlist)| {
+                    !sidebar
+                        .hidden_keys
+                        .contains(&playlist_route_key(&playlist.playlist_id, online))
+                })
+                .map(|(index, playlist)| (index, playlist_route_key(&playlist.playlist_id, online)))
+                .collect();
+            let keys: Vec<_> = visible.iter().map(|(_, key)| key.clone()).collect();
+            self.rows.extend(
+                ordered_indices(&keys, sidebar.playlist_order(online, false))
+                    .into_iter()
+                    .map(|index| Row::Owned(visible[index].0)),
+            );
+        }
+        if online
+            && !sidebar.hidden_keys.contains(SUBSCRIBED_PLAYLISTS_KEY)
+            && !groups.saved.is_empty()
+        {
+            let visible: Vec<_> = groups
+                .saved
+                .iter()
+                .enumerate()
+                .filter(|(_, playlist)| {
+                    !sidebar
+                        .hidden_keys
+                        .contains(&playlist_route_key(&playlist.playlist_id, true))
+                })
+                .map(|(index, playlist)| (index, playlist_route_key(&playlist.playlist_id, true)))
+                .collect();
+            if !visible.is_empty() {
+                self.rows.push(Row::SavedHeading);
+                let keys: Vec<_> = visible.iter().map(|(_, key)| key.clone()).collect();
+                self.rows.extend(
+                    ordered_indices(&keys, sidebar.playlist_order(true, true))
+                        .into_iter()
+                        .map(|index| Row::Saved(visible[index].0)),
+                );
+            }
         }
         if error {
             self.rows.push(Row::Retry);
@@ -67,7 +120,9 @@ impl Layout {
                     size(
                         px(0.),
                         px(match row {
-                            Row::Navigation => navigation_height(sources, downloads),
+                            Row::Navigation => {
+                                navigation_height(sources, downloads, expansion, sidebar)
+                            }
                             Row::Heading => 48. * expansion,
                             Row::Owned(_) | Row::Saved(_) => {
                                 if covers {
@@ -84,6 +139,16 @@ impl Layout {
                 })
                 .collect(),
         );
+    }
+}
+
+fn playlist_route_key(id: &str, online: bool) -> String {
+    if online {
+        id.parse::<u64>()
+            .map(|id| crate::navigation::PlaylistKey::Online(id).route_key())
+            .unwrap_or_default()
+    } else {
+        crate::navigation::PlaylistKey::Local(id.to_owned()).route_key()
     }
 }
 
@@ -110,7 +175,8 @@ mod tests {
             saved: vec![playlist("3", "Saved", false)],
         };
         let mut layout = Layout::default();
-        layout.sync(&groups, true, true, 1., false, (true, false));
+        let sidebar = SidebarPreferences::default();
+        layout.sync(&groups, true, true, 1., false, (true, false), &sidebar);
         assert_eq!(layout.rows.len(), 7);
         assert!(matches!(layout.rows[2], Row::Owned(1)));
         assert_eq!(
@@ -122,13 +188,13 @@ mod tests {
             749.
         );
         let sizes = layout.sizes.clone();
-        layout.sync(&groups, true, true, 1., false, (true, false));
+        layout.sync(&groups, true, true, 1., false, (true, false), &sidebar);
         assert!(Rc::ptr_eq(&sizes, &layout.sizes));
-        layout.sync(&groups, true, true, 0., true, (true, false));
+        layout.sync(&groups, true, true, 0., true, (true, false), &sidebar);
         assert_eq!(layout.sizes[1].height, px(0.));
         assert_eq!(layout.sizes[2].height, px(56.));
         assert_eq!(layout.sizes[3].height, px(9.));
-        layout.sync(&groups, true, true, 0., true, (false, false));
+        layout.sync(&groups, true, true, 0., true, (false, false), &sidebar);
         assert_eq!(layout.sizes[0].height, px(466.));
         assert_eq!(layout.sizes[2].height, px(56.));
     }

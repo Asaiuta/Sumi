@@ -158,6 +158,32 @@ impl SettingsView {
                     window,
                     cx,
                 ),
+                self.row(
+                    settings::CUSTOMIZE_SIDEBAR,
+                    |_, _| {
+                        let config = self.sidebar_config.clone();
+                        crate::controls::ActionButton::labeled(
+                            "configure-sidebar",
+                            crate::tr!("settings.configure"),
+                            32.,
+                        )
+                        .fill(0.06)
+                        .scaled(self.scale)
+                        .on_click(move |_, window, cx| {
+                            config.update(cx, |config, cx| config.open(window, cx));
+                        })
+                    },
+                    cx,
+                    window,
+                ),
+                self.toggle(
+                    "bar-show-quality",
+                    settings::BAR_QUALITY,
+                    |p| p.show_bar_quality_switch,
+                    |p, v| p.show_bar_quality_switch = v,
+                    window,
+                    cx,
+                ),
             ],
             cx,
         )
@@ -258,20 +284,12 @@ impl SettingsView {
                     window,
                     cx,
                 ),
+                mode,
                 self.toggle(
                     "progress-tooltip",
                     settings::SHOW_PROGRESS_TOOLTIP,
                     |p| p.progress_tooltip,
                     |p, v| p.progress_tooltip = v,
-                    window,
-                    cx,
-                ),
-                mode,
-                self.toggle(
-                    "bar-show-quality",
-                    settings::BAR_QUALITY,
-                    |p| p.show_bar_quality_switch,
-                    |p, v| p.show_bar_quality_switch = v,
                     window,
                     cx,
                 ),
@@ -467,6 +485,11 @@ describe_settings! {
         Category::Appearance,
         "settings.show_playlist_covers",
         "settings.show_playlist_covers_instead_of_default_icons_in_the_sidebar",
+    );
+    CUSTOMIZE_SIDEBAR = Setting::text(
+        Category::Appearance,
+        "sidebar.customize_sidebar",
+        "sidebar.customize_description",
     );
     REDUCE_MOTION = Setting::text(
         Category::Appearance,

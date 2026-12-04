@@ -114,7 +114,46 @@ impl PlaylistSidebar {
                 this.task = None;
                 if this.lane.finish(generation) {
                     match result {
-                        Ok(groups) => this.groups = groups,
+                        Ok(groups) => {
+                            this.groups = groups;
+                            let online = this.online;
+                            let mut existing = std::collections::BTreeSet::new();
+                            if online {
+                                existing.extend(
+                                    this.groups
+                                        .owned
+                                        .iter()
+                                        .filter(|playlist| !playlist.favorite)
+                                        .filter_map(|playlist| {
+                                            playlist.playlist_id.parse().ok().map(|id| {
+                                                crate::navigation::PlaylistKey::Online(id)
+                                                    .route_key()
+                                            })
+                                        }),
+                                );
+                                existing.extend(this.groups.saved.iter().filter_map(|playlist| {
+                                    playlist.playlist_id.parse().ok().map(|id| {
+                                        crate::navigation::PlaylistKey::Online(id).route_key()
+                                    })
+                                }));
+                            } else {
+                                existing.extend(this.groups.owned.iter().map(|playlist| {
+                                    crate::navigation::PlaylistKey::Local(
+                                        playlist.playlist_id.clone(),
+                                    )
+                                    .route_key()
+                                }));
+                            }
+                            let mut sidebar = cx
+                                .global::<crate::preferences::Preferences>()
+                                .sidebar
+                                .clone();
+                            if sidebar.prune_playlists(online, &existing) {
+                                crate::preferences::change(cx, |preferences| {
+                                    preferences.sidebar = sidebar;
+                                });
+                            }
+                        }
                         Err(error) => this.error = Some(error),
                     }
                     this.layout.invalidate();

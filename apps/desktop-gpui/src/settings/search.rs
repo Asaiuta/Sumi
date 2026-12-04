@@ -79,6 +79,12 @@ pub(super) struct Locate {
     finished: bool,
 }
 
+impl Locate {
+    pub(super) fn new(id: &'static str) -> Self {
+        Self { id, entered: Instant::now(), scroll: None, finished: false }
+    }
+}
+
 impl SettingsView {
     pub(super) fn search_active(&self, window: &Window, cx: &App) -> bool {
         self.input.focus_handle(cx).is_focused(window)
@@ -155,12 +161,7 @@ impl SettingsView {
                             if this.category != category {
                                 this.select_category(category, cx);
                             }
-                            this.locate = Some(Locate {
-                                id: target_id,
-                                entered: Instant::now(),
-                                scroll: None,
-                                finished: false,
-                            });
+                            this.locate = Some(Locate::new(target_id));
                             this.input
                                 .update(cx, |input, cx| input.set_value("", window, cx));
                             cx.stop_propagation();

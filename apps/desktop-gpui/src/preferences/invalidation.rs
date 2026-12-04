@@ -201,6 +201,16 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_layout_changes_wake_shell_consumers_only() {
+        let original = Preferences::default();
+        let mut next = original.clone();
+        next.sidebar.hidden_keys.insert("/history".into());
+        let changes = Changes::between(&original, &next);
+        assert_eq!(changes.scopes, [true, false, false, false, false]);
+        assert!(!changes.refresh && !changes.theme);
+    }
+
+    #[test]
     fn theme_motion_and_noop_keep_distinct_invalidation_contracts() {
         let original = Preferences::default();
         let unchanged = Changes::between(&original, &original);

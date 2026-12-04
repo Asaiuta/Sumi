@@ -123,6 +123,15 @@ pub enum PlaylistKey {
     Online(u64),
 }
 
+impl PlaylistKey {
+    pub fn route_key(&self) -> String {
+        match self {
+            Self::Local(id) => format!("/collection/local/playlist/{id}"),
+            Self::Online(id) => format!("/collection/netease/playlist/{id}"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SidebarSelection {
     Navigation(SidebarItem),
@@ -210,6 +219,31 @@ impl SidebarItem {
             Self::MediaSources => Route::MediaSources,
             Self::Recent => Route::Recent,
         }
+    }
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Home => "/",
+            Self::Library => "/library",
+            Self::Artists => "/artists/local",
+            Self::Albums => "/albums/local",
+            Self::Folders => "/folders",
+            Self::Statistics => "/stats",
+            Self::Liked => "/liked",
+            Self::Favorites => "/favorites",
+            Self::Cloud => "/cloud",
+            Self::Downloads => "/download",
+            Self::MediaSources => "/streaming",
+            Self::Recent => "/history",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ORDERED.into_iter().find(|item| item.key() == key)
+    }
+
+    pub const fn pinned(self) -> bool {
+        matches!(self, Self::Home)
     }
 }
 
