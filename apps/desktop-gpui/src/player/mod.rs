@@ -28,6 +28,7 @@ mod lyrics;
 mod motion_cover;
 mod offset;
 mod output_info;
+pub(crate) mod seek;
 mod sleep_timer;
 mod spectrum;
 mod speed;
@@ -93,6 +94,7 @@ pub struct PlayerView {
     full_transport: Entity<transport::Transport>,
     heading: Entity<heading::Heading>,
     full_slider: Entity<crate::value_slider::ValueSlider>,
+    _seek: Entity<seek::SeekState>,
     images: Entity<images::Pipeline>,
     _images: Subscription,
     ink: u32,
@@ -292,10 +294,12 @@ impl PlayerView {
         let comments = cx.new(|cx| comments::CommentsDialog::new(client.clone(), cx));
         let toolbox = toolbox::Toolbox::new(client.clone(), window, cx);
         let offset_subscription = cx.observe(&offset, |_, _, cx| cx.notify());
+        let seek = cx.new(|cx| seek::SeekState::new(client.clone(), cx));
         let bar_slider = cx.new(|cx| {
             crate::value_slider::ValueSlider::new(
                 client.clone(),
                 crate::value_slider::SliderKind::Seek,
+                Some(seek.clone()),
                 cx,
             )
         });
@@ -303,6 +307,7 @@ impl PlayerView {
             crate::value_slider::ValueSlider::new(
                 client.clone(),
                 crate::value_slider::SliderKind::Seek,
+                Some(seek.clone()),
                 cx,
             )
         });
@@ -419,6 +424,7 @@ impl PlayerView {
             full_transport,
             heading,
             full_slider,
+            _seek: seek,
             images,
             _images: image_updates,
             ink: tokens::player::FALLBACK_INK,

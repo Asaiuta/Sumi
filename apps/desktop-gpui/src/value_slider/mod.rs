@@ -1,4 +1,4 @@
-//! Native slider behavior with local previews and one service command on release.
+//! Native slider behavior with service-owned seek and volume gestures.
 use crate::theme::tokens;
 mod numeric;
 pub(crate) mod primitive;
@@ -25,6 +25,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum VolumeSliderEvent {
+    Change(f64),
+    Release(f64),
+    Cancel,
+}
+
 #[derive(Clone, Copy)]
 pub enum SliderKind {
     Seek,
@@ -40,77 +47,8 @@ pub struct SliderStyle {
     pub vertical: bool,
 }
 
-const SEEK_PREVIEW_TIMEOUT: Duration = Duration::from_secs(5);
-
-#[derive(Clone)]
-struct PendingSeek {
-    request: u64,
-    position: f64,
-    seek_revision: u64,
-    queue_entry_id: Option<i64>,
-    track_id: Option<sumi_application::TrackId>,
-    file_path: Option<String>,
-}
-
-impl PendingSeek {
-    fn new(
-        request: u64,
-        position: f64,
-        playback: &crate::service_adapter::state::Playback,
-    ) -> Self {
-        Self {
-            request,
-            position,
-            seek_revision: playback.seek_revision,
-            queue_entry_id: playback.current_queue_entry_id,
-            track_id: playback.track_id,
-            file_path: playback.file_path.clone(),
-        }
-    }
-
-    fn should_clear(
-        &self,
-        playback: &crate::service_adapter::state::Playback,
-        physical_width: f32,
-        now: Instant,
-    ) -> bool {
-        if !self.matches_track(playback) {
-            return true;
-        }
-        if self.seek_revision == playback.seek_revision
-            || playback.duration <= 0.
-            || !physical_width.is_finite()
-            || physical_width <= 0.
-        {
-            return false;
-        }
-        let pixel_distance = (playback.at(now) - self.position).abs() / playback.duration
-            * f64::from(physical_width);
-        pixel_distance <= 0.5
-    }
-
-    fn matches_track(&self, playback: &crate::service_adapter::state::Playback) -> bool {
-        if let (Some(entry_id), Some(current_entry_id)) =
-            (self.queue_entry_id, playback.current_queue_entry_id)
-        {
-            return entry_id == current_entry_id;
-        }
-        if let (Some(track_id), Some(current_track_id)) = (self.track_id, playback.track_id) {
-            return track_id == current_track_id;
-        }
-        self.file_path == playback.file_path
-    }
-
-    fn ratio(&self, duration: f64) -> f32 {
-        if duration > 0. {
-            (self.position / duration).clamp(0., 1.) as f32
-        } else {
-            0.
-        }
-    }
-}
-
 pub struct ValueSlider {
+    client: Arc<Client>,
     kind: SliderKind,
     state: Entity<SliderState>,
     style: SliderStyle,
@@ -126,16 +64,24 @@ pub struct ValueSlider {
     visible: bool,
     scale: f32,
     wake: Option<(Instant, Task<()>)>,
-    pending_seek: Option<PendingSeek>,
-    seek_request: u64,
-    seek_timeout: Option<Task<()>>,
+    seek: Option<Entity<crate::player::seek::SeekState>>,
     _playback: Option<Task<()>>,
+    _seek_state: Option<Subscription>,
     _visibility: Vec<Subscription>,
     _events: Subscription,
 }
+
+impl EventEmitter<VolumeSliderEvent> for ValueSlider {}
+
 impl ValueSlider {
-    pub fn new(client: Arc<Client>, kind: SliderKind, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        client: Arc<Client>,
+        kind: SliderKind,
+        seek: Option<Entity<crate::player::seek::SeekState>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let source = client.clone();
+        let seek_state = seek.clone();
         let playback = matches!(kind, SliderKind::Seek).then(|| {
             let updates = source.updates.subscribe(crate::updates::PLAYBACK);
             cx.spawn(async move |this, cx| {
@@ -152,24 +98,12 @@ impl ValueSlider {
                                     || old.playing != next.playing
                                     || old.ab_loop != next.ab_loop
                             });
-                            let width =
-                                f64::from(f32::from(this.bounds.size.width) * this.scale).max(1.);
                             let now = Instant::now();
-                            let physical_width = f32::from(this.bounds.size.width) * this.scale;
-                            let seek_settled = this.pending_seek.as_ref().is_some_and(|pending| {
-                                pending.should_clear(&next, physical_width, now)
-                            });
-                            if seek_settled {
-                                this.clear_pending_seek();
-                            }
-                            let ratio = f64::from(this.displayed_ratio(&next, now));
+                            let ratio = this.displayed_ratio(&next, now, cx);
                             if this.active
                                 && this.visible
                                 && (changed
-                                    || seek_settled
-                                    || (f64::from(this.state.read(cx).value().end()) * width)
-                                        .floor()
-                                        != (ratio * width).floor())
+                                    || (this.state.read(cx).value().end() - ratio).abs() > 0.0001)
                             {
                                 cx.notify();
                             }
@@ -182,6 +116,14 @@ impl ValueSlider {
                 }
             })
         });
+        let seek_state_updates = seek.as_ref().map(|seek| {
+            cx.observe(seek, |this, _, cx| {
+                this.schedule(cx);
+                if this.active && this.visible {
+                    cx.notify();
+                }
+            })
+        });
         let step = match kind {
             SliderKind::Seek => 0.001,
             SliderKind::Volume => 0.01,
@@ -189,7 +131,12 @@ impl ValueSlider {
         let state = cx.new(|_| SliderState::new().min(0.).max(1.).step(step));
         let events = cx.subscribe(&state, move |this, _, event, cx| {
             match event {
-                SliderEvent::Change(_) => this.dragging = true,
+                SliderEvent::Change(value) => {
+                    this.dragging = true;
+                    if matches!(kind, SliderKind::Volume) {
+                        cx.emit(VolumeSliderEvent::Change(f64::from(value.end())));
+                    }
+                }
                 SliderEvent::Cancel => this.cancel_drag(cx),
                 SliderEvent::Release(value) => {
                     this.dragging = false;
@@ -207,17 +154,24 @@ impl ValueSlider {
                                 position
                             };
                             let position = position.clamp(0., this.duration.max(0.));
-                            let playback = client.state.snapshot().playback.clone();
-                            this.begin_pending_seek(position, playback, cx);
-                            client.send(Command::Seek(position));
+                            if let Some(seek) = &seek_state {
+                                let playback = this.client.state.snapshot().playback.clone();
+                                let request = seek.update(cx, |state, cx| {
+                                    let request = state.request(position, &playback);
+                                    cx.notify();
+                                    request
+                                });
+                                this.client.send(Command::SeekRequest { position, request });
+                            }
                         }
-                        SliderKind::Volume => client.send(Command::Volume(volume_gain(value))),
+                        SliderKind::Volume => cx.emit(VolumeSliderEvent::Release(value)),
                     }
                 }
             }
             cx.notify();
         });
         Self {
+            client,
             kind,
             state,
             style: SliderStyle {
@@ -240,10 +194,9 @@ impl ValueSlider {
             visible: false,
             scale: 1.,
             wake: None,
-            pending_seek: None,
-            seek_request: 0,
-            seek_timeout: None,
+            seek,
             _playback: playback,
+            _seek_state: seek_state_updates,
             _visibility: Vec::new(),
             _events: events,
         }
@@ -262,22 +215,29 @@ impl ValueSlider {
     }
 
     fn cancel_drag(&mut self, cx: &mut Context<Self>) {
+        let was_dragging = self.dragging;
         self.dragging = false;
         self.hovered = false;
         self.thumb_hovered = false;
         self.state.update(cx, |state, _| state.cancel_drag());
+        if was_dragging && matches!(self.kind, SliderKind::Volume) {
+            cx.emit(VolumeSliderEvent::Cancel);
+        }
     }
 
     fn schedule(&mut self, cx: &mut Context<Self>) {
-        let next = self
-            .playback
+        let shared_seek = self.seek.as_ref().map(|seek| seek.read(cx));
+        let playback = shared_seek
             .as_ref()
+            .map(|seek| seek.playback())
+            .or(self.playback.as_deref());
+        let next = playback
             .filter(|p| {
                 p.playing
                     && self.active
                     && self.visible
                     && !self.dragging
-                    && self.pending_seek.is_none()
+                    && !shared_seek.as_ref().is_some_and(|seek| seek.is_pending())
             })
             .and_then(|p| {
                 next_pixel(
@@ -305,43 +265,13 @@ impl ValueSlider {
         });
     }
 
-    fn begin_pending_seek(
-        &mut self,
-        position: f64,
-        playback: Arc<crate::service_adapter::state::Playback>,
-        cx: &mut Context<Self>,
-    ) {
-        self.clear_pending_seek();
-        self.seek_request = self.seek_request.wrapping_add(1);
-        let request = self.seek_request;
-        self.pending_seek = Some(PendingSeek::new(request, position, &playback));
-        self.seek_timeout = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SEEK_PREVIEW_TIMEOUT).await;
-            let _ = this.update(cx, |this, cx| {
-                if this
-                    .pending_seek
-                    .as_ref()
-                    .is_some_and(|pending| pending.request == request)
-                {
-                    this.clear_pending_seek();
-                    this.schedule(cx);
-                    cx.notify();
-                }
-            });
-        }));
-    }
-
-    fn clear_pending_seek(&mut self) {
-        self.pending_seek = None;
-        self.seek_timeout = None;
-    }
-
     fn displayed_ratio(
         &self,
         playback: &crate::service_adapter::state::Playback,
         now: Instant,
+        cx: &App,
     ) -> f32 {
-        self.pending_seek.as_ref().map_or_else(
+        self.seek.as_ref().map_or_else(
             || {
                 if playback.duration > 0. {
                     (playback.at(now) / playback.duration).clamp(0., 1.) as f32
@@ -349,7 +279,7 @@ impl ValueSlider {
                     0.
                 }
             },
-            |pending| pending.ratio(playback.duration),
+            |seek| seek.read(cx).ratio(now),
         )
     }
 
@@ -424,7 +354,7 @@ impl Render for ValueSlider {
             && let Some(playback) = &self.playback
         {
             self.duration = playback.duration;
-            let ratio = self.displayed_ratio(playback, Instant::now());
+            let ratio = self.displayed_ratio(playback, Instant::now(), cx);
             if (self.state.read(cx).value().end() - ratio).abs() > 0.0001 {
                 self.state
                     .update(cx, |state, cx| state.set_value(ratio, window, cx));
@@ -529,6 +459,7 @@ impl Render for ValueSlider {
                         .text_center()
                         .text_size(px(12.))
                         .line_height(px(16.))
+                        .whitespace_nowrap()
                         .child(format!("{}%", (ratio * 100.).round() as u32)),
                 )
             })
@@ -602,19 +533,25 @@ fn next_pixel(
         .map(|deadline| deadline.max(now + Duration::from_millis(1)))
 }
 
-/// Next uses a cubic perceptual scale; the service consumes linear gain.
+#[cfg(all(windows, feature = "native-probe"))]
+pub(crate) mod probe;
+
+/// Match Next's perceptual scale while the service consumes linear gain.
+const VOLUME_LOUDNESS_EXPONENT: f64 = 1.66;
+
 pub fn volume_gain(position: f64) -> f64 {
-    position.clamp(0., 1.).powi(3)
+    let position = (position.clamp(0., 1.) * 100.).round() / 100.;
+    position.powf(VOLUME_LOUDNESS_EXPONENT)
 }
+
 pub fn volume_position(gain: f64) -> f64 {
-    gain.clamp(0., 1.).cbrt()
+    gain.clamp(0., 1.).powf(1. / VOLUME_LOUDNESS_EXPONENT)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{volume_gain as gain, volume_position as position};
     use crate::service_adapter::state::Playback;
-    use std::time::Instant;
 
     #[test]
     fn seek_clock_tracks_physical_pixels_and_stops_at_pause_or_end() {
@@ -651,47 +588,14 @@ mod tests {
     }
 
     #[test]
-    fn pending_seek_waits_for_the_matching_track_position() {
-        use super::PendingSeek;
-
-        let now = Instant::now();
-        let before = Playback {
-            duration: 100.,
-            position: 10.,
-            seek_revision: 4,
-            file_path: Some("track.flac".into()),
-            current_queue_entry_id: Some(7),
-            ..Playback::default()
-        };
-        let pending = PendingSeek::new(1, 60., &before);
-
-        assert!(!pending.should_clear(&before, 100., now));
-        let request_started = Playback {
-            seek_revision: 5,
-            ..before.clone()
-        };
-        assert!(!pending.should_clear(&request_started, 100., now));
-
-        let applied = Playback {
-            position: 60.25,
-            seek_revision: 5,
-            ..before.clone()
-        };
-        assert!(pending.should_clear(&applied, 100., now));
-
-        let different_entry = Playback {
-            current_queue_entry_id: Some(8),
-            ..before
-        };
-        assert!(pending.should_clear(&different_entry, 100., now));
-    }
-
-    #[test]
-    fn displayed_volume_uses_perceptual_curve_and_clamps_wheel_edges() {
-        assert_eq!(gain(0.5), 0.125);
-        assert_eq!(position(0.125), 0.5);
+    fn displayed_volume_matches_next_curve_and_clamps_wheel_edges() {
+        assert!((gain(0.5) - 0.316_439_148).abs() < 1e-8);
+        assert!((position(gain(0.5)) - 0.5).abs() < 1e-10);
         assert_eq!(gain(-0.05), 0.);
         assert_eq!(gain(1.05), 1.);
+        assert_eq!(gain(0.054), gain(0.05));
+        assert_eq!(gain(0.056), gain(0.06));
+        assert!((gain(0.05) - 0.006_923).abs() < 1e-5);
         for percent in 0..=100 {
             let p = f64::from(percent) / 100.;
             assert!((position(gain(p)) - p).abs() < 1e-10);

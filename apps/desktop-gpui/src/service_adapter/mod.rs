@@ -33,6 +33,10 @@ pub enum Command {
         append: bool,
     },
     Seek(f64),
+    SeekRequest {
+        position: f64,
+        request: u64,
+    },
     Volume(f64),
     CycleRepeat,
     ToggleShuffle,
@@ -156,6 +160,7 @@ pub struct Client {
     pub services: AppServices,
     pub updates: crate::updates::Updates,
     pub state: state::State,
+    seek_requests: AtomicU64,
     reads: reads::ReadService,
     online: online::OnlineResolver,
     pub covers: Arc<crate::cover_cache::CoverCache>,
@@ -163,6 +168,16 @@ pub struct Client {
     workers: crate::workers::Workers,
 }
 impl Client {
+    pub fn next_seek_request(&self) -> u64 {
+        self.seek_requests
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
+    }
+
+    pub fn seek_completion(&self) -> Option<reads::SeekCompletion> {
+        self.reads.seek_completion()
+    }
+
     pub fn configure_lyrics(&self, config: &crate::preferences::LocalLyricLibrary) {
         self.reads.lyrics_changed(Some(if config.enabled {
             config.directories.clone()
@@ -320,6 +335,7 @@ impl Client {
             online,
             covers,
             state,
+            seek_requests: AtomicU64::new(0),
             commands: command_sender,
             workers,
         };
@@ -330,6 +346,9 @@ impl Client {
     }
     pub fn send(&self, command: Command) {
         self.commands.send(command);
+    }
+    pub fn report_message(&self, message: crate::i18n::Message) {
+        self.commands.report_message(message);
     }
     pub fn row_play_scope(
         &self,

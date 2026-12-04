@@ -3,10 +3,12 @@ use crate::assets::Icon;
 use crate::theme::tokens;
 use crate::{
     controls::{reveal, tint},
+    latest_request::LatestRequest,
     service_adapter::{Client, Command},
     theme::{app_font, circle},
     value_slider::{
-        SliderKind, SliderStyle, ValueSlider, volume_gain as gain, volume_position as position,
+        SliderKind, SliderStyle, ValueSlider, VolumeSliderEvent, volume_gain as gain,
+        volume_position as position,
     },
 };
 use gpui_kit::{
@@ -15,6 +17,85 @@ use gpui_kit::{
     *,
 };
 use std::{sync::Arc, time::Duration};
+use sumi_application::application::{AppServices, settings::PreviewPatch};
+use sumi_application::config::EngineSettingsUpdate;
+
+enum Edit {
+    Preview {
+        session_id: String,
+        seq: u64,
+        volume: f64,
+    },
+    Commit {
+        session_id: String,
+        volume: f64,
+    },
+    Cancel(String),
+}
+
+impl Edit {
+    fn is_preview(&self) -> bool {
+        matches!(self, Self::Preview { .. })
+    }
+
+    async fn run(self, services: AppServices) -> anyhow::Result<bool> {
+        let settings = services.settings();
+        match self {
+            Self::Preview {
+                session_id,
+                seq,
+                volume,
+            } => {
+                let result = settings
+                    .preview(session_id, seq, PreviewPatch::Volume(volume as f32))?
+                    .result()
+                    .await?;
+                Ok(result.accepted)
+            }
+            Self::Commit { session_id, volume } => {
+                let result = settings
+                    .commit(
+                        EngineSettingsUpdate {
+                            volume: Some(volume as f32),
+                            ..Default::default()
+                        },
+                        None,
+                        Some(session_id.clone()),
+                    )?
+                    .result()
+                    .await?;
+                if let Err(error) = result {
+                    settings.cancel_preview(session_id)?.result().await?;
+                    return Err(anyhow::anyhow!(error));
+                }
+                Ok(true)
+            }
+            Self::Cancel(session_id) => {
+                settings.cancel_preview(session_id)?.result().await?;
+                Ok(true)
+            }
+        }
+    }
+}
+
+struct Gesture {
+    session_id: String,
+    seq: u64,
+}
+
+impl Gesture {
+    fn new() -> Self {
+        static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self {
+            session_id: format!(
+                "native-volume-{}-{}",
+                std::process::id(),
+                NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ),
+            seq: 0,
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Presentation {
@@ -32,7 +113,12 @@ pub struct VolumeControl {
     presentation: Presentation,
     open: bool,
     hovered: [bool; 2],
+    dragging: bool,
+    gesture: Option<Gesture>,
+    lane: LatestRequest<Edit>,
+    work: Option<Task<()>>,
     close: Option<Task<()>>,
+    _slider_events: Subscription,
     _updates: Task<()>,
 }
 
@@ -57,7 +143,10 @@ impl VolumeControl {
             }
         });
         let gain = client.state.snapshot().playback.volume;
-        let slider = cx.new(|cx| ValueSlider::new(client.clone(), SliderKind::Volume, cx));
+        let slider = cx.new(|cx| ValueSlider::new(client.clone(), SliderKind::Volume, None, cx));
+        let slider_events = cx.subscribe(&slider, |this, _, event, cx| {
+            this.slider_event(*event, cx);
+        });
         Self {
             client,
             slider,
@@ -67,7 +156,12 @@ impl VolumeControl {
             presentation: Presentation::Bar,
             open: false,
             hovered: [false; 2],
+            dragging: false,
+            gesture: None,
+            lane: LatestRequest::default(),
+            work: None,
             close: None,
+            _slider_events: slider_events,
             _updates: task,
         }
     }
@@ -85,12 +179,19 @@ impl VolumeControl {
         self.presentation = presentation;
         if !active || layout_changed {
             self.hovered = [false; 2];
+            self.dragging = false;
             self.close = None;
             if self.open {
                 self.open = false;
                 cx.notify();
             }
         }
+        self.slider.update(cx, |slider, cx| {
+            if layout_changed {
+                slider.set_active(false, cx);
+            }
+            slider.set_active(active, cx);
+        });
         if changed {
             cx.notify();
         }
@@ -99,28 +200,140 @@ impl VolumeControl {
     fn hover(&mut self, region: usize, hovered: bool, cx: &mut Context<Self>) {
         self.hovered[region] = hovered;
         self.close = None;
-        if self.hovered.iter().any(|hovered| *hovered) {
+        if self.dragging || self.hovered.iter().any(|hovered| *hovered) {
             self.open = true;
             cx.notify();
         } else {
-            self.close = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(100))
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    if !this.hovered.iter().any(|hovered| *hovered) {
-                        this.open = false;
-                    }
-                    this.close = None;
-                    cx.notify();
-                });
-            }));
+            self.schedule_close(cx);
         }
+    }
+
+    fn slider_event(&mut self, event: VolumeSliderEvent, cx: &mut Context<Self>) {
+        match event {
+            VolumeSliderEvent::Change(position) => {
+                self.dragging = true;
+                self.close = None;
+                if !self.open {
+                    self.open = true;
+                }
+                self.gain = gain(position);
+                let (session_id, seq) = {
+                    let gesture = self.gesture.get_or_insert_with(Gesture::new);
+                    gesture.seq = gesture.seq.saturating_add(1);
+                    (gesture.session_id.clone(), gesture.seq)
+                };
+                self.enqueue(
+                    Edit::Preview {
+                        session_id,
+                        seq,
+                        volume: self.gain,
+                    },
+                    cx,
+                );
+            }
+            VolumeSliderEvent::Release(position) => {
+                self.dragging = false;
+                self.gain = gain(position);
+                self.close = None;
+                if !self.hovered.iter().any(|hovered| *hovered) {
+                    self.schedule_close(cx);
+                }
+                if let Some(gesture) = self.gesture.take() {
+                    self.enqueue(
+                        Edit::Commit {
+                            session_id: gesture.session_id,
+                            volume: self.gain,
+                        },
+                        cx,
+                    );
+                } else {
+                    self.client.send(Command::Volume(self.gain));
+                }
+            }
+            VolumeSliderEvent::Cancel => {
+                self.dragging = false;
+                self.close = None;
+                if !self.hovered.iter().any(|hovered| *hovered) {
+                    self.schedule_close(cx);
+                }
+                if let Some(gesture) = self.gesture.take() {
+                    self.enqueue(Edit::Cancel(gesture.session_id), cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn enqueue(&mut self, edit: Edit, cx: &mut Context<Self>) {
+        self.lane.replace(edit);
+        self.pump(cx);
+    }
+
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        let Some((generation, edit)) = self.lane.start() else {
+            return;
+        };
+        let preview = edit.is_preview();
+        let services = self.client.services.clone();
+        self.work = Some(cx.spawn(async move |this, cx| {
+            let result = edit.run(services).await;
+            let _ = this.update(cx, |this, cx| {
+                this.work = None;
+                if this.lane.finish(generation) {
+                    match result {
+                        Ok(false) if preview => {
+                            if this.gesture.is_some() {
+                                let mut gesture = Gesture::new();
+                                gesture.seq = 1;
+                                let edit = Edit::Preview {
+                                    session_id: gesture.session_id.clone(),
+                                    seq: gesture.seq,
+                                    volume: this.gain,
+                                };
+                                this.gesture = Some(gesture);
+                                this.lane.replace(edit);
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            this.client.report_message(crate::i18n::error(&error));
+                        }
+                    }
+                }
+                this.pump(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    fn schedule_close(&mut self, cx: &mut Context<Self>) {
+        self.close = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.dragging && !this.hovered.iter().any(|hovered| *hovered) {
+                    this.open = false;
+                }
+                this.close = None;
+                cx.notify();
+            });
+        }));
     }
 
     fn set_gain(&mut self, gain: f64, cx: &mut Context<Self>) {
         self.gain = gain;
-        self.client.send(Command::Volume(gain));
+        if let Some(gesture) = self.gesture.take() {
+            self.enqueue(
+                Edit::Commit {
+                    session_id: gesture.session_id,
+                    volume: gain,
+                },
+                cx,
+            );
+        } else {
+            self.client.send(Command::Volume(gain));
+        }
         cx.notify();
     }
 
@@ -145,6 +358,9 @@ impl VolumeControl {
         }
     }
 }
+
+#[cfg(all(windows, feature = "native-probe"))]
+pub(crate) mod probe;
 
 impl Render for VolumeControl {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

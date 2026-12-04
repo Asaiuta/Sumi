@@ -117,6 +117,9 @@ impl CommandSender {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.stop.load(Ordering::Acquire) {
+            if let Command::SeekRequest { request, .. } = command {
+                self.reader.seek_completed(request, false);
+            }
             return;
         }
 
@@ -166,6 +169,20 @@ impl CommandSender {
                 move |app| app.playback().seek(position),
                 |result| result.map(|_| ()),
             ),
+            Command::SeekRequest { position, request } => {
+                let reader = self.reader.clone();
+                let result = self.submit_reply(
+                    move |app| app.playback().seek(position),
+                    move |result| {
+                        reader.seek_completed(request, result.is_ok());
+                        result.map(|_| ())
+                    },
+                );
+                if result.is_err() {
+                    self.reader.seek_completed(request, false);
+                }
+                result
+            }
             Command::Volume(volume) => {
                 if !volume.is_finite() || !(0. ..=1.).contains(&volume) {
                     Err(AppError::InvalidInput("Invalid volume".into()))
@@ -401,6 +418,7 @@ impl CommandSender {
             | Command::Next
             | Command::Previous
             | Command::Seek(_)
+            | Command::SeekRequest { .. }
             | Command::ClearQueue
             | Command::RemoveQueue(_)
             | Command::MoveQueue { .. }

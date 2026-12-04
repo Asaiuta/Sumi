@@ -291,3 +291,42 @@ fn repository_refresh_rejects_stale_lyrics_without_replacing_artwork() {
     owner.shutdown().unwrap();
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn seek_completion_retains_the_latest_request_and_explicit_failure() {
+    let directory =
+        std::env::temp_dir().join(format!("sumi-seek-completion-{}", rand::random::<u64>()));
+    let (owner, services) = AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
+    let client = Client::new(services).unwrap();
+
+    client.reads.seek_completed(8, false);
+    assert_eq!(
+        client.seek_completion(),
+        Some(SeekCompletion {
+            request: 8,
+            succeeded: false,
+        })
+    );
+
+    client.reads.seek_completed(7, true);
+    assert_eq!(
+        client.seek_completion(),
+        Some(SeekCompletion {
+            request: 8,
+            succeeded: false,
+        })
+    );
+
+    client.reads.seek_completed(9, true);
+    assert_eq!(
+        client.seek_completion(),
+        Some(SeekCompletion {
+            request: 9,
+            succeeded: true,
+        })
+    );
+
+    client.shutdown().unwrap();
+    owner.shutdown().unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
+}

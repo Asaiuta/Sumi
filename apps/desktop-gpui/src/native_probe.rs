@@ -458,6 +458,8 @@ fn visual(
                 crate::search::probe::results(view.read(cx), cx)
             });
             let (full, queue) = crate::player::probe::surfaces(player.read(cx));
+            let (volume_open, control_dragging, slider_dragging, volume_position) =
+                crate::player::probe::volume(player.read(cx), cx);
             state["settings_category"] = crate::settings::probe::category(settings.read(cx)).into();
             state["settings_cache"] = crate::settings::probe::cache(settings.read(cx), cx);
             state["menu"] = crate::menu::probe::snapshot(window, cx);
@@ -473,6 +475,10 @@ fn visual(
             state["feedback"] = crate::feedback::probe::snapshot(cx);
             state["full_player"] = full.into();
             state["queue"] = queue.into();
+            state["volume_popup_open"] = volume_open.into();
+            state["volume_control_dragging"] = control_dragging.into();
+            state["volume_slider_dragging"] = slider_dragging.into();
+            state["volume_position"] = volume_position.into();
             state["desktop_lyrics_hwnd"] = crate::desktop_lyrics::probe::window(cx).into();
             return Ok(state);
         }

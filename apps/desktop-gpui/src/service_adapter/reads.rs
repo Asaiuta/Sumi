@@ -15,6 +15,12 @@ use sumi_application::app_database::QueueEntryRecord;
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SeekCompletion {
+    pub request: u64,
+    pub succeeded: bool,
+}
+
 #[derive(Default)]
 struct Intent {
     playback: bool,
@@ -149,6 +155,7 @@ struct Shared {
     wake: SyncSender<()>,
     lyrics_wake: SyncSender<()>,
     artwork_wake: SyncSender<()>,
+    seek_completion: Mutex<Option<SeekCompletion>>,
 }
 
 pub(super) struct Snapshots {
@@ -187,6 +194,7 @@ impl ReadService {
             wake,
             lyrics_wake,
             artwork_wake,
+            seek_completion: Mutex::new(None),
         }));
         let closing = service.clone();
         workers.on_shutdown(move || closing.shutdown());
@@ -250,6 +258,17 @@ impl ReadService {
     }
     pub fn playback_changed(&self) {
         self.metadata_changed(false);
+    }
+    pub fn seek_completed(&self, request: u64, succeeded: bool) {
+        if let Ok(mut completion) = self.0.seek_completion.lock() {
+            if completion.is_none_or(|previous| request >= previous.request) {
+                *completion = Some(SeekCompletion { request, succeeded });
+            }
+        }
+        self.0.updates.publish(PLAYBACK);
+    }
+    pub fn seek_completion(&self) -> Option<SeekCompletion> {
+        self.0.seek_completion.lock().ok().and_then(|value| *value)
     }
     pub fn account_changed(&self) {
         let Ok(mut track) = self.0.track.lock() else {

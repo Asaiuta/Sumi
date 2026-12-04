@@ -14,6 +14,10 @@ pub(crate) fn bar_presence(view: &mut PlayerView, present: bool, cx: &mut Contex
     cx.notify();
 }
 
+pub(crate) fn volume(view: &PlayerView, cx: &App) -> (bool, bool, bool, Option<f64>) {
+    volume::probe::state(view.volume.read(cx), cx)
+}
+
 pub(crate) fn speed(
     view: &mut PlayerView,
     open: bool,
