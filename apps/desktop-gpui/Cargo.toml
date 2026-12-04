@@ -34,6 +34,9 @@ qrcode = { version = "0.14", default-features = false }
 icu_collator = "=2.3.0"
 icu_locale = "=2.3.0"
 
+[build-dependencies]
+embed-resource = "=3.0.12"
+
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Media", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Media_MediaFoundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Memory", "Win32_System_Power", "Win32_System_SystemServices", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_WinRT", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_IO", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_UI_Shell", "Win32_Security_Cryptography"] }

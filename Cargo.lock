@@ -7258,6 +7258,7 @@ dependencies = [
  "async-channel",
  "base64 0.22.1",
  "chrono",
+ "embed-resource",
  "futures-lite",
  "futures-util",
  "gpui-component",
