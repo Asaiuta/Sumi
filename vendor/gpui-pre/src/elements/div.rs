@@ -1299,6 +1299,12 @@ pub trait InteractiveElement: Sized {
         self
     }
 
+    /// Block client mouse interactions while preserving native window drag areas underneath.
+    fn block_mouse_except_window_drag(mut self) -> Self {
+        self.interactivity().hitbox_behavior = HitboxBehavior::BlockMouseExceptWindowDrag;
+        self
+    }
+
     /// Set the bounds of this element as a window control area for the platform window.
     /// The fluent API equivalent to [`Interactivity::window_control_area`].
     fn window_control_area(mut self, area: WindowControlArea) -> Self {

@@ -7,6 +7,9 @@ The archive checksum was verified against Cargo.lock and the extracted files
 against the installed registry source before applying this patch.
 The original Apache-2.0 license is retained in `LICENSE-APACHE`.
 
+Native caption button messages go to the Windows default procedure so moving a
+window leaves modal dismissal to client-area input.
+
 The local change retires window callbacks before app-driven native teardown,
 including callbacks temporarily taken out of their slots and frame callbacks
 saved while minimized. The native close callback remains available for OS-driven

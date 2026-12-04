@@ -1,3 +1,4 @@
+// Sumi: Give the full-viewport backdrop an overridable hit-test policy.
 use crate::TestSupportExt as _;
 use std::{
     cell::{Cell, RefCell},
@@ -5,8 +6,8 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, ClickEvent, FocusHandle, InteractiveElement as _, IntoElement, KeyBinding,
-    MouseButton, ParentElement, Pixels, RenderOnce, Role, SharedString,
+    AnyElement, App, ClickEvent, Div, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyBinding, MouseButton, ParentElement, Pixels, RenderOnce, Role, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled, Window, anchored, deferred, div,
     point, prelude::FluentBuilder as _, px,
 };
@@ -132,6 +133,7 @@ pub struct Dialog {
     topmost: bool,
     dismiss_below_y: Pixels,
     backdrop: Option<AnyElement>,
+    backdrop_hitbox: fn(Div) -> Div,
     popup: Option<AnyElement>,
     children: SmallVec<[AnyElement; 2]>,
     on_ok: Decision,
@@ -434,6 +436,7 @@ impl Dialog {
             topmost: true,
             dismiss_below_y: px(0.),
             backdrop: None,
+            backdrop_hitbox: |surface| surface.occlude(),
             popup: None,
             children: SmallVec::new(),
             on_ok: Rc::new(|_, _, _| true),
@@ -470,6 +473,11 @@ impl Dialog {
 
     pub fn backdrop(mut self, element: impl IntoElement) -> Self {
         self.backdrop = Some(element.into_any_element());
+        self
+    }
+    /// Configures hit testing on the full-viewport surface that owns dismissal.
+    pub fn backdrop_hitbox(mut self, configure: fn(Div) -> Div) -> Self {
+        self.backdrop_hitbox = configure;
         self
     }
     pub fn popup(mut self, element: impl IntoElement) -> Self {
@@ -614,11 +622,7 @@ impl RenderOnce for Dialog {
                         let closed = self.on_close.clone();
                         let request_close = request_close.clone();
                         this.child(
-                            div()
-                                // The backdrop covers the host, so a caller's
-                                // `absolute()` surface has a box to fill.
-                                .absolute()
-                                .inset_0()
+                            (self.backdrop_hitbox)(div().absolute().inset_0())
                                 .on_any_mouse_down(move |event, window, cx| {
                                     if event.position.y < dismiss_below_y {
                                         return;
@@ -871,25 +875,39 @@ mod tests {
         );
     }
 
-    /// The backdrop sits under the popup, so a press on the popup must not
-    /// reach it and dismiss the dialog.
     #[gpui::test]
-    fn pressing_the_popup_does_not_dismiss(cx: &mut gpui::TestAppContext) {
-        struct Harness(DialogHandle);
+    fn the_backdrop_blocks_underlying_input_and_dismisses_outside_the_popup(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Harness {
+            handle: DialogHandle,
+            underlay_moved: Rc<Cell<bool>>,
+        }
         impl Render for Harness {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                Dialog::new(cx)
-                    .handle(self.0.clone())
-                    .backdrop(div().absolute().size_full())
-                    .popup(DialogPopup::new().size(px(100.)))
+                let underlay_moved = self.underlay_moved.clone();
+                div()
+                    .size_full()
+                    .on_mouse_move(move |_, _, _| underlay_moved.set(true))
+                    .child(
+                        Dialog::new(cx)
+                            .handle(self.handle.clone())
+                            .backdrop(div().absolute().size_full())
+                            .popup(DialogPopup::new().size(px(100.))),
+                    )
             }
         }
 
         cx.update(crate::init);
         let handle = DialogHandle::new(true);
-        let (_, cx) = cx.add_window_view({
+        let underlay_moved = Rc::new(Cell::new(false));
+        let (view, cx) = cx.add_window_view({
             let handle = handle.clone();
-            move |_, _| Harness(handle)
+            let underlay_moved = underlay_moved.clone();
+            move |_, _| Harness {
+                handle,
+                underlay_moved,
+            }
         });
         let viewport = cx.update(|window, cx| {
             window.draw(cx).clear(cx);
@@ -905,8 +923,24 @@ mod tests {
             "a press on the popup keeps the dialog open"
         );
 
-        cx.simulate_click(point(px(5.), px(5.)), Default::default());
+        let outside = point(px(5.), px(5.));
+        cx.simulate_mouse_move(outside, None, Default::default());
+        assert!(
+            !underlay_moved.get(),
+            "the backdrop owns pointer hit testing"
+        );
+        cx.simulate_click(outside, Default::default());
         assert!(!handle.is_open(), "a press on the backdrop still dismisses");
+
+        cx.update(|window, cx| {
+            view.update(cx, |_, cx| cx.notify());
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_mouse_move(point(px(6.), px(6.)), None, Default::default());
+        assert!(
+            underlay_moved.get(),
+            "the underlay accepts input after dismissal"
+        );
     }
 
     #[gpui::test]

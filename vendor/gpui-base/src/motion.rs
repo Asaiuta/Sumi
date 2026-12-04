@@ -1556,6 +1556,8 @@ mod tests {
     struct PresenceView {
         present: Rc<Cell<bool>>,
         samples: Rc<RefCell<Vec<PresenceSample>>>,
+        enter: Transition,
+        exit: Transition,
     }
 
     impl Render for PresenceView {
@@ -1566,7 +1568,11 @@ mod tests {
         ) -> impl IntoElement {
             self.samples.borrow_mut().push(
                 Presence::new("presence-test", self.present.get())
-                    .transition(Transition::new(Duration::from_millis(100)).ease(|t| t))
+                    .transition(if self.present.get() {
+                        self.enter.clone()
+                    } else {
+                        self.exit.clone()
+                    })
                     .sample(window, cx),
             );
             Empty
@@ -1581,12 +1587,27 @@ mod tests {
 
     impl PresenceFixture {
         fn open(cx: &mut TestAppContext, initially_present: bool) -> Self {
+            let linear = Transition::new(Duration::from_millis(100)).ease(|t| t);
+            Self::with_policies(cx, initially_present, linear.clone(), linear)
+        }
+
+        fn with_policies(
+            cx: &mut TestAppContext,
+            initially_present: bool,
+            enter: Transition,
+            exit: Transition,
+        ) -> Self {
             let present = Rc::new(Cell::new(initially_present));
             let samples = Rc::new(RefCell::new(Vec::new()));
             let window = cx.open_window(size(px(100.), px(100.)), {
                 let present = present.clone();
                 let samples = samples.clone();
-                move |_, _| PresenceView { present, samples }
+                move |_, _| PresenceView {
+                    present,
+                    samples,
+                    enter,
+                    exit,
+                }
             });
             cx.run_until_parked();
             Self {
@@ -1642,6 +1663,54 @@ mod tests {
 
         assert_eq!(reentering.phase, PresencePhase::Entering);
         assert_eq!(reentering.progress, 0.6);
+    }
+
+    #[gpui::test]
+    fn presence_reverses_continuously_across_different_timing_policies(cx: &mut TestAppContext) {
+        let fixture = PresenceFixture::with_policies(
+            cx,
+            true,
+            Transition::new(Duration::from_millis(100)).ease(|t| t * t),
+            Transition::new(Duration::from_millis(200)).ease(|t| 1. - (1. - t).powi(3)),
+        );
+        cx.executor().advance_clock(Duration::from_millis(50));
+        let entering = fixture.render(cx, true);
+        assert!((entering.progress - 0.25).abs() < 1e-6);
+        let exiting = fixture.render(cx, false);
+        assert_eq!(exiting.progress, entering.progress);
+        assert!(exiting.should_render());
+
+        cx.executor().advance_clock(Duration::from_millis(25));
+        let exiting = fixture.render(cx, false);
+        assert!((exiting.progress - 0.03125).abs() < 1e-6);
+        let reentering = fixture.render(cx, true);
+        assert_eq!(reentering.progress, exiting.progress);
+
+        cx.executor().advance_clock(Duration::from_millis(100));
+        assert_eq!(fixture.render(cx, true).phase, PresencePhase::Present);
+        fixture.render(cx, false);
+        cx.executor().advance_clock(Duration::from_millis(50));
+        assert!((fixture.render(cx, false).progress - 0.421875).abs() < 1e-6);
+        cx.executor().advance_clock(Duration::from_millis(150));
+        assert_eq!(fixture.render(cx, false).phase, PresencePhase::Absent);
+    }
+
+    #[gpui::test]
+    fn presence_initial_absence_does_not_mount_or_request_frames(cx: &mut TestAppContext) {
+        let fixture = PresenceFixture::open(cx, false);
+        let absent = fixture.render(cx, false);
+        assert_eq!(absent.phase, PresencePhase::Absent);
+        assert!(!absent.should_render());
+        assert_eq!(
+            fixture
+                .window
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap(),
+            0
+        );
+        assert_eq!(fixture.render(cx, true).phase, PresencePhase::Entering);
+        cx.executor().advance_clock(Duration::from_millis(50));
+        assert_eq!(fixture.render(cx, true).progress, 0.5);
     }
 
     #[gpui::test]

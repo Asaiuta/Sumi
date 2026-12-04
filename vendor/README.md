@@ -7,6 +7,13 @@ sources needed for offline builds at stable paths. The original publication
 manifests are immutable baselines; [patches.json](./patches.json) records each
 archive URL/checksum and the exact modified, added and omitted files with hashes.
 
+`gpui-base` presence sampling shares the existing target-transition timing and
+reversal algorithm. It retains the outgoing timing policy until sampling the
+current value, then adopts the new policy, so different entry/exit curves do not
+jump on reversal. Initially absent surfaces stay absent without frame requests;
+reduced motion still resolves presence immediately. Tests cover mount/unmount,
+reentry, asymmetric repeated reversal, initial absence and reduced motion.
+
 | Package | Source and local purpose |
 | --- | --- |
 | `gpui-base` 0.9.1 | Longbridge `gpui-kit`, commit `39ab849a93b5f15507b969164d49891db8d5b470`, `crates/base`; input lifecycle, slider terminal events and anchored geometry described below. |
@@ -63,6 +70,10 @@ This directory contains the complete crates.io publication of `gpui-base` 0.9.1,
 - License: [Apache-2.0](./gpui-base/LICENSE-APACHE), copyright 2024–2026 Longbridge. The publication contains no separate NOTICE file. Modified source files carry local change notices.
 
 The package was provisioned from the verified archive, with path validation and no registry writes. All original publication files are retained. Cargo's installation-only `.cargo-ok` marker is not part of the archive and is not vendored. The normalized `Cargo.toml` is retained: it has no external relative path/workspace dependency or build script. `Cargo.toml.orig` is provenance only and must not replace it.
+
+`gpui-base/src/dialog.rs` owns full-viewport backdrop hit testing and dismissal.
+The desktop's shared `Presentation::dialog` selects the hit-test policy that
+preserves native window dragging.
 
 ## Local changes (2026-11-17)
 

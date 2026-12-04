@@ -9,8 +9,11 @@
       "source_manifest_sha256": "9083bbabed452e9bf8357a70e1121163945cb77ed44c72cdd930eb62acc8b177",
       "changes": {
         "modified": {
+          "src/dialog.rs": "1d4fe434cc073baf4c9201151200f5c83c45d4e7117bc36b5b49acf8b7ce1ad1",
           "src/input/base/blink_cursor.rs": "8cbcfd1e574c5fab0b0cff207f6210ec2ef0642d61634a96713012bbbcc829b0",
           "src/input/base/state.rs": "381ecdf6a39c778ab5c96792c5ce171519e578d1af3fda65a01af7284649135a",
+          "src/motion.rs": "baef051fd74fe519c24df6eff04dc556922f7ac45196e259152a258c142b6882",
+          "src/motion/presence.rs": "fd6c1cc887197ad5c3eb540e86db298b4a0b25a611291f4a402eedb47ffe1314",
           "src/popup.rs": "01d29ee59823c7cc6ee7c5b66985fb2abbaaa9ae77f01a91203eb67807779ca9",
           "src/positioner.rs": "ee547fd78acb931d4942c8bf9a399644d13ba942149b6d63bb7f2b202acda56d",
           "src/slider.rs": "0a599481fb07f964d313f14b61a8781de3c95e7783c118f8f0df9fda2039f12d",
@@ -32,15 +35,16 @@
           "src/app.rs": "eb993e1fafb98f988b630633f140e507392eba2d566db84fb441b5169655f98d",
           "src/app/test_context.rs": "e40f65410509020b5756b6c6bccbaf7ddcd705c97951d16911b93af00544725b",
           "src/assets.rs": "f10889bb872ad7c69ae7e8f3fadd75bd1c10e1618573815e49fb89bbaf610889",
+          "src/elements/div.rs": "93208e9253bc9385b98163914b8f5a33cc162605800a31571d7394250ef148d5",
           "src/platform.rs": "ec6d2990bfa6bb24a487ea33ec5d86a7197e12dd160bbcdf5394fed6f55efe2e",
           "src/platform/threaded_dispatcher.rs": "ff25cc73c63527e943fdb1f4d03e6a5288ed07b53d32ab25e77956e5709aa392",
           "src/profiler.rs": "3871b01e23506da5fa5cb2ce5d8aa92ba180f68f6ccb05afff89875ab9fb87ed",
           "src/profiler/hang.rs": "f007810cc12aec85535b82879a4fa0444bfae0fef3a2fa1b189ea475c2396b15",
           "src/profiler/journal.rs": "11192e57e3469f70d85ffc9d7bc8c35ce4a6f6f8ae40ae95d678dc7b2b420c72",
-          "src/window.rs": "eab64728f1d1085e2de2122dde1a760fb51c1afed0b3b4bb00981887e6e3f733"
+          "src/window.rs": "414a3e7ea9e02442409cb1e53c89ce96b53efef1270c61cf572c2bae1206371f"
         },
         "added": {
-          "README.sumi.md": "5d932e7a6a0021d3fdf990a73a2976a26f9ebd96c53001ccae3708fb51aad9b9"
+          "README.sumi.md": "0da010e379824986048886272abefc7cf9c0836ad89b839ed154a5d9f7b77dda"
         },
         "removed": [
           "Cargo.lock",
@@ -158,14 +162,14 @@
           "src/directx_atlas.rs": "7da56fd60e9f6689adc4682431e9586d0fb65c8dcac161b1944a981da2e5825a",
           "src/directx_renderer.rs": "9d55cee58f141685195393db93847cb158ecec119cceaa248c67db09abca09d5",
           "src/dispatcher.rs": "b76e5383643061a8ed4cde8a3ded13d81adcb7ca2fdb32a65b64b606edcef37c",
-          "src/events.rs": "5fad3158e0879d9236c6155a86c383e9658d0fecff1ce6c115fb29c234a06da1",
+          "src/events.rs": "1dca5d52c490133868bb9984bb3da2b20ece9d0a9f65b51ab983a2baa8863522",
           "src/gpui_windows.rs": "d2f8baffa0296f021d39ab2650e8e2677ab6ad57e603186af7e92f259f9e9e09",
           "src/platform.rs": "0ed2a310c498de4d9f2ed7d8296a98b0412ec7569ed04307d798388795ba2713",
           "src/shaders.hlsl": "6ccb6060b5f0a1bed822e946301c59835e1883dc0adc1de04a8d64298e588589",
           "src/window.rs": "556b25993444d67e7d99ae97d524fb80e4e2b0fa51836c327cf7f4094f73187f"
         },
         "added": {
-          "README.sumi.md": "f06ad243c9aa0e76e81dc2b7fd40d7a392d69a0ea6fe1bd01c6987420c16456b",
+          "README.sumi.md": "1fb2b01887838aa7da8189245286f9558dc9d61ef646c8760956c66eb3d83692",
           "src/directx_atlas/tests/blur.rs": "7472f322321e6d6f8acc107233a9ee54bf57531f998e2f13fb3de81948108c26",
           "src/directx_atlas/tests/mask.rs": "b4dae4ab46cf87357cf0b467fba69c143494b46d77b4b1352f21f3ce7338f728",
           "src/directx_blur.rs": "759e3b736a85b843885134399216fc6543bd915aed01733bb8ece46a849004e4",

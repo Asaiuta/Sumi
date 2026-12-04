@@ -23,6 +23,10 @@ The local test-support patch keeps `VisualTestContext` values owned by their
 static lifetime. System-window tab groups use ordered IDs for next/previous
 navigation and merge order.
 
+The modal backdrop can block client pointer and scroll input while retaining
+native window drag regions. The window-control hit test looks through that
+backdrop for drag regions and still respects ordinary blocking controls.
+
 The in-tree threaded, Windows, Apple and Linux dispatchers finalize task
 polls with an unwind-safe guard. Nested task polls restore the enclosing task
 when they return or unwind. The Apple and Linux crate snapshots are vendored

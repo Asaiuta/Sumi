@@ -745,6 +745,7 @@ pub(crate) struct CursorStyleRequest {
 pub(crate) struct HitTest {
     pub(crate) ids: SmallVec<[HitboxId; 8]>,
     pub(crate) hover_hitbox_count: usize,
+    window_drag_through: bool,
 }
 
 /// A type of window control area that corresponds to the platform window.
@@ -915,6 +916,10 @@ pub enum HitboxBehavior {
     /// inconsistent UI where clicks and moves interact with elements that are not considered to
     /// be hovered.
     BlockMouse,
+
+    /// Blocks client mouse input like [`Self::BlockMouse`] while preserving
+    /// the platform's native window drag areas underneath it.
+    BlockMouseExceptWindowDrag,
 
     /// All hitboxes behind this hitbox will have `hitbox.is_hovered() == false`, even when
     /// `hitbox.should_handle_scroll() == true`. Typically for elements this causes all mouse
@@ -1167,6 +1172,10 @@ impl Frame {
     }
 
     pub(crate) fn hit_test(&self, position: Point<Pixels>) -> HitTest {
+        self.hit_test_with_window_drag(position, false)
+    }
+
+    fn hit_test_with_window_drag(&self, position: Point<Pixels>, window_drag: bool) -> HitTest {
         let mut set_hover_hitbox_count = false;
         let mut hit_test = HitTest::default();
         for hitbox in self.hitboxes.iter().rev() {
@@ -1182,12 +1191,39 @@ impl Frame {
                 if hitbox.behavior == HitboxBehavior::BlockMouse {
                     break;
                 }
+                if hitbox.behavior == HitboxBehavior::BlockMouseExceptWindowDrag && !window_drag {
+                    hit_test.window_drag_through = true;
+                    break;
+                }
             }
         }
         if !set_hover_hitbox_count {
             hit_test.hover_hitbox_count = hit_test.ids.len();
         }
         hit_test
+    }
+
+    fn window_control_at(
+        &self,
+        position: Point<Pixels>,
+        hit_test: &HitTest,
+    ) -> Option<WindowControlArea> {
+        if let Some((area, _)) = self
+            .window_control_hitboxes
+            .iter()
+            .find(|(_, hitbox)| hit_test.ids.contains(&hitbox.id))
+        {
+            return Some(*area);
+        }
+        if hit_test.window_drag_through {
+            let drag_hits = self.hit_test_with_window_drag(position, true);
+            if self.window_control_hitboxes.iter().any(|(area, hitbox)| {
+                *area == WindowControlArea::Drag && drag_hits.ids.contains(&hitbox.id)
+            }) {
+                return Some(WindowControlArea::Drag);
+            }
+        }
+        None
     }
 
     pub(crate) fn focus_path(&self) -> SmallVec<[FocusId; 8]> {
@@ -2255,12 +2291,9 @@ impl Window {
             Box::new(move || {
                 handle
                     .update(&mut cx, |_, window, _cx| {
-                        for (area, hitbox) in &window.rendered_frame.window_control_hitboxes {
-                            if window.mouse_hit_test.ids.contains(&hitbox.id) {
-                                return Some(*area);
-                            }
-                        }
-                        None
+                        window
+                            .rendered_frame
+                            .window_control_at(window.mouse_position(), &window.mouse_hit_test)
                     })
                     .with_context(|| {
                         format!(
