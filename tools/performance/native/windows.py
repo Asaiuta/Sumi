@@ -359,12 +359,46 @@ class NativeWindow:
     def click(self, x, y):
         scale = user.GetDpiForWindow(self.hwnd) / 96
         x, y = round(x * scale), round(y * scale)
-        packed = (y << 16) | (x & 65535)
+        packed = self._packed_position(x, y)
         win32gui.PostMessage(self.hwnd, win32con.WM_MOUSEMOVE, 0, packed)
         start = time.perf_counter_ns()
         win32gui.PostMessage(self.hwnd, win32con.WM_LBUTTONDOWN, 1, packed)
         win32gui.PostMessage(self.hwnd, win32con.WM_LBUTTONUP, 0, packed)
         return start, time.perf_counter_ns()
+
+    @staticmethod
+    def _packed_position(x, y):
+        return ((y & 65535) << 16) | (x & 65535)
+
+    def move_pointer(self, x, y, *, left_down=False):
+        scale = user.GetDpiForWindow(self.hwnd) / 96
+        x, y = round(x * scale), round(y * scale)
+        win32gui.PostMessage(
+            self.hwnd,
+            win32con.WM_MOUSEMOVE,
+            win32con.MK_LBUTTON if left_down else 0,
+            self._packed_position(x, y),
+        )
+
+    def pointer_down(self, x, y):
+        scale = user.GetDpiForWindow(self.hwnd) / 96
+        x, y = round(x * scale), round(y * scale)
+        win32gui.PostMessage(
+            self.hwnd,
+            win32con.WM_LBUTTONDOWN,
+            win32con.MK_LBUTTON,
+            self._packed_position(x, y),
+        )
+
+    def pointer_up(self, x, y):
+        scale = user.GetDpiForWindow(self.hwnd) / 96
+        x, y = round(x * scale), round(y * scale)
+        win32gui.PostMessage(
+            self.hwnd,
+            win32con.WM_LBUTTONUP,
+            0,
+            self._packed_position(x, y),
+        )
 
     def key(self, key):
         win32gui.PostMessage(self.hwnd, win32con.WM_KEYDOWN, key, 0)

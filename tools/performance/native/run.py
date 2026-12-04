@@ -459,7 +459,7 @@ def run_audio(args, report, binary, presentmon):
         results["final_diagnostics"] = endpoint.command("diagnostics")
     finally:
         if app:
-            app.close(window.close if window else None)
+            app.close(lambda: endpoint.command("quit"))
             results["app_exit"] = app.exit
         if endpoint:
             endpoint.close()
