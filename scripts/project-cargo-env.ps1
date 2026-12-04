@@ -78,6 +78,53 @@ function Resolve-ProjectCargoTargetDir {
     return Assert-ProjectBuildPath -Path $resolvedPath -RepositoryRoot $cacheRoot
 }
 
+function Resolve-ProjectCargoHome {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$CacheRoot
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($env:CARGO_HOME)) {
+        return [IO.Path]::GetFullPath($env:CARGO_HOME)
+    }
+
+    $globalCargoHome = 'D:\Rust\.cargo'
+    if (Test-Path -LiteralPath $globalCargoHome) {
+        return $globalCargoHome
+    }
+
+    $defaultCargoHome = Join-Path $HOME '.cargo'
+    if ([IO.Path]::GetPathRoot($defaultCargoHome) -ieq [IO.Path]::GetPathRoot($CacheRoot)) {
+        return [IO.Path]::GetFullPath($defaultCargoHome)
+    }
+
+    return [IO.Path]::GetFullPath((Join-Path $CacheRoot '.tmp/cargo-home'))
+}
+
+function Resolve-ProjectSccacheDir {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$CargoHome,
+
+        [Parameter(Mandatory = $true)]
+        [string]$CacheRoot
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($env:SCCACHE_DIR)) {
+        return [IO.Path]::GetFullPath($env:SCCACHE_DIR)
+    }
+
+    $cargoRoot = Split-Path $CargoHome -Parent
+    if (-not [string]::IsNullOrWhiteSpace($cargoRoot) -and
+        [IO.Path]::GetPathRoot($cargoRoot) -ieq [IO.Path]::GetPathRoot($CacheRoot)) {
+        return [IO.Path]::GetFullPath((Join-Path $cargoRoot '.sccache'))
+    }
+
+    return [IO.Path]::GetFullPath((Join-Path $CacheRoot '.tmp/sccache'))
+}
+
 function Set-ProjectCargoEnvironment {
     [CmdletBinding()]
     param(
@@ -85,7 +132,7 @@ function Set-ProjectCargoEnvironment {
         [string]$RepositoryRoot
     )
 
-    $names = @('CARGO_HOME', 'CARGO_TARGET_DIR', 'TEMP', 'TMP')
+    $names = @('CARGO_HOME', 'CARGO_TARGET_DIR', 'TEMP', 'TMP', 'RUSTC_WRAPPER', 'SCCACHE_DIR', 'SCCACHE_CACHE_SIZE')
     $previous = @{}
     foreach ($name in $names) {
         $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
@@ -93,7 +140,7 @@ function Set-ProjectCargoEnvironment {
 
     $root = [IO.Path]::GetFullPath($RepositoryRoot)
     $cacheRoot = Get-ProjectCargoCacheRoot -RepositoryRoot $root
-    $cargoHome = Join-Path $cacheRoot '.tmp/cargo-home'
+    $cargoHome = Resolve-ProjectCargoHome -CacheRoot $cacheRoot
     $cargoTemp = Join-Path $cacheRoot '.tmp/cargo-temp'
     $targetDir = if ([string]::IsNullOrWhiteSpace($env:CARGO_TARGET_DIR)) {
         Join-Path $cacheRoot 'target'
@@ -106,6 +153,19 @@ function Set-ProjectCargoEnvironment {
     $env:CARGO_TARGET_DIR = $targetDir
     $env:TEMP = $cargoTemp
     $env:TMP = $cargoTemp
+
+    if ([string]::IsNullOrWhiteSpace($env:RUSTC_WRAPPER)) {
+        $sccache = Get-Command sccache -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -ne $sccache) {
+            $sccacheDir = Resolve-ProjectSccacheDir -CargoHome $cargoHome -CacheRoot $cacheRoot
+            New-Item -ItemType Directory -Path $sccacheDir -Force | Out-Null
+            $env:RUSTC_WRAPPER = $sccache.Source
+            $env:SCCACHE_DIR = $sccacheDir
+            if ([string]::IsNullOrWhiteSpace($env:SCCACHE_CACHE_SIZE)) {
+                $env:SCCACHE_CACHE_SIZE = '16G'
+            }
+        }
+    }
 
     return $previous
 }

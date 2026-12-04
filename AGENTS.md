@@ -28,12 +28,9 @@ Managed by mini-trellis. Edits outside this block are preserved.
 
 ## Development tools and Rust build cache
 
-- 必要的编程工具、语言工具链和 Codex 记忆可以位于其他盘；使用这些工具不等于把项目构建缓存移出仓库。
-- Rust 编译缓存和产物必须保留在 `D:\AI\AudioPlayer` 内，包括 `target/`、Cargo home、自定义 `CARGO_TARGET_DIR`，以及 Rust 构建和测试使用的临时目录。不得因磁盘不足将这些目录改到其他盘。
-- Rust 构建和测试需要临时目录时，通过仓库脚本使用进程级路径，不修改全局环境变量。
-- 空间不足时，只核对仓库内有明确归属的可再生产物，并保留其他并行会话的数据。无法在仓库内继续时，说明阻塞，不得迁移 Rust 编译缓存。
-- 为当前任务创建的独立构建目录，应在测试或验收完成后清理，不长期保留。清理前核对目录归属，不删除共享 `target/` 或其他并行会话仍在使用的数据。
-- 同一 Git 仓库的主 checkout 与 linked worktree 共用主 checkout 下的 `target/`，使用 `scripts/cargo.ps1` 执行所有手动 Cargo 命令，避免 Cargo home 路径不同导致依赖源码路径和指纹切换。
-- 项目 Cargo home 和临时目录由仓库脚本设置到主 checkout 的 `.tmp/cargo-home` 和 `.tmp/cargo-temp`，不要直接运行 Cargo 绕过包装脚本。
-- 自定义 target 目录必须位于仓库内。CPU 特定的构建变体继续使用独立子目录，避免复用不兼容的编译产物。
-- `.tmp/cargo-home` 是新的仓库本地缓存。需要私有 registry 配置或凭据时，在该目录中配置。
+- 必要的编程工具、语言工具链、共享 `CARGO_HOME`（`D:\Rust\.cargo`）和 `sccache` 缓存（`D:\Rust\.sccache`）可位于主仓库外但须保留在非系统盘（`D:` 盘）；`target/`、自定义 `CARGO_TARGET_DIR` 与 Rust 临时目录（`.tmp/cargo-temp`）必须保留在 `D:\AI\AudioPlayer` 内，不得因磁盘不足迁移到系统盘或其他盘。
+- Rust 构建和测试需要临时目录时，通过仓库脚本使用进程级路径（`.tmp/cargo-temp`），不修改全局环境变量。
+- 空间不足时，优先使用 `scripts/prune-cargo-cache.ps1` 按 crate 保留最新增量会话并清理过期任务构建目录，保留其他并行会话仍在使用的数据。无法在仓库内继续时，说明阻塞，不得迁移 `target/`。
+- 为当前任务创建的独立构建目录（如独立的 `--target-dir`），应在测试或验收完成后清理，不长期保留。清理前核对目录归属，不删除共享 `target/` 或其他并行会话仍在使用的数据。
+- 同一 Git 仓库的主 checkout 与 linked worktree 共用主 checkout 下的 `target/` 与统一的 `D:\Rust\.cargo`。`scripts/cargo.ps1` 优先继承调用进程已设置的 `CARGO_HOME`，未设置时由脚本解析并优先使用 `D:\Rust\.cargo`；所有 checkout 的 Cargo 调用必须解析到同一 `CARGO_HOME`。主 checkout 下直接运行 `cargo` 时，shell 的 `CARGO_HOME` 也须指向该共享目录；在 linked worktree 中或需要隔离 `TEMP`/启用 `sccache` 时使用包装脚本。
+- 可通过 `scripts/prune-cargo-cache.ps1` 定期裁剪过期 `target/*/incremental` 与临时构建目录；需要私有 registry 配置或凭据时，在 `D:\Rust\.cargo` 中配置。

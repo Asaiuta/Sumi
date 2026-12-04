@@ -1,6 +1,6 @@
 # 测试运行说明
 
-从仓库根目录执行。所有手动 Cargo 命令使用 `scripts/cargo.ps1`；构建缓存和临时目录由该脚本保留在仓库内。普通测试不执行 `#[ignore]` 的设备、外部夹具和性能验收。按下面的具体入口选择验收，避免一次运行全部忽略测试。
+从仓库根目录执行。推荐通过 `scripts/cargo.ps1` 运行测试（负责共享主仓库 `target/`、进程级 `.tmp/cargo-temp` 与 `sccache`），并与主仓库直接 `cargo` 统一共用 `D:\Rust\.cargo`。可用 `scripts/prune-cargo-cache.ps1` 定期清理过期增量缓存。普通测试不执行 `#[ignore]` 的设备、外部夹具和性能验收。按下面的具体入口选择验收，避免一次运行全部忽略测试。
 
 独立构建目录在验证后的清理要求见 [仓库构建缓存约定](../AGENTS.md#development-tools-and-rust-build-cache)。
 
