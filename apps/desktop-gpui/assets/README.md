@@ -23,6 +23,26 @@ Lucide's ISC license and applicable notices are included in `licenses/`.
 `node_modules/@iconify-json/lucide/icons.json`; viewBox, path and stroke attributes
 are preserved. These use the same Lucide ISC license above.
 
+`icons/next/thumbs-up.svg` was copied byte-for-byte from the cached
+`gpui-kit-assets` 0.9.1 Lucide asset on 2026-12-04 for comment likes. It uses the
+same Lucide ISC license above.
+
+`icons/next/clipboard-paste.svg` was copied byte-for-byte from the cached
+`gpui-kit-assets` 0.9.1 Lucide asset on 2026-12-04 for the search input menu. It
+uses the same Lucide ISC license above.
+
+`icons/next/eye-off.svg` was copied from the Lucide `eye-off` body in the
+reference checkout on 2026-12-04 for sidebar hide actions. It uses the same
+Lucide ISC license above.
+
+`icons/next/eye.svg`, `grip-vertical.svg` and `type.svg` use the corresponding
+Lucide bodies from the same reference checkout for sidebar customization.
+Their viewBox, paths and stroke attributes are preserved under the same license.
+
+`icons/next/type-off.svg` preserves the geometry of `src/assets/icons/type-off.svg`
+at SPlayer-Next revision `a8716df8` for the sidebar group-name disabled state.
+It uses the upstream application license listed above.
+
 `icons/next/clock.svg` uses the geometry in installed 1.2.0 renderer module
 `clock-_4eD7DPU.js` for the statistics duration card. The historical filenames
 `user.svg` and `user-round.svg` are reversed relative to Lucide's component
