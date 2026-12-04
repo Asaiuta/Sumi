@@ -38,10 +38,13 @@
         "QQ artist query for 周杰伦 returns provider business error 2001; 陈奕迅 returns 10 matched results",
         "QQ/KG account flows, playback metadata handoff, and actual playback/download acceptance",
         "paired album, artist and playlist search visuals, motion and actual IME acceptance",
-        "complete result menus and feedback states",
+        "song-menu actions beyond accepted opening, provider gates, More submenu and Copy title; plugin contributions require the pending plugin host",
         "theme, DPI and physical-input acceptance"
       ],
       "implemented_behaviors": [
+        "song-row context menus reuse shared track actions and preserve provider-specific same-name search",
+        "search input Copy, Paste and Paste and search actions",
+        "2026-12-04 offline native checks: NCM/QQ/Kugou menu opening, playlist capability gates, More and Copy title (12/12); input selection-preserving Copy/Paste/Paste and search (10/10); context-menu-acceptance-20261204/README.md retains candidate identities and limitations",
         "bounded persistent search history",
         "delete entry and clear with focus restoration",
         "independent hotword/suggestion/result request lanes",
@@ -98,6 +101,7 @@
       "implemented_behaviors": [
         "06:00 rollover, per-account 14-day bounded archives, history and refresh",
         "shared online rows, menus, selection and batch actions with lazy queue playback",
+        "daily song menu includes provider-aware same-name search, comments and quality-specific download actions",
         "distinct login, loading, empty and failure states; old-account rejection"
       ]
     },
@@ -273,7 +277,8 @@
         "separate membership removal, library removal and confirmed file deletion",
         "incremental scan refresh with terminal task evidence",
         "task-control paired screenshots and narrow-window toolbar capture",
-        "song-row artwork/title/artist header, supported action icons/grouping, selected-track search/comments and page-level batch entry (bounded candidate evidence; final gate open)"
+        "song-row artwork/title/artist header, supported action icons/grouping, selected-track search/comments and page-level batch entry (bounded candidate evidence; final gate open)",
+        "shared Windows Copy file action resolves verified local and completed-download paths across list, player and daily-menu callers"
       ],
       "organization_evidence": ".trellis/research/11-12-library-playlist-batch-sort/research/completion-20261120.md",
       "row_menu_reopening_evidence": ".trellis/research/11-12-library-playlist-batch-sort/research/row-menu-reopen-20261128/README.md"
@@ -347,13 +352,18 @@
       "behavior": "partial",
       "evidence": ".trellis/research/11-12-player-entry-actions/research/installed-reference-paired-acceptance-20261120.md",
       "implemented_behaviors": [
+        "header global-search launcher opens search on right click",
+        "sidebar navigation, playlist and blank-area context menus support scoped Hide and Customize; Customize locates Appearance settings and its Configure button opens the settings-owned editor",
+        "sidebar editor supports navigation groups, names and name visibility, native item/group/playlist drag ordering, visibility, divider switches and draft save/cancel/confirmed reset; 17 native assertions accepted on candidate 7f112ba1 in context-menu-acceptance-20261204/README.md",
+        "2026-12-04 follow-up aligns group input height/font, initial focus and placeholder numbering; shared modal motion and local group/playlist reorder regressions are recorded separately in modal-motion-20261204/README.md; ordinary release 523012d23f14 passes initial focus/save and 19 bounded modal sequences",
         "header recognition entry opens the GPUI song-recognition dialog with system/microphone selection",
         "Rust capture, Shazam signature matching, NCM mapping and result/error/cancel UI are implemented",
         "native loopback capture matched Aimer - Brave Shine to NCM track ncm:32358691; result search opened the expected NCM query",
         "paired installed SPlayer-Next 1.2.0 recognition capture/result and microphone selection at 1280x800/96 DPI"
       ],
       "remaining": [
-        "NCM result playback could not resolve a URL in the isolated no-account profile"
+        "NCM result playback could not resolve a URL in the isolated no-account profile",
+        "sidebar online/subscribed playlist ordering runtime acceptance, dark theme, other DPI, physical input and complete visual/motion parity remain open"
       ]
     },
     {
@@ -365,9 +375,13 @@
       "implemented_behaviors": [
         "shared current-track menu supports playlist, comments, same-title search, copy/share, file clipboard/path actions and confirmed file deletion; more-actions submenu supports pointer and keyboard navigation",
         "native full-player comments panel rendered populated Netease hot/latest comments and exposed Netease/QQ Music/Kugou source choices",
-        "paired installed SPlayer-Next comments initial page and NCM/QM/KG source menu at 1280x800/96 DPI"
+        "bar-style tabs share controls::BarTabs across comments, favorites, downloads, artist detail and search categories; comments source selection remains a 112px SelectField; small SCard geometry, source abbreviations and thumbs-up styling were corrected against the installed reference",
+        "paired installed SPlayer-Next comments initial page and NCM/QM/KG source menu at 1280x800/96 DPI",
+        "300ms/80px player-bar presence uses installed 1.2.0 entry cubic-bezier(0,0,0.2,1) and exit cubic-bezier(0.4,0,1,1); shared Presence reuses transition timing/reversal and does not mount initially absent surfaces",
+        "release 20261204-03 ordinary/reduced-motion local playback, retained stopped track, full-player return and desktop-lyric lifecycle checks passed 5/5 each at 1280x800/96DPI/light; exit/reentry/rapid reversal separately captured using an offline probe-only presentation fixture: .trellis/research/11-12-splayer-next-parity-closure/research/player-presence-20261204/README.md"
       ],
       "remaining": [
+        "post-change populated comments screenshot paired against installed SPlayer-Next; current offline fresh-profile capture verifies the 24x3px bar indicator and normal exit only",
         "native pagination, retry, like and alternate-provider selection",
         "NCM-track native menu input and playlist Picker/shared-menu acceptance; local-track menu and more-actions pointer opening captured on an isolated desktop"
       ]
@@ -446,6 +460,7 @@
         "ETW frame-time and GPU acceptance (PresentMon access denied)",
         "local add-to-playlist submission and picker z-order above the fullscreen overlay passed on an isolated desktop; NCM submission and paired reference capture remain open",
         "comments pagination, retry, like interaction, focus and scrolling need native runtime evidence; the initial comments geometry and 1280x800/96-DPI paired view are captured",
+        "populated post-change paired comment-card screenshots against installed SPlayer-Next remain pending; the 2026-12-04 isolated offline capture verifies dialog/control layout only",
         "recognition matched Aimer - Brave Shine to ncm:32358691 with installed SPlayer-Next paired 1280x800/96-DPI capture; no-account NCM playback remains unverified"
       ],
       "evidence": ".trellis/research/11-12-native-spectrum-visual/research"
@@ -512,7 +527,8 @@
         "physical move and horizontal resize with 400..10000 width bounds",
         "layout-derived unlock hit target after resize",
         "coalesced window placement, no-drift close/reopen and screen confinement",
-        "font-dependent fixed height and normal auxiliary-window lifecycle"
+        "font-dependent fixed height and normal auxiliary-window lifecycle",
+        "installed SPlayer-Next 1.2.0 root reports background-color 0.2s, animation none, opacity 1 and transform none; no custom whole-window enter/exit effect was established, and physical DWM effects remain unverified; release 20261204-03 creates/destroys one owned lyric window in ordinary and reduced-motion modes: .trellis/research/11-12-splayer-next-parity-closure/research/player-presence-20261204/README.md"
       ]
     },
     {
@@ -559,7 +575,8 @@
         "confirmed audio and online snapshots with busy disabling and failure retention",
         "single-field audio revision commits and exclusive-mode confirmation",
         "ordered single-field online preference changes for playback quality, trial playback, listening reports and cache",
-        "SPlayer-Next a8716df8 existing-category audit: 118 read-only destinations with group reasons and searchable availability",
+        "grouped read-only settings remain searchable by availability; sidebar customization opens the shared settings-owned native editor",
+        "separate persisted playback scope for search-result double-click and song-row play buttons; list scope starts at the selected track in the loaded ordering",
         "Beta controls for playback bar lyric mode, NetEase preferred quality, full-player source label and estimated lyric highlights, Windows display request during playback, NetEase scrobbling, in-page filter shortcut and WebDAV connection tests before saving",
         "actual output devices, normalization and preload apply status",
         "250ms settings navigation color transitions",
@@ -610,7 +627,11 @@
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
-      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "evidence": ".trellis/research/11-12-splayer-next-parity-closure/research/modal-motion-20261204/README.md",
+      "implemented_behaviors": [
+        "login and nested Cookie input use shared Presentation surface, scale and exit lifetime; separate fade/direct-mount implementations removed",
+        "ordinary release 523012d23f14 captured offline login and Cookie open/close/reopen at 1280x800, 96 DPI, light; application exited naturally with code 0"
+      ],
       "remaining": [
         "complete form/overlay motion and input matrix",
         "paired responsive final acceptance"
@@ -621,10 +642,17 @@
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
-      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "evidence": ".trellis/research/11-12-splayer-next-parity-closure/research/modal-motion-20261204/README.md",
+      "implemented_behaviors": [
+        "29 Presentation sampling sites audited; common dialog surface and backdrop construction own shared motion while callers retain content, placement and decisions",
+        "sidebar, search, recognition, comments and music roots content use the same sampled scale as the frame; search height measurement and tab indicator interpolation retain logical coordinates",
+        "cloud matching separates open intent from retained exit content; close invalidates requests and blocks further actions, while account/route handoff removes the old surface immediately",
+        "probe 28d60a0f0727: eight dialog types, 27 valid sampled sequences and 13 distinct interaction assertions; ordinary release 523012d23f14: six types, 19 sequences, initial input focus/save and natural exit 0; neither is a complete state matrix"
+      ],
       "remaining": [
         "complete form/overlay motion and input matrix",
-        "paired responsive final acceptance"
+        "paired responsive final acceptance",
+        "live cloud matching, online description data, populated comment/reply/image lists, scanning states, complete theme/DPI/reduced-motion/IME and physical-input acceptance"
       ]
     },
     {
