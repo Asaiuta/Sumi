@@ -355,8 +355,15 @@ impl Tracks {
             if this.selection.active {
                 this.selection.toggle_visible(key);
                 cx.notify();
-            } else {
-                this.play(index);
+            } else if let Some(scope) = this.client.row_play_scope(current, cx) {
+                match scope {
+                    crate::preferences::PlayScope::Track => {
+                        this.client.send(Command::PlayMediaNow(
+                            this.snapshot.catalog.library.tracks[index].media_id.clone(),
+                        ))
+                    }
+                    crate::preferences::PlayScope::List => this.play(index),
+                }
             }
         });
         Some(

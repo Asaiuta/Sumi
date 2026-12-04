@@ -121,19 +121,21 @@ fn resolve_inputs(
 ) -> Result<Vec<QueueEntryInput>, AppError> {
     sources
         .iter()
-        .map(|source| {
-            let resolved = source_access::resolve_media_source(
-                &state.app_db,
-                &source.path,
-                source.source_key.as_deref(),
-            )?;
-            let selection = resolved.source_key.map_or(
-                QueueSourceSelection::Public,
-                QueueSourceSelection::WebDavExplicit,
-            );
-            Ok(QueueEntryInput::path(resolved.path, selection))
-        })
+        .map(|source| resolve_input(state, source))
         .collect()
+}
+
+fn resolve_input(state: &AppState, source: &QueueSource) -> Result<QueueEntryInput, AppError> {
+    let resolved = source_access::resolve_media_source(
+        &state.app_db,
+        &source.path,
+        source.source_key.as_deref(),
+    )?;
+    let selection = resolved.source_key.map_or(
+        QueueSourceSelection::Public,
+        QueueSourceSelection::WebDavExplicit,
+    );
+    Ok(QueueEntryInput::path(resolved.path, selection))
 }
 
 #[cfg(test)]
@@ -141,6 +143,59 @@ mod tests {
     use super::{QueueEntryRecord, QueueSource};
     use crate::app_database::QueueEntryStatus;
     use crate::application::AppError;
+
+    #[tokio::test]
+    async fn play_source_now_moves_existing_track_and_keeps_the_rest_of_the_queue() {
+        use crate::application::{
+            test_support::playback_test_state, test_support::write_wave, AppServices,
+        };
+        let (state, directory) = playback_test_state("single-track-playback");
+        let sources: Vec<_> = ["a.wav", "b.wav", "c.wav"]
+            .into_iter()
+            .map(|name| {
+                let path = directory.join(name);
+                write_wave(&path, 1);
+                QueueSource {
+                    path: path.to_string_lossy().into_owned(),
+                    source_key: None,
+                }
+            })
+            .collect();
+        let services = AppServices::from_state(&state);
+        let queue = services.queue();
+        queue
+            .replace_and_play(sources.clone(), 0)
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+        let before = state.app_db.list_queue_entries("active").unwrap();
+
+        for _ in 0..2 {
+            queue
+                .play_source_now(sources[2].clone())
+                .unwrap()
+                .result()
+                .await
+                .unwrap();
+            let after = state.app_db.list_queue_entries("active").unwrap();
+            assert_eq!(
+                after.iter().map(|entry| entry.entry_id).collect::<Vec<_>>(),
+                [before[0].entry_id, before[2].entry_id, before[1].entry_id],
+            );
+            assert_eq!(
+                state.player_shared.current_queue_entry_id(),
+                Some(before[2].entry_id)
+            );
+        }
+
+        drop((queue, services));
+        state.playback.jobs.drain().await.unwrap();
+        state.db_jobs.drain().await.unwrap();
+        state.control.drain().unwrap();
+        drop(state);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[tokio::test]
     async fn queue_entries_read_returns_the_committed_play_order() {

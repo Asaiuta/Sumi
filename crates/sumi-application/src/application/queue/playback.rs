@@ -29,6 +29,79 @@ fn validate_start_index(entry_count: usize, start_index: usize) -> Result<(), Ap
 }
 
 impl QueueService {
+    pub fn play_source_now(
+        &self,
+        source: QueueSource,
+    ) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        self.submit(move |state| {
+            let entry = super::resolve_input(state, &source)?;
+            Self::play_entry_now_on_control(state, entry)
+        })
+    }
+
+    pub(super) fn play_entry_now_on_control(
+        state: &Arc<AppState>,
+        entry: crate::app_database::QueueEntryInput,
+    ) -> Result<PlaybackSnapshot, AppError> {
+        super::cancel_pending_entry_before_queue_mutation(state, None)?;
+        let base = state.changes.snapshot().queue;
+        let result = state
+            .app_db
+            .insert_or_move_queue_entries_next_with_sources(
+                "active",
+                std::slice::from_ref(&entry),
+                true,
+            )?;
+        // A single matching cursor entry is left in place by the insert/move transaction.
+        let id = match result.entry_ids.first() {
+            Some(&id) => id,
+            None => state
+                .app_db
+                .get_queue_snapshot()?
+                .and_then(|snapshot| snapshot.current_entry_id)
+                .ok_or_else(|| AppError::NotFound("Queue cursor entry not found".into()))?,
+        };
+        let queued = (|| {
+            let mut queued = state
+                .app_db
+                .queue_entry_by_id("active", id)?
+                .ok_or_else(|| AppError::NotFound("Queue entry not found".into()))?;
+            if let Some(path) = entry.media_path().filter(|path| {
+                entry.online_track().is_some() && queued.source.path() != Some(*path)
+            }) {
+                if !state.app_db.refresh_queue_entry_source(
+                    "active",
+                    id,
+                    queued.source.path(),
+                    path,
+                )? {
+                    return Err(AppError::Conflict(
+                        "Queue entry changed before playback".into(),
+                    ));
+                }
+                queued.source.resolve_to(path.to_owned());
+            }
+            Ok(queued)
+        })();
+        super::queue_order_changed_for_entries(
+            state,
+            base,
+            &[id],
+            result.projection_requires_reload,
+        );
+        let queued = queued?;
+        if result.entry_ids.is_empty()
+            && state.player_shared.current_queue_entry_id() == Some(id)
+            && state.player_shared.track_identity().file_path.is_some()
+        {
+            return super::super::playback::apply_transport(
+                state,
+                super::super::playback::Transport::Play,
+            );
+        }
+        load::load_queue_entry_for_playback(state, queued, true).map(|(snapshot, _)| snapshot)
+    }
+
     pub fn replace_and_play(
         &self,
         sources: Vec<QueueSource>,

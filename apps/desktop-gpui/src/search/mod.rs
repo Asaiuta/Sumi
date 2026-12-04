@@ -24,6 +24,7 @@ use sumi_application::application::catalog::{
 pub struct SearchView {
     active: bool,
     client: Arc<Client>,
+    row_actions: Entity<crate::list_actions::ListActions>,
     input: Entity<InputState>,
     dialog_focus: FocusHandle,
     restore_focus: FocusRestore,
@@ -105,6 +106,7 @@ impl SearchView {
             crate::text_input::localized_state("search.search_songs_artists_or_albums", window, cx)
                 .context_menu(false)
         });
+        let row_actions = cx.new(|cx| crate::list_actions::ListActions::new(client.clone(), cx));
         let subscription =
             cx.subscribe_in(
                 &input,
@@ -137,6 +139,7 @@ impl SearchView {
         Self {
             active: false,
             client,
+            row_actions,
             input,
             dialog_focus: cx.focus_handle(),
             restore_focus: FocusRestore::default(),
@@ -365,26 +368,85 @@ impl SearchView {
         cx.emit(Navigate(Route::Search(keyword, kind, self.provider)));
         cx.notify();
     }
+    fn play_result(
+        &mut self,
+        index: usize,
+        id: sumi_application::TrackId,
+        button: bool,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::preferences::{PlayScope, Preferences};
+        let Some(CatalogEntry::Track(track)) = self.items.get(index) else {
+            return;
+        };
+        if track.id != id {
+            return;
+        }
+        let scope = if button {
+            let Some(scope) = self
+                .client
+                .row_play_scope(self.current_song == Some(id), cx)
+            else {
+                return;
+            };
+            scope
+        } else {
+            cx.global::<Preferences>().search_play_scope
+        };
+        let (tracks, start) = match scope {
+            PlayScope::Track => (vec![track.clone()], 0),
+            PlayScope::List => {
+                let start = self.items[..index]
+                    .iter()
+                    .filter(|item| matches!(item, CatalogEntry::Track(_)))
+                    .count();
+                let tracks = self
+                    .items
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        CatalogEntry::Track(track) => Some(track.clone()),
+                        CatalogEntry::Collection(_) => None,
+                    })
+                    .collect();
+                (tracks, start)
+            }
+        };
+        self.play_catalog(tracks, scope.action(start), cx);
+    }
+
+    fn play_catalog(
+        &mut self,
+        tracks: Vec<sumi_application::application::catalog::CatalogTrack>,
+        action: crate::online_playback::QueueAction,
+        cx: &mut Context<Self>,
+    ) {
+        if self.prepare.is_some() {
+            return;
+        }
+        self.prepare = crate::online_playback::queue_task(
+            self.client.clone(),
+            tracks,
+            None,
+            action,
+            cx,
+            |this, result, cx| {
+                this.prepare = None;
+                if let Err(error) = result {
+                    crate::feedback::show(crate::i18n::error(&error), true, cx);
+                }
+                cx.notify();
+            },
+        );
+    }
+
     fn pick_catalog(&mut self, entry: CatalogEntry, window: &mut Window, cx: &mut Context<Self>) {
         match entry {
             CatalogEntry::Track(track) => {
-                if self.prepare.is_some() {
-                    return;
-                }
                 self.close(window, cx);
-                self.prepare = crate::online_playback::queue_task(
-                    self.client.clone(),
+                self.play_catalog(
                     vec![track],
-                    None,
-                    crate::online_playback::QueueAction::Play(0),
+                    crate::online_playback::QueueAction::PlayNow,
                     cx,
-                    |this, result, cx| {
-                        this.prepare = None;
-                        if let Err(error) = result {
-                            crate::feedback::show(crate::i18n::error(&error), true, cx);
-                        }
-                        cx.notify();
-                    },
                 );
             }
             CatalogEntry::Collection(collection) => {

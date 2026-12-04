@@ -18,6 +18,25 @@ pub enum PlaylistLoadMode {
 }
 
 impl QueueService {
+    pub fn play_media_now(&self, id: String) -> Result<Ticket<PlaybackSnapshot>, AppError> {
+        self.submit(move |state| {
+            let (_, path) = state
+                .app_db
+                .source_paths_for_media_ids(&[id])?
+                .into_iter()
+                .next()
+                .ok_or_else(|| AppError::NotFound("Library track not found".into()))?;
+            let entry = super::resolve_input(
+                state,
+                &QueueSource {
+                    path,
+                    source_key: None,
+                },
+            )?;
+            Self::play_entry_now_on_control(state, entry)
+        })
+    }
+
     pub fn replace_from_media(
         &self,
         ids: Vec<String>,

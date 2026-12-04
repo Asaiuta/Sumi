@@ -61,6 +61,10 @@ preferences! {
     online_playlists: bool = false => Shell;
     sidebar_playlist_cover: bool = false => Shell;
     compact_tracks: bool = false => Shell;
+    #[serde(default)]
+    search_play_scope: PlayScope = PlayScope::Track => Passive;
+    #[serde(default)]
+    song_list_play_scope: PlayScope = PlayScope::Track => Passive;
     bar_lyrics: bool = false => Player;
     #[serde(default)]
     bar_lyric_mode: BarLyricMode = BarLyricMode::Original => Player;
@@ -105,6 +109,31 @@ preferences! {
 }
 fn show_source_by_default() -> bool {
     true
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayScope {
+    #[default]
+    Track,
+    List,
+}
+
+impl PlayScope {
+    pub fn select<T>(self, row: usize, len: usize, track: impl FnMut(usize) -> T) -> Vec<T> {
+        match self {
+            Self::Track => (row..row + 1).map(track).collect(),
+            Self::List => (0..len).map(track).collect(),
+        }
+    }
+
+    pub fn action(self, row: usize) -> sumi_application::application::queue::QueueAction {
+        use sumi_application::application::queue::QueueAction;
+        match self {
+            Self::Track => QueueAction::PlayNow,
+            Self::List => QueueAction::Play(row),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

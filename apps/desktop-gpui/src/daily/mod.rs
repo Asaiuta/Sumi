@@ -228,6 +228,21 @@ impl DailyView {
             .collect();
         self.submit(tracks, action, cx);
     }
+    fn play_row(
+        &mut self,
+        row: usize,
+        id: sumi_application::TrackId,
+        scope: crate::preferences::PlayScope,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(data) = &self.data else { return };
+        if data.tracks.get(row).is_none_or(|track| track.id != id) {
+            return;
+        }
+        let tracks = scope.select(row, data.tracks.len(), |index| data.tracks[index].clone());
+        self.submit(tracks, scope.action(row), cx);
+    }
+
     fn submit(
         &mut self,
         tracks: Vec<sumi_application::application::catalog::CatalogTrack>,

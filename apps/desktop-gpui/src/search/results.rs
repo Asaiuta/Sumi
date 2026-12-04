@@ -1,6 +1,7 @@
 use super::*;
 use crate::assets::Icon;
 use crate::controls::{ActionButton, tint};
+use crate::menu::ContextMenuExt;
 use crate::theme::{cover, tokens};
 use gpui_kit::base::{Tab, Tabs};
 
@@ -86,103 +87,108 @@ impl SearchView {
             )
     }
     fn result_row(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        match &self.items[index] {
-            CatalogEntry::Track(track) if track.id.provider() == "ncm" => crate::online_track::row(
+        let CatalogEntry::Track(track) = &self.items[index] else {
+            return div().into_any_element();
+        };
+        let id = track.id;
+        let target = crate::list_actions::Target::online(track);
+        let client = self.client.clone();
+        let actions = self.row_actions.downgrade();
+        let play = cx.listener(move |this, _, _, cx| this.play_result(index, id, true, cx));
+        let presentation = if id.ncm().is_some() {
+            crate::online_track::presentation(
                 track,
                 index,
-                true,
                 self.current_song,
                 &self.client,
+                crate::online_track::PresentationOptions {
+                    show_album: true,
+                    metadata_links: true,
+                },
                 window,
                 cx,
             )
-            .into_any_element(),
-            CatalogEntry::Track(track) => {
-                let entry = CatalogEntry::Track(track.clone());
-                let play = cx.listener(move |this, _, window, cx| {
-                    this.pick_catalog(entry.clone(), window, cx)
-                });
-                let artists = track
-                    .artists
-                    .iter()
-                    .map(|artist| artist.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" / ");
-                let duration = track.duration_secs.unwrap_or_default().max(0.0) as u64;
-                let artwork = track
-                    .artwork_url
-                    .as_deref()
-                    .and_then(|url| {
-                        self.client
-                            .covers
-                            .get(url, crate::track_row::cover_edge(cx), window)
+        } else {
+            let artists = track
+                .artists
+                .iter()
+                .map(|artist| artist.name.as_str())
+                .collect::<Vec<_>>()
+                .join(" / ");
+            let duration = track.duration_secs.unwrap_or_default().max(0.0) as u64;
+            let artwork = track
+                .artwork_url
+                .as_deref()
+                .and_then(|url| {
+                    self.client
+                        .covers
+                        .get(url, crate::track_row::cover_edge(cx), window)
+                })
+                .map(|image| {
+                    img(image)
+                        .size(px(crate::track_row::cover_edge(cx)))
+                        .rounded(px(8.))
+                        .into_any_element()
+                })
+                .unwrap_or_else(|| cover(crate::track_row::cover_edge(cx), 8.).into_any_element());
+            crate::track_row::TrackRow {
+                like: crate::theme::circle(
+                    ("catalog-like", crate::ncm::track_key(track.id)),
+                    "assets.like",
+                    Icon::Heart,
+                    28.,
+                    crate::theme::colors(cx).accent,
+                )
+                .glyph(20.)
+                .on_click(|_, _, cx| {
+                    cx.stop_propagation();
+                    crate::feedback::show(crate::tr!("search.provider_like_unavailable"), true, cx);
+                })
+                .into_any_element(),
+                id: ("catalog-track", crate::ncm::track_key(track.id)).into(),
+                number: index + 1,
+                current: self.current_song == Some(id),
+                title: crate::typography::label(track.title.clone()).into_any_element(),
+                subtitle: div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .gap(px(4.))
+                    .when_some(track.quality_label.as_deref(), |el, quality| {
+                        el.child(crate::track_row::quality_tag(
+                            quality.to_owned(),
+                            if matches!(quality, "Lossless" | "Hi-Res") {
+                                tokens::WARNING
+                            } else {
+                                crate::theme::colors(cx).muted
+                            },
+                        ))
                     })
-                    .map(|image| {
-                        img(image)
-                            .size(px(crate::track_row::cover_edge(cx)))
-                            .rounded(px(8.))
-                            .into_any_element()
-                    })
-                    .unwrap_or_else(|| {
-                        cover(crate::track_row::cover_edge(cx), 8.).into_any_element()
-                    });
-                crate::track_row::TrackRow {
-                    like: crate::theme::circle(
-                        ("catalog-like", crate::ncm::track_key(track.id)),
-                        "assets.like",
-                        Icon::Heart,
-                        28.,
-                        crate::theme::colors(cx).accent,
-                    )
-                    .glyph(20.)
-                    .on_click(|_, _, cx| {
-                        cx.stop_propagation();
-                        crate::feedback::show(
-                            crate::tr!("search.provider_like_unavailable"),
-                            true,
-                            cx,
-                        );
-                    })
+                    .child(crate::typography::label(artists))
                     .into_any_element(),
-                    id: ("catalog-track", crate::ncm::track_key(track.id)).into(),
-                    number: index + 1,
-                    current: false,
-                    title: crate::typography::label(track.title.clone()).into_any_element(),
-                    subtitle: div()
-                        .flex()
-                        .items_center()
-                        .min_w_0()
-                        .gap(px(4.))
-                        .when_some(track.quality_label.as_deref(), |el, quality| {
-                            el.child(crate::track_row::quality_tag(
-                                quality.to_owned(),
-                                if matches!(quality, "Lossless" | "Hi-Res") {
-                                    tokens::WARNING
-                                } else {
-                                    crate::theme::colors(cx).muted
-                                },
-                            ))
-                        })
-                        .child(crate::typography::label(artists))
-                        .into_any_element(),
-                    album: Some(
-                        crate::typography::label(
-                            track
-                                .album
-                                .as_ref()
-                                .map_or_else(String::new, |album| album.name.clone()),
-                        )
-                        .into_any_element(),
-                    ),
-                    artwork,
-                    duration: format!("{}:{:02}", duration / 60, duration % 60),
-                    size: None,
-                }
-                .render(window, cx, play)
-                .into_any_element()
+                album: Some(
+                    crate::typography::label(
+                        track
+                            .album
+                            .as_ref()
+                            .map_or_else(String::new, |album| album.name.clone()),
+                    )
+                    .into_any_element(),
+                ),
+                artwork,
+                duration: format!("{}:{:02}", duration / 60, duration % 60),
+                size: None,
             }
-            CatalogEntry::Collection(_) => div().into_any_element(),
-        }
+        };
+        crate::online_track::on_double_click(
+            presentation.render(window, cx, play),
+            cx,
+            move |this, cx| this.play_result(index, id, false, cx),
+        )
+        .context_menu(move |menu, _, cx| {
+            crate::list_actions::menu(menu, target.clone(), client.clone(), actions.clone(), cx)
+        })
+        .into_any_element()
     }
     fn result_cards(
         &self,
@@ -363,9 +369,16 @@ impl Render for SearchView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dialog = self.dialog(window, cx);
         if self.active {
-            self.results(window, cx).child(dialog)
+            self.results(window, cx)
+                .child(dialog)
+                .child(self.row_actions.clone())
         } else {
-            div().absolute().w_0().h_0().child(dialog)
+            div()
+                .absolute()
+                .w_0()
+                .h_0()
+                .child(dialog)
+                .child(self.row_actions.clone())
         }
     }
 }

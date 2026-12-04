@@ -135,7 +135,12 @@ impl RecentView {
         let client = self.client.clone();
         let view = cx.entity().downgrade();
         let track_id = track.id;
-        let play = cx.listener(move |this, _, _, cx| this.play(row, cx));
+        let current = track.current(&self.client.state.snapshot().playback);
+        let play = cx.listener(move |this, _, _, cx| {
+            if let Some(scope) = this.client.row_play_scope(current, cx) {
+                this.play_row(row, scope, cx);
+            }
+        });
         TrackRow {
             like: crate::likes::for_track(
                 ("recent-like", track.id),

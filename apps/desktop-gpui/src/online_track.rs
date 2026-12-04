@@ -48,37 +48,6 @@ pub fn on_double_click<T: 'static>(
     }))
 }
 
-pub fn row<T: EventEmitter<Navigate> + 'static>(
-    entry: &CatalogTrack,
-    index: usize,
-    show_album: bool,
-    current_song: Option<TrackId>,
-    client: &Arc<Client>,
-    window: &mut Window,
-    cx: &mut Context<T>,
-) -> Stateful<Div> {
-    let id = entry.id;
-    let play_client = client.clone();
-    let double_client = client.clone();
-    on_double_click(
-        presentation(
-            entry,
-            index,
-            current_song,
-            client,
-            PresentationOptions {
-                show_album,
-                metadata_links: true,
-            },
-            window,
-            cx,
-        )
-        .render(window, cx, move |_, _, _| play_client.play_online(id)),
-        cx,
-        move |_, _| double_client.play_online(id),
-    )
-}
-
 pub fn presentation<T: EventEmitter<Navigate> + 'static>(
     entry: &CatalogTrack,
     index: usize,

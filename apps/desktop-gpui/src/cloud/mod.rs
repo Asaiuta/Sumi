@@ -396,7 +396,34 @@ impl CloudView {
         if self.prepare.is_some() || self.loading || self.more || self.tracks.is_empty() {
             return;
         }
-        let tracks = self.tracks.to_vec();
+        self.submit_playback(
+            self.tracks.to_vec(),
+            crate::online_playback::QueueAction::Play(0),
+            cx,
+        );
+    }
+
+    fn play_row(
+        &mut self,
+        row: usize,
+        scope: crate::preferences::PlayScope,
+        cx: &mut Context<Self>,
+    ) {
+        if self.prepare.is_some() || row >= self.visible.len() {
+            return;
+        }
+        let tracks = scope.select(row, self.visible.len(), |row| {
+            self.tracks[self.visible[row]].clone()
+        });
+        self.submit_playback(tracks, scope.action(row), cx);
+    }
+
+    fn submit_playback(
+        &mut self,
+        tracks: Vec<sumi_application::application::catalog::CatalogTrack>,
+        action: crate::online_playback::QueueAction,
+        cx: &mut Context<Self>,
+    ) {
         let client = self.client.clone();
         let Some(identity) = self.account_identity() else {
             return;
@@ -405,7 +432,7 @@ impl CloudView {
             client,
             tracks,
             Some((Some(identity.0), identity.1)),
-            crate::online_playback::QueueAction::Play(0),
+            action,
             cx,
             move |this, result, cx| {
                 this.prepare = None;

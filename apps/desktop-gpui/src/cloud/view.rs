@@ -217,8 +217,8 @@ impl CloudView {
         let activate = cx.listener(move |this, _, _, cx| {
             if this.selection.active {
                 this.toggle_row(row, cx);
-            } else {
-                this.client.play_online(this.tracks[this.visible[row]].id);
+            } else if let Some(scope) = this.client.row_play_scope(current_song == Some(id), cx) {
+                this.play_row(row, scope, cx);
             }
         });
         let row_element = crate::online_track::presentation(
@@ -246,9 +246,7 @@ impl CloudView {
             cx,
             |this| this.selection.active,
             move |this, cx| this.toggle_row(row, cx),
-            move |this, _| {
-                this.client.play_online(this.tracks[this.visible[row]].id);
-            },
+            move |this, cx| this.play_row(row, crate::preferences::PlayScope::List, cx),
         )
         .context_menu(move |menu, _, cx| {
             let target = view

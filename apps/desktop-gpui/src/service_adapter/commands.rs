@@ -239,6 +239,14 @@ impl CommandSender {
                 move |app| app.queue().replace_from_media(ids, Some(start)),
                 |result| result.map(|_| ()),
             ),
+            Command::PlayMediaNow(id) => self.submit_reply(
+                move |app| app.queue().play_media_now(id),
+                |result| result.map(|_| ()),
+            ),
+            Command::PlaySourceNow(source) => self.submit_reply(
+                move |app| app.queue().play_source_now(source),
+                |result| result.map(|_| ()),
+            ),
             Command::PreparedOnline {
                 generation,
                 paths,
@@ -387,6 +395,8 @@ impl CommandSender {
             | Command::TogglePlay
             | Command::SetPlaying(_)
             | Command::PlayLibrary { .. }
+            | Command::PlayMediaNow(_)
+            | Command::PlaySourceNow(_)
             | Command::PlayQueue(_)
             | Command::Next
             | Command::Previous

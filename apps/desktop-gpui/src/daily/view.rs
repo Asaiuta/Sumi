@@ -464,7 +464,11 @@ impl Render for DailyView {
                             let menu_entry = entry.clone();
                             let id = entry.id;
                             let play = cx.listener(move |this, _, _, cx| {
-                                this.play(QueueAction::Play(row), false, cx)
+                                if let Some(scope) =
+                                    this.client.row_play_scope(current_song == Some(id), cx)
+                                {
+                                    this.play_row(row, id, scope, cx);
+                                }
                             });
                             let row_element = presentation.render(window, cx, play);
                             crate::online_track::on_double_click(

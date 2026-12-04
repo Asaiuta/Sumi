@@ -25,9 +25,20 @@ mod tests;
 #[derive(Clone, Copy, Debug)]
 pub enum QueueAction {
     Play(usize),
+    PlayNow,
     Append,
     Next,
     BatchNext,
+}
+
+impl QueueAction {
+    fn start(self) -> Option<usize> {
+        match self {
+            Self::Play(index) => Some(index),
+            Self::PlayNow => Some(0),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -119,7 +130,10 @@ impl QueueService {
             ));
         }
         let mut entries = inputs(account.and_then(|account| account.user_id), tracks)?;
-        if let QueueAction::Play(index) = action {
+        if matches!(action, QueueAction::PlayNow) && entries.len() != 1 {
+            return Err(AppError::InvalidInput("Play now requires one track".into()));
+        }
+        if let Some(index) = action.start() {
             if index >= entries.len() {
                 return Err(AppError::InvalidInput(
                     "Playback position is outside the list".into(),
@@ -137,7 +151,9 @@ impl QueueService {
                 if Instant::now() >= deadline {
                     return Err(AppError::Timeout("Queue preparation timed out".into()));
                 }
-                let intent = matches!(action, QueueAction::Play(_))
+                let intent = action
+                    .start()
+                    .is_some()
                     .then(|| admission.playback.intent.fetch_add(1, Ordering::AcqRel) + 1);
                 let ncm = if needs_ncm {
                     Some(QueueSession::capture(
@@ -158,7 +174,7 @@ impl QueueService {
             move |receive| async move {
                 let prepared =
                     wait_for_admission(&owned, deadline, async { receive?.result().await }).await?;
-                if let QueueAction::Play(index) = action {
+                if let Some(index) = action.start() {
                     let online = entries[index]
                         .online_track()
                         .ok_or_else(|| {
@@ -326,6 +342,12 @@ fn commit_entries(
                 .queue_entry_by_id("active", inserted[index])?
                 .ok_or_else(|| AppError::NotFound("The playlist is empty".into()))?;
             load::load_queue_entry_for_playback(state, entry, true)?;
+        }
+        QueueAction::PlayNow => {
+            QueueService::play_entry_now_on_control(
+                state,
+                entries.into_iter().next().expect("one validated track"),
+            )?;
         }
         QueueAction::Append | QueueAction::Next | QueueAction::BatchNext => {
             let base = state.changes.snapshot().queue;

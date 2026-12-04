@@ -47,6 +47,8 @@ pub enum Command {
         ids: Vec<String>,
         start: String,
     },
+    PlayMediaNow(String),
+    PlaySourceNow(sumi_application::application::queue::QueueSource),
     PlayQueue(i64),
     RemoveQueue(i64),
     MoveQueue {
@@ -328,6 +330,21 @@ impl Client {
     }
     pub fn send(&self, command: Command) {
         self.commands.send(command);
+    }
+    pub fn row_play_scope(
+        &self,
+        current: bool,
+        cx: &gpui_kit::App,
+    ) -> Option<crate::preferences::PlayScope> {
+        if current {
+            self.send(Command::TogglePlay);
+            None
+        } else {
+            Some(
+                cx.global::<crate::preferences::Preferences>()
+                    .song_list_play_scope,
+            )
+        }
     }
     pub fn play_online(&self, song: sumi_application::TrackId) {
         let generation = self.begin_online_preparation();

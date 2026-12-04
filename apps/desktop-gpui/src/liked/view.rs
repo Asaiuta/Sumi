@@ -126,7 +126,9 @@ impl LikedView {
                             .round()
                             .glyph(18.)
                             .disabled(self.visible.is_empty() || self.prepare.is_some())
-                            .on_click(cx.listener(|this, _, _, cx| this.play(0, cx))),
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.play(0, crate::preferences::PlayScope::List, cx)
+                            })),
                     )
                     .child(
                         crate::theme::circle(
@@ -203,8 +205,8 @@ impl LikedView {
         let play = cx.listener(move |this, _, _, cx| {
             if this.selection.active {
                 this.toggle_row(row, cx);
-            } else {
-                this.play(row, cx);
+            } else if let Some(scope) = this.client.row_play_scope(current, cx) {
+                this.play(row, scope, cx);
             }
         });
         let artist = link(
@@ -247,7 +249,7 @@ impl LikedView {
             if this.selection.active {
                 this.toggle_row(row, cx);
             } else if event.click_count() == 2 {
-                this.play(row, cx);
+                this.play(row, crate::preferences::PlayScope::List, cx);
             }
         }))
         .context_menu(move |menu, _, cx| {
@@ -311,8 +313,8 @@ impl LikedView {
         let activate = cx.listener(move |this, _, _, cx| {
             if this.selection.active {
                 this.toggle_row(row, cx);
-            } else {
-                this.client.play_online(this.remote[this.visible[row]].id);
+            } else if let Some(scope) = this.client.row_play_scope(current_song == Some(id), cx) {
+                this.play(row, scope, cx);
             }
         });
         let row_element = crate::online_track::presentation(
@@ -338,9 +340,7 @@ impl LikedView {
             cx,
             |this| this.selection.active,
             move |this, cx| this.toggle_row(row, cx),
-            move |this, _| {
-                this.client.play_online(this.remote[this.visible[row]].id);
-            },
+            move |this, cx| this.play(row, crate::preferences::PlayScope::List, cx),
         )
         .context_menu(move |menu, _, cx| {
             let target = view
@@ -391,13 +391,23 @@ impl Render for LikedView {
             )
         })
         .child(
-            div().flex_1().min_h_0().pr(px(6.)).child(
-                self.scroll
-                    .render("liked-list", cx, move |this, row, window, cx| {
-                        this.list_row(row, count, current_song, window, cx)
-                    })
-                    .h_full(),
-            ),
+            div()
+                .flex_1()
+                .min_h_0()
+                .relative()
+                .pr(px(6.))
+                .child(
+                    self.scroll
+                        .render("liked-list", cx, move |this, row, window, cx| {
+                            this.list_row(row, count, current_song, window, cx)
+                        })
+                        .h_full(),
+                )
+                .child(crate::controls::scrollbar(
+                    "liked-scrollbar",
+                    &self.scroll.handle,
+                    crate::theme::colors(cx).ink,
+                )),
         )
     }
 }

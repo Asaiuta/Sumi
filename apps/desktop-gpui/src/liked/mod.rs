@@ -405,11 +405,18 @@ impl LikedView {
         });
         self.accept_visible(visible);
     }
-    fn play(&mut self, row: usize, cx: &mut Context<Self>) {
+    fn play(&mut self, row: usize, scope: crate::preferences::PlayScope, cx: &mut Context<Self>) {
+        use crate::preferences::PlayScope;
         let Some(index) = self.visible.get(row).copied() else {
             return;
         };
         if !self.online {
+            if scope == PlayScope::Track {
+                self.client.send(Command::PlayMediaNow(
+                    self.snapshot.catalog.library.tracks[index].media_id.clone(),
+                ));
+                return;
+            }
             self.client.send(Command::PlayLibrary {
                 ids: self
                     .visible
@@ -420,18 +427,19 @@ impl LikedView {
             });
             return;
         }
+        if self.prepare.is_some() {
+            return;
+        }
         let client = self.client.clone();
         let identity = (self.user, self.account.read(cx).revision());
-        let tracks = self
-            .visible
-            .iter()
-            .map(|i| self.remote[*i].as_ref().clone())
-            .collect::<Vec<_>>();
+        let tracks = scope.select(row, self.visible.len(), |row| {
+            self.remote[self.visible[row]].as_ref().clone()
+        });
         self.prepare = crate::online_playback::queue_task(
             client,
             tracks,
             Some(identity),
-            crate::online_playback::QueueAction::Play(row),
+            scope.action(row),
             cx,
             |this, result, cx| {
                 this.prepare = None;

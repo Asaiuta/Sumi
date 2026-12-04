@@ -6,32 +6,31 @@ use crate::{
 };
 
 impl OnlineView {
-    fn play_track(&mut self, row: usize, cx: &mut Context<Self>) {
-        let Some(entry) = self
-            .detail
-            .as_ref()
-            .and_then(|detail| {
-                self.visible
-                    .get(row)
-                    .and_then(|index| detail.tracks.get(*index))
-            })
-            .cloned()
-        else {
+    fn play_track(
+        &mut self,
+        row: usize,
+        scope: crate::preferences::PlayScope,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(detail) = self.detail.as_ref() else {
             return;
         };
-        let track_id = entry.id;
-        if track_id.ncm().is_some() {
-            self.client.play_online(track_id);
+        if self.prepare.is_some() || row >= self.visible.len() {
             return;
         }
-        if self.prepare.is_some() {
-            return;
-        }
+        let tracks = scope.select(row, self.visible.len(), |row| {
+            detail.tracks[self.visible[row]].clone()
+        });
+        let identity = detail
+            .ncm
+            .as_ref()
+            .and_then(|ncm| ncm.account)
+            .map(|account| (Some(account.user_id), account.revision));
         self.prepare = crate::online_playback::queue_task(
             self.client.clone(),
-            vec![entry],
-            None,
-            crate::online_playback::QueueAction::Play(0),
+            tracks,
+            identity,
+            scope.action(row),
             cx,
             move |this, result, cx| {
                 this.prepare = None;
@@ -252,8 +251,8 @@ impl OnlineView {
             if this.selection.active {
                 this.selection.toggle_visible(id);
                 cx.notify();
-            } else {
-                this.play_track(row, cx);
+            } else if let Some(scope) = this.client.row_play_scope(current_song == Some(id), cx) {
+                this.play_track(row, scope, cx);
             }
         });
         let row_element = crate::online_track::presentation(
@@ -282,7 +281,7 @@ impl OnlineView {
                 this.selection.toggle_visible(id);
                 cx.notify();
             },
-            move |this, cx| this.play_track(row, cx),
+            move |this, cx| this.play_track(row, crate::preferences::PlayScope::List, cx),
         )
         .context_menu(move |menu, _, cx| {
             let target = view

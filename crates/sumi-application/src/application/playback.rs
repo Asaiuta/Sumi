@@ -65,7 +65,7 @@ pub struct QueueStatus {
 pub struct PlaybackService(AppServices);
 
 #[derive(Clone, Copy)]
-enum Transport {
+pub(super) enum Transport {
     Play,
     Pause,
     Stop,
@@ -277,7 +277,7 @@ fn apply_shuffle(state: &Arc<AppState>, mode: ShuffleMode) -> Result<PlaybackSna
     Ok(state_view::enrich_player_state(state, snapshot))
 }
 
-fn apply_transport(
+pub(super) fn apply_transport(
     state: &Arc<AppState>,
     command: Transport,
 ) -> Result<PlaybackSnapshot, AppError> {

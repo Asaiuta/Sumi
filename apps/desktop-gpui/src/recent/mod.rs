@@ -228,6 +228,51 @@ impl RecentView {
         }));
         cx.notify();
     }
+    fn play_row(
+        &mut self,
+        row: usize,
+        scope: crate::preferences::PlayScope,
+        cx: &mut Context<Self>,
+    ) {
+        if scope == crate::preferences::PlayScope::List {
+            self.play(row, cx);
+            return;
+        }
+        let Some(track) = self
+            .visible
+            .get(row)
+            .and_then(|index| self.tracks.get(*index))
+        else {
+            return;
+        };
+        let Some(id) = track.track_id else {
+            self.client.send(Command::PlaySourceNow(
+                sumi_application::application::queue::QueueSource {
+                    path: track.source_path.clone(),
+                    source_key: None,
+                },
+            ));
+            return;
+        };
+        if self.prepare.is_some() {
+            return;
+        }
+        self.prepare = crate::online_playback::queue_task(
+            self.client.clone(),
+            vec![sumi_application::application::catalog::CatalogTrack::unresolved(id)],
+            None,
+            crate::online_playback::QueueAction::PlayNow,
+            cx,
+            |this, result, cx| {
+                this.prepare = None;
+                if let Err(error) = result {
+                    crate::feedback::show(crate::i18n::error(&error), true, cx);
+                }
+                cx.notify();
+            },
+        );
+    }
+
     fn play(&mut self, start: usize, cx: &mut Context<Self>) {
         if self.prepare.is_some() {
             return;
