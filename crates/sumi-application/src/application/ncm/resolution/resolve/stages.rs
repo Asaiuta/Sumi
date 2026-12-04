@@ -1,12 +1,11 @@
-use futures_util::{stream, StreamExt};
+use futures_util::{StreamExt, stream};
 use sumi_ncm_api::NcmQuery;
 
 use crate::application::online::quality::{quality_fallback_ladder, select_quality_batch};
 
 use super::{
-    accept_ncm_url, fetch_ncm_detail, fetch_ncm_url_info, needs_track_detail,
-    persist_resolved_track, read_song_detail, AppError, NcmTrackDetail, RequestContext,
-    ResolveNcmTrackRequest, ResolvedNcmTrack,
+    AppError, NcmTrackDetail, RequestContext, ResolveNcmTrackRequest, ResolvedNcmTrack,
+    accept_ncm_url, fetch_ncm_detail, fetch_ncm_url_info, needs_track_detail, read_song_detail,
 };
 
 pub(super) async fn resolve_downloaded_file(
@@ -115,7 +114,6 @@ pub(super) async fn resolve_cached_file(
                         duration_secs: request.duration_secs,
                         actual_level: Some(cached.level),
                     };
-                    persist_resolved_track(data, &track, level).await?;
                     log::info!("NCM resolve track {} -> CACHE HIT", track.song_id);
                     return Ok(Some(track));
                 }
@@ -275,8 +273,6 @@ pub(super) async fn resolve_upstream(
         duration_secs: request.duration_secs,
         actual_level,
     };
-
-    persist_resolved_track(data, &track, level).await?;
 
     log::info!(
         "NCM resolve track {} -> OK ({:.1?})",

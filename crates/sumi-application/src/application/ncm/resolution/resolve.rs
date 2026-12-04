@@ -1,7 +1,7 @@
 use super::{
+    AppError, NcmTrackDetail, RequestContext, ResolveNcmTrackRequest, ResolvedNcmTrack,
     accept_ncm_url, fetch_ncm_detail, fetch_ncm_url_info, ncm_id, needs_track_detail,
-    persist_resolved_track, read_song_detail, AppError, NcmTrackDetail, RequestContext,
-    ResolveNcmTrackRequest, ResolvedNcmTrack,
+    persist_resolved_track, read_song_detail,
 };
 
 mod stages;
@@ -23,29 +23,32 @@ pub(in crate::application::ncm) async fn resolve(
         .to_owned();
     let cookie = data.cookie.clone();
 
-    if !bypass_cache {
-        if let Some(track) = resolve_downloaded_file(data, &request, &level, false).await? {
-            return Ok(track);
-        }
-    }
-
-    let fallback_enabled = online.quality_fallback_enabled;
-    let allow_trial = online.allow_trial_playback;
-
-    if let Some(track) =
+    let downloaded = if bypass_cache {
+        None
+    } else {
+        resolve_downloaded_file(data, &request, &level, false).await?
+    };
+    let track = if let Some(track) = downloaded {
+        track
+    } else if let Some(track) =
         resolve_cached_file(data, &request, ncm, &level, cookie.as_deref(), bypass_cache).await?
     {
-        return Ok(track);
-    }
+        track
+    } else {
+        resolve_upstream(
+            data,
+            request,
+            ncm,
+            &level,
+            cookie,
+            online.quality_fallback_enabled,
+            online.allow_trial_playback,
+        )
+        .await?
+    };
 
-    resolve_upstream(
-        data,
-        request,
-        ncm,
-        &level,
-        cookie,
-        fallback_enabled,
-        allow_trial,
-    )
-    .await
+    // Every successful resolution, including a directly selected downloaded
+    // file, publishes metadata against the path playback will actually use.
+    persist_resolved_track(data, &track, &level).await?;
+    Ok(track)
 }
