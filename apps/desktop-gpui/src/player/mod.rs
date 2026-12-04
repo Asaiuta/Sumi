@@ -861,18 +861,45 @@ impl Render for PlayerView {
                 }),
             )
             .sample(window, cx);
-        // Presence initially reports Exiting even for a never-opened page.
-        // A zero-progress closed page has no artwork work or overlay to paint.
-        let full_visible = presence.should_render() && (self.full || presence.progress > 0.);
+        let full_visible = presence.should_render();
+        let has_track = self.snapshot.playback.file_path.is_some();
+        // UnoCSS utility curves, verified against the installed reference.
+        let bar_presence = Presence::new("player-bar-presence", has_track)
+            .transition(
+                Transition::new(Duration::from_millis(300)).easing(if has_track {
+                    Easing::CubicBezier {
+                        x1: 0.,
+                        y1: 0.,
+                        x2: 0.2,
+                        y2: 1.,
+                    }
+                } else {
+                    Easing::CubicBezier {
+                        x1: 0.4,
+                        y1: 0.,
+                        x2: 1.,
+                        y2: 1.,
+                    }
+                }),
+            )
+            .sample(window, cx);
         // Keep the shell's 80px layout slot while the opaque full player covers
         // the bar. During entry/exit the exposed controls must still be painted.
-        let mut view = if self.snapshot.playback.file_path.is_none() {
-            div().h_0().w_full().relative()
-        } else if self.full && presence.progress == 1. {
-            div().h(px(80.)).w_full().relative().flex_shrink_0()
-        } else {
-            self.bar(size.width.into(), window, cx)
-        };
+        // Shell reservation follows track availability, like the reference's
+        // bottom margin. The bar itself stays mounted until its slide finishes.
+        let mut view = div()
+            .h(px(if has_track { 80. } else { 0. }))
+            .w_full()
+            .relative()
+            .flex_shrink_0();
+        if bar_presence.should_render() && !(self.full && presence.progress == 1.) {
+            view = view.child(
+                self.bar(size.width.into(), window, cx)
+                    .absolute()
+                    .left_0()
+                    .bottom(px(80. * (bar_presence.progress - 1.))),
+            );
+        }
         if full_visible {
             let full = self.full_player(size.width.into(), size.height.into(), window, cx);
             view = view.child(

@@ -5,6 +5,15 @@ pub(crate) fn surfaces(view: &PlayerView) -> (bool, bool) {
     (view.full && view.full_visible, view.queue)
 }
 
+/// Exercise absence without changing transport's stopped-track semantics.
+pub(crate) fn bar_presence(view: &mut PlayerView, present: bool, cx: &mut Context<PlayerView>) {
+    view.snapshot = view.client.state.snapshot();
+    if !present {
+        Arc::make_mut(&mut Arc::make_mut(&mut view.snapshot).playback).file_path = None;
+    }
+    cx.notify();
+}
+
 pub(crate) fn speed(
     view: &mut PlayerView,
     open: bool,

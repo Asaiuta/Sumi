@@ -303,6 +303,9 @@ enum VisualAction {
     FullPlayer {
         open: bool,
     },
+    PlayerBarPresenceFixture {
+        present: bool,
+    },
     DesktopLyrics {
         open: bool,
     },
@@ -393,6 +396,15 @@ fn visual(
         online,
     } = crate::shell::probe::views(shell.read(cx));
     match action {
+        VisualAction::PlayerBarPresenceFixture { present } => {
+            ensure!(
+                std::env::var("HTTPS_PROXY").is_ok_and(|value| value == "http://127.0.0.1:9"),
+                "bar presence fixture requires offline proxy"
+            );
+            player.update(cx, |view, cx| {
+                crate::player::probe::bar_presence(view, present, cx)
+            });
+        }
         VisualAction::PlaybackSpeed { open } => player.update(cx, |view, cx| {
             crate::player::probe::speed(view, open, window, cx)
         }),

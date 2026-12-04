@@ -177,9 +177,11 @@ impl PlayerView {
             .bg(solid.0)
             .text_color(rgb(ink))
             .on_hover(cx.listener(|this, hovered, _, cx| {
-                if !hovered && this.full_hovered {
+                if *hovered {
+                    this.reset_immersive(cx);
+                } else {
                     this.full_hovered = false;
-                    cx.notify();
+                    this.immersive.update(cx, |mode, cx| mode.player_leave(cx));
                 }
             }))
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
@@ -192,11 +194,6 @@ impl PlayerView {
                     cx.notify();
                 }
                 this.reset_immersive(cx);
-                if this.immersive.read(cx).active() {
-                    this.immersive.update(cx, |mode, cx| mode.reveal(cx));
-                    this.sync_spectrum(cx);
-                    cx.notify();
-                }
             }))
             .child(
                 self.full_visuals
@@ -212,103 +209,122 @@ impl PlayerView {
                     .child(self.spectrum.clone()),
             )
             .child(
-                crate::window_chrome::drag_region()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w_full()
-                    .h(px(56.)),
+                self.immersive_controls(
+                    crate::window_chrome::drag_region()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(56.)),
+                    "immersive-top-drag-region",
+                    cx,
+                ),
             )
             .when(mode == PlayerLayout::Classic || fullscreen_cover, |el| {
                 el.child(
-                    div()
-                        .absolute()
-                        .left(px(12.))
-                        .top(px(8.))
-                        .occlude()
-                        .opacity(controls_alpha)
-                        .when(controls_alpha < 0.001, |el| el.invisible())
-                        .child(self.lyric_toggle(mode, cx)),
+                    self.immersive_controls(
+                        div()
+                            .absolute()
+                            .left(px(12.))
+                            .top(px(8.))
+                            .occlude()
+                            .opacity(controls_alpha)
+                            .when(controls_alpha < 0.001, |el| el.invisible())
+                            .child(self.lyric_toggle(mode, cx)),
+                        "immersive-top-left",
+                        cx,
+                    ),
                 )
             })
             .when(mode == PlayerLayout::Apple, |el| {
                 el.child(
                     self.collapse_handle(width, cx)
                         .opacity(controls_alpha)
-                        .when(controls_alpha < 0.001, |el| el.invisible()),
+                        .when(controls_alpha < 0.001, |el| el.invisible())
+                        .on_hover(cx.listener(|this, hovered, _, cx| {
+                            this.immersive
+                                .update(cx, |mode, cx| mode.controls_hover(*hovered, cx));
+                        })),
                 )
             })
             .child(
-                div()
-                    .absolute()
-                    .right(px(12.))
-                    .top(px(8.))
-                    .occlude()
-                    .opacity(controls_alpha)
-                    .when(controls_alpha < 0.001, |el| el.invisible())
-                    .flex()
-                    .gap(px(12.))
-                    .child(
-                        circle(
-                            "full-layout",
-                            "settings.player_layout",
-                            Icon::LayoutTemplate,
-                            40.,
-                            ink,
-                        )
-                        .glyph(20.)
-                        .dropdown_menu(move |menu, _, _| {
-                            PlayerLayout::ALL
-                                .into_iter()
-                                .fold(menu.cover(ink), |menu, choice| {
-                                    let item = MenuItem::new(choice.label());
-                                    let item = if choice == mode {
-                                        item.icon(Icon::Check)
-                                    } else {
-                                        item
-                                    };
-                                    menu.item(item.on_click(move |_, _, cx| {
-                                        crate::preferences::change(cx, |p| p.player_layout = choice)
-                                    }))
-                                })
-                        }),
-                    )
-                    .child(
-                        circle(
-                            "full-fullscreen",
-                            "assets.enter_full_screen",
-                            Icon::Maximize,
-                            40.,
-                            ink,
-                        )
-                        .glyph(20.)
-                        .hover_fill(0.1)
-                        .on_click(|_, window, _| window.toggle_fullscreen()),
-                    )
-                    .child(
-                        circle("full-minimize", "assets.minimize", Icon::Minus, 40., ink)
-                            .glyph(16.)
-                            .on_click(|_, window, _| window.minimize_window()),
-                    )
-                    .child(
-                        circle("full-maximize", "assets.maximize", Icon::Square, 40., ink)
-                            .glyph(16.)
-                            .on_click(|_, window, _| {
-                                crate::window_chrome::toggle_maximize(window);
-                            }),
-                    )
-                    .child(
-                        circle("full-close", "account.close", Icon::Close, 40., ink)
+                self.immersive_controls(
+                    div()
+                        .absolute()
+                        .right(px(12.))
+                        .top(px(8.))
+                        .occlude()
+                        .opacity(controls_alpha)
+                        .when(controls_alpha < 0.001, |el| el.invisible())
+                        .flex()
+                        .gap(px(12.))
+                        .child(
+                            circle(
+                                "full-layout",
+                                "settings.player_layout",
+                                Icon::LayoutTemplate,
+                                40.,
+                                ink,
+                            )
                             .glyph(20.)
-                            .on_click(|_, _, cx| {
-                                cx.defer(|cx| {
-                                    crate::actions::dispatch(
-                                        crate::actions::Action::RequestClose,
-                                        cx,
-                                    )
-                                });
+                            .dropdown_menu(move |menu, _, _| {
+                                PlayerLayout::ALL.into_iter().fold(
+                                    menu.cover(ink),
+                                    |menu, choice| {
+                                        let item = MenuItem::new(choice.label());
+                                        let item = if choice == mode {
+                                            item.icon(Icon::Check)
+                                        } else {
+                                            item
+                                        };
+                                        menu.item(item.on_click(move |_, _, cx| {
+                                            crate::preferences::change(cx, |p| {
+                                                p.player_layout = choice
+                                            })
+                                        }))
+                                    },
+                                )
                             }),
-                    ),
+                        )
+                        .child(
+                            circle(
+                                "full-fullscreen",
+                                "assets.enter_full_screen",
+                                Icon::Maximize,
+                                40.,
+                                ink,
+                            )
+                            .glyph(20.)
+                            .hover_fill(0.1)
+                            .on_click(|_, window, _| window.toggle_fullscreen()),
+                        )
+                        .child(
+                            circle("full-minimize", "assets.minimize", Icon::Minus, 40., ink)
+                                .glyph(16.)
+                                .on_click(|_, window, _| window.minimize_window()),
+                        )
+                        .child(
+                            circle("full-maximize", "assets.maximize", Icon::Square, 40., ink)
+                                .glyph(16.)
+                                .on_click(|_, window, _| {
+                                    crate::window_chrome::toggle_maximize(window);
+                                }),
+                        )
+                        .child(
+                            circle("full-close", "account.close", Icon::Close, 40., ink)
+                                .glyph(20.)
+                                .on_click(|_, _, cx| {
+                                    cx.defer(|cx| {
+                                        crate::actions::dispatch(
+                                            crate::actions::Action::RequestClose,
+                                            cx,
+                                        )
+                                    });
+                                }),
+                        ),
+                    "immersive-top-right",
+                    cx,
+                ),
             );
         if lyric_alpha > 0. {
             view = view.child(
@@ -355,12 +371,12 @@ impl PlayerView {
         id: &'static str,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        controls.id(id).on_hover(cx.listener(|this, _, _, cx| {
-            this.reset_immersive(cx);
-            this.immersive.update(cx, |mode, cx| mode.reveal(cx));
-            this.sync_spectrum(cx);
-            cx.notify();
-        }))
+        controls
+            .id(id)
+            .on_hover(cx.listener(|this, hovered, _, cx| {
+                this.immersive
+                    .update(cx, |mode, cx| mode.controls_hover(*hovered, cx));
+            }))
     }
 
     fn lyric_toggle(
