@@ -55,6 +55,20 @@ impl Target {
             can_delete_file: false,
         }
     }
+
+    fn copy_source(&self, cx: &App) -> Option<crate::file_clipboard::Source> {
+        match (&self.path, &self.item) {
+            (Some(path), _) => Some(crate::file_clipboard::Source::Local(
+                std::path::PathBuf::from(path),
+            )),
+            (_, Some(TrackRef::Online(track)))
+                if crate::downloads::has_completed_download(*track, cx) =>
+            {
+                Some(crate::file_clipboard::Source::Downloaded(*track))
+            }
+            _ => None,
+        }
+    }
 }
 
 struct PendingConfirmation {
@@ -70,7 +84,6 @@ pub struct ListActions {
     focus: FocusHandle,
     restore: crate::modal::FocusRestore,
     work: Option<Task<()>>,
-    clipboard_work: Option<Task<()>>,
 }
 impl ListActions {
     pub fn new(client: Arc<Client>, cx: &mut Context<Self>) -> Self {
@@ -82,7 +95,6 @@ impl ListActions {
             focus: cx.focus_handle(),
             restore: crate::modal::FocusRestore::default(),
             work: None,
-            clipboard_work: None,
         }
     }
     pub fn add_to_playlist(
@@ -127,28 +139,8 @@ impl ListActions {
                 }
             }
             Action::CopyFile => {
-                if let Some(path) = target.path {
-                    let work = cx.background_executor().spawn(async move {
-                        let path = std::path::PathBuf::from(path);
-                        if !std::fs::metadata(&path)?.is_file() {
-                            return Err(std::io::Error::new(
-                                std::io::ErrorKind::InvalidInput,
-                                "The selected path is not a file",
-                            ));
-                        }
-                        Ok(path)
-                    });
-                    self.clipboard_work = Some(cx.spawn(async move |this, cx| {
-                        let checked = work.await;
-                        let _ = this.update(cx, |this, cx| {
-                            this.clipboard_work = None;
-                            let result = checked
-                                .and_then(|path| crate::track_menu::copy_file_to_clipboard(&path));
-                            if let Err(error) = result {
-                                crate::feedback::show(crate::i18n::error(&error), true, cx);
-                            }
-                        });
-                    }));
+                if let Some(source) = target.copy_source(cx) {
+                    crate::file_clipboard::copy(source, self.client.services.clone(), cx);
                 }
             }
             Action::CopyPath => {
@@ -174,18 +166,10 @@ impl ListActions {
                 }
             }
             Action::Comments | Action::SearchSame => {
-                let action = if action == Action::Comments {
-                    crate::actions::Action::SongComments {
-                        title: target.title,
-                        artist: target.artist,
-                        track_id,
-                    }
-                } else {
-                    crate::actions::Action::Navigate(crate::navigation::Route::Search(
-                        target.title,
-                        crate::ncm::Kind::Song,
-                        sumi_application::application::catalog::Provider::Ncm,
-                    ))
+                let Some(action) =
+                    crate::track_menu::player_action(action, target.title, target.artist, track_id)
+                else {
+                    return;
                 };
                 cx.defer(move |cx| crate::actions::dispatch(action, cx));
             }
@@ -414,10 +398,14 @@ pub fn menu(
             Some(TrackRef::Online(id)) => Some(id),
             _ => None,
         },
-        can_add: target.item.is_some(),
+        can_add: target
+            .item
+            .as_ref()
+            .is_some_and(TrackRef::supports_playlist_addition),
         player_actions: true,
         local_actions: target.path.is_some(),
         local_path: target.path.clone(),
+        copy_source: target.copy_source(cx),
         media_id: match &target.item {
             Some(TrackRef::Local(id)) if target.can_delete_file => Some(id.clone()),
             _ => None,

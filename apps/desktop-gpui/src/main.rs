@@ -24,6 +24,7 @@ mod detail_header;
 mod downloads;
 mod favorites;
 mod feedback;
+mod file_clipboard;
 mod filter_input;
 mod folders;
 mod formatting;

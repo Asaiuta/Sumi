@@ -28,6 +28,7 @@ pub(crate) struct Context {
     pub player_actions: bool,
     pub local_actions: bool,
     pub local_path: Option<String>,
+    pub copy_source: Option<crate::file_clipboard::Source>,
     pub media_id: Option<String>,
     pub copy_label: &'static str,
 }
@@ -85,7 +86,7 @@ impl Sections {
 
     pub(crate) fn append_primary(&self, mut menu: Menu) -> Menu {
         for (action, item) in &self.primary {
-            if *action == Action::SearchSame && context_has_files(&self.primary) {
+            if *action == Action::SearchSame && context_has_file_action(&self.primary) {
                 menu = menu.separator();
             }
             menu = menu.item(item.clone());
@@ -101,10 +102,13 @@ impl Sections {
     }
 }
 
-fn context_has_files(items: &[(Action, MenuItem)]) -> bool {
-    items
-        .iter()
-        .any(|(action, _)| matches!(action, Action::OpenLocation | Action::DeleteFile))
+fn context_has_file_action(items: &[(Action, MenuItem)]) -> bool {
+    items.iter().any(|(action, _)| {
+        matches!(
+            action,
+            Action::OpenLocation | Action::CopyFile | Action::CopyPath | Action::DeleteFile
+        )
+    })
 }
 
 fn action_label(action: Action, context: &Context) -> (&'static str, Icon) {
@@ -136,9 +140,11 @@ pub(crate) fn available_actions(context: &Context) -> Vec<Action> {
     }
     if context.local_actions && context.local_path.is_some() {
         actions.push(Action::OpenLocation);
-        if cfg!(windows) {
-            actions.push(Action::CopyFile);
-        }
+    }
+    if cfg!(windows) && context.copy_source.is_some() {
+        actions.push(Action::CopyFile);
+    }
+    if context.local_actions && context.local_path.is_some() {
         actions.push(Action::CopyPath);
         if context.media_id.is_some() {
             actions.push(Action::DeleteFile);
@@ -153,10 +159,40 @@ pub(crate) fn available_actions(context: &Context) -> Vec<Action> {
     if context.track_id.is_some() {
         actions.push(Action::CopyId);
     }
-    if matches!(context.track_id, Some(TrackId::Ncm(_))) {
+    if context.track_id.is_some() {
         actions.push(Action::Share);
     }
     actions
+}
+
+pub(crate) fn player_action(
+    action: Action,
+    title: String,
+    artist: String,
+    track_id: Option<TrackId>,
+) -> Option<crate::actions::Action> {
+    if title.trim().is_empty() {
+        return None;
+    }
+
+    match action {
+        Action::Comments => Some(crate::actions::Action::SongComments {
+            title,
+            artist,
+            track_id,
+        }),
+        Action::SearchSame => {
+            let provider = match track_id.map(|id| id.provider()) {
+                Some("qq") => sumi_application::application::catalog::Provider::Qq,
+                Some("kugou") => sumi_application::application::catalog::Provider::Kugou,
+                _ => sumi_application::application::catalog::Provider::Ncm,
+            };
+            Some(crate::actions::Action::Navigate(
+                crate::navigation::Route::Search(title, crate::ncm::Kind::Song, provider),
+            ))
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn clipboard_value(
@@ -167,22 +203,17 @@ pub(crate) fn clipboard_value(
     match action {
         Action::CopyTitle => Some(title.to_owned()),
         Action::CopyId => track_id.map(|id| id.to_string()),
-        Action::Share => track_id
-            .and_then(TrackId::ncm)
-            .map(crate::online_playback::ncm_share_url),
+        Action::Share => track_id.map(share_url),
         _ => None,
     }
 }
 
-pub(crate) fn copy_file_to_clipboard(path: &std::path::Path) -> std::io::Result<()> {
-    #[cfg(windows)]
-    return windows_file_clipboard::copy(path);
-
-    #[cfg(not(windows))]
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "Copying files to the clipboard is not supported on this platform",
-    ))
+fn share_url(id: TrackId) -> String {
+    match id {
+        TrackId::Ncm(id) => format!("https://music.163.com/#/song?id={id}"),
+        TrackId::Qq(_) => format!("https://y.qq.com/n/ryqq_v2/songDetail/{}", id.local()),
+        TrackId::Kugou(_) => format!("https://www.kugou.com/mixsong/{}.html", id.local()),
+    }
 }
 
 #[cfg(test)]
@@ -199,6 +230,7 @@ mod tests {
             player_actions: true,
             local_actions: false,
             local_path: None,
+            copy_source: None,
             media_id: None,
             copy_label: "复制歌曲名称",
         });
@@ -219,11 +251,29 @@ mod tests {
             player_actions: true,
             local_actions: false,
             local_path: None,
+            copy_source: None,
             media_id: None,
             copy_label: "复制歌曲名称",
         });
         assert!(online.contains(&Action::CopyId));
         assert!(online.contains(&Action::Share));
+        for track_id in [
+            "qq:001qvvgF38HVc4".parse().unwrap(),
+            "kugou:98eb07ad8eaf74bf56dece55518ad63e".parse().unwrap(),
+        ] {
+            let online = available_actions(&Context {
+                title: "Online".into(),
+                track_id: Some(track_id),
+                can_add: true,
+                player_actions: true,
+                local_actions: false,
+                local_path: None,
+                copy_source: None,
+                media_id: None,
+                copy_label: "复制歌曲名称",
+            });
+            assert!(online.contains(&Action::Share));
+        }
     }
 
     #[test]
@@ -235,6 +285,9 @@ mod tests {
             player_actions: true,
             local_actions: true,
             local_path: Some("C:/Music/local.flac".into()),
+            copy_source: Some(crate::file_clipboard::Source::Local(
+                "C:/Music/local.flac".into(),
+            )),
             media_id: Some("media-1".into()),
             copy_label: "复制歌曲名称",
         });
@@ -262,6 +315,7 @@ mod tests {
             player_actions: true,
             local_actions: true,
             local_path: None,
+            copy_source: None,
             media_id: None,
             copy_label: "复制歌曲名称",
         });
@@ -285,7 +339,7 @@ mod tests {
         );
         assert_eq!(
             super::clipboard_value(Action::Share, "Song", Some(TrackId::Ncm(42))),
-            Some("https://music.163.com/song?id=42".into())
+            Some("https://music.163.com/#/song?id=42".into())
         );
         assert_eq!(
             super::clipboard_value(
@@ -293,8 +347,50 @@ mod tests {
                 "Song",
                 Some("qq:001qvvgF38HVc4".parse().unwrap())
             ),
-            None
+            Some("https://y.qq.com/n/ryqq_v2/songDetail/001qvvgF38HVc4".into())
         );
+        assert_eq!(
+            super::clipboard_value(
+                Action::Share,
+                "Song",
+                Some("kugou:98eb07ad8eaf74bf56dece55518ad63e".parse().unwrap())
+            ),
+            Some("https://www.kugou.com/mixsong/98eb07ad8eaf74bf56dece55518ad63e.html".into())
+        );
+    }
+
+    #[test]
+    fn player_actions_keep_daily_track_identity_and_provider() {
+        let comments = super::player_action(
+            Action::Comments,
+            "Song".into(),
+            "Artist".into(),
+            Some(TrackId::Ncm(42)),
+        );
+        assert!(matches!(
+            comments,
+            Some(crate::actions::Action::SongComments {
+                title,
+                artist,
+                track_id: Some(TrackId::Ncm(42)),
+            }) if title == "Song" && artist == "Artist"
+        ));
+
+        let search = super::player_action(
+            Action::SearchSame,
+            "Song".into(),
+            "Artist".into(),
+            Some("qq:001qvvgF38HVc4".parse().unwrap()),
+        );
+        assert!(matches!(
+            search,
+            Some(crate::actions::Action::Navigate(crate::navigation::Route::Search(
+                title,
+                crate::ncm::Kind::Song,
+                sumi_application::application::catalog::Provider::Qq,
+            ))) if title == "Song"
+        ));
+        assert!(super::player_action(Action::Comments, " ".into(), String::new(), None).is_none());
     }
 
     #[test]
@@ -306,6 +402,9 @@ mod tests {
             player_actions: true,
             local_actions: true,
             local_path: Some("C:/Cache/42.flac".into()),
+            copy_source: Some(crate::file_clipboard::Source::Local(
+                "C:/Cache/42.flac".into(),
+            )),
             media_id: None,
             copy_label: "复制歌曲名称",
         });
@@ -313,139 +412,24 @@ mod tests {
         assert_eq!(actions.contains(&Action::CopyFile), cfg!(windows));
         assert!(!actions.contains(&Action::DeleteFile));
     }
-}
 
-#[cfg(windows)]
-mod windows_file_clipboard {
-    use std::{io, os::windows::ffi::OsStrExt, path::Path, ptr::copy_nonoverlapping};
-    use windows_sys::Win32::{
-        Foundation::{GlobalFree, HANDLE, HGLOBAL},
-        System::{
-            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
-            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
-            Ole::CF_HDROP,
-        },
-        UI::{Shell::DROPFILES, WindowsAndMessaging::GetForegroundWindow},
-    };
+    #[test]
+    fn downloaded_online_tracks_can_be_copied_without_exposing_local_path_actions() {
+        let actions = available_actions(&Context {
+            title: "Downloaded".into(),
+            track_id: Some(TrackId::Ncm(42)),
+            can_add: true,
+            player_actions: true,
+            local_actions: false,
+            local_path: None,
+            copy_source: Some(crate::file_clipboard::Source::Downloaded(TrackId::Ncm(42))),
+            media_id: None,
+            copy_label: "复制歌曲名称",
+        });
 
-    struct GlobalBuffer(HGLOBAL);
-
-    impl Drop for GlobalBuffer {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                // SAFETY: This buffer owns the movable allocation until SetClipboardData accepts it.
-                unsafe {
-                    GlobalFree(self.0);
-                }
-            }
-        }
-    }
-
-    struct ClipboardGuard;
-
-    impl ClipboardGuard {
-        fn open(owner: windows_sys::Win32::Foundation::HWND) -> io::Result<Self> {
-            // SAFETY: The active window is a valid clipboard owner on this UI thread.
-            let opened = unsafe { OpenClipboard(owner) };
-            if opened == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(Self)
-        }
-    }
-
-    impl Drop for ClipboardGuard {
-        fn drop(&mut self) {
-            // SAFETY: ClipboardGuard is created only after OpenClipboard succeeds.
-            unsafe {
-                CloseClipboard();
-            }
-        }
-    }
-
-    fn payload(path: &Path) -> Vec<u8> {
-        let wide = path
-            .as_os_str()
-            .encode_wide()
-            .chain([0, 0])
-            .collect::<Vec<_>>();
-        let header_size = std::mem::size_of::<DROPFILES>() as u32;
-        let mut bytes = Vec::with_capacity(header_size as usize + wide.len() * 2);
-        bytes.extend_from_slice(&header_size.to_le_bytes());
-        bytes.extend_from_slice(&[0; 8]);
-        bytes.extend_from_slice(&0_i32.to_le_bytes());
-        bytes.extend_from_slice(&1_i32.to_le_bytes());
-        for unit in wide {
-            bytes.extend_from_slice(&unit.to_le_bytes());
-        }
-        bytes
-    }
-
-    pub(super) fn copy(path: &Path) -> io::Result<()> {
-        let bytes = payload(path);
-        // SAFETY: The allocation is movable global memory and is released unless the clipboard takes ownership.
-        let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) };
-        if handle.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        let buffer = GlobalBuffer(handle);
-        // SAFETY: The handle is a live allocation returned by GlobalAlloc and is not locked elsewhere.
-        let destination = unsafe { GlobalLock(handle) };
-        if destination.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: Both buffers are valid for bytes.len() bytes and do not overlap.
-        unsafe {
-            copy_nonoverlapping(bytes.as_ptr(), destination.cast(), bytes.len());
-            GlobalUnlock(handle);
-        }
-
-        // SAFETY: Called from the GPUI UI thread that owns the active native window.
-        let owner = unsafe { GetForegroundWindow() };
-        if owner.is_null() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotConnected,
-                "No active window can own the clipboard",
-            ));
-        }
-        let _clipboard = ClipboardGuard::open(owner)?;
-        // SAFETY: The guard owns the opened clipboard for these clipboard API calls.
-        if unsafe { EmptyClipboard() } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: The buffer remains allocated and contains a valid DROPFILES payload.
-        let transferred = unsafe { SetClipboardData(CF_HDROP as u32, handle as HANDLE) };
-        if transferred.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        std::mem::forget(buffer);
-        Ok(())
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::payload;
-        use std::{os::windows::ffi::OsStrExt, path::Path};
-
-        #[test]
-        fn file_clipboard_payload_is_wide_and_double_terminated() {
-            let path = Path::new(r"C:\Music\歌曲.flac");
-            let bytes = payload(path);
-            let header_size = std::mem::size_of::<windows_sys::Win32::UI::Shell::DROPFILES>();
-            let offset = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
-            let wide_bytes = &bytes[offset..];
-            let expected_path = path
-                .as_os_str()
-                .encode_wide()
-                .flat_map(u16::to_le_bytes)
-                .collect::<Vec<_>>();
-
-            assert_eq!(offset, header_size);
-            assert_eq!(&bytes[4..12], &[0; 8]);
-            assert_eq!(i32::from_le_bytes(bytes[12..16].try_into().unwrap()), 0);
-            assert_eq!(i32::from_le_bytes(bytes[16..20].try_into().unwrap()), 1);
-            assert_eq!(wide_bytes.last_chunk::<2>(), Some(&[0, 0]));
-            assert_eq!(&wide_bytes[..expected_path.len()], expected_path);
-        }
+        assert_eq!(actions.contains(&Action::CopyFile), cfg!(windows));
+        assert!(!actions.contains(&Action::OpenLocation));
+        assert!(!actions.contains(&Action::CopyPath));
+        assert!(!actions.contains(&Action::DeleteFile));
     }
 }

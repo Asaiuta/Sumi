@@ -17,6 +17,10 @@ impl Target {
             !ids.is_empty(),
             crate::tr!("playlist_picker.select_a_track")
         );
+        ensure!(
+            ids.iter().all(TrackRef::supports_playlist_addition),
+            crate::tm!("playlist_picker.unsupported_track_provider")
+        );
         if matches!(ids[0], TrackRef::Local(_)) {
             let mut local = Vec::with_capacity(ids.len());
             for id in ids {
@@ -44,6 +48,27 @@ impl Target {
     }
     pub fn online(&self) -> bool {
         matches!(self, Self::Online { .. })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Target, TrackRef};
+    use sumi_application::TrackId;
+
+    #[test]
+    fn playlist_targets_reject_online_providers_without_playlist_support() {
+        assert!(matches!(
+            Target::from_selection(vec![TrackRef::Local("local-id".into())], None),
+            Ok(Target::Local(_))
+        ));
+        assert!(matches!(
+            Target::from_selection(vec![TrackRef::Online(TrackId::Ncm(42))], Some(7)),
+            Ok(Target::Online { user: 7, .. })
+        ));
+        for id in [TrackId::Qq(*b"001qvvgF38HVc4"), TrackId::Kugou([0; 16])] {
+            assert!(Target::from_selection(vec![TrackRef::Online(id)], Some(7)).is_err());
+        }
     }
 }
 pub enum Job {

@@ -14,9 +14,12 @@ impl DailyView {
         owner: WeakEntity<Self>,
         snapshot: DailySnapshot,
         row: usize,
-        title: String,
-        track_id: sumi_application::TrackId,
+        entry: sumi_application::application::catalog::CatalogTrack,
+        cx: &App,
     ) -> crate::menu::Menu {
+        let title = entry.title.clone();
+        let artist = entry.artist_names();
+        let track_id = entry.id;
         for (label, action) in [
             (crate::tr!("daily.play_now"), QueueAction::Play(row)),
             (crate::tr!("daily.play_next"), QueueAction::Next),
@@ -46,13 +49,25 @@ impl DailyView {
             }));
         }
 
+        let download_owner = owner.clone();
+        let download_snapshot = snapshot.clone();
+        menu = crate::downloads::menu_with(menu, &entry, cx, move |track, quality, cx| {
+            let _ = download_owner.update(cx, |this, cx| {
+                if download_snapshot.is_current(this) {
+                    crate::downloads::enqueue(vec![track], quality, cx);
+                }
+            });
+        });
+
         let context = crate::track_menu::Context {
             title: title.clone(),
             track_id: Some(track_id),
             can_add: true,
-            player_actions: false,
+            player_actions: true,
             local_actions: false,
             local_path: None,
+            copy_source: crate::downloads::has_completed_download(track_id, cx)
+                .then_some(crate::file_clipboard::Source::Downloaded(track_id)),
             media_id: None,
             copy_label: crate::tr!("daily.copy_track_title"),
         };
@@ -78,6 +93,24 @@ impl DailyView {
                         {
                             cx.write_to_clipboard(ClipboardItem::new_string(value));
                         }
+                    }
+                    crate::track_menu::Action::Comments | crate::track_menu::Action::SearchSame => {
+                        let Some(action) = crate::track_menu::player_action(
+                            action,
+                            title.clone(),
+                            artist.clone(),
+                            Some(track_id),
+                        ) else {
+                            return;
+                        };
+                        cx.defer(move |cx| crate::actions::dispatch(action, cx));
+                    }
+                    crate::track_menu::Action::CopyFile => {
+                        crate::file_clipboard::copy(
+                            crate::file_clipboard::Source::Downloaded(track_id),
+                            this.client.services.clone(),
+                            cx,
+                        );
                     }
                     _ => {}
                 }
@@ -389,12 +422,16 @@ impl Render for DailyView {
                             return crate::paged_list::footer(crate::tr!("cloud.no_more"), cx)
                                 .into_any_element();
                         }
-                        let Some(entry) = this.data.as_ref().and_then(|data| data.tracks.get(row))
+                        let Some(entry) = this
+                            .data
+                            .as_ref()
+                            .and_then(|data| data.tracks.get(row))
+                            .cloned()
                         else {
                             return div().into_any_element();
                         };
                         let presentation = crate::online_track::presentation(
-                            entry,
+                            &entry,
                             row,
                             current_song,
                             &this.client,
@@ -424,8 +461,8 @@ impl Render for DailyView {
                             let Some(snapshot) = this.snapshot() else {
                                 return div().into_any_element();
                             };
-                            let title = entry.title.clone();
-                            let track_id = entry.id;
+                            let menu_entry = entry.clone();
+                            let id = entry.id;
                             let play = cx.listener(move |this, _, _, cx| {
                                 this.play(QueueAction::Play(row), false, cx)
                             });
@@ -435,14 +472,14 @@ impl Render for DailyView {
                                 cx,
                                 move |this, cx| this.play(QueueAction::Play(row), false, cx),
                             )
-                            .context_menu(move |menu, _, _| {
+                            .context_menu(move |menu, _, cx| {
                                 Self::row_menu(
                                     menu,
                                     owner.clone(),
                                     snapshot.clone(),
                                     row,
-                                    title.clone(),
-                                    track_id,
+                                    menu_entry.clone(),
+                                    cx,
                                 )
                             })
                             .into_any_element()

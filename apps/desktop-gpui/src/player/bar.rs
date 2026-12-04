@@ -74,13 +74,24 @@ impl PlayerView {
             .file_path
             .clone()
             .filter(|path| !path.starts_with("http://") && !path.starts_with("https://"));
+        let track_id = self.snapshot.playback.track_id;
+        let copy_source = match (track_id, local_path.as_deref()) {
+            (Some(track), _) if crate::downloads::has_completed_download(track, cx) => {
+                Some(crate::file_clipboard::Source::Downloaded(track))
+            }
+            (None, Some(path)) => Some(crate::file_clipboard::Source::Local(
+                std::path::PathBuf::from(path),
+            )),
+            _ => None,
+        };
         let context = super::track_menu::Context {
             title: self.snapshot.playback.title.clone(),
-            track_id: self.snapshot.playback.track_id,
+            track_id,
             can_add: super::full::playlist_target(&self.snapshot.playback).is_some(),
             player_actions: true,
             local_actions: true,
             local_path,
+            copy_source,
             media_id: self
                 .snapshot
                 .playback
@@ -145,10 +156,12 @@ impl PlayerView {
             }
             let owner = owner.clone();
             let path = context.local_path.clone();
+            let copy_source = context.copy_source.clone();
             let delete_media_id = context.media_id.clone();
             let delete_title = context.title.clone();
             let copy_title = context.title.clone();
             let track_id = context.track_id;
+            let services = services.clone();
             super::track_menu::build(
                 menu.min_w(px(220.)).label(context.title.clone()),
                 context.clone(),
@@ -167,12 +180,8 @@ impl PlayerView {
                             this.open_comments(window, cx);
                         }
                         super::track_menu::Action::CopyFile => {
-                            if let Some(path) = &path
-                                && let Err(error) = super::track_menu::copy_file_to_clipboard(
-                                    std::path::Path::new(path),
-                                )
-                            {
-                                crate::feedback::show(crate::i18n::error(&error), true, cx);
+                            if let Some(source) = copy_source.clone() {
+                                crate::file_clipboard::copy(source, services.clone(), cx);
                             }
                         }
                         super::track_menu::Action::CopyTitle
@@ -185,13 +194,14 @@ impl PlayerView {
                             }
                         }
                         super::track_menu::Action::SearchSame => {
-                            cx.emit(crate::navigation::Navigate(
-                                crate::navigation::Route::Search(
-                                    this.snapshot.playback.title.clone(),
-                                    crate::ncm::Kind::Song,
-                                    sumi_application::application::catalog::Provider::Ncm,
-                                ),
-                            ));
+                            if let Some(action) = super::track_menu::player_action(
+                                super::track_menu::Action::SearchSame,
+                                this.snapshot.playback.title.clone(),
+                                this.snapshot.playback.artist.clone(),
+                                this.snapshot.playback.track_id,
+                            ) {
+                                cx.defer(move |cx| crate::actions::dispatch(action, cx));
+                            }
                         }
                         super::track_menu::Action::OpenLocation => {
                             if let Some(path) = &path {

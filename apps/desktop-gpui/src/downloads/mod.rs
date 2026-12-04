@@ -63,6 +63,10 @@ pub fn downloaded(id: sumi_application::TrackId, cx: &App) -> bool {
     cx.try_global::<Owner>()
         .is_some_and(|s| s.0.read(cx).settings.enabled && s.0.read(cx).completed.contains(&id))
 }
+pub fn has_completed_download(id: sumi_application::TrackId, cx: &App) -> bool {
+    cx.try_global::<Owner>()
+        .is_some_and(|s| s.0.read(cx).completed.contains(&id))
+}
 impl State {
     fn refresh(&mut self, reads: u8, cx: &mut Context<Self>) {
         self.pending_reads |= reads;
@@ -202,6 +206,22 @@ pub fn menu(
     entry: &sumi_application::application::catalog::CatalogTrack,
     cx: &App,
 ) -> crate::menu::Menu {
+    menu_with(menu, entry, cx, |track, quality, cx| {
+        enqueue(vec![track], quality, cx)
+    })
+}
+
+pub fn menu_with(
+    menu: crate::menu::Menu,
+    entry: &sumi_application::application::catalog::CatalogTrack,
+    cx: &App,
+    handler: impl Fn(
+        DownloadTrack,
+        Option<sumi_application::stream_quality::QualityPreference>,
+        &mut App,
+    ) + Clone
+    + 'static,
+) -> crate::menu::Menu {
     if !enabled(cx) {
         return menu;
     }
@@ -209,7 +229,7 @@ pub fn menu(
     menu.item(
         crate::menu::MenuItem::new(crate::tr!("assets.download_song"))
             .icon(crate::assets::Icon::Download)
-            .submenu(quality_menu(track)),
+            .submenu(quality_menu_with(track, handler)),
     )
 }
 
@@ -229,11 +249,26 @@ pub fn playback_track(playback: &crate::service_adapter::state::Playback) -> Opt
     })
 }
 pub fn quality_menu(track: DownloadTrack) -> crate::menu::Menu {
+    quality_menu_with(track, |track, quality, cx| {
+        enqueue(vec![track], quality, cx)
+    })
+}
+
+pub fn quality_menu_with(
+    track: DownloadTrack,
+    handler: impl Fn(
+        DownloadTrack,
+        Option<sumi_application::stream_quality::QualityPreference>,
+        &mut App,
+    ) + Clone
+    + 'static,
+) -> crate::menu::Menu {
     let mut submenu = crate::menu::Menu::default();
     let default_track = track.clone();
+    let default_handler = handler.clone();
     submenu = submenu.item(
         crate::menu::MenuItem::new(crate::tr!("downloads.follow_default"))
-            .on_click(move |_, _, cx| enqueue(vec![default_track.clone()], None, cx)),
+            .on_click(move |_, _, cx| default_handler(default_track.clone(), None, cx)),
     );
     for (level, label) in [
         (
@@ -261,9 +296,10 @@ pub fn quality_menu(track: DownloadTrack) -> crate::menu::Menu {
             continue;
         }
         let track = track.clone();
+        let handler = handler.clone();
         submenu = submenu.item(
             crate::menu::MenuItem::new(label)
-                .on_click(move |_, _, cx| enqueue(vec![track.clone()], Some(level), cx)),
+                .on_click(move |_, _, cx| handler(track.clone(), Some(level), cx)),
         );
     }
     submenu

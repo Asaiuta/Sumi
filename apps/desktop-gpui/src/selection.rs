@@ -8,6 +8,13 @@ pub enum TrackRef {
     Online(TrackId),
 }
 
+impl TrackRef {
+    /// Local tracks and NCM tracks can be added to the playlist types this app supports.
+    pub fn supports_playlist_addition(&self) -> bool {
+        matches!(self, Self::Local(_) | Self::Online(TrackId::Ncm(_)))
+    }
+}
+
 /// The liked page can show either local catalog keys or provider identities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SelectionKey {
@@ -99,6 +106,15 @@ impl<K: Copy + Eq + Hash> Selection<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playlist_addition_support_matches_available_playlist_apis() {
+        assert!(TrackRef::Local("local-id".into()).supports_playlist_addition());
+        assert!(TrackRef::Online(TrackId::Ncm(42)).supports_playlist_addition());
+        assert!(!TrackRef::Online(TrackId::Qq(*b"001qvvgF38HVc4")).supports_playlist_addition());
+        assert!(!TrackRef::Online(TrackId::Kugou([0; 16])).supports_playlist_addition());
+    }
+
     #[test]
     fn selection_preserves_identity_across_filter_reorder_and_removal() {
         let a = SelectionKey::Local(1);

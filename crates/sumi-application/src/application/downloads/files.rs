@@ -530,9 +530,23 @@ mod tests {
             find(QualityPreference::Lossless).unwrap().quality,
             StreamQuality::Ncm(NcmQuality::Hires)
         );
+        assert_eq!(
+            downloaded_files::find_available_file(&database, id)
+                .unwrap()
+                .unwrap()
+                .quality,
+            StreamQuality::Ncm(NcmQuality::Hires)
+        );
         fs::write(&saved_paths[2], b"replaced by an unrelated file").unwrap();
         assert_eq!(
             find(QualityPreference::Lossless).unwrap().quality,
+            StreamQuality::Ncm(NcmQuality::Lossless)
+        );
+        assert_eq!(
+            downloaded_files::find_available_file(&database, id)
+                .unwrap()
+                .unwrap()
+                .quality,
             StreamQuality::Ncm(NcmQuality::Lossless)
         );
         fs::remove_file(&saved_paths[1]).unwrap();

@@ -45,12 +45,28 @@ pub(crate) fn find_file(
     track: TrackId,
     requested: QualityPreference,
 ) -> Result<Option<DownloadedFile>, AppError> {
+    find_matching_file(database, track, Some(requested))
+}
+
+pub(crate) fn find_available_file(
+    database: &AppDatabase,
+    track: TrackId,
+) -> Result<Option<DownloadedFile>, AppError> {
+    find_matching_file(database, track, None)
+}
+
+fn find_matching_file(
+    database: &AppDatabase,
+    track: TrackId,
+    requested: Option<QualityPreference>,
+) -> Result<Option<DownloadedFile>, AppError> {
     let mut candidates: Vec<_> = database
         .stored_download_files(Some(track))?
         .into_iter()
         .filter_map(|record| {
-            (record.quality.matches_track(track) && record.quality.satisfies(requested))
-                .then_some((record.quality.selection_rank(), record))
+            (record.quality.matches_track(track)
+                && requested.is_none_or(|requested| record.quality.satisfies(requested)))
+            .then_some((record.quality.selection_rank(), record))
         })
         .collect();
     candidates.sort_by_key(|(rank, _)| *rank);

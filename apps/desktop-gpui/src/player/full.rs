@@ -589,13 +589,8 @@ impl PlayerView {
 }
 
 pub(super) fn playlist_target(playback: &Playback) -> Option<crate::selection::TrackRef> {
-    match crate::likes::playback_id(playback)? {
-        target @ crate::selection::TrackRef::Local(_) => Some(target),
-        target @ crate::selection::TrackRef::Online(sumi_application::TrackId::Ncm(_)) => {
-            Some(target)
-        }
-        crate::selection::TrackRef::Online(_) => None,
-    }
+    let target = crate::likes::playback_id(playback)?;
+    target.supports_playlist_addition().then_some(target)
 }
 
 /// Snap shared gradient boundaries in device pixels so adjacent segments cannot

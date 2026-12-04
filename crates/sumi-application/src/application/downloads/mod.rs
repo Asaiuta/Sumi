@@ -217,6 +217,21 @@ impl DownloadService {
         })
     }
 
+    /// Returns a currently available completed file for a track, if present.
+    /// Stored paths are revalidated against their publication fingerprint.
+    pub fn downloaded_file(
+        &self,
+        track: crate::TrackId,
+    ) -> Result<Ticket<Option<std::path::PathBuf>>, AppError> {
+        let state = self.0.state()?;
+        let owned = state.clone();
+        state.db_jobs.spawn_blocking(move |cancel| {
+            cancel.check()?;
+            let file = downloaded_files::find_available_file(&owned.app_db, track)?;
+            Ok(file.map(|file| file.path))
+        })
+    }
+
     pub fn clear_completed(&self) -> Result<Ticket<()>, AppError> {
         let state = self.0.state()?;
         let owned = state.clone();
