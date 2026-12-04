@@ -10,7 +10,7 @@ use crate::{
     value_slider::{NumericSlider, NumericSliderEvent, SliderFill, SliderStyle},
 };
 use anyhow::Result;
-use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
+use gpui_kit::{prelude::FluentBuilder, *};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -491,14 +491,13 @@ impl Render for SleepTimerDialog {
         let owner = cx.entity().downgrade();
         let open = self.open;
         div().absolute().child(
-            Dialog::new(cx)
+            p.dialog(cx)
                 .focus_handle(self.focus.clone())
                 .on_ok(|_, _, _| false)
                 .on_cancel(move |_, _, _| open)
                 .request_close(move |_, window, cx| {
                     let _ = owner.update(cx, |this, cx| this.close(window, cx));
                 })
-                .backdrop(p.backdrop())
                 .popup(
                     p.frame(crate::tr!("player.sleep_timer"), 420., false, window, cx)
                         .child(body)

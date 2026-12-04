@@ -7,7 +7,7 @@ use crate::{
     typography::label,
 };
 use gpui_kit::{
-    base::{Dialog, actions::Confirm},
+    base::actions::Confirm,
     component::input::{InputEvent, InputState},
     prelude::FluentBuilder,
     *,
@@ -298,7 +298,7 @@ impl Render for SourceEditor {
         div()
             .absolute()
             .child(
-                Dialog::new(cx)
+                p.dialog(cx)
                     .layer(2, !deleting)
                     .focus_handle(self.focus.clone())
                     .on_ok(move |_, _, _| open && !deleting && !busy)
@@ -312,7 +312,6 @@ impl Render for SourceEditor {
                             }
                         });
                     })
-                    .backdrop(p.backdrop())
                     .popup(popup),
             )
             .child(confirmation)

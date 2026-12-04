@@ -1,67 +1,60 @@
 use super::*;
 use crate::assets::Icon;
+use crate::modal::Presentation;
 use crate::theme::tokens;
 use crate::{
     controls::{ActionButton, tint},
     theme,
     typography::label,
 };
-use gpui_kit::{
-    base::{
-        Dialog,
-        actions::Cancel,
-        motion::{Easing, Presence, Transition},
-    },
-    component::input::Textarea,
-    prelude::FluentBuilder,
-};
+use gpui_kit::{base::Dialog, component::input::Textarea, prelude::FluentBuilder};
 
 impl AccountView {
-    fn qr_content(&self, cx: &mut Context<Self>) -> Div {
+    fn qr_content(&self, p: &Presentation, cx: &mut Context<Self>) -> Div {
         let colors = theme::colors(cx);
         div()
-            .px(px(20.))
-            .pt(px(28.))
-            .pb(px(12.))
+            .px(p.unit(20.))
+            .pt(p.unit(28.))
+            .pb(p.unit(12.))
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(16.))
+            .gap(p.unit(16.))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(p.unit(8.))
                     .child(
                         svg()
                             .path(Icon::Sumi.path())
-                            .size(px(48.))
+                            .size(p.unit(48.))
                             .text_color(rgb(colors.accent)),
                     )
                     .child(
                         div()
-                            .text_size(px(20.))
-                            .line_height(px(28.))
+                            .text_size(p.unit(20.))
+                            .line_height(p.unit(28.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Sumi"),
                     ),
             )
             .child(
                 div()
-                    .mt(px(16.))
+                    .mt(p.unit(16.))
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(12.))
+                    .gap(p.unit(12.))
                     .child(
                         div()
                             .id("login-qr")
-                            .size(px(160.))
-                            .p(px(12.))
-                            .rounded(px(16.))
+                            .size(p.unit(160.))
+                            .p(p.unit(12.))
+                            .rounded(p.unit(16.))
                             .bg(rgb(tokens::WHITE))
-                            .border_1()
+                            .border(p.unit(1.))
                             .border_color(tint(colors.ink, 0.12))
                             .overflow_hidden()
                             .relative()
@@ -93,8 +86,8 @@ impl AccountView {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .line_height(px(16.))
+                            .text_size(p.unit(12.))
+                            .line_height(p.unit(16.))
                             .text_color(rgb(colors.muted))
                             .child(label(crate::i18n::text(self.status))),
                     ),
@@ -102,27 +95,40 @@ impl AccountView {
             .when_some(self.error.clone(), |el, error| {
                 el.child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(p.unit(12.))
                         .text_color(rgb(tokens::ERROR))
                         .child(label(error)),
                 )
             })
             .child(
-                div().pt(px(4.)).flex().items_center().gap(px(8.)).child(
-                    ActionButton::labeled("login-manual", crate::tr!("account.manual_cookie"), 32.)
+                div()
+                    .pt(p.unit(4.))
+                    .flex()
+                    .items_center()
+                    .gap(p.unit(8.))
+                    .child(
+                        ActionButton::labeled(
+                            "login-manual",
+                            crate::tr!("account.manual_cookie"),
+                            32.,
+                        )
+                        .scaled(p.scale)
                         .fill(0.)
                         .hover_fill(0.08)
                         .on_click(cx.listener(|this, _, window, cx| this.manual(true, window, cx))),
-                ),
+                    ),
             )
     }
 
-    fn manual_dialog(&self, cx: &mut Context<Self>) -> Dialog {
+    fn manual_dialog(&self, p: &Presentation, window: &Window, cx: &mut Context<Self>) -> Dialog {
         let colors = theme::colors(cx);
         let view = cx.entity().downgrade();
-        Dialog::new(cx)
-            .layer(1, true)
+        let open = self.open && self.manual;
+        p.dialog(cx)
+            .layer(1, open)
             .focus_handle(self.manual_focus.clone())
+            .on_ok(move |_, _, _| open)
+            .on_cancel(move |_, _, _| open)
             .request_close(move |confirmed, window, cx| {
                 let _ = view.update(cx, |this, cx| {
                     if confirmed {
@@ -132,84 +138,43 @@ impl AccountView {
                     }
                 });
             })
-            .backdrop(div().size_full().bg(tint(tokens::BLACK, 0.4)))
             .popup(
-                div()
-                    .font(theme::app_font(cx))
-                    .w(px(420.))
-                    .rounded(px(12.))
-                    .bg(rgb(colors.surface))
-                    .border_1()
-                    .border_color(tint(colors.border, 0.3))
-                    .text_color(rgb(colors.ink))
-                    .shadow_xl()
-                    .relative()
-                    .occlude()
-                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                p.frame(crate::tr!("account.manual_cookie"), 420., false, window, cx)
                     .child(
                         div()
-                            .px(px(20.))
-                            .pt(px(16.))
-                            .pb(px(12.))
-                            .text_size(px(18.))
-                            .line_height(px(28.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(label(crate::tr!("account.manual_cookie"))),
-                    )
-                    .child(
-                        div()
-                            .px(px(20.))
+                            .px(p.unit(20.))
                             .flex()
                             .flex_col()
-                            .gap(px(12.))
+                            .gap(p.unit(12.))
                             .child(
                                 div()
-                                    .p(px(12.))
-                                    .rounded(px(8.))
+                                    .p(p.unit(12.))
+                                    .rounded(p.unit(8.))
                                     .bg(tint(colors.accent, 0.08))
-                                    .text_size(px(12.))
-                                    .line_height(px(19.5))
-                                    .child(label(
-                                        crate::tr!("account.only_the_music_u_field_from_your_cookie_is_needed_e_g_music_u"),
-                                    )),
+                                    .text_size(p.unit(12.))
+                                    .line_height(p.unit(19.5))
+                                    .child(label(crate::tr!("account.only_the_music_u_field_from_your_cookie_is_needed_e_g_music_u"))),
                             )
                             .child(
                                 Textarea::new(&self.input)
-                                    .h(px(98.))
+                                    .h(p.unit(98.))
                                     .appearance(false)
-                                    .px(px(12.))
-                                    .py(px(8.))
-                                    .rounded(px(8.))
+                                    .px(p.unit(12.))
+                                    .py(p.unit(8.))
+                                    .rounded(p.unit(8.))
                                     .bg(tint(colors.ink, 0.08))
-                                    .border_1()
+                                    .border(p.unit(1.))
                                     .border_color(tint(colors.ink, 0.2))
-                                    .text_size(px(14.)),
+                                    .text_size(p.unit(14.))
+                                    .line_height(p.unit(20.)),
                             )
                             .when_some(self.error.clone(), |el, error| {
-                                el.child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(rgb(tokens::ERROR))
-                                        .child(label(error)),
-                                )
+                                el.child(div().text_size(p.unit(12.)).text_color(rgb(tokens::ERROR)).child(label(error)))
                             }),
                     )
                     .child(
-                        div()
-                            .px(px(20.))
-                            .pt(px(12.))
-                            .pb(px(16.))
-                            .flex()
-                            .justify_end()
-                            .gap(px(8.))
-                            .child(
-                                ActionButton::labeled("manual-cancel", crate::tr!("account.cancel"), 36.)
-                                    .fill(0.05)
-                                    .hover_fill(0.1)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.manual(false, window, cx)
-                                    })),
-                            )
+                        p.footer()
+                            .child(p.cancel(false))
                             .child(
                                 ActionButton::labeled(
                                     "manual-submit",
@@ -217,18 +182,10 @@ impl AccountView {
                                     36.,
                                 )
                                 .primary()
+                                .scaled(p.scale)
                                 .disabled(self.busy)
                                 .on_click(cx.listener(|this, _, _, cx| this.login(cx))),
                             ),
-                    )
-                    .child(
-                        div().absolute().right(px(12.)).top(px(12.)).child(
-                            theme::circle("manual-close", "account.close", Icon::Close, 32., colors.ink)
-                                .glyph(16.)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.manual(false, window, cx)
-                                })),
-                        ),
                     ),
             )
     }
@@ -236,77 +193,35 @@ impl AccountView {
 
 impl Render for AccountView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let presence = Presence::new("account-dialog", self.open)
-            .transition(
-                Transition::new(Duration::from_millis(200)).easing(Easing::CubicBezier {
-                    x1: 0.16,
-                    y1: 1.,
-                    x2: 0.3,
-                    y2: 1.,
-                }),
-            )
-            .sample(window, cx);
-        if !presence.should_render() {
-            return div()
-                .absolute()
-                .child(self.logout_dialog(cx))
-                .into_any_element();
-        }
-        let colors = theme::colors(cx);
-        let view = cx.entity().downgrade();
-        let content = self.qr_content(cx);
-        let dialog = Dialog::new(cx)
-            .layer(0, !self.manual)
-            .focus_handle(self.focus.clone())
-            .request_close(move |_, window, cx| {
-                let _ = view.update(cx, |this, cx| this.close(window, cx));
-            })
-            .backdrop(
-                div()
-                    .size_full()
-                    .bg(tint(tokens::BLACK, 0.4 * presence.progress)),
-            )
-            .popup(
-                div()
-                    .font(theme::app_font(cx))
-                    .w(px(380.))
-                    .rounded(px(12.))
-                    .bg(rgb(colors.surface))
-                    .border_1()
-                    .border_color(tint(colors.border, 0.3))
-                    .text_color(rgb(colors.ink))
-                    .shadow_xl()
-                    .occlude()
-                    .opacity(presence.progress)
-                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                    .child(content)
-                    .child(
-                        div()
-                            .px(px(20.))
-                            .pt(px(12.))
-                            .pb(px(16.))
-                            .flex()
-                            .justify_center()
-                            .child(
-                                ActionButton::labeled(
-                                    "account-cancel",
-                                    crate::tr!("account.cancel"),
-                                    36.,
-                                )
-                                .icon(Icon::Close)
-                                .fill(0.05)
-                                .hover_fill(0.1)
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(Cancel), cx)
-                                }),
-                            ),
+        // Sample both lifetimes even when closed; the nested layer keeps its exit frames.
+        let p = Presentation::sample("account-dialog", self.open, window, cx);
+        let manual = Presentation::sample("account-manual", self.open && self.manual, window, cx);
+        let mut root = div().absolute().child(self.logout_dialog(cx));
+        if p.visible {
+            let view = cx.entity().downgrade();
+            let open = self.open && !self.manual;
+            let content = self.qr_content(&p, cx);
+            root = root.child(
+                p.dialog(cx)
+                    .layer(0, !manual.visible)
+                    .focus_handle(self.focus.clone())
+                    .on_ok(|_, _, _| false)
+                    .on_cancel(move |_, _, _| open)
+                    .request_close(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| this.close(window, cx));
+                    })
+                    .popup(
+                        p.surface(380., window, cx).child(content).child(
+                            p.footer()
+                                .justify_center()
+                                .child(p.cancel(false).icon(Icon::Close)),
+                        ),
                     ),
             );
-        div()
-            .absolute()
-            .child(dialog)
-            .child(self.logout_dialog(cx))
-            .when(self.manual, |el| el.child(self.manual_dialog(cx)))
-            .into_any_element()
+        }
+        if manual.visible {
+            root = root.child(self.manual_dialog(&manual, window, cx));
+        }
+        root
     }
 }

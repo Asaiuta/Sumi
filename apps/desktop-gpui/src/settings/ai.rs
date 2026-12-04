@@ -553,13 +553,12 @@ impl Render for Ai {
                         )),
                     )
             }));
-        let dialog = Dialog::new(cx)
+        let dialog = p.dialog(cx)
             .layer(3, self.plan.is_none())
             .focus_handle(self.focus.clone())
             .request_close(move |_, window, cx| {
                 let _ = view.update(cx, |this, cx| this.dismiss(window, cx));
             })
-            .backdrop(p.backdrop())
             .popup(
                 p.frame(
                     crate::i18n::text(settings::MCP_CONFIGURATION.key),

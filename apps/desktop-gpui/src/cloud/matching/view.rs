@@ -6,7 +6,7 @@ use crate::{
     text_input::{self, TextInput},
     typography::label,
 };
-use gpui_kit::base::{Button, Dialog};
+use gpui_kit::base::Button;
 
 impl CloudView {
     pub(in crate::cloud) fn match_dialog(
@@ -17,13 +17,18 @@ impl CloudView {
         if let Some(focus) = self.matching.exit.take_focus(window, cx) {
             window.focus(&focus, cx);
         }
+        let p = Presentation::sample("cloud-match", self.matching.open, window, cx);
+        if !p.visible {
+            self.matching.dialog = None;
+            return div().into_any_element();
+        }
         let Some(dialog) = &self.matching.dialog else {
             return div().into_any_element();
         };
-        let p = Presentation::sample("cloud-match", true, window, cx);
         let colors = crate::theme::colors(cx);
         let busy = self.mutation.is_some();
-        let unavailable = busy || dialog.unknown;
+        let open = self.matching.open;
+        let unavailable = !open || busy || dialog.unknown;
         let selected = dialog
             .selected
             .and_then(|index| dialog.candidates.get(index));
@@ -139,7 +144,7 @@ impl CloudView {
                 ),
             );
         let view = cx.entity().downgrade();
-        Dialog::new(cx)
+        p.dialog(cx)
             .focus_handle(dialog.focus.clone())
             .layer(3, true)
             .on_ok(move |_, window, cx| {
@@ -157,14 +162,13 @@ impl CloudView {
                 });
                 false
             })
-            .on_cancel(move |_, _, _| !busy)
+            .on_cancel(move |_, _, _| open && !busy)
             .request_close({
                 let view = cx.entity().downgrade();
                 move |_, window, cx| {
                     let _ = view.update(cx, |this, cx| this.close_match(window, cx));
                 }
             })
-            .backdrop(p.backdrop())
             .popup(content)
             .into_any_element()
     }
@@ -194,7 +198,7 @@ impl CloudView {
             })
             .unwrap_or_else(|| crate::theme::cover(48. * scale, 6. * scale).into_any_element());
         Button::new(("cloud-match-candidate", crate::ncm::track_key(entry.id)))
-            .disabled(self.mutation.is_some() || dialog.unknown)
+            .disabled(!self.matching.open || self.mutation.is_some() || dialog.unknown)
             .w_full()
             .h(unit(64.))
             .p(unit(8.))

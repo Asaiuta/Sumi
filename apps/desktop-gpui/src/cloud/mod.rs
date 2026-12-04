@@ -42,6 +42,7 @@ impl MatchExit {
 
 #[derive(Default)]
 struct MatchState {
+    open: bool,
     dialog: Option<matching::MatchDialog>,
     lane: LatestRequest<String>,
     task: Option<Task<()>>,
@@ -281,7 +282,7 @@ impl CloudView {
         self.scroll.reset();
     }
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.mutation.is_some() || self.matching.dialog.is_some() {
+        if self.mutation.is_some() || self.matching.open {
             return;
         }
         self.reset(cx);
@@ -289,7 +290,7 @@ impl CloudView {
         cx.notify();
     }
     fn refresh_providers(&mut self, cx: &mut Context<Self>) {
-        if !self.provider_dirty || self.mutation.is_some() || self.matching.dialog.is_some() {
+        if !self.provider_dirty || self.mutation.is_some() || self.matching.open {
             return;
         }
         self.provider_dirty = false;

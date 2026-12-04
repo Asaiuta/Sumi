@@ -25,7 +25,7 @@ impl CloudView {
         self.sync_account(cx);
         if self.user.is_none()
             || self.mutation.is_some()
-            || self.matching.dialog.is_some()
+            || self.matching.open
             || !self.deletion.targets.is_empty()
         {
             return;
@@ -59,6 +59,7 @@ impl CloudView {
         let mut restore = FocusRestore::default();
         restore.capture(window, cx);
         window.focus(&input.focus_handle(cx), cx);
+        self.matching.open = true;
         self.matching.dialog = Some(MatchDialog {
             source,
             input,
@@ -77,10 +78,21 @@ impl CloudView {
     }
 
     pub(super) fn dismiss_match(&mut self, cx: &mut Context<Self>) {
+        self.end_match(cx);
+        // Account/route handoff must not retain the old interactive surface.
+        self.matching.dialog = None;
+    }
+
+    fn end_match(&mut self, cx: &mut Context<Self>) {
         self.matching.lane.invalidate();
-        if let Some(dialog) = self.matching.dialog.take() {
-            self.matching.exit.remember_owner(dialog.focus);
-            self.matching.exit.retain(dialog.restore);
+        if !std::mem::replace(&mut self.matching.open, false) {
+            return;
+        }
+        if let Some(dialog) = &mut self.matching.dialog {
+            self.matching.exit.remember_owner(dialog.focus.clone());
+            self.matching
+                .exit
+                .retain(std::mem::take(&mut dialog.restore));
             cx.notify();
         }
     }
@@ -89,7 +101,7 @@ impl CloudView {
         if self.mutation.is_some() {
             return;
         }
-        self.dismiss_match(cx);
+        self.end_match(cx);
         if let Some(focus) = self.matching.exit.take_focus(window, cx) {
             window.focus(&focus, cx);
         }
@@ -100,6 +112,9 @@ impl CloudView {
     }
 
     fn search_match(&mut self, cx: &mut Context<Self>) {
+        if !self.matching.open {
+            return;
+        }
         let Some(dialog) = &mut self.matching.dialog else {
             return;
         };
@@ -155,6 +170,9 @@ impl CloudView {
     }
 
     fn submit_match(&mut self, cx: &mut Context<Self>) {
+        if !self.matching.open {
+            return;
+        }
         self.sync_account(cx);
         if self.mutation.is_some() {
             return;
@@ -205,7 +223,7 @@ impl CloudView {
                 if current_account {
                     match result {
                         Ok(()) => {
-                            this.dismiss_match(cx);
+                            this.end_match(cx);
                             // Providers owns the reload, whether its event arrived
                             // before or after this receipt. Do not reload twice.
                             crate::feedback::show(crate::tm!("cloud.match_saved_refreshing_cloud_library"), false, cx);
@@ -224,7 +242,7 @@ impl CloudView {
                     }
                 }
                 this.refresh_providers(cx);
-                if !confirmed && this.active && this.matching.dialog.is_none() {
+                if !confirmed && this.active && !this.matching.open {
                     this.load_more(cx);
                 }
                 cx.notify();

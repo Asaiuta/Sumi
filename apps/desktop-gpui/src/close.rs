@@ -6,7 +6,7 @@ use crate::{
     preferences::{self, CloseAction, Preferences},
 };
 use gpui_kit::{
-    base::{Dialog, RadioGroup, actions::Confirm},
+    base::{RadioGroup, actions::Confirm},
     *,
 };
 
@@ -103,7 +103,7 @@ impl Render for CloseDialog {
         }
         let remember = cx.entity().downgrade();
         let colors = crate::theme::colors(cx);
-        Dialog::new(cx)
+        presentation.dialog(cx)
             .focus_handle(self.focus.clone())
             .layer(1, true)
             .on_ok(move |_, _, _| open)
@@ -111,7 +111,6 @@ impl Render for CloseDialog {
             .request_close(move |confirm, window, cx| {
                 let _ = owner.update(cx, |this, cx| this.finish(confirm, window, cx));
             })
-            .backdrop(presentation.backdrop())
             .popup(
                 presentation
                     .frame_with_description(

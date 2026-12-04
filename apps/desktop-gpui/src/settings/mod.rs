@@ -7,7 +7,6 @@ use crate::{
 };
 use gpui_kit::{
     base::{
-        Dialog,
         actions::Cancel,
         motion::{Easing, Presence},
         slider::{SliderEvent, SliderState},
@@ -707,24 +706,10 @@ impl Render for SettingsView {
                             .child(concat!("v", env!("CARGO_PKG_VERSION"))),
                     ),
             );
-        let popup = div()
-            .font(app_font(cx))
-            .text_size(p.unit(14.))
-            .line_height(p.unit(20.))
-            .text_color(rgb(crate::theme::colors(cx).ink))
-            .w(p.unit(width))
+        let popup = p
+            .surface(width, window, cx)
             .h(p.unit(height))
-            .rounded(p.unit(12.))
-            .border_1()
-            .border_color(tint(crate::theme::colors(cx).border, 0.3))
-            .bg(rgb(crate::theme::colors(cx).surface))
-            .shadow_xl()
-            .overflow_hidden()
-            .relative()
-            .flex()
-            .occlude()
-            .opacity(p.opacity)
-            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .flex_row()
             .child(sidebar)
             .child(
                 div()
@@ -772,7 +757,7 @@ impl Render for SettingsView {
         div()
             .absolute()
             .child(
-                Dialog::new(cx)
+                p.dialog(cx)
                     .layer(
                         0,
                         hotkeys_topmost
@@ -784,7 +769,6 @@ impl Render for SettingsView {
                     .request_close(move |_, window, cx| {
                         let _ = view.update(cx, |this, cx| this.close(window, cx));
                     })
-                    .backdrop(p.backdrop())
                     .popup(popup),
             )
             .child(hotkey_confirmation)

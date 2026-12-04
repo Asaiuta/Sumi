@@ -7,7 +7,7 @@ use crate::{
     typography::label,
 };
 use anyhow::Result;
-use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
+use gpui_kit::{prelude::FluentBuilder, *};
 use std::{convert::Infallible, sync::Arc};
 use sumi_application::application::{AppServices, playback::PlaybackSnapshot};
 
@@ -373,14 +373,13 @@ impl Render for OutputDialog {
         let view = cx.entity().downgrade();
         let open = self.open;
         div().absolute().child(
-            Dialog::new(cx)
+            p.dialog(cx)
                 .focus_handle(self.focus.clone())
                 .on_ok(|_, _, _| false)
                 .on_cancel(move |_, _, _| open)
                 .request_close(move |_, window, cx| {
                     let _ = view.update(cx, |this, cx| this.close(window, cx));
                 })
-                .backdrop(p.backdrop())
                 .popup(
                     p.frame(
                         crate::tr!("assets.output_information"),

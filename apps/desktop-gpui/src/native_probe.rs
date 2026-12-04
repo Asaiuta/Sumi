@@ -442,14 +442,9 @@ fn visual(
             .update(cx, crate::online::probe::load_more),
         VisualAction::Inspect { route } => {
             let mut state = crate::shell::probe::state(shell.read(cx), route, cx);
-            if state["route"]
-                .as_str()
-                .is_some_and(|route| route.starts_with("Search("))
-            {
-                state["search"] = search.as_ref().map_or(Value::Null, |view| {
-                    crate::search::probe::results(view.read(cx))
-                });
-            }
+            state["search"] = search.as_ref().map_or(Value::Null, |view| {
+                crate::search::probe::results(view.read(cx), cx)
+            });
             let (full, queue) = crate::player::probe::surfaces(player.read(cx));
             state["settings_category"] = crate::settings::probe::category(settings.read(cx)).into();
             state["settings_cache"] = crate::settings::probe::cache(settings.read(cx), cx);

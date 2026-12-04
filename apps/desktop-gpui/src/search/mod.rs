@@ -2,6 +2,7 @@
 use crate::ncm as data;
 mod dialog;
 pub(crate) mod history;
+mod input_menu;
 mod results;
 use crate::{
     latest_request::LatestRequest,
@@ -102,6 +103,7 @@ impl SearchView {
         });
         let input = cx.new(|cx| {
             crate::text_input::localized_state("search.search_songs_artists_or_albums", window, cx)
+                .context_menu(false)
         });
         let subscription =
             cx.subscribe_in(

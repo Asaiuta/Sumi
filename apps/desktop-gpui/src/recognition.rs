@@ -7,7 +7,7 @@ use crate::{
     theme::{circle, colors},
     typography::label,
 };
-use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
+use gpui_kit::{prelude::FluentBuilder, *};
 use std::{sync::Arc, time::Duration};
 use sumi_application::application::recognition::{
     CaptureControl, CaptureSource, RecognitionPhase, RecognitionResult,
@@ -225,15 +225,15 @@ impl RecognitionDialog {
         cx.notify();
     }
 
-    fn source_control(&self, cx: &mut Context<Self>) -> Div {
+    fn source_control(&self, p: &Presentation, cx: &mut Context<Self>) -> Div {
         let palette = colors(cx);
         let sources = [
             (CaptureSource::System, crate::tr!("shell.system_audio")),
             (CaptureSource::Microphone, crate::tr!("shell.microphone")),
         ];
-        let mut control = div().flex().items_center().gap(px(8.)).child(
+        let mut control = div().flex().items_center().gap(p.unit(8.)).child(
             div()
-                .text_size(px(12.))
+                .text_size(p.unit(12.))
                 .text_color(tint(palette.ink, 0.55))
                 .child(label(crate::tr!("shell.audio_source"))),
         );
@@ -242,14 +242,14 @@ impl RecognitionDialog {
             control = control.child(
                 div()
                     .id(format!("recognition-source-{}", source_label(source)))
-                    .h(px(30.))
-                    .px(px(10.))
-                    .rounded(px(5.))
+                    .h(p.unit(30.))
+                    .px(p.unit(10.))
+                    .rounded(p.unit(5.))
                     .flex()
                     .items_center()
                     .cursor_pointer()
                     .bg(tint(palette.ink, if selected { 0.12 } else { 0.04 }))
-                    .text_size(px(12.))
+                    .text_size(p.unit(12.))
                     .text_color(tint(palette.ink, if selected { 0.95 } else { 0.6 }))
                     .child(label(name))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -263,7 +263,7 @@ impl RecognitionDialog {
         control
     }
 
-    fn idle_or_busy(&self, cx: &mut Context<Self>) -> Div {
+    fn idle_or_busy(&self, p: &Presentation, cx: &mut Context<Self>) -> Div {
         let palette = colors(cx);
         let busy = self.state.is_busy();
         let status = match &self.state {
@@ -297,28 +297,28 @@ impl RecognitionDialog {
                 let distance = (index as f32 - 6.5).abs() / 7.0;
                 let height = (level * (1.0 - distance * 0.55)).max(0.14);
                 div()
-                    .w(px(4.))
-                    .h(px(40. * height))
+                    .w(p.unit(4.))
+                    .h(p.unit(40. * height))
                     .rounded_full()
                     .bg(rgb(palette.accent))
             });
             div()
-                .size(px(80.))
+                .size(p.unit(80.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .gap(px(2.))
+                .gap(p.unit(2.))
                 .children(bars)
         } else {
             div()
-                .size(px(80.))
+                .size(p.unit(80.))
                 .rounded_full()
                 .bg(tint(palette.accent, 0.12))
                 .text_color(rgb(palette.accent))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(svg().path(Icon::AudioLines.path()).size(px(36.)))
+                .child(svg().path(Icon::AudioLines.path()).size(p.unit(36.)))
         };
 
         div()
@@ -328,35 +328,36 @@ impl RecognitionDialog {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(12.))
+            .gap(p.unit(12.))
             .child(meter)
             .child(
                 div()
-                    .h(px(48.))
+                    .h(p.unit(48.))
                     .flex()
                     .flex_col()
                     .items_center()
-                    .text_size(px(14.))
+                    .text_size(p.unit(14.))
                     .font_weight(FontWeight::MEDIUM)
                     .child(label(status))
                     .child(
                         div()
-                            .mt(px(4.))
-                            .text_size(px(12.))
-                            .line_height(px(18.))
+                            .mt(p.unit(4.))
+                            .text_size(p.unit(12.))
+                            .line_height(p.unit(18.))
                             .text_color(tint(palette.ink, 0.55))
                             .child(label(hint)),
                     ),
             )
             .when(
                 matches!(self.state, ViewState::Idle) && CAPTURE_SUPPORTED,
-                |view| view.child(self.source_control(cx).mt(px(4.))),
+                |view| view.child(self.source_control(p, cx).mt(p.unit(4.))),
             )
     }
 
     fn result_body(
         &self,
         result: &RecognitionResult,
+        p: &Presentation,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -371,22 +372,25 @@ impl RecognitionDialog {
             .flex()
             .flex_col()
             .justify_center()
-            .px(px(20.))
+            .px(p.unit(20.))
             .child(
                 div()
                     .w_full()
-                    .min_h(px(64.))
+                    .min_h(p.unit(64.))
                     .flex()
                     .items_center()
-                    .gap(px(12.))
-                    .rounded(px(6.))
+                    .gap(p.unit(12.))
+                    .rounded(p.unit(6.))
                     .bg(tint(palette.ink, 0.04))
-                    .px(px(10.))
+                    .px(p.unit(10.))
                     .child(match cover {
-                        Some(image) => img(image).size(px(48.)).rounded(px(5.)).into_any_element(),
+                        Some(image) => img(image)
+                            .size(p.unit(48.))
+                            .rounded(p.unit(5.))
+                            .into_any_element(),
                         None => div()
-                            .size(px(48.))
-                            .rounded(px(5.))
+                            .size(p.unit(48.))
+                            .rounded(p.unit(5.))
                             .bg(tint(palette.ink, 0.08))
                             .into_any_element(),
                     })
@@ -399,15 +403,15 @@ impl RecognitionDialog {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(14.))
+                                    .text_size(p.unit(14.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(label(result.title.clone())),
                             )
                             .child(
                                 div()
-                                    .mt(px(2.))
+                                    .mt(p.unit(2.))
                                     .truncate()
-                                    .text_size(px(12.))
+                                    .text_size(p.unit(12.))
                                     .text_color(tint(palette.ink, 0.55))
                                     .child(label(result.artist.clone())),
                             ),
@@ -421,6 +425,7 @@ impl RecognitionDialog {
                             palette.ink,
                         )
                         .glyph(15.)
+                        .scaled(p.scale)
                         .on_click(cx.listener({
                             let query = format!("{} {}", result.title, result.artist);
                             move |this, _, window, cx| {
@@ -443,6 +448,7 @@ impl RecognitionDialog {
                             palette.ink,
                         )
                         .glyph(15.)
+                        .scaled(p.scale)
                         .disabled(result.song_id.is_none())
                         .on_click(cx.listener({
                             let song_id = result.song_id;
@@ -457,7 +463,7 @@ impl RecognitionDialog {
             )
     }
 
-    fn status_body(&self, message: &str, cx: &mut Context<Self>) -> Div {
+    fn status_body(&self, message: &str, p: &Presentation, cx: &mut Context<Self>) -> Div {
         let palette = colors(cx);
         div()
             .flex_1()
@@ -466,8 +472,8 @@ impl RecognitionDialog {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(10.))
-            .px(px(24.))
+            .gap(p.unit(10.))
+            .px(p.unit(24.))
             .text_color(tint(palette.ink, 0.65))
             .child(label(message))
     }
@@ -482,21 +488,22 @@ fn source_label(source: CaptureSource) -> &'static str {
 
 impl Render for RecognitionDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let presentation = Presentation::sample("song-recognition", self.open, window, cx);
-        if !presentation.visible {
+        let p = Presentation::sample("song-recognition", self.open, window, cx);
+        if !p.visible {
             return div().absolute();
         }
         let view = cx.entity().downgrade();
         let open = self.open;
         let title = crate::tr!("assets.music_recognition");
         let body = match &self.state {
-            ViewState::Idle | ViewState::Busy(_) => self.idle_or_busy(cx),
-            ViewState::Result(result) => self.result_body(result, window, cx),
+            ViewState::Idle | ViewState::Busy(_) => self.idle_or_busy(&p, cx),
+            ViewState::Result(result) => self.result_body(result, &p, window, cx),
             ViewState::Empty => self.status_body(
                 crate::tr!("shell.no_song_identified_move_closer_to_the_sound_source_and_retry"),
+                &p,
                 cx,
             ),
-            ViewState::Error(error) => self.status_body(&error.to_string(), cx),
+            ViewState::Error(error) => self.status_body(&error.to_string(), &p, cx),
         };
         let footer = match &self.state {
             ViewState::Idle => div().child(
@@ -507,17 +514,20 @@ impl Render for RecognitionDialog {
                 )
                 .icon(Icon::AudioLines)
                 .primary()
+                .scaled(p.scale)
                 .disabled(!CAPTURE_SUPPORTED)
                 .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
             ),
             ViewState::Busy(_) => div().child(
                 ActionButton::labeled("recognition-cancel", crate::tr!("account.cancel"), 44.)
                     .icon(Icon::Close)
+                    .scaled(p.scale)
                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             ),
             ViewState::Result(_) | ViewState::Empty => div().child(
                 ActionButton::labeled("recognition-back", crate::tr!("shell.back"), 44.)
                     .icon(Icon::ChevronLeft)
+                    .scaled(p.scale)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.state = ViewState::Idle;
                         cx.notify();
@@ -528,12 +538,13 @@ impl Render for RecognitionDialog {
                 ActionButton::labeled("recognition-retry", crate::tr!("cloud.retry"), 44.)
                     .icon(Icon::Refresh)
                     .primary()
+                    .scaled(p.scale)
                     .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
             ),
         };
 
         div().absolute().child(
-            Dialog::new(cx)
+            p.dialog(cx)
                 .focus_handle(self.focus.clone())
                 .layer(2, true)
                 .on_ok(|_, _, _| false)
@@ -541,19 +552,17 @@ impl Render for RecognitionDialog {
                 .request_close(move |_, window, cx| {
                     let _ = view.update(cx, |this, cx| this.close(window, cx));
                 })
-                .backdrop(presentation.backdrop())
                 .popup(
-                    presentation
-                        .frame(title, 420., false, window, cx)
-                        .h(px(360.))
-                        .max_h(window.viewport_size().height * 0.84)
+                    p.frame(title, 420., false, window, cx)
+                        .h(p.unit(360.))
+                        .max_h(p.unit(f32::from(window.viewport_size().height) * 0.84))
                         .child(body)
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .px(px(20.))
-                                .pt(px(10.))
-                                .pb(px(16.))
+                                .px(p.unit(20.))
+                                .pt(p.unit(10.))
+                                .pb(p.unit(16.))
                                 .child(footer),
                         ),
                 ),

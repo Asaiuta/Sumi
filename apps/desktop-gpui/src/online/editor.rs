@@ -183,7 +183,6 @@ impl Editor {
     }
 
     fn rename(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        use gpui_kit::base::Dialog;
         let p = crate::modal::Presentation::sample("online-playlist-rename", self.open, window, cx);
         if !p.visible {
             return div().into_any_element();
@@ -192,14 +191,13 @@ impl Editor {
         let active = self.open;
         let busy = self.busy();
         let colors = crate::theme::colors(cx);
-        Dialog::new(cx)
+        p.dialog(cx)
             .focus_handle(self.focus.clone())
             .on_ok(move |_, _, _| active && !busy)
             .on_cancel(move |_, _, _| active && !busy)
             .request_close(move |confirmed, window, cx| {
                 let _ = view.update(cx, |this, cx| this.decide(confirmed, window, cx));
             })
-            .backdrop(p.backdrop())
             .popup(
                 p.frame(crate::tr!("online.rename_playlist"), 400., busy, window, cx)
                     .child(div().px(p.unit(20.)).child(crate::text_input::field(
@@ -221,6 +219,7 @@ impl Editor {
                                 36.,
                             )
                             .solid(colors.accent, colors.on_accent)
+                            .scaled(p.scale)
                             .disabled(busy || self.name.read(cx).value().trim().is_empty())
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(

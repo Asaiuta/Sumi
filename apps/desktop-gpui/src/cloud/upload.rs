@@ -7,7 +7,7 @@ use crate::{
     theme::tokens,
     typography::label,
 };
-use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
+use gpui_kit::{prelude::FluentBuilder, *};
 use sumi_application::application::{
     AppError,
     cloud_upload::{Account, Action, CloudUpload, Row, RowProgress, UploadState},
@@ -340,14 +340,13 @@ impl UploadDialog {
             .frame(crate::tr!("cloud.upload.title"), 440., false, window, cx)
             .child(body);
         let view = cx.entity().downgrade();
-        Dialog::new(cx)
+        presentation.dialog(cx)
             .focus_handle(self.focus.clone())
             .layer(3, true)
             .on_cancel(|_, _, _| true)
             .request_close(move |_, window, cx| {
                 let _ = view.update(cx, |this, cx| this.close(window, cx));
             })
-            .backdrop(presentation.backdrop())
             .popup(content)
             .into_any_element()
     }
@@ -464,6 +463,7 @@ impl UploadDialog {
         item.child(
             ActionButton::new((id, row.id), label, icon, 28., colors.ink)
                 .glyph(14.)
+                .scaled(scale)
                 .hover_fill(0.12)
                 .on_click(cx.listener(move |this, _, _, cx| this.submit(action, cx))),
         )

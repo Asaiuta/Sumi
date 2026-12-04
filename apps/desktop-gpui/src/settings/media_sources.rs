@@ -152,6 +152,7 @@ impl SettingsView {
                 .child(div().text_color(rgb(tokens::ERROR)).child(label(error)))
                 .child(
                     ActionButton::labeled("source-settings-retry", crate::tr!("cloud.retry"), 32.)
+                        .scaled(self.scale)
                         .disabled(busy)
                         .on_click(move |_, _, cx| sources.update(cx, |s, cx| s.refresh(cx))),
                 );

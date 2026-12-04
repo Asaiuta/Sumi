@@ -7,7 +7,7 @@ use crate::{
     service_adapter::{Client, Command},
     typography::label,
 };
-use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
+use gpui_kit::{prelude::FluentBuilder, *};
 use std::sync::Arc;
 use sumi_application::application::playback::{AbLoopAction, AbLoopMode, PlaybackSnapshot};
 
@@ -432,14 +432,13 @@ impl Render for AbLoopDialog {
         let view = cx.entity().downgrade();
         let open = self.open;
         div().absolute().child(
-            Dialog::new(cx)
+            p.dialog(cx)
                 .focus_handle(self.focus.clone())
                 .on_ok(|_, _, _| false)
                 .on_cancel(move |_, _, _| open)
                 .request_close(move |_, window, cx| {
                     let _ = view.update(cx, |this, cx| this.close(window, cx));
                 })
-                .backdrop(p.backdrop())
                 .popup(
                     p.frame(crate::tr!("player.a_b_loop"), 440., false, window, cx)
                         .child(body)

@@ -12,7 +12,7 @@ use crate::{
     typography::label,
 };
 use gpui_kit::{
-    base::{Dialog, Placement},
+    base::Placement,
     *,
 };
 use sumi_application::app_database::{LibraryRootScanStatus, LibraryRootSourceKind};
@@ -173,7 +173,14 @@ impl RootManager {
             .collect()
     }
 
-    fn row(&self, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn row(
+        &self,
+        row: &Row,
+        scale: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let unit = |value| px(value * scale);
         let colors = crate::theme::colors(cx);
         let busy = self.busy();
         let id = row.id;
@@ -189,14 +196,14 @@ impl RootManager {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(px(2.))
+                .gap(unit(2.))
                 .child(div().truncate().child(label(row.name.clone())))
                 .child(
                     div()
                         .id(SharedString::from(format!("root-path-{id}")))
                         .truncate()
-                        .text_size(px(12.))
-                        .line_height(px(16.))
+                        .text_size(unit(12.))
+                        .line_height(unit(16.))
                         .text_color(tint(colors.muted, 0.75))
                         .child(label(path.clone())),
                 )
@@ -204,9 +211,9 @@ impl RootManager {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.))
-                        .text_size(px(12.))
-                        .line_height(px(16.))
+                        .gap(unit(6.))
+                        .text_size(unit(12.))
+                        .line_height(unit(16.))
                         .child(
                             div()
                                 .flex_shrink_0()
@@ -255,6 +262,7 @@ impl RootManager {
             colors.ink,
         )
         .glyph(16.)
+        .scaled(scale)
         .disabled(busy)
         .dropdown_menu(move |menu, _, _| {
             let incremental = view.clone();
@@ -291,22 +299,22 @@ impl RootManager {
             menu
         });
         div()
-            .h(px(ROW_HEIGHT))
+            .h(unit(ROW_HEIGHT))
             .w_full()
-            .pb(px(8.))
+            .pb(unit(8.))
             .child(
                 div()
                     .id(SharedString::from(format!("root-row-{id}")))
                     .h_full()
                     .w_full()
-                    .px(px(12.))
-                    .rounded(px(8.))
+                    .px(unit(12.))
+                    .rounded(unit(8.))
                     .flex()
                     .items_center()
-                    .gap(px(12.))
+                    .gap(unit(12.))
                     .bg(tint(colors.ink, 0.04))
                     .hover(|el| el.bg(tint(colors.accent, 0.06)))
-                    .child(icon(Icon::Folder, 16., colors.muted))
+                    .child(icon(Icon::Folder, 16. * scale, colors.muted))
                     .child(info)
                     .child(action)
                     .child(
@@ -318,6 +326,7 @@ impl RootManager {
                             colors.ink,
                         )
                         .glyph(16.)
+                        .scaled(scale)
                         .disabled(busy || row.scanning)
                         .on_click(
                             cx.listener(move |this, _, window, cx| this.ask_remove(id, window, cx)),
@@ -387,7 +396,7 @@ impl Render for RootManager {
                     .items_center()
                     .justify_center()
                     .text_color(tint(colors.muted, 0.5))
-                    .child(icon(Icon::Folder, 44., colors.muted))
+                    .child(icon(Icon::Folder, 44. * p.scale, colors.muted))
                     .child(div().mt(p.unit(16.)).child(label(if busy {
                         crate::tr!("library.reading_music_folders")
                     } else {
@@ -401,12 +410,13 @@ impl Render for RootManager {
                     ),
             );
         } else {
+            let scale = p.scale;
             let list = uniform_list(
                 "library-roots",
                 count,
                 cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
                     range
-                        .map(|index| this.row(&rows[index], window, cx))
+                        .map(|index| this.row(&rows[index], scale, window, cx))
                         .collect::<Vec<_>>()
                 }),
             )
@@ -497,7 +507,7 @@ impl Render for RootManager {
         div()
             .absolute()
             .child(
-                Dialog::new(cx)
+                p.dialog(cx)
                     .focus_handle(self.focus.clone())
                     .layer(1, !removing)
                     .on_ok(|_, _, _| false)
@@ -507,7 +517,6 @@ impl Render for RootManager {
                         // this surface and its read-only subscription.
                         let _ = close_owner.update(cx, |this, cx| this.close(window, cx));
                     })
-                    .backdrop(p.backdrop())
                     .popup(popup),
             )
             .child(confirmation)

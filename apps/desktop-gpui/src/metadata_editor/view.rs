@@ -5,7 +5,6 @@ use crate::{
     text_input::{FieldSurface, TextInput, field},
 };
 use gpui_kit::base::{
-    Dialog,
     actions::Confirm,
     input::{InputEditorStyle, Textarea},
 };
@@ -227,6 +226,7 @@ impl MetadataEditor {
                                             crate::tr!("metadata_editor.replace_cover"),
                                             28.,
                                         )
+                                        .scaled(p.scale)
                                         .disabled(disabled)
                                         .on_click(cx.listener(Self::choose_cover_click)),
                                     )
@@ -236,6 +236,7 @@ impl MetadataEditor {
                                             crate::tr!("metadata_editor.remove_artwork"),
                                             28.,
                                         )
+                                        .scaled(p.scale)
                                         .disabled(disabled)
                                         .on_click(
                                             cx.listener(|this, _, window, cx| {
@@ -270,6 +271,7 @@ impl MetadataEditor {
                     .gap(p.unit(8.))
                     .child(
                         ActionButton::labeled("tag-prev", crate::tr!("assets.previous"), 28.)
+                            .scaled(p.scale)
                             .disabled(busy || current == 0)
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.select(current.saturating_sub(1), w, cx)
@@ -282,6 +284,7 @@ impl MetadataEditor {
                     }))
                     .child(
                         ActionButton::labeled("tag-next", crate::tr!("assets.next"), 28.)
+                            .scaled(p.scale)
                             .disabled(busy || current + 1 == count)
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.select(current + 1, w, cx)
@@ -517,7 +520,7 @@ impl Render for MetadataEditor {
         div()
             .absolute()
             .child(
-                Dialog::new(cx)
+                p.dialog(cx)
                     .layer(4, true)
                     .focus_handle(self.focus.clone())
                     .on_ok(move |_, _, _| active && !busy)
@@ -531,7 +534,6 @@ impl Render for MetadataEditor {
                             }
                         });
                     })
-                    .backdrop(p.backdrop())
                     .popup(
                         p.frame(title, 560., saving, window, cx).child(body).child(
                             p.footer().child(p.cancel(saving)).child(

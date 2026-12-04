@@ -106,10 +106,40 @@ impl Presentation {
     pub fn unit(&self, value: f32) -> Pixels {
         px(value * self.scale)
     }
-    pub fn backdrop(&self) -> Div {
+    pub fn dialog(&self, cx: &mut App) -> gpui_kit::base::Dialog {
+        gpui_kit::base::Dialog::new(cx)
+            .backdrop_hitbox(Div::block_mouse_except_window_drag)
+            .backdrop(
+                div()
+                    .size_full()
+                    .bg(tint(tokens::BLACK, 0.4 * self.backdrop)),
+            )
+    }
+
+    /// Shared animated surface, including dialogs with custom headers or placement.
+    /// Content uses this same presentation's units and control scale.
+    pub fn surface(&self, width: f32, window: &Window, cx: &App) -> Div {
+        let colors = crate::theme::colors(cx);
+        let width = width.min(f32::from(window.viewport_size().width) - 32.);
         div()
-            .size_full()
-            .bg(tint(tokens::BLACK, 0.4 * self.backdrop))
+            .font(crate::theme::app_font(cx))
+            .w(self.unit(width))
+            .max_h(self.unit(f32::from(window.viewport_size().height) * 0.85))
+            .rounded(self.unit(12.))
+            .border(self.unit(1.))
+            .border_color(tint(colors.border, 0.3))
+            .bg(rgb(colors.surface))
+            .text_color(rgb(colors.ink))
+            .text_size(self.unit(14.))
+            .line_height(self.unit(20.))
+            .shadow_xl()
+            .opacity(self.opacity)
+            .relative()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .occlude()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
     }
 
     pub fn frame(
@@ -134,26 +164,7 @@ impl Presentation {
     ) -> Div {
         let colors = crate::theme::colors(cx);
         let unit = |v| self.unit(v);
-        div()
-            .font(crate::theme::app_font(cx))
-            .w(unit(width))
-            .max_w(window.viewport_size().width - px(32.))
-            .max_h(window.viewport_size().height * 0.85)
-            .rounded(unit(12.))
-            .border(unit(1.))
-            .border_color(tint(colors.border, 0.3))
-            .bg(rgb(colors.surface))
-            .text_color(rgb(colors.ink))
-            .text_size(unit(14.))
-            .line_height(unit(20.))
-            .shadow_xl()
-            .opacity(self.opacity)
-            .relative()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .occlude()
-            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+        self.surface(width, window, cx)
             .child(
                 div()
                     .flex_shrink_0()

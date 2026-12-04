@@ -7,7 +7,7 @@ use crate::{
     typography::label,
 };
 use gpui_kit::{
-    base::{Button, Dialog, actions::Confirm, motion},
+    base::{Button, actions::Confirm, motion},
     prelude::FluentBuilder,
 };
 
@@ -335,7 +335,7 @@ impl Render for PlaylistPicker {
         let view = cx.entity().downgrade();
         let open = self.open;
         let busy = self.task.is_some();
-        let dialog = Dialog::new(cx)
+        let dialog = p.dialog(cx)
             .focus_handle(self.focus.clone())
             .layer(1, !creation.visible)
             .on_ok(|_, _, _| false)
@@ -343,7 +343,6 @@ impl Render for PlaylistPicker {
             .request_close(move |_, window, cx| {
                 let _ = view.update(cx, |this, cx| this.close(window, cx));
             })
-            .backdrop(p.backdrop())
             .popup(
                 self.list_content(&p, window, cx)
                     .when(creation.visible, |el| el.opacity(0.)),
@@ -355,7 +354,7 @@ impl Render for PlaylistPicker {
                 let view = cx.entity().downgrade();
                 let active = self.open && self.create;
                 el.child(
-                    Dialog::new(cx)
+                    creation.dialog(cx)
                         .focus_handle(self.create_focus.clone())
                         .layer(2, true)
                         .on_ok(move |_, _, _| active && !busy)
@@ -374,7 +373,6 @@ impl Render for PlaylistPicker {
                                 }
                             });
                         })
-                        .backdrop(creation.backdrop())
                         .popup(self.create_content(&creation, window, cx)),
                 )
             })

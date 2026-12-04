@@ -1,13 +1,13 @@
 use crate::assets::Icon;
 use crate::{
-    controls::{ActionButton, tint},
-    menu::MenuItem,
+    controls::{ActionButton, BarTabs, tint},
     modal::{FocusRestore, Presentation},
+    select_field::SelectField,
     service_adapter::Client,
     theme::{circle, colors},
     typography::label,
 };
-use gpui_kit::{base::Dialog, prelude::FluentBuilder, *};
+use gpui_kit::{prelude::FluentBuilder, *};
 use std::sync::Arc;
 use sumi_application::application::jobs::Cancellation;
 use sumi_application::{
@@ -19,9 +19,9 @@ use sumi_application::{
 
 fn source_label(source: CommentSource) -> &'static str {
     match source {
-        CommentSource::Netease => crate::tr!("player.comments_netease"),
-        CommentSource::QqMusic => crate::tr!("player.comments_qq"),
-        CommentSource::Kugou => crate::tr!("player.comments_kugou"),
+        CommentSource::Netease => "NCM",
+        CommentSource::QqMusic => "QM",
+        CommentSource::Kugou => "KG",
     }
 }
 
@@ -144,6 +144,7 @@ pub(super) struct CommentsDialog {
     next_request_id: u64,
     focus: FocusHandle,
     restore_focus: FocusRestore,
+    scroll: ScrollHandle,
 }
 
 impl CommentsDialog {
@@ -164,6 +165,7 @@ impl CommentsDialog {
             next_request_id: 0,
             focus: cx.focus_handle(),
             restore_focus: FocusRestore::default(),
+            scroll: ScrollHandle::default(),
         }
     }
 
@@ -393,7 +395,7 @@ impl CommentsDialog {
         });
     }
 
-    fn status(&self, cx: &mut Context<Self>) -> Div {
+    fn status(&self, p: &Presentation, cx: &mut Context<Self>) -> Div {
         let colors = colors(cx);
         let page = self.page();
         let message = if self.loading() {
@@ -409,12 +411,13 @@ impl CommentsDialog {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(12.))
+            .gap(p.unit(12.))
             .text_color(tint(colors.ink, 0.55))
             .child(label(message))
             .when(page.error.is_some() && !self.loading(), |el| {
                 el.child(
                     ActionButton::labeled("comments-retry", crate::tr!("cloud.retry"), 34.)
+                        .scaled(p.scale)
                         .on_click(cx.listener(|this, _, _, cx| {
                             let page = this.page().page;
                             this.request(this.tab, page, cx);
@@ -427,6 +430,7 @@ impl CommentsDialog {
         &self,
         comment: &Comment,
         can_like: bool,
+        p: &Presentation,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -435,40 +439,29 @@ impl CommentsDialog {
             .avatar_url
             .as_deref()
             .and_then(|url| self.client.covers.get(url, 36., window));
-        let mut card = div()
-            .w_full()
+        let mut content = div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .px(px(12.))
-            .py(px(10.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(tint(palette.border, 0.35))
-            .bg(tint(palette.ink, 0.025))
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(match avatar {
-                        Some(image) => img(image).size(px(36.)).rounded_full().into_any_element(),
-                        None => div()
-                            .size(px(36.))
-                            .rounded_full()
-                            .bg(tint(palette.ink, 0.08))
-                            .into_any_element(),
-                    })
+                    .items_start()
+                    .justify_between()
+                    .gap(p.unit(12.))
                     .child(
                         div()
-                            .flex_1()
                             .min_w_0()
+                            .flex_1()
                             .flex()
                             .flex_col()
+                            .gap(p.unit(2.))
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(13.))
+                                    .text_size(p.unit(14.))
+                                    .line_height(p.unit(20.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(label(
                                         comment
@@ -479,105 +472,172 @@ impl CommentsDialog {
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.))
-                                    .text_color(tint(palette.ink, 0.5))
+                                    .text_size(p.unit(12.))
+                                    .line_height(p.unit(16.))
+                                    .text_color(rgb(palette.muted))
                                     .child(comment_metadata(comment)),
                             ),
                     )
-                    .when(self.source == CommentSource::Netease, |row| {
-                        row.child(
-                            crate::theme::circle(
-                                format!("comment-like-{}", comment.id),
-                                if comment.liked {
-                                    "player.unlike"
-                                } else {
-                                    "player.like"
-                                },
-                                if comment.liked {
-                                    Icon::HeartFilled
-                                } else {
-                                    Icon::Heart
-                                },
-                                30.,
-                                palette.ink,
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(p.unit(4.))
+                            .text_size(p.unit(12.))
+                            .line_height(p.unit(16.))
+                            .text_color(rgb(palette.muted))
+                            .child(
+                                ActionButton::new(
+                                    format!("comment-like-{}", comment.id),
+                                    if comment.liked {
+                                        "player.unlike"
+                                    } else {
+                                        "player.like"
+                                    },
+                                    Icon::ThumbsUp,
+                                    14.,
+                                    if comment.liked {
+                                        palette.accent
+                                    } else {
+                                        palette.muted
+                                    },
+                                )
+                                .glyph(14.)
+                                .scaled(p.scale)
+                                .disabled(self.like_work.is_some() || !can_like)
+                                .on_click(cx.listener({
+                                    let comment_id = comment.id.clone();
+                                    let liked = !comment.liked;
+                                    move |this, _, _, cx| {
+                                        this.toggle_like(comment_id.clone(), liked, cx)
+                                    }
+                                })),
                             )
-                            .glyph(14.)
-                            .fill(if comment.liked { 0.12 } else { 0. })
-                            .disabled(self.like_work.is_some() || !can_like)
-                            .on_click(cx.listener({
-                                let comment_id = comment.id.clone();
-                                let liked = !comment.liked;
-                                move |this, _, _, cx| {
-                                    this.toggle_like(comment_id.clone(), liked, cx)
-                                }
-                            }))
-                            .into_any_element(),
-                        )
-                        .child(comment.liked_count.to_string())
-                    }),
+                            .child(comment.liked_count.to_string()),
+                    ),
             )
             .child(
                 div()
-                    .pl(px(46.))
-                    .text_size(px(13.))
-                    .line_height(px(20.))
+                    .mt(p.unit(8.))
+                    .text_size(p.unit(14.))
+                    .line_height(p.unit(24.))
                     .child(label(comment.content.clone())),
             );
         if !comment.images.is_empty() {
-            card = card.child(div().ml(px(46.)).flex().flex_wrap().gap(px(6.)).children(
-                comment.images.iter().filter_map(|url| {
-                    self.client
-                        .covers
-                        .get(url, 96., window)
-                        .map(|image| img(image).size(px(96.)).rounded(px(4.)).into_any_element())
-                }),
-            ));
-        }
-        for reply in &comment.replies {
-            card = card.child(
+            let edge = if comment.images.len() == 1 { 192. } else { 96. };
+            content = content.child(
                 div()
-                    .ml(px(46.))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(4.))
-                    .bg(tint(palette.ink, 0.05))
-                    .text_size(px(11.))
-                    .text_color(tint(palette.ink, 0.7))
-                    .child(label(format!(
-                        "{}：{}",
-                        reply.user.as_deref().unwrap_or(crate::tr!("player.user")),
-                        reply.content
-                    ))),
+                    .mt(p.unit(8.))
+                    .max_w_full()
+                    .w(p.unit(300.))
+                    .flex()
+                    .flex_wrap()
+                    .gap(p.unit(6.))
+                    .children(comment.images.iter().filter_map(|url| {
+                        self.client.covers.get(url, edge, window).map(|image| {
+                            img(image)
+                                .size(p.unit(edge))
+                                .rounded(p.unit(8.))
+                                .into_any_element()
+                        })
+                    })),
             );
         }
-        card
+        if !comment.replies.is_empty() {
+            content = content.child(
+                div()
+                    .mt(p.unit(8.))
+                    .px(p.unit(12.))
+                    .py(p.unit(8.))
+                    .rounded(p.unit(6.))
+                    .bg(tint(palette.ink, 0.05))
+                    .text_size(p.unit(12.))
+                    .line_height(p.unit(20.))
+                    .text_color(rgb(palette.muted))
+                    .children(comment.replies.iter().map(|reply| {
+                        div().child(label(format!(
+                            "{}：{}",
+                            reply.user.as_deref().unwrap_or(crate::tr!("player.user")),
+                            reply.content
+                        )))
+                    })),
+            );
+        }
+        div()
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .items_start()
+            .gap(p.unit(12.))
+            .px(p.unit(12.))
+            .py(p.unit(8.))
+            .rounded(p.unit(8.))
+            .border(p.unit(1.))
+            .border_color(tint(palette.accent, 0.2))
+            .bg(rgb(palette.panel))
+            .child(match avatar {
+                Some(image) => img(image)
+                    .size(p.unit(36.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .border(p.unit(1.))
+                    .border_color(tint(palette.ink, 0.1))
+                    .into_any_element(),
+                None => div()
+                    .size(p.unit(36.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(tint(palette.ink, 0.08))
+                    .into_any_element(),
+            })
+            .child(content)
     }
 
-    fn body(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn body(&self, p: &Presentation, window: &Window, cx: &mut Context<Self>) -> Div {
         let palette = colors(cx);
         let can_like = self.source == CommentSource::Netease
             && self.client.online_likes.snapshot().user.is_some();
         let current = self.page();
         let max_page = current.total.div_ceil(20).max(1);
+        let available_tabs = [Tab::Hot, Tab::Latest]
+            .into_iter()
+            .filter(|tab| self.source != CommentSource::Kugou || *tab == Tab::Hot)
+            .collect::<Vec<_>>();
+        let selected_tab = available_tabs
+            .iter()
+            .position(|tab| *tab == self.tab)
+            .unwrap_or(0);
+        let view = cx.entity().downgrade();
         let mut body = div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .px(px(20.))
-            .pb(px(12.))
+            .gap(p.unit(12.))
+            .px(p.unit(20.))
+            .pb(p.unit(16.))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .child(self.tab_button(Tab::Hot, cx, self.pages[0].total))
-                    .when(self.source != CommentSource::Kugou, |view| {
-                        view.child(self.tab_button(Tab::Latest, cx, self.pages[1].total))
-                    })
+                    .flex_shrink_0()
+                    .gap(p.unit(12.))
+                    .child(
+                        BarTabs::new(
+                            "comments-tabs",
+                            available_tabs.iter().map(|tab| {
+                                format!("{} ({})", tab.label(), self.pages[tab.index()].total)
+                            }),
+                            selected_tab,
+                        )
+                        .scaled(p.scale)
+                        .on_change(move |index, _, cx| {
+                            let tab = if index == 0 { Tab::Hot } else { Tab::Latest };
+                            let _ = view.update(cx, |this, cx| this.request(tab, 1, cx));
+                        }),
+                    )
                     .child(div().flex_1())
-                    .child(self.source_menu(cx))
                     .child(
                         circle(
                             "comments-refresh",
@@ -587,41 +647,54 @@ impl CommentsDialog {
                             palette.ink,
                         )
                         .glyph(15.)
+                        .scaled(p.scale)
                         .disabled(self.loading())
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                    ),
+                    )
+                    .child(self.source_select(p, cx)),
             );
         if let Some(page) = &current.data {
             if page.items.is_empty() && !self.loading() {
-                body = body.child(self.status(cx));
+                body = body.child(self.status(p, cx));
             } else {
                 if self.loading() {
                     body = body.child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(12.))
+                            .text_size(p.unit(12.))
                             .text_color(tint(palette.ink, 0.55))
                             .child(label(crate::tr!("player.loading_comments"))),
                     );
                 }
-                body = body.child(
-                    div()
-                        .id("comments-list")
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .overflow_y_scroll()
-                        .children(
-                            page.items
-                                .iter()
-                                .map(|comment| self.card(comment, can_like, window, cx)),
-                        ),
-                );
+                body =
+                    body.child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .relative()
+                            .child(
+                                div()
+                                    .id("comments-list")
+                                    .size_full()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(p.unit(6.))
+                                    .pr(p.unit(10.))
+                                    .track_scroll(&self.scroll)
+                                    .overflow_y_scroll()
+                                    .children(page.items.iter().map(|comment| {
+                                        self.card(comment, can_like, p, window, cx)
+                                    })),
+                            )
+                            .child(crate::controls::scrollbar(
+                                "comments-scrollbar",
+                                &self.scroll,
+                                palette.ink,
+                            )),
+                    );
             }
         } else {
-            body = body.child(self.status(cx));
+            body = body.child(self.status(p, cx));
         }
         let page_number = current.page;
         body.child(
@@ -629,11 +702,11 @@ impl CommentsDialog {
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(p.unit(8.))
                 .child(
                     div()
                         .flex_1()
-                        .text_size(px(12.))
+                        .text_size(p.unit(12.))
                         .text_color(tint(palette.ink, 0.55))
                         .child(crate::tf!(
                             "player.page",
@@ -645,15 +718,17 @@ impl CommentsDialog {
                     ActionButton::labeled(
                         "comments-previous",
                         crate::tr!("downloads.previous"),
-                        34.,
+                        32.,
                     )
+                    .scaled(p.scale)
                     .disabled(self.loading() || page_number <= 1)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.request(this.tab, page_number - 1, cx)
                     })),
                 )
                 .child(
-                    ActionButton::labeled("comments-next", crate::tr!("downloads.next"), 34.)
+                    ActionButton::labeled("comments-next", crate::tr!("downloads.next"), 32.)
+                        .scaled(p.scale)
                         .disabled(self.loading() || page_number >= max_page)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.request(this.tab, page_number + 1, cx)
@@ -662,42 +737,30 @@ impl CommentsDialog {
         )
     }
 
-    fn tab_button(&self, tab: Tab, cx: &mut Context<Self>, total: usize) -> impl IntoElement {
-        div()
-            .id(format!("comments-tab-{}", tab.index()))
-            .h(px(34.))
-            .px(px(12.))
-            .flex()
-            .items_center()
-            .rounded(px(5.))
-            .bg(tint(
-                colors(cx).ink,
-                if self.tab == tab { 0.14 } else { 0.04 },
-            ))
-            .text_size(px(13.))
-            .child(label(format!("{} ({total})", tab.label())))
-            .on_click(cx.listener(move |this, _, _, cx| this.request(tab, 1, cx)))
-    }
-
-    fn source_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn source_select(&self, p: &Presentation, cx: &mut Context<Self>) -> SelectField {
+        let sources = [
+            CommentSource::Netease,
+            CommentSource::QqMusic,
+            CommentSource::Kugou,
+        ];
+        let selected = match self.source {
+            CommentSource::Netease => 0,
+            CommentSource::QqMusic => 1,
+            CommentSource::Kugou => 2,
+        };
         let owner = cx.entity().downgrade();
-        ActionButton::labeled("comments-source", source_label(self.source), 32.)
-            .dropdown_menu(move |mut menu, _, _| {
-                for source in [
-                    CommentSource::Netease,
-                    CommentSource::QqMusic,
-                    CommentSource::Kugou,
-                ] {
-                    let owner = owner.clone();
-                    menu = menu.item(MenuItem::new(source_label(source)).on_click(
-                        move |_, _, cx| {
-                            let _ = owner.update(cx, |this, cx| this.select_source(source, cx));
-                        },
-                    ));
-                }
-                menu
-            })
-            .anchor(Anchor::TopRight)
+        SelectField::new(
+            "comments-source",
+            crate::tr!("player.song_comments"),
+            &sources.map(source_label),
+            selected,
+        )
+        .width(112.)
+        .scaled(p.scale)
+        .disabled(self.loading())
+        .on_change(move |index, _, cx| {
+            let _ = owner.update(cx, |this, cx| this.select_source(sources[index], cx));
+        })
     }
 }
 
@@ -715,7 +778,7 @@ fn comment_metadata(comment: &Comment) -> String {
         .and_then(|time| chrono::DateTime::from_timestamp(time / 1000, 0))
         .map(|date| {
             date.with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M")
+                .format("%Y/%m/%d")
                 .to_string()
         });
     match (date, comment.location.as_deref()) {
@@ -739,9 +802,9 @@ impl Render for CommentsDialog {
         } else {
             crate::tf!("player.comments_on", a0 = self.title)
         };
-        let body = self.body(window, cx);
+        let body = self.body(&presentation, window, cx);
         div().absolute().child(
-            Dialog::new(cx)
+            presentation.dialog(cx)
                 .focus_handle(self.focus.clone())
                 .layer(2, true)
                 .on_ok(|_, _, _| false)
@@ -749,12 +812,11 @@ impl Render for CommentsDialog {
                 .request_close(move |_, window, cx| {
                     let _ = view.update(cx, |this, cx| this.close(window, cx));
                 })
-                .backdrop(presentation.backdrop())
                 .popup(
                     presentation
                         .frame(title, 860., self.loading(), window, cx)
-                        .h(px(720.))
-                        .max_h(window.viewport_size().height * 0.84)
+                        .h(presentation.unit(720.))
+                        .max_h(presentation.unit(f32::from(window.viewport_size().height) * 0.84))
                         .child(body),
                 ),
         )

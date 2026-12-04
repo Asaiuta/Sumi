@@ -1,27 +1,26 @@
 use super::*;
+use crate::modal::Presentation;
 use crate::theme::tokens;
 use crate::{
     assets::{Icon, icon},
     controls::{standard, tint},
+    menu::ContextMenuExt,
     theme::*,
 };
-use gpui_kit::base::{
-    Dialog,
-    motion::{self, Easing, Presence, PresenceSample, Transition},
-};
+use gpui_kit::base::motion;
 
 impl SearchView {
-    fn section(title: &'static str, glyph: Icon, cx: &App) -> Div {
+    fn section(title: &'static str, glyph: Icon, p: &Presentation, cx: &App) -> Div {
         div()
-            .px(px(8.))
+            .px(p.unit(8.))
             .flex()
             .items_center()
-            .gap(px(6.))
-            .text_size(px(14.))
-            .line_height(px(20.))
+            .gap(p.unit(6.))
+            .text_size(p.unit(14.))
+            .line_height(p.unit(20.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(crate::theme::colors(cx).accent))
-            .child(icon(glyph, 16., crate::theme::colors(cx).accent))
+            .child(icon(glyph, 16. * p.scale, crate::theme::colors(cx).accent))
             .child(title)
     }
     fn option(
@@ -29,6 +28,7 @@ impl SearchView {
         id: ElementId,
         index: usize,
         fill: (f32, f32),
+        p: &Presentation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -48,14 +48,14 @@ impl SearchView {
             .id(id)
             .relative()
             .min_w_0()
-            .px(px(8.))
-            .py(px(6.))
-            .rounded(px(8.))
+            .px(p.unit(8.))
+            .py(p.unit(6.))
+            .rounded(p.unit(8.))
             .bg(tint(crate::theme::colors(cx).ink, alpha))
             .cursor_pointer()
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(p.unit(10.))
             .child(
                 canvas(
                     {
@@ -80,24 +80,15 @@ impl SearchView {
     }
     pub(super) fn dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.scroll_selected_option_into_view();
-        let presence = Presence::new("search-dialog", self.open)
-            .transition(
-                Transition::new(Duration::from_millis(200)).easing(Easing::CubicBezier {
-                    x1: 0.16,
-                    y1: 1.,
-                    x2: 0.3,
-                    y2: 1.,
-                }),
-            )
-            .sample(window, cx);
-        if !presence.should_render() {
+        let p = Presentation::sample("search-dialog", self.open, window, cx);
+        if !p.visible {
             return div().into_any_element();
         }
 
         let query = self.input.read(cx).value().trim().to_owned();
-        let (body, height) = self.dialog_body(&query, window, cx);
-        let contents = self.dialog_contents(body, height, &presence, window, cx);
-        self.dialog_layer(contents, presence.progress, window, cx)
+        let (body, height) = self.dialog_body(&query, &p, window, cx);
+        let contents = self.dialog_contents(body, height, &p, window, cx);
+        self.dialog_layer(contents, &p, window, cx)
     }
 
     fn scroll_selected_option_into_view(&mut self) {
@@ -122,31 +113,39 @@ impl SearchView {
     fn dialog_body(
         &mut self,
         query: &str,
+        p: &Presentation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Div, f32) {
-        let body = div().flex().flex_col().gap(px(16.)).px(px(16.)).pb(px(16.));
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(p.unit(16.))
+            .px(p.unit(16.))
+            .pb(p.unit(16.));
         let mut body = if query.is_empty() {
-            self.append_empty_query_sections(body, window, cx)
+            self.append_empty_query_sections(body, p, window, cx)
         } else {
-            self.append_search_sections(body, query, window, cx)
+            self.append_search_sections(body, query, p, window, cx)
         };
         if let Some(error) = &self.dialog_error {
             body = body.child(
                 div()
-                    .px(px(8.))
-                    .text_size(px(12.))
+                    .px(p.unit(8.))
+                    .text_size(p.unit(12.))
                     .text_color(rgb(tokens::ERROR))
                     .child(error.clone()),
             );
         }
+        let scale = p.scale;
         let body_view = cx.entity().downgrade();
         body = body.relative().flex_shrink_0().child(
             canvas(
                 move |bounds, _, cx| {
                     let _ = body_view.update(cx, |this, cx| {
-                        if this.body_height != bounds.size.height {
-                            this.body_height = bounds.size.height;
+                        let height = px((f32::from(bounds.size.height) / scale).round());
+                        if this.body_height != height {
+                            this.body_height = height;
                             cx.notify();
                         }
                     });
@@ -170,25 +169,26 @@ impl SearchView {
     fn append_empty_query_sections(
         &mut self,
         mut body: Div,
+        p: &Presentation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let history_len = cx.global::<history::HistoryStore>().values().len();
         if history_len > 0 {
-            let mut chips = div().flex().flex_wrap().gap(px(6.));
+            let mut chips = div().flex().flex_wrap().gap(p.unit(6.));
             for i in 0..history_len {
                 let word = cx.global::<history::HistoryStore>().values()[i].clone();
                 let remove = word.clone();
                 chips = chips.child(
-                    self.option(("search-history", i).into(), i, (0.12, 0.20), window, cx)
-                        .h(px(24.))
-                        .min_h(px(24.))
-                        .max_w(px(200.))
+                    self.option(("search-history", i).into(), i, (0.12, 0.20), p, window, cx)
+                        .h(p.unit(24.))
+                        .min_h(p.unit(24.))
+                        .max_w(p.unit(200.))
                         .py_0()
-                        .pr(px(4.))
+                        .pr(p.unit(4.))
                         .rounded_full()
                         .font_weight(FontWeight::MEDIUM)
-                        .gap(px(4.))
+                        .gap(p.unit(4.))
                         .child(div().truncate().child(word.clone()))
                         .child(
                             circle(
@@ -199,6 +199,7 @@ impl SearchView {
                                 crate::theme::colors(cx).ink,
                             )
                             .glyph(11.)
+                            .scaled(p.scale)
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
                                     cx.global_mut::<history::HistoryStore>().remove(&remove);
@@ -218,7 +219,7 @@ impl SearchView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
+                    .gap(p.unit(8.))
                     .child(
                         div()
                             .flex()
@@ -227,6 +228,7 @@ impl SearchView {
                             .child(Self::section(
                                 crate::tr!("search.recent_searches"),
                                 Icon::History,
+                                p,
                                 cx,
                             ))
                             .child(
@@ -238,6 +240,7 @@ impl SearchView {
                                     crate::theme::colors(cx).ink,
                                 )
                                 .glyph(14.)
+                                .scaled(p.scale)
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
                                         cx.global_mut::<history::HistoryStore>().clear();
@@ -252,7 +255,11 @@ impl SearchView {
             );
         }
         if !self.hot_words().is_empty() {
-            let mut grid = div().grid().grid_cols(2).gap_x(px(8.)).gap_y(px(2.));
+            let mut grid = div()
+                .grid()
+                .grid_cols(2)
+                .gap_x(p.unit(8.))
+                .gap_y(p.unit(2.));
             for (i, word) in self.hot_words().iter().cloned().enumerate() {
                 let score = crate::i18n::compact_count(word.score, crate::i18n::Locale::current());
                 grid = grid.child(
@@ -260,13 +267,14 @@ impl SearchView {
                         ("search-hot", i).into(),
                         history_len + i,
                         (0., 0.05),
+                        p,
                         window,
                         cx,
                     )
-                    .min_h(px(44.))
+                    .min_h(p.unit(44.))
                     .child(
                         div()
-                            .w(px(20.))
+                            .w(p.unit(20.))
                             .flex_shrink_0()
                             .text_center()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -283,7 +291,7 @@ impl SearchView {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(12.))
+                            .text_size(p.unit(12.))
                             .text_color(tint(crate::theme::colors(cx).muted, 0.5))
                             .child(score),
                     )
@@ -296,10 +304,11 @@ impl SearchView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
+                    .gap(p.unit(8.))
                     .child(Self::section(
                         crate::tr!("assets.trending_searches"),
                         Icon::Flame,
+                        p,
                         cx,
                     ))
                     .child(grid),
@@ -312,6 +321,7 @@ impl SearchView {
         &mut self,
         mut body: Div,
         query: &str,
+        p: &Presentation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -321,10 +331,10 @@ impl SearchView {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.))
-                .child(Self::section(crate::tr!("search.quick"), Icon::Zap, cx))
+                .gap(p.unit(6.))
+                .child(Self::section(crate::tr!("search.quick"), Icon::Zap, p, cx))
                 .child(
-                    self.option("search-quick".into(), 0, (0., 0.05), window, cx)
+                    self.option("search-quick".into(), 0, (0., 0.05), p, window, cx)
                         .child(
                             div()
                                 .flex_1()
@@ -334,7 +344,7 @@ impl SearchView {
                         )
                         .child(icon(
                             Icon::ChevronRight,
-                            16.,
+                            16. * p.scale,
                             crate::theme::colors(cx).muted,
                         ))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -353,9 +363,10 @@ impl SearchView {
             if entries.is_empty() {
                 continue;
             }
-            let mut group = div().flex().flex_col().gap(px(6.)).child(Self::section(
+            let mut group = div().flex().flex_col().gap(p.unit(6.)).child(Self::section(
                 crate::ncm::kind_label(kind),
                 crate::ncm::kind_icon(kind),
+                p,
                 cx,
             ));
             for (i, entry) in entries {
@@ -369,7 +380,7 @@ impl SearchView {
                         .join(" / "),
                 };
                 group = group.child(
-                    self.option(("suggestion", i).into(), i + 1, (0., 0.05), window, cx)
+                    self.option(("suggestion", i).into(), i + 1, (0., 0.05), p, window, cx)
                         .child(
                             div()
                                 .flex_1()
@@ -388,8 +399,8 @@ impl SearchView {
                                     el.child(
                                         div()
                                             .truncate()
-                                            .text_size(px(12.))
-                                            .line_height(px(16.))
+                                            .text_size(p.unit(12.))
+                                            .line_height(p.unit(16.))
                                             .text_color(rgb(crate::theme::colors(cx).muted))
                                             .child(subtitle),
                                     )
@@ -409,79 +420,74 @@ impl SearchView {
         &mut self,
         body: Div,
         height: f32,
-        presence: &PresenceSample,
+        p: &Presentation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        div()
-            .font(app_font(cx))
-            .w(px(
-                560_f32.min(f32::from(window.viewport_size().width) - 32.)
-            ))
-            .max_h(px(f32::from(window.viewport_size().height) * 0.85))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(tint(crate::theme::colors(cx).border, 0.3))
-            .bg(rgb(crate::theme::colors(cx).surface))
-            .text_color(rgb(crate::theme::colors(cx).ink))
-            .text_size(px(14.))
-            .line_height(px(20.))
-            .shadow_xl()
-            .occlude()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .relative()
-            .top(px(-8. * (1. - presence.progress)))
-            .opacity(presence.progress)
-            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+        let input = self.input.clone();
+        let view = cx.entity().downgrade();
+        p.surface(560., window, cx)
             .on_key_down(
                 cx.listener(|this, event: &KeyDownEvent, _, cx| this.move_selection(event, cx)),
             )
             .child(
                 div()
-                    .px(px(16.))
-                    .pt(px(16.))
-                    .pb(px(12.))
+                    .px(p.unit(16.))
+                    .pt(p.unit(16.))
+                    .pb(p.unit(12.))
                     .flex_shrink_0()
                     .child(
-                        div().h(px(40.)).w_full().child(
-                            Styled::h(crate::text_input::TextInput::new(&self.input), px(40.))
+                        div()
+                            .id("search-input-context")
+                            .h(p.unit(40.))
+                            .w_full()
+                            .child(
+                                Styled::h(
+                                    crate::text_input::TextInput::new(&self.input),
+                                    p.unit(40.),
+                                )
                                 .appearance(false)
                                 .focus_bordered(false)
                                 .py_0()
-                                .px(px(16.))
-                                .gap(px(8.))
-                                .text_size(px(16.))
-                                .rounded(px(8.))
+                                .px(p.unit(16.))
+                                .gap(p.unit(8.))
+                                .text_size(p.unit(16.))
+                                .rounded(p.unit(8.))
                                 .bg(rgb(crate::theme::colors(cx).surface)
                                     .blend(tint(crate::theme::colors(cx).ink, 0.08).into()))
-                                .border_1()
+                                .border(p.unit(1.))
                                 .border_color(rgb(crate::theme::colors(cx).accent))
                                 .shadow(vec![BoxShadow {
                                     inset: false,
                                     color: tint(crate::theme::colors(cx).accent, 0.2),
-                                    offset: point(px(0.), px(0.)),
-                                    blur_radius: px(0.),
-                                    spread_radius: px(2.),
+                                    offset: point(p.unit(0.), p.unit(0.)),
+                                    blur_radius: p.unit(0.),
+                                    spread_radius: p.unit(2.),
                                 }])
                                 .prefix(
-                                    icon(Icon::Search, 16., crate::theme::colors(cx).muted)
-                                        .opacity(0.5),
+                                    icon(
+                                        Icon::Search,
+                                        16. * p.scale,
+                                        crate::theme::colors(cx).muted,
+                                    )
+                                    .opacity(0.5),
                                 ),
-                        ),
+                            )
+                            .context_menu(move |menu, _, cx| {
+                                super::input_menu::build(input.clone(), view.clone(), menu, cx)
+                            }),
                     ),
             )
             .child(
                 div()
                     .relative()
-                    .h(px(height))
+                    .h(p.unit(height))
                     .min_h_0()
                     .child(
                         div()
                             .id("search-dialog-scroll")
                             .h_full()
-                            .pr(px(6.))
+                            .pr(p.unit(6.))
                             .overflow_y_scroll()
                             .track_scroll(&self.body_scroll)
                             .on_mouse_move(cx.listener(|this, _, _, cx| {
@@ -528,12 +534,12 @@ impl SearchView {
     fn dialog_layer(
         &self,
         contents: Div,
-        progress: f32,
+        p: &Presentation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let view = cx.entity().downgrade();
-        Dialog::new(cx)
+        p.dialog(cx)
             .focus_handle(self.dialog_focus.clone())
             .items_start()
             .pt(px(f32::from(window.viewport_size().height) * 0.12))
@@ -546,7 +552,6 @@ impl SearchView {
                     }
                 });
             })
-            .backdrop(div().size_full().bg(tint(tokens::BLACK, 0.4 * progress)))
             .popup(contents)
             .into_any_element()
     }

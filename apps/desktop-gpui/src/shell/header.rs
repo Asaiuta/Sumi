@@ -113,6 +113,13 @@ impl Shell {
                     .flex()
                     .items_center()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _, window, cx| {
+                            this.open_search(window, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
                     .gap(px(8.))
                     .hover(|el| {
                         el.bg(tint(crate::theme::colors(cx).ink, 0.1))

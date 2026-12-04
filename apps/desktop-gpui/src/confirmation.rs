@@ -2,7 +2,7 @@
 use crate::theme::tokens;
 use crate::{controls::ActionButton, modal::Presentation};
 use gpui_kit::{
-    base::{Dialog, actions::Confirm},
+    base::actions::Confirm,
     *,
 };
 
@@ -83,13 +83,12 @@ impl RenderOnce for Confirmation {
         let colors = crate::theme::colors(cx);
         let open = self.open;
         let busy = self.busy;
-        Dialog::new(cx)
+        presentation.dialog(cx)
             .focus_handle(self.focus)
             .layer(self.layer, self.topmost)
             .on_ok(move |_, _, _| open && !busy)
             .on_cancel(move |_, _, _| open && !busy)
             .request_close(self.close)
-            .backdrop(presentation.backdrop())
             .popup(
                 presentation
                     .frame(title, self.width, busy, window, cx)

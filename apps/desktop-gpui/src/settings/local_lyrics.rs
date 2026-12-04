@@ -197,13 +197,12 @@ impl Render for RepositoryDialog {
         let error = self.client.state.snapshot().lyrics.error.clone();
         let view = cx.entity().downgrade();
         div().absolute().child(
-            Dialog::new(cx)
+            p.dialog(cx)
                 .layer(1, self.open)
                 .focus_handle(self.focus.clone())
                 .request_close(move |_, window, cx| {
                     let _ = view.update(cx, |this, cx| this.close(window, cx));
                 })
-                .backdrop(p.backdrop())
                 .popup(
                     p.frame_with_description(
                         crate::tr!("settings.lyric_repository"),

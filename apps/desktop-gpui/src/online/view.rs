@@ -1,15 +1,11 @@
 use super::*;
 use crate::assets::Icon;
 use crate::menu::MenuItem;
-use crate::theme::tokens;
 use crate::{
-    controls::{ActionButton, standard, tint},
+    controls::{ActionButton, tint},
     theme::*,
 };
-use gpui_kit::{
-    base::{Button, Dialog, motion},
-    prelude::FluentBuilder,
-};
+use gpui_kit::prelude::FluentBuilder;
 
 impl OnlineView {
     fn actions(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -278,59 +274,24 @@ impl OnlineView {
         .render(window, cx)
         .when(artist, |el| el.child(self.tabs(window, cx)))
     }
-    fn tabs(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn tabs(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let albums = self.route.as_ref().is_some_and(CollectionRoute::albums);
-        let x = motion::transition(
-            "online-artist-tab",
-            if albums { 90. } else { 18. },
-            standard(320),
-            window,
-            cx,
-        );
-        div()
-            .relative()
-            .h(px(44.))
-            .flex()
-            .gap(px(12.))
-            .children(
-                [
-                    (crate::tr!("library.songs"), false),
-                    (crate::tr!("account.albums"), true),
-                ]
-                .into_iter()
-                .map(|(label, tab)| {
-                    Button::new(("online-artist-tab", usize::from(tab)))
-                        .w(px(60.))
-                        .h(px(40.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(16.))
-                        .text_color(rgb(if albums == tab {
-                            crate::theme::colors(cx).accent
-                        } else {
-                            crate::theme::colors(cx).muted
-                        }))
-                        .cursor_pointer()
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(mut route) = this.route.clone() {
-                                route.set_albums(tab);
-                                cx.emit(Navigate(super::data::navigation_route(route)));
-                            }
-                        }))
-                }),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .bottom(px(2.))
-                    .left(px(x))
-                    .w(px(24.))
-                    .h(px(3.))
-                    .rounded_full()
-                    .bg(rgb(crate::theme::colors(cx).accent)),
-            )
+        let view = cx.entity().downgrade();
+        crate::controls::BarTabs::new(
+            "online-artist-tabs",
+            [crate::tr!("library.songs"), crate::tr!("account.albums")],
+            usize::from(albums),
+        )
+        .large()
+        .on_change(move |index, _, cx| {
+            let _ = view.update(cx, |this, cx| {
+                if let Some(mut route) = this.route.clone() {
+                    route.set_albums(index == 1);
+                    cx.emit(Navigate(super::data::navigation_route(route)));
+                }
+            });
+        })
+        .into_any_element()
     }
     fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let Some(detail) = &self.detail else {
@@ -528,7 +489,13 @@ impl OnlineView {
         crate::surface::state(Some(Icon::Globe), content, failed, cx)
     }
     fn description(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if !self.description_open {
+        let p = crate::modal::Presentation::sample(
+            "collection-description",
+            self.description_open,
+            window,
+            cx,
+        );
+        if !p.visible {
             return div().into_any_element();
         }
         let view = cx.entity().downgrade();
@@ -537,7 +504,7 @@ impl OnlineView {
             .as_ref()
             .map(|d| d.description.clone())
             .unwrap_or_default();
-        Dialog::new(cx)
+        p.dialog(cx)
             .focus_handle(self.description_focus.clone())
             .request_close(move |_, window, cx| {
                 let _ = view.update(cx, |this, cx| {
@@ -550,50 +517,17 @@ impl OnlineView {
                     cx.notify();
                 });
             })
-            .backdrop(div().size_full().bg(tint(tokens::BLACK, 0.4)))
             .popup(
-                div()
-                    .w(px(520.).min(window.viewport_size().width - px(40.)))
-                    .rounded(px(12.))
-                    .bg(rgb(crate::theme::colors(cx).surface))
-                    .shadow_xl()
-                    .font(app_font(cx))
-                    .text_color(rgb(crate::theme::colors(cx).ink))
-                    .p(px(20.))
-                    .relative()
-                    .occlude()
-                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .text_size(px(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .mb(px(12.))
-                            .child(crate::tr!("online.about")),
-                    )
+                p.frame(crate::tr!("online.about"), 520., false, window, cx)
                     .child(
                         div()
                             .id("collection-description-text")
-                            .max_h(window.viewport_size().height * 0.6)
+                            .max_h(p.unit(f32::from(window.viewport_size().height) * 0.6))
+                            .px(p.unit(20.))
+                            .pb(p.unit(20.))
                             .overflow_y_scroll()
-                            .text_size(px(14.))
-                            .line_height(px(24.))
+                            .line_height(p.unit(24.))
                             .child(text),
-                    )
-                    .child(
-                        div().absolute().top(px(12.)).right(px(12.)).child(
-                            circle(
-                                "close-description",
-                                "account.close",
-                                Icon::Close,
-                                28.,
-                                crate::theme::colors(cx).ink,
-                            )
-                            .glyph(16.)
-                            .on_click(|_, window, cx| {
-                                window
-                                    .dispatch_action(Box::new(gpui_kit::base::actions::Cancel), cx)
-                            }),
-                        ),
                     ),
             )
             .into_any_element()

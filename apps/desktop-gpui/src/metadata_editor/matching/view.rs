@@ -40,6 +40,7 @@ impl MetadataEditor {
                             },
                             32.,
                         )
+                        .scaled(p.scale)
                         .disabled(disabled)
                         .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
                     ),

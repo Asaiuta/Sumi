@@ -319,12 +319,11 @@ impl Render for FontDialog {
         content = content.children(groups);
         let view = cx.entity().downgrade();
         div().absolute().child(
-            Dialog::new(cx)
+            p.dialog(cx)
                 .focus_handle(self.focus.clone())
                 .request_close(move |save, window, cx| {
                     let _ = view.update(cx, |this, cx| this.close(save, window, cx));
                 })
-                .backdrop(p.backdrop())
                 .popup(
                     p.frame(crate::tr!("settings.font_settings"), 620., false, window, cx)
                         .h(p.unit(f32::from(window.viewport_size().height) * 0.85))

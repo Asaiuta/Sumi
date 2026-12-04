@@ -35,7 +35,7 @@ pub(crate) fn scroll_results_to_end(
     cx.notify();
 }
 
-pub(crate) fn results(view: &SearchView) -> serde_json::Value {
+pub(crate) fn results(view: &SearchView, cx: &gpui_kit::App) -> serde_json::Value {
     let kind = super::catalog_kind(view.kind);
     let artwork_count = view
         .items
@@ -86,6 +86,9 @@ pub(crate) fn results(view: &SearchView) -> serde_json::Value {
         CatalogEntry::Collection(_) => None,
     });
     serde_json::json!({
+        "dialog_open": view.open,
+        "input": view.input.read(cx).value().as_ref(),
+        "selection": view.input.read(cx).selected_range(),
         "count": view.items.len(),
         "loading": view.loading,
         "unique_ids": view.identities.len(),

@@ -265,9 +265,7 @@ impl CloudView {
                 return menu;
             };
             let busy = view
-                .read_with(cx, |this, _| {
-                    this.mutation.is_some() || this.matching.dialog.is_some()
-                })
+                .read_with(cx, |this, _| this.mutation.is_some() || this.matching.open)
                 .unwrap_or(true);
             let delete = view.clone();
             let title = target.title.clone();

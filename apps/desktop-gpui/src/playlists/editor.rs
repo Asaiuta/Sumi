@@ -8,7 +8,7 @@ use crate::{
     service_adapter::Client,
 };
 use gpui_kit::{
-    base::{Dialog, actions::Confirm},
+    base::actions::Confirm,
     component::input::{InputEvent, InputState},
     prelude::FluentBuilder,
     *,
@@ -237,7 +237,7 @@ impl Render for PlaylistEditor {
         }
         let active = self.open;
         div().absolute().child(
-            Dialog::new(cx)
+            p.dialog(cx)
                 .focus_handle(self.focus.clone())
                 .on_ok(move |_, _, _| active && !busy)
                 .on_cancel(move |_, _, _| active && !busy)
@@ -250,7 +250,6 @@ impl Render for PlaylistEditor {
                         }
                     });
                 })
-                .backdrop(p.backdrop())
                 .popup(
                     p.frame(crate::tr!("library.edit_playlist"), 400., busy, window, cx)
                         .child(fields)
