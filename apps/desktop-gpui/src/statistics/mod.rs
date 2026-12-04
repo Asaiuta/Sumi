@@ -55,25 +55,26 @@ pub struct StatisticsView {
     requests: LatestRequest<()>,
     task: Option<Task<()>>,
     _updates: Task<()>,
-    _history: Task<()>,
+    _data_updates: Task<()>,
 }
 impl EventEmitter<Navigate> for StatisticsView {}
 impl StatisticsView {
     pub fn new(client: Arc<Client>, cx: &mut Context<Self>) -> Self {
-        let updates = client
-            .updates
-            .subscribe(crate::updates::CATALOG | crate::updates::COVERS);
-        let task = crate::updates::observe(updates, cx, |this, cx| {
+        let covers = client.updates.subscribe(crate::updates::COVERS);
+        let task = crate::updates::observe(covers, cx, |this, cx| {
             if this.active {
-                this.sync_library(cx);
                 cx.notify();
             }
         });
-        let history = client.updates.subscribe(crate::updates::HISTORY);
-        let history_task = crate::updates::observe(history, cx, |this, cx| {
+        let data_updates = client
+            .updates
+            .subscribe(crate::updates::CATALOG | crate::updates::HISTORY);
+        let data_task = crate::updates::observe(data_updates, cx, |this, cx| {
             if this.active {
+                this.sync_library(cx);
                 this.requests.replace(());
                 this.load(cx);
+                cx.notify();
             }
         });
         Self {
@@ -89,7 +90,7 @@ impl StatisticsView {
             requests: LatestRequest::default(),
             task: None,
             _updates: task,
-            _history: history_task,
+            _data_updates: data_task,
         }
     }
     fn sync_library(&mut self, cx: &mut Context<Self>) {

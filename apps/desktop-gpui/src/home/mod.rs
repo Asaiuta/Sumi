@@ -44,22 +44,21 @@ impl HomeView {
         account: Entity<crate::account::AccountView>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let updates = client
-            .updates
-            .subscribe(crate::updates::CATALOG | crate::updates::COVERS);
-        let task = crate::updates::observe(updates, cx, |this, cx| {
+        let covers = client.updates.subscribe(crate::updates::COVERS);
+        let task = crate::updates::observe(covers, cx, |this, cx| {
             if this.active {
-                this.sync_library();
                 cx.notify();
             }
         });
         let summary_updates = client
             .updates
-            .subscribe(crate::updates::HISTORY | crate::updates::LIKES);
+            .subscribe(crate::updates::CATALOG | crate::updates::HISTORY | crate::updates::LIKES);
         let summary_updates_task = crate::updates::observe(summary_updates, cx, |this, cx| {
             if this.active {
+                this.sync_library();
                 this.stats_lane.replace(());
                 this.load_stats(cx);
+                cx.notify();
             }
         });
         let accounts_task = cx.subscribe(&account, |this, _, _: &crate::account::Changed, cx| {

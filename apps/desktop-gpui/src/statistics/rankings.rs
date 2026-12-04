@@ -15,11 +15,17 @@ fn group_rows<'a>(
             } else {
                 group.artist.as_deref().unwrap_or("")
             },
-            cover: &group.media_id,
+            cover: artwork_key(&group.media_id, group.external_artwork_url.as_deref()),
             plays: group.play_count,
             enabled: group.local,
         })
         .collect()
+}
+
+fn artwork_key<'a>(media_id: &'a str, external_artwork_url: Option<&'a str>) -> &'a str {
+    external_artwork_url
+        .filter(|url| !url.trim().is_empty())
+        .unwrap_or(media_id)
 }
 
 struct RankItem<'a> {
@@ -60,7 +66,10 @@ impl StatisticsView {
                                 .artist
                                 .as_deref()
                                 .unwrap_or(crate::tr!("recent.unknown_artist")),
-                            cover: &track.media_id,
+                            cover: artwork_key(
+                                &track.media_id,
+                                track.external_artwork_url.as_deref(),
+                            ),
                             plays: track.play_count,
                             enabled: true,
                         })
@@ -306,5 +315,20 @@ impl StatisticsView {
         row.when(item.enabled, |el| {
             el.on_click(cx.listener(move |this, _, _, cx| this.open_rank(kind, index, cx)))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::artwork_key;
+
+    #[test]
+    fn statistics_artwork_uses_external_url_and_falls_back_to_media_id() {
+        assert_eq!(
+            artwork_key("media-1", Some("https://img.example.test/cover.jpg")),
+            "https://img.example.test/cover.jpg"
+        );
+        assert_eq!(artwork_key("media-1", None), "media-1");
+        assert_eq!(artwork_key("media-1", Some("  ")), "media-1");
     }
 }

@@ -104,6 +104,7 @@ pub struct ListeningGroup {
     pub name: String,
     pub artist: Option<String>,
     pub media_id: String,
+    pub external_artwork_url: Option<String>,
     pub play_count: u64,
     pub local: bool,
 }
