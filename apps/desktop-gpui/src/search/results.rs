@@ -1,8 +1,7 @@
 use super::*;
 use crate::assets::Icon;
-use crate::controls::{ActionButton, standard, tint};
+use crate::controls::{ActionButton, tint};
 use crate::theme::{cover, tokens};
-use gpui_kit::base::motion;
 use gpui_kit::base::{Tab, Tabs};
 
 pub(super) fn result_grid_dimensions(
@@ -20,32 +19,8 @@ pub(super) fn result_grid_dimensions(
 }
 
 impl SearchView {
-    fn heading(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let selected = Kind::ALL.iter().position(|k| *k == self.kind).unwrap_or(0);
-        let tab_width = Kind::ALL
-            .iter()
-            .map(|kind| {
-                let text = crate::ncm::kind_label(*kind);
-                let runs = crate::typography::runs(
-                    text,
-                    window.text_style().font(),
-                    rgb(tokens::BLACK).into(),
-                );
-                f32::from(
-                    window
-                        .text_system()
-                        .shape_line(text.into(), px(14.), &runs, None)
-                        .width,
-                ) + 20.
-            })
-            .fold(52., f32::max);
-        let left = motion::transition(
-            "search-tab",
-            (tab_width - 24.) / 2. + selected as f32 * (tab_width + 12.),
-            standard(320),
-            window,
-            cx,
-        );
+    fn heading(&self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let view = cx.entity().downgrade();
         div()
             .px(px(20.))
             .pt(px(8.))
@@ -88,43 +63,26 @@ impl SearchView {
                     .child(provider_tabs(self.provider, cx)),
             )
             .child(
-                div()
-                    .relative()
-                    .h(px(37.))
-                    .pt(px(1.))
-                    .flex()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(left))
-                            .bottom(px(2.))
-                            .w(px(24.))
-                            .h(px(3.))
-                            .rounded_full()
-                            .bg(rgb(crate::theme::colors(cx).accent)),
-                    )
-                    .children(Kind::ALL.into_iter().enumerate().map(|(i, kind)| {
-                        let query = self.keyword.clone();
-                        let provider = self.provider;
-                        div()
-                            .id(("search-kind", i))
-                            .w(px(tab_width))
-                            .h(px(32.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_color(rgb(if kind == self.kind {
-                                crate::theme::colors(cx).accent
-                            } else {
-                                crate::theme::colors(cx).muted
-                            }))
-                            .child(crate::ncm::kind_label(kind))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(Navigate(Route::Search(query.clone(), kind, provider)))
-                            }))
-                    })),
+                crate::controls::BarTabs::new(
+                    "search-result-tabs",
+                    Kind::ALL.into_iter().map(crate::ncm::kind_label),
+                    Kind::ALL
+                        .iter()
+                        .position(|kind| *kind == self.kind)
+                        .unwrap_or(0),
+                )
+                .on_change(move |index, _, cx| {
+                    let Some(kind) = Kind::ALL.get(index).copied() else {
+                        return;
+                    };
+                    let _ = view.update(cx, |this, cx| {
+                        cx.emit(Navigate(Route::Search(
+                            this.keyword.clone(),
+                            kind,
+                            this.provider,
+                        )));
+                    });
+                }),
             )
     }
     fn result_row(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

@@ -1,31 +1,18 @@
 use super::*;
 use crate::{
     assets::{Icon, icon},
-    controls::{ActionButton, standard, tint},
+    controls::{ActionButton, BarTabs, tint},
     navigation::Route,
     online::data::{DetailRoute, collection_key},
     typography::label,
 };
-use gpui_kit::{
-    base::{Button, motion},
-    prelude::FluentBuilder,
-};
+use gpui_kit::{base::motion, prelude::FluentBuilder};
 use sumi_application::application::{catalog::CollectionKind, ncm::favorites_page::KINDS};
 
 impl FavoritesView {
-    fn heading(&self, opacity: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn heading(&self, opacity: f32, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::colors(cx);
-        let selected = KINDS
-            .iter()
-            .position(|kind| *kind == self.selected_kind)
-            .unwrap_or(0);
-        let left = motion::transition(
-            "favorites-tab",
-            14. + selected as f32 * 64.,
-            standard(320),
-            window,
-            cx,
-        );
+        let view = cx.entity().downgrade();
         div()
             .px(px(20.))
             .pt(px(8.))
@@ -73,37 +60,21 @@ impl FavoritesView {
                     }),
             )
             .child(
-                div()
-                    .relative()
-                    .h(px(36.))
-                    .flex()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(left))
-                            .bottom(px(2.))
-                            .w(px(24.))
-                            .h(px(3.))
-                            .rounded_full()
-                            .bg(rgb(colors.accent)),
-                    )
-                    .children(KINDS.into_iter().enumerate().map(|(i, kind)| {
-                        Button::new(("favorites-tab", i))
-                            .w(px(52.))
-                            .h(px(32.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_color(rgb(if kind == self.selected_kind {
-                                colors.accent
-                            } else {
-                                colors.muted
-                            }))
-                            .child(label(crate::ncm::kind_label(kind)))
-                            .on_click(cx.listener(move |this, _, _, cx| this.select(kind, cx)))
-                    })),
+                BarTabs::new(
+                    "favorites-tabs",
+                    KINDS.into_iter().map(crate::ncm::kind_label),
+                    KINDS
+                        .iter()
+                        .position(|kind| *kind == self.selected_kind)
+                        .unwrap_or(0),
+                )
+                .on_change(move |index, _, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        if let Some(kind) = KINDS.get(index) {
+                            this.select(*kind, cx);
+                        }
+                    });
+                }),
             )
     }
     fn empty(&self, cx: &mut Context<Self>) -> Div {
@@ -143,7 +114,7 @@ impl Render for FavoritesView {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(self.heading(opacity.value, window, cx));
+            .child(self.heading(opacity.value, cx));
         if self.items.is_empty() {
             return page.child(self.empty(cx).opacity(opacity.value));
         }

@@ -3,11 +3,10 @@ use super::*;
 use crate::assets::Icon;
 use crate::theme::tokens;
 use crate::{
-    controls::{ActionButton, tint},
+    controls::{ActionButton, BarTabs, tint},
     formatting::format_bytes,
     typography::label,
 };
-use gpui_kit::base::Button;
 use gpui_kit::prelude::FluentBuilder;
 use sumi_application::download::{Action, DownloadJob, DownloadPage, Status};
 
@@ -495,72 +494,41 @@ impl DownloadsView {
         enabled: bool,
         count: usize,
         completed: bool,
-        colors: crate::theme::Colors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let view = cx.entity().downgrade();
         div()
             .px(px(20.))
             .flex()
             .items_center()
-            .gap(px(12.))
-            .children(
-                [
-                    (
-                        Filter::Pending,
-                        "downloads.queue",
+            .child(
+                BarTabs::new(
+                    "download-filters",
+                    [
                         crate::tr!("downloads.queue"),
-                    ),
-                    (
-                        Filter::Errors,
-                        "downloads.errors",
                         crate::tr!("downloads.errors"),
-                    ),
-                    (
-                        Filter::Done,
-                        "downloads.completed",
                         crate::tr!("downloads.completed"),
-                    ),
-                ]
-                .into_iter()
-                .map(|(filter, label_key, text)| {
-                    Button::new(ElementId::from((
-                        ElementId::Name("download-filter".into()),
-                        label_key,
-                    )))
-                    .accessibility_label(text)
-                    .relative()
-                    .h(px(48.))
-                    .px(px(14.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .text_size(px(16.))
-                    .text_color(rgb(if self.filter == filter {
-                        colors.ink
-                    } else {
-                        colors.muted
-                    }))
-                    .child(label(text))
-                    .when(self.filter == filter, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .bottom(px(3.))
-                                .left(relative(0.5))
-                                .ml(px(-12.))
-                                .w(px(24.))
-                                .h(px(3.))
-                                .rounded_full()
-                                .bg(rgb(colors.ink)),
-                        )
-                    })
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.filter = filter;
-                        s.offset = 0;
-                        s.refresh(cx);
+                    ],
+                    match self.filter {
+                        Filter::Pending => 0,
+                        Filter::Errors => 1,
+                        Filter::Done => 2,
+                    },
+                )
+                .large()
+                .on_change(move |index, _, cx| {
+                    let Some(filter) = [Filter::Pending, Filter::Errors, Filter::Done]
+                        .get(index)
+                        .copied()
+                    else {
+                        return;
+                    };
+                    let _ = view.update(cx, |this, cx| {
+                        this.filter = filter;
+                        this.offset = 0;
+                        this.refresh(cx);
                         cx.notify();
-                    }))
+                    });
                 }),
             )
             .child(div().flex_1())
@@ -731,7 +699,7 @@ impl Render for DownloadsView {
         let len = self.page.as_ref().map_or(0, |p| p.jobs.len());
         let empty_surface = self.empty_state(enabled, len, cx);
         let view = cx.entity().downgrade();
-        let tabs = self.tabs(enabled, count, completed, colors, cx);
+        let tabs = self.tabs(enabled, count, completed, cx);
         let pagination = self.pagination(count, cx);
         div()
             .size_full()

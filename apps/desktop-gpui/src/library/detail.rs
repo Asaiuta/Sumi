@@ -54,66 +54,27 @@ impl LibraryView {
         }
         .render(window, cx)
         .when(artist, |el| {
-            let underline = gpui_kit::base::motion::transition(
-                ("artist-tabs", "underline"),
-                if self.show_albums() { 90. } else { 18. },
-                standard(320),
-                window,
-                cx,
-            );
+            let view = cx.entity().downgrade();
             el.child(
-                div()
-                    .h(px(44.))
-                    .relative()
-                    .flex()
-                    .items_start()
-                    .gap(px(12.))
-                    .children(
-                        [
-                            (crate::tr!("library.songs"), false),
-                            (crate::tr!("account.albums"), true),
-                        ]
-                        .map(|(label, albums)| {
-                            let selected = self.show_albums() == albums;
-                            gpui_kit::base::Button::new(("library-artist-tab", usize::from(albums)))
-                                .w(px(60.))
-                                .h(px(40.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .text_size(px(16.))
-                                .text_color(rgb(if selected {
-                                    crate::theme::colors(cx).accent
-                                } else {
-                                    crate::theme::colors(cx).muted
-                                }))
-                                .child(label)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let name = match &this.route {
-                                        Route::Artist(name) | Route::ArtistAlbums(name) => {
-                                            name.clone()
-                                        }
-                                        _ => return,
-                                    };
-                                    cx.emit(Navigate(if albums {
-                                        Route::ArtistAlbums(name)
-                                    } else {
-                                        Route::Artist(name)
-                                    }));
-                                }))
-                        }),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom(px(2.))
-                            .left(px(underline))
-                            .w(px(24.))
-                            .h(px(3.))
-                            .rounded_full()
-                            .bg(rgb(crate::theme::colors(cx).accent)),
-                    ),
+                crate::controls::BarTabs::new(
+                    "library-artist-tabs",
+                    [crate::tr!("library.songs"), crate::tr!("account.albums")],
+                    usize::from(self.show_albums()),
+                )
+                .large()
+                .on_change(move |index, _, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        let name = match &this.route {
+                            Route::Artist(name) | Route::ArtistAlbums(name) => name.clone(),
+                            _ => return,
+                        };
+                        cx.emit(Navigate(if index == 1 {
+                            Route::ArtistAlbums(name)
+                        } else {
+                            Route::Artist(name)
+                        }));
+                    });
+                }),
             )
         })
     }

@@ -12,6 +12,9 @@ use gpui_kit::{
 use std::time::{Duration, Instant};
 
 mod ripple;
+mod tabs;
+
+pub use tabs::BarTabs;
 
 pub fn ease(milliseconds: u64) -> Transition {
     Transition::new(Duration::from_millis(milliseconds)).easing(Easing::CubicBezier {
