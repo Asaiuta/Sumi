@@ -84,6 +84,7 @@ tmp/
 .pi/
 .pi-subagents/
 .trellis_legacy_prds.txt
+/AGENTS.md
 /nul
 /output/
 
