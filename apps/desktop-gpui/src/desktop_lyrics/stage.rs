@@ -88,7 +88,9 @@ impl Stage {
             })
             || visible.next().is_some();
         if changed {
-            let initial = self.font.is_none() || reset || duration == 0.;
+            // First content enters like any new line. Only restyling existing
+            // content or reduced motion should settle without a transition.
+            let settle = duration == 0. || (reset && self.font.is_some());
             let mut old = std::mem::take(&mut self.rows);
             for row in &mut old {
                 row.from = row.from.mix(row.target, progress);
@@ -109,7 +111,7 @@ impl Stage {
                     scale: if item.next { 0.8 } else { 1. },
                     opacity: 1.,
                 };
-                let from = if initial {
+                let from = if settle {
                     target
                 } else {
                     retained.as_ref().map_or(
@@ -133,7 +135,7 @@ impl Stage {
                     activated,
                 });
             }
-            if !initial {
+            if !settle {
                 for mut row in old.into_iter().filter(|r| r.target.opacity > 0.).take(2) {
                     row.target = Pose {
                         y: row.from.y - row.geometry.height,

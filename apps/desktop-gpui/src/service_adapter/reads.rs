@@ -113,6 +113,10 @@ impl TrackIdentity {
             cover: p.has_cover_art,
         }
     }
+
+    fn has_artwork(&self, url: Option<&str>) -> bool {
+        (self.cover && self.media.is_some()) || url.is_some()
+    }
 }
 
 #[derive(Clone, Default)]
@@ -124,6 +128,7 @@ struct MetadataRequest {
     lyrics: LyricsRequestControl,
     lyric_revision: u64,
     lyric_dirs: Arc<Vec<String>>,
+    lyric_filter: Arc<crate::lyric_content::Filter>,
 }
 impl MetadataRequest {
     fn replace(&mut self, identity: TrackIdentity) {
@@ -315,6 +320,13 @@ impl ReadService {
             lyrics.revision += 1;
         });
     }
+
+    pub(super) fn set_lyric_filter(&self, filter: crate::lyric_content::Filter) {
+        if let Ok(mut track) = self.0.track.lock() {
+            track.lyric_filter = Arc::new(filter);
+        }
+        let _ = self.0.lyrics_wake.try_send(());
+    }
     fn metadata_changed(&self, force: bool) {
         let (lyrics_changed, artwork_changed, cursor_changed) = {
             let playback = self.0.state.snapshot().playback.clone();
@@ -355,6 +367,7 @@ impl ReadService {
                                 }
                                 art.media_id = key.media.clone();
                                 art.bytes = Arc::default();
+                                art.pending = key.has_artwork(artwork_url.as_deref());
                                 art.revision += 1;
                             },
                         )
@@ -544,6 +557,8 @@ impl ReadService {
     fn lyrics(&self, rx: mpsc::Receiver<()>) {
         let mut retry: Option<Instant> = None;
         let mut loaded_lyrics = None;
+        let mut source = None;
+        let mut published_filter = None;
         let mut need_lyrics = true;
         loop {
             let wake = match retry {
@@ -570,6 +585,7 @@ impl ReadService {
                 lyrics: control,
                 lyric_revision,
                 lyric_dirs,
+                lyric_filter,
                 ..
             } = request;
             if self.stopped() {
@@ -580,32 +596,60 @@ impl ReadService {
             }
             if loaded_lyrics != Some(lyric_revision) {
                 loaded_lyrics = Some(lyric_revision);
+                source = None;
+                published_filter = None;
                 need_lyrics = key.path.is_some();
             }
             retry = None;
             if need_lyrics {
-                let result = fetch_lyrics(&self.0.app, lyric_dirs.as_ref().clone(), control);
-                need_lyrics = result.as_ref().is_err_and(|error| {
-                    !matches!(
-                        error.downcast_ref::<AppError>(),
-                        Some(AppError::InvalidInput(_))
-                    )
-                });
-                if !self.publish_current(&key, generation, Some(lyric_revision), |lyrics, _| {
-                    match result {
-                        Ok(value) => {
-                            lyrics.lines = value.lines;
-                            lyrics.format = value.format;
-                            lyrics.source = value.source;
-                            lyrics.error = None;
-                        }
-                        Err(error) => lyrics.error = Some(crate::i18n::error(&error)),
+                match fetch_lyrics(&self.0.app, lyric_dirs.as_ref().clone(), control) {
+                    Ok(value) => {
+                        source = Some(value);
+                        need_lyrics = false;
                     }
-                    lyrics.revision += 1;
-
-                    self.0.updates.publish(LYRICS);
-                }) {
-                    continue;
+                    Err(error) => {
+                        need_lyrics = !matches!(
+                            error.downcast_ref::<AppError>(),
+                            Some(AppError::InvalidInput(_))
+                        );
+                        if !self.publish_current(
+                            &key,
+                            generation,
+                            Some(lyric_revision),
+                            None,
+                            |lyrics, _| {
+                                lyrics.error = Some(crate::i18n::error(&error));
+                                lyrics.revision += 1;
+                                self.0.updates.publish(LYRICS);
+                            },
+                        ) {
+                            continue;
+                        }
+                    }
+                }
+            }
+            if let Some(value) = &source
+                && published_filter
+                    .as_ref()
+                    .is_none_or(|previous| !Arc::ptr_eq(previous, &lyric_filter))
+            {
+                let playback = self.0.state.snapshot().playback.clone();
+                let lines = lyric_filter.apply(&value.lines, &playback.title, &playback.artist);
+                if self.publish_current(
+                    &key,
+                    generation,
+                    Some(lyric_revision),
+                    Some(&lyric_filter),
+                    |lyrics, _| {
+                        lyrics.lines = lines;
+                        lyrics.format = value.format;
+                        lyrics.source = value.source.clone();
+                        lyrics.error = None;
+                        lyrics.revision += 1;
+                        self.0.updates.publish(LYRICS);
+                    },
+                ) {
+                    published_filter = Some(lyric_filter);
                 }
             }
             if need_lyrics {
@@ -635,7 +679,7 @@ impl ReadService {
             let artwork_url = request.artwork_url.clone();
             if loaded_revision != Some(request.artwork_revision) {
                 loaded_revision = Some(request.artwork_revision);
-                need_art = (key.cover && key.media.is_some()) || artwork_url.is_some();
+                need_art = key.has_artwork(artwork_url.as_deref());
             }
             retry = None;
             if !need_art
@@ -662,8 +706,9 @@ impl ReadService {
                 request.artwork_revision,
                 artwork_url.as_deref(),
                 |art| {
-                    if let Ok(image) = result {
-                        art.bytes = image.unwrap_or_default();
+                    if art.pending || result.is_ok() {
+                        art.pending = false;
+                        art.bytes = result.ok().flatten().unwrap_or_default();
                         art.revision += 1;
                         self.0.updates.publish(ARTWORK);
                     }
@@ -682,6 +727,7 @@ impl ReadService {
         key: &TrackIdentity,
         generation: u64,
         lyric_revision: Option<u64>,
+        filter: Option<&Arc<crate::lyric_content::Filter>>,
         publish: impl FnOnce(&mut super::Lyrics, &mut super::Artwork),
     ) -> bool {
         let Ok(track) = self.0.track.lock() else {
@@ -689,6 +735,7 @@ impl ReadService {
         };
         if self.stopped()
             || track.generation != generation
+            || filter.is_some_and(|filter| !Arc::ptr_eq(filter, &track.lyric_filter))
             || lyric_revision.is_some_and(|revision| {
                 revision != track.lyric_revision || !track.lyrics.is_current()
             })

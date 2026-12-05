@@ -1,5 +1,6 @@
 use super::{
     lyric_motion::{LineMotion, MotionFrame, Row, row_positions},
+    lyric_text::{MAIN_LINE_HEIGHT, SECONDARY_LINE_HEIGHT},
     *,
 };
 use crate::lyric_timing::Wake;
@@ -318,7 +319,7 @@ impl LyricView {
             fonts,
             font_size,
             secondary_size,
-            text_width: panel_width - 2. * font_size,
+            text_width: (panel_width - 2. * font_size).max(1.),
             offset,
             clock,
             position,
@@ -493,14 +494,17 @@ impl LyricView {
         let down = hover.clone();
         let up = hover.clone();
         let outside = hover.clone();
-        let hover_width = (content_width + frame.font_size * 0.9) * scale;
-        let hover_height = (row_height - frame.font_size * 0.5) * scale;
+        let content_left = frame.font_size + (frame.text_width - content_width) * anchor;
+        let hover_left = content_left - frame.font_size * 0.45;
+        let hover_top = frame.font_size * 0.31;
+        let hover_width = content_width + frame.font_size * 0.9;
+        let hover_height = row_height - frame.font_size * 0.5;
         let fade = edge_alpha((y + row_height / 2.) / frame.panel_height);
         let time = frame.clock.seek(line.time);
         let text_style = super::lyric_text::TextStyle {
             fonts: &frame.fonts,
-            width: content_width * scale,
-            size: frame.font_size * scale,
+            width: frame.text_width,
+            size: frame.font_size,
             weight: frame.style.weight,
             ink: self.ink,
             opacity: fade,
@@ -509,30 +513,10 @@ impl LyricView {
             fade_width: frame.style.word_fade_width,
         };
         let text = div()
-            .relative()
-            .w(px(content_width * scale))
-            .when(
-                frame.style.alignment == crate::preferences::LyricAlignment::Center,
-                |el| el.text_center(),
-            )
-            .when(
-                frame.style.alignment == crate::preferences::LyricAlignment::Right,
-                |el| el.text_right(),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(
-                        -frame.font_size * 0.45 * scale + hover_width * (1. - hover_scale) / 2.
-                    ))
-                    .top(px(
-                        -frame.font_size * 0.09 * scale + hover_height * (1. - hover_scale) / 2.
-                    ))
-                    .w(px(hover_width * hover_scale))
-                    .h(px(hover_height * hover_scale))
-                    .rounded(px(8. * scale * hover_scale))
-                    .bg(tint(self.ink, hover_alpha)),
-            )
+            .absolute()
+            .left(px(frame.font_size))
+            .top(px(frame.font_size * 0.4))
+            .w(px(frame.text_width))
             .child(
                 if frame.active == Some(index)
                     && frame.style.word_highlight
@@ -567,7 +551,7 @@ impl LyricView {
                                 opacity: alpha * fade,
                                 ..text_style
                             },
-                            1.25,
+                            MAIN_LINE_HEIGHT,
                             window,
                         )
                     })
@@ -586,73 +570,76 @@ impl LyricView {
                             &mut layout.plain[index][secondary + 1],
                             text,
                             super::lyric_text::TextStyle {
-                                size: frame.secondary_size * scale,
+                                size: frame.secondary_size,
                                 opacity: frame.style.inactive_opacity * fade,
                                 ..text_style
                             },
-                            1.5,
+                            SECONDARY_LINE_HEIGHT,
                             window,
                         )
                     })
                 }),
             );
-        let row = div()
+        let hit_target = div()
+            .id(("lyric", index))
             .absolute()
-            .left(px(frame.panel_width * (1. - scale) * anchor))
-            .top(px(y + row_height * (1. - scale) / 2.))
-            .w(px(frame.panel_width * scale))
-            .h(px(row_height * scale))
-            .px(px(frame.font_size * scale))
-            .py(px(frame.font_size * 0.4 * scale))
-            .text_size(px(frame.font_size * scale))
-            .line_height(px(frame.font_size * 1.25 * scale))
-            .font_weight(FontWeight(frame.style.weight))
-            .flex()
-            .when(
-                frame.style.alignment == crate::preferences::LyricAlignment::Center,
-                |el| el.justify_center(),
-            )
-            .when(
-                frame.style.alignment == crate::preferences::LyricAlignment::Right,
-                |el| el.justify_end(),
-            )
-            .items_start()
+            .left(px(hover_left))
+            .top(px(hover_top))
+            .w(px(hover_width))
+            .h(px(hover_height))
+            .cursor_pointer()
+            .on_hover(move |value, _, cx| {
+                hover.update(cx, |hover, cx| {
+                    hover.inside = *value;
+                    if !value {
+                        hover.pressed = false;
+                    }
+                    cx.notify();
+                })
+            })
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                down.update(cx, |state, cx| {
+                    state.pressed = true;
+                    cx.notify();
+                });
+            })
+            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                up.update(cx, |state, cx| {
+                    state.pressed = false;
+                    cx.notify();
+                });
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                outside.update(cx, |state, cx| {
+                    state.pressed = false;
+                    cx.notify();
+                });
+            })
+            .on_click(cx.listener(move |this, _, _, _| this.client.send(Command::Seek(time))));
+        let content = div()
+            .relative()
+            .size_full()
             .child(
                 div()
-                    .id(("lyric", index))
-                    .cursor_pointer()
-                    .child(text)
-                    .on_hover(move |value, _, cx| {
-                        hover.update(cx, |hover, cx| {
-                            hover.inside = *value;
-                            if !value {
-                                hover.pressed = false;
-                            }
-                            cx.notify();
-                        })
-                    })
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        down.update(cx, |state, cx| {
-                            state.pressed = true;
-                            cx.notify();
-                        });
-                    })
-                    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                        up.update(cx, |state, cx| {
-                            state.pressed = false;
-                            cx.notify();
-                        });
-                    })
-                    .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
-                        outside.update(cx, |state, cx| {
-                            state.pressed = false;
-                            cx.notify();
-                        });
-                    })
-                    .on_click(
-                        cx.listener(move |this, _, _, _| this.client.send(Command::Seek(time))),
-                    ),
-            );
+                    .absolute()
+                    .left(px(hover_left + hover_width * (1. - hover_scale) / 2.))
+                    .top(px(hover_top + hover_height * (1. - hover_scale) / 2.))
+                    .w(px(hover_width * hover_scale))
+                    .h(px(hover_height * hover_scale))
+                    .rounded(px(8. * hover_scale))
+                    .bg(tint(self.ink, hover_alpha)),
+            )
+            .child(text)
+            .child(hit_target);
+        // Shape and measure at the same logical width and font size. Scale the
+        // finished row so spring motion cannot change its line breaks.
+        let row = div()
+            .absolute()
+            .left(px(frame.panel_width * (1. - scale) * (anchor - 0.5)))
+            .top(px(y))
+            .w(px(frame.panel_width))
+            .h(px(row_height))
+            .child(crate::paint_scale::paint_scale(content, scale));
         (row, wake)
     }
 
@@ -753,14 +740,11 @@ fn layout_rows(
             window,
         )
         .map(|lines| {
-            let height = lines
+            let height: Pixels = lines
                 .iter()
-                .map(|line| line.wrap_boundaries.len() + 1)
-                .sum::<usize>() as f32
-                * size
-                * line_height;
-            // Fit the hover surface to the widest visual row, including
-            // translations. Rounded-up width avoids rewrapping at subpixels.
+                .map(|line| line.size(px(size * line_height)).height)
+                .sum();
+            // The hover bounds enclose the widest visual line, including translations.
             let content_width = lines
                 .iter()
                 .map(|line| {
@@ -786,7 +770,7 @@ fn layout_rows(
                 .fold(0., f32::max)
                 .ceil()
                 .min(width);
-            (content_width, height)
+            (content_width, f32::from(height))
         })
         .unwrap_or((width, size * line_height))
     };
@@ -794,12 +778,13 @@ fn layout_rows(
     lines
         .iter()
         .map(|line| {
-            let (mut width, mut height) = measure(&line.text, font_size, 1.25);
+            let (mut width, mut height) = measure(&line.text, font_size, MAIN_LINE_HEIGHT);
             height += font_size * 0.8;
             for (_, text) in
                 crate::lyric_content::secondary_lines(line, style.translation, style.romanization)
             {
-                let (secondary_width, secondary_height) = measure(text, secondary_size, 1.5);
+                let (secondary_width, secondary_height) =
+                    measure(text, secondary_size, SECONDARY_LINE_HEIGHT);
                 width = width.max(secondary_width);
                 height += secondary_height;
             }

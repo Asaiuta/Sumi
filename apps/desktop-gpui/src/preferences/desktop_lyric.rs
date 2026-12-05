@@ -77,8 +77,8 @@ impl Default for DesktopLyric {
             placement: None,
             song_info: false,
             background_mask: false,
-            played: tokens::WHITE,
-            unplayed: tokens::desktop_lyrics::UNPLAYED,
+            played: tokens::desktop_lyrics::PLAYED,
+            unplayed: tokens::WHITE,
             stroke: super::Color::new(tokens::BLACK, 0.5),
             mask: super::Color::new(tokens::BLACK, 0.3),
         }

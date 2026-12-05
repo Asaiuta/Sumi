@@ -1,5 +1,6 @@
 //! Text clocks wake at displayed second/lyric boundaries, independently of player chrome.
 use super::*;
+use gpui_kit::base::Button;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Kind {
@@ -236,8 +237,18 @@ impl Render for TimedText {
         } else {
             12.
         };
-        let cycle = |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-            crate::preferences::change(cx, |p| p.time_format = p.time_format.next());
+        let ink = self.ink;
+        let time_button = |id: &'static str, text: String| {
+            Button::new(id)
+                .accessibility_label(crate::tr!("player.cycle_time_format"))
+                .cursor_pointer()
+                .rounded(px(6.))
+                .hover(move |style| style.bg(tint(ink, 0.08)))
+                .focus_visible(move |style| style.bg(tint(ink, 0.15)))
+                .on_click(|_, _, cx| {
+                    crate::preferences::change(cx, |p| p.time_format = p.time_format.next());
+                })
+                .child(text)
         };
         match self.kind {
             Kind::Subtitle => div()
@@ -266,13 +277,10 @@ impl Render for TimedText {
                 .text_size(px(12.))
                 .line_height(px(16.))
                 .text_color(rgb(self.ink))
-                .child(
-                    div()
-                        .id("bar-time-format")
-                        .cursor_pointer()
-                        .child(format!("{} / {}", self.text[0], self.text[1]))
-                        .on_click(cycle),
-                )
+                .child(time_button(
+                    "bar-time-format",
+                    format!("{} / {}", self.text[0], self.text[1]),
+                ))
                 .when(
                     self.playback.ab_loop.enabled || !self.playback.speed.effective.bypass(),
                     |el| {
@@ -320,22 +328,21 @@ impl Render for TimedText {
                 .size_full()
                 .relative()
                 .children([0, 1].map(|index| {
-                    div()
-                        .id(if index == 0 {
+                    time_button(
+                        if index == 0 {
                             "full-time-start"
                         } else {
                             "full-time-end"
-                        })
-                        .absolute()
-                        .when(index == 0, |el| el.left_0())
-                        .when(index == 1, |el| el.right_0())
-                        .when(!apple, |el| el.w(px(36.)).text_center())
-                        .text_size(px(time_size))
-                        .line_height(px(if apple { time_size * 1.5 } else { 20. }))
-                        .text_color(tint(self.ink, 0.5))
-                        .cursor_pointer()
-                        .on_click(cycle)
-                        .child(self.text[index].clone())
+                        },
+                        self.text[index].clone(),
+                    )
+                    .absolute()
+                    .when(index == 0, |el| el.left_0())
+                    .when(index == 1, |el| el.right_0())
+                    .when(!apple, |el| el.w(px(36.)).text_center())
+                    .text_size(px(time_size))
+                    .line_height(px(if apple { time_size * 1.5 } else { 20. }))
+                    .text_color(tint(self.ink, 0.5))
                 }))
                 .into_any_element(),
         }

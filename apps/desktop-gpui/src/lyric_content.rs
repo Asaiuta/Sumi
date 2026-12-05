@@ -2,6 +2,8 @@
 //! unchanged; segmentation runs once when a lyric snapshot is published.
 
 pub type Word = sumi_application::application::lyrics::LyricWord;
+pub(crate) use exclusion::Filter;
+mod exclusion;
 
 #[derive(Clone, Debug, serde::Serialize, PartialEq)]
 pub struct LyricLine {

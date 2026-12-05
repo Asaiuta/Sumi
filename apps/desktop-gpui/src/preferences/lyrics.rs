@@ -1,5 +1,27 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct LyricExclusion {
+    pub enabled: bool,
+    pub keywords: Vec<String>,
+    pub regexes: Vec<String>,
+}
+
+impl Default for LyricExclusion {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            keywords: Vec::new(),
+            regexes: Vec::new(),
+        }
+    }
+}
+
+impl LyricExclusion {
+    pub const MAX_RULES: usize = 32;
+    pub const MAX_RULE_BYTES: usize = 256;
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LyricAlignment {

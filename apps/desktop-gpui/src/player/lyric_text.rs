@@ -6,6 +6,9 @@ use crate::{controls::tint, lyric_content::LyricLine};
 use gpui_kit::*;
 use std::{ops::Range, rc::Rc};
 
+pub(super) const MAIN_LINE_HEIGHT: f32 = 1.25;
+pub(super) const SECONDARY_LINE_HEIGHT: f32 = 1.5;
+
 #[derive(Clone, Copy)]
 pub(super) struct TextStyle<'a> {
     pub fonts: &'a crate::preferences::fonts::LyricFonts,
@@ -152,7 +155,7 @@ impl Geometry {
             window,
         )
         .ok()?;
-        let line_height = px(style.size * 1.25);
+        let line_height = px(style.size * MAIN_LINE_HEIGHT);
         let mut words: Vec<_> = ranges
             .into_iter()
             .map(|(bytes, timing)| WordMask {
@@ -351,7 +354,13 @@ pub(super) fn karaoke(
     }
     let Some((_, geometry)) = &cache.entry else {
         return (
-            plain(&mut PlainCache::default(), &line.text, style, 1.25, window),
+            plain(
+                &mut PlainCache::default(),
+                &line.text,
+                style,
+                MAIN_LINE_HEIGHT,
+                window,
+            ),
             Wake::Idle,
         );
     };
@@ -380,7 +389,7 @@ pub(super) fn karaoke(
                     paint(window, style.inactive);
                     continue;
                 };
-                let fade = style.size * 1.25 * style.fade_width;
+                let fade = style.size * MAIN_LINE_HEIGHT * style.fade_width;
                 let ramp_end = f32::from(origin.x)
                     + (word.width + fade) * word.timing.progress(position)
                     + glyph.ramp_offset;
@@ -414,19 +423,25 @@ fn paint_ramp(
     ramp_end: f32,
     inactive: f32,
 ) {
-    let scale = window.scale_factor();
-    let left = (f32::from(left) * scale).floor() / scale;
-    let right = (f32::from(right) * scale).ceil() / scale;
-    let start = (ramp_start * scale).floor() / scale;
-    let end = (ramp_end * scale).ceil() / scale;
+    let transform = window.paint_transform();
+    let scale = window.scale_factor() * transform.scale_factor();
+    let offset = transform.map_point(Point::default()).x.0;
+    let to_device = |x: f32| x.mul_add(scale, offset);
+    let from_device = |x: f32| (x - offset) / scale;
+    let left = to_device(left.into()).floor();
+    let right = to_device(right.into()).ceil();
+    let ramp_start = to_device(ramp_start);
+    let ramp_end = to_device(ramp_end);
+    let start = ramp_start.floor();
+    let end = ramp_end.ceil();
     let mask = window.content_mask().bounds;
     let mut band = |a: f32, b: f32, alpha: f32| {
         if b > a {
             window.with_content_mask(
                 Some(ContentMask {
                     bounds: Bounds::new(
-                        point(px(a), mask.top()),
-                        size(px(b - a), mask.size.height),
+                        point(px(from_device(a)), mask.top()),
+                        size(px((b - a) / scale), mask.size.height),
                     ),
                 }),
                 |window| paint(window, alpha),
@@ -436,7 +451,7 @@ fn paint_ramp(
     band(left, right.min(start), 1.);
     let mut x = left.max(start);
     while x < right.min(end) {
-        let next = (x + 1. / scale).min(right.min(end));
+        let next = (x + 1.).min(right.min(end));
         let coverage = if ramp_end > ramp_start {
             ((ramp_end - (x + next) * 0.5) / (ramp_end - ramp_start)).clamp(0., 1.)
         } else {

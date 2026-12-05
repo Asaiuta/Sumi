@@ -313,14 +313,36 @@ impl SettingsView {
             self,
             cx,
         );
-        let lyric_exclude = unavailable::section_with_keys(
+        let lyric_exclude = self.section(
             "settings.lyric_exclude",
-            "settings.requires_lyric_content",
-            &[
-                "settings.option_enable_exclude_lyrics",
-                "settings.option_exclude_lyrics_rules",
+            [
+                self.toggle(
+                    "lyric-exclusion",
+                    settings::ENABLE_EXCLUSION,
+                    |prefs| prefs.lyric_exclusion.enabled,
+                    |prefs, enabled| prefs.lyric_exclusion.enabled = enabled,
+                    window,
+                    cx,
+                ),
+                self.row(
+                    settings::EXCLUSION_RULES,
+                    |_, cx| {
+                        let editor = self.lyric_rules.clone();
+                        crate::controls::ActionButton::labeled(
+                            "manage-lyric-exclusion",
+                            crate::tr!("settings.lyric_exclusion_manage"),
+                            32.,
+                        )
+                        .scaled(self.scale)
+                        .disabled(!cx.global::<Preferences>().lyric_exclusion.enabled)
+                        .on_click(move |_, window, cx| {
+                            editor.update(cx, |editor, cx| editor.open(window, cx))
+                        })
+                    },
+                    cx,
+                    window,
+                ),
             ],
-            self,
             cx,
         );
         vec![
@@ -336,6 +358,8 @@ impl SettingsView {
 }
 
 describe_settings! {
+    ENABLE_EXCLUSION = Setting::text(Category::Lyrics, "settings.option_enable_exclude_lyrics", "settings.lyric_exclusion_help");
+    EXCLUSION_RULES = Setting::text(Category::Lyrics, "settings.option_exclude_lyrics_rules", "settings.lyric_exclusion_rules_help");
     MAIN_AUTO_TIMING = Setting::text(Category::Lyrics, "settings.main_auto_timing", "settings.main_auto_timing_help").with_status(Status::Beta);
 
     ADAPTIVE_FONT_SIZE = Setting::text(

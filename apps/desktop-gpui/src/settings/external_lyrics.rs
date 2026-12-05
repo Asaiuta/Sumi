@@ -46,14 +46,6 @@ impl SettingsView {
         let options =
             FONT_SIZE_OPTIONS.get_or_init(|| (20..=96).map(|size| format!("{size} px")).collect());
         let rows = vec![
-            self.toggle(
-                "desktop-lyric-enabled",
-                settings::ENABLE_DESKTOP_LYRIC,
-                |p| p.desktop_lyric.enabled,
-                |p, v| p.desktop_lyric.enabled = v,
-                window,
-                cx,
-            ),
             self.row(
                 settings::FONT_SIZE,
                 |_window, cx| {
@@ -206,14 +198,6 @@ impl SettingsView {
                 window,
                 cx,
             ),
-            self.toggle(
-                "desktop-lock",
-                settings::LOCK_WINDOW,
-                |p| p.desktop_lyric.locked,
-                |p, v| p.desktop_lyric.locked = v,
-                window,
-                cx,
-            ),
         ];
         vec![
             self.section("assets.desktop_lyric", rows, cx),
@@ -224,11 +208,6 @@ impl SettingsView {
 }
 
 describe_settings! {
-    ENABLE_DESKTOP_LYRIC = Setting::text(
-        Category::ExternalLyrics,
-        "platform.enable_desktop_lyric",
-        "settings.show_a_floating_lyric_window_on_desktop",
-    );
     FONT_SIZE = Setting::text(
         Category::ExternalLyrics,
         "settings.font_size",
@@ -308,10 +287,5 @@ describe_settings! {
         Category::ExternalLyrics,
         "settings.always_on_top",
         "settings.keep_desktop_lyric_window_above_others",
-    );
-    LOCK_WINDOW = Setting::text(
-        Category::ExternalLyrics,
-        "settings.lock_window",
-        "settings.make_window_click_through_and_non_draggable",
     );
 }

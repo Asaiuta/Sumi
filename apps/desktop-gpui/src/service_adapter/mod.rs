@@ -150,6 +150,7 @@ pub struct Lyrics {
 pub struct Artwork {
     pub media_id: Option<String>,
     pub bytes: Arc<[u8]>,
+    pub pending: bool,
     pub revision: u64,
 }
 pub struct Client {
@@ -184,6 +185,10 @@ impl Client {
         } else {
             vec![]
         }));
+    }
+    pub fn configure_lyric_exclusion(&self, config: &crate::preferences::LyricExclusion) {
+        self.reads
+            .set_lyric_filter(crate::lyric_content::Filter::new(config));
     }
     pub fn refresh_lyrics(&self) {
         if let Err(error) = self.services.assets().refresh_local_lyrics() {

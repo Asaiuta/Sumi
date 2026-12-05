@@ -103,6 +103,7 @@ fn queue_projection_preserves_extreme_identity_and_duplicate_track_order() {
                 track_id,
                 user_id: None,
                 metadata: ProviderTrackMetadata::for_track(track_id),
+                display: Default::default(),
             }),
         };
         entry
@@ -217,8 +218,14 @@ fn account_change_keeps_independent_assets_and_shutdown_prevents_new_metadata_wo
     let retained = client.state.snapshot();
     assert!(Arc::ptr_eq(&assets.artwork, &retained.artwork));
     assert!(Arc::ptr_eq(&assets.lyrics, &retained.lyrics));
-    assert!(reads.publish_current(&request.identity, request.generation, None, |_, _| {}));
-    assert!(reads.publish_current(&replaced.identity, replaced.generation, None, |_, _| {}));
+    assert!(reads.publish_current(&request.identity, request.generation, None, None, |_, _| {}));
+    assert!(reads.publish_current(
+        &replaced.identity,
+        replaced.generation,
+        None,
+        None,
+        |_, _| {}
+    ));
     // A tag write keeps the same media ID and can keep has_cover_art=true;
     // these edits must still retire the old artwork/lyrics publication token.
     reads.tags_changed();
@@ -230,6 +237,7 @@ fn account_change_keeps_independent_assets_and_shutdown_prevents_new_metadata_wo
         &replaced.identity,
         replaced.generation,
         None,
+        None,
         |_, _| panic!("old tags")
     ));
     reads.shutdown();
@@ -239,11 +247,13 @@ fn account_change_keeps_independent_assets_and_shutdown_prevents_new_metadata_wo
     let closed = reads.0.track.lock().unwrap().clone();
     assert_eq!(closed.generation, edited.generation);
     assert!(closed.lyrics.is_cancelled());
-    assert!(
-        !reads.publish_current(&closed.identity, closed.generation, None, |_, _| panic!(
-            "publication after shutdown"
-        ))
-    );
+    assert!(!reads.publish_current(
+        &closed.identity,
+        closed.generation,
+        None,
+        None,
+        |_, _| panic!("publication after shutdown")
+    ));
     client.shutdown().unwrap();
     owner.shutdown().unwrap();
     std::fs::remove_dir_all(directory).unwrap();
@@ -267,9 +277,16 @@ fn repository_refresh_rejects_stale_lyrics_without_replacing_artwork() {
         &original.identity,
         original.generation,
         Some(original.lyric_revision),
+        None,
         |_, _| panic!("stale lyrics or error")
     ));
-    assert!(reads.publish_current(&original.identity, original.generation, None, |_, _| {}));
+    assert!(reads.publish_current(
+        &original.identity,
+        original.generation,
+        None,
+        None,
+        |_, _| {}
+    ));
     assert_eq!(
         client.state.snapshot().artwork.clone().revision,
         artwork.revision
