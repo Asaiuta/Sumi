@@ -104,8 +104,11 @@ pub(crate) fn test_app_state_for_analysis(
             listening: Mutex::new(Default::default()),
         },
         online: OnlineDomainState {
+            stream_qualities: Default::default(),
+            motion_cache_epoch: Default::default(),
             daily: Default::default(),
             account_revision: std::sync::atomic::AtomicU64::new(0),
+            account_renewal: Default::default(),
             uploads: Default::default(),
             jobs: Arc::new(crate::application::jobs::Jobs::new(job_runtime.clone(), 32)),
             cache_jobs: Arc::new(crate::application::jobs::Jobs::new(job_runtime, 2)),

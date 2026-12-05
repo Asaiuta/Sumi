@@ -170,8 +170,11 @@ pub(crate) fn create_state(
             listening: Mutex::new(Default::default()),
         },
         online: OnlineDomainState {
+            stream_qualities: Default::default(),
+            motion_cache_epoch: AtomicU64::new(0),
             daily: Default::default(),
             account_revision: std::sync::atomic::AtomicU64::new(0),
+            account_renewal: Default::default(),
             uploads: Default::default(),
             jobs: Arc::new(Jobs::new(tokio::runtime::Handle::current(), 32)),
             cache_jobs: Arc::new(Jobs::new(tokio::runtime::Handle::current(), 2)),

@@ -23,7 +23,7 @@ pub use service::CatalogService;
 pub use stream::ResolvedCatalogStream;
 pub use types::{
     CatalogCollection, CatalogEntry, CatalogId, CatalogKind, CatalogQuery, CatalogTrack,
-    CollectionId, CollectionKind, CollectionReference, NcmTrackDetails, Provider,
+    CollectionId, CollectionKind, CollectionReference, NcmTrackDetails, Provider, TrackDisplay,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

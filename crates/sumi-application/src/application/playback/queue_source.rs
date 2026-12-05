@@ -1,4 +1,4 @@
-use super::load::{load_queue_entry, load_queue_entry_with_state};
+use super::load::{load_queue_entry, load_queue_entry_at};
 use super::queue_order::emit_queue_updated_from_shared;
 use super::queue_preload::queue_next_from_persistent_queue;
 use crate::app_database::QueueEntryRecord;
@@ -264,7 +264,7 @@ impl Drop for QueuePreparationLease {
 pub(super) fn schedule_online_entry(
     data: &Arc<AppState>,
     entry: QueueEntryRecord,
-    playback_state: Option<PlayerState>,
+    playback: Option<(PlayerState, f64)>,
 ) -> Result<(), super::AppError> {
     let intent = data.playback.intent.load(Ordering::Acquire);
     let shared = Arc::clone(&data.player_shared);
@@ -302,8 +302,8 @@ pub(super) fn schedule_online_entry(
                             "Playback changed while preparing online entry".into(),
                         ));
                     }
-                    if let Some(playback_state) = playback_state {
-                        load_queue_entry_with_state(&commit, entry, playback_state)?;
+                    if let Some((playback_state, position)) = playback {
+                        load_queue_entry_at(&commit, entry, playback_state, position)?;
                     } else {
                         queue_next_from_persistent_queue(&commit)?;
                     }
@@ -375,6 +375,7 @@ mod tests {
                         track_id,
                         user_id: None,
                         provider_metadata,
+                        display: Default::default(),
                         title: "Fixture Song".into(),
                         artist: "Fixture Artist".into(),
                         album: "Fixture Album".into(),

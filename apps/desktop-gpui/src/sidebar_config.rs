@@ -260,10 +260,6 @@ impl Config {
         cx.notify();
     }
 
-    pub(crate) fn is_open(&self) -> bool {
-        self.open
-    }
-
     fn toggle_navigation_visibility(&mut self, key: &str, cx: &mut Context<Self>) {
         if key == SidebarItem::Home.key() {
             return;
@@ -375,10 +371,8 @@ pub fn menu(menu: Menu, config: WeakEntity<Config>, key: Option<String>) -> Menu
     menu.item(
         MenuItem::new(crate::tr!("sidebar.customize_sidebar"))
             .icon(Icon::Settings2)
-            .on_click(move |_, _, cx| {
-                cx.defer(|cx| {
-                    crate::actions::dispatch(crate::actions::Action::SidebarSettings, cx)
-                });
+            .on_click(move |_, window, cx| {
+                let _ = config.update(cx, |config, cx| config.open(window, cx));
             }),
     )
 }

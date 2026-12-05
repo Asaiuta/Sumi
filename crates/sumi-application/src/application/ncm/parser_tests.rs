@@ -782,7 +782,7 @@ fn song_projections_share_valid_metadata_and_keep_display_choices() {
     assert_eq!(detail.cover_url, browse.artwork_url);
     assert_eq!(browse.duration_secs, Some(40.0));
     assert_eq!(summary.duration_secs, Some(40.0));
-    assert_eq!(browse.ncm.as_ref().unwrap().alias, "Translation");
+    assert!(browse.ncm.as_ref().unwrap().alias.is_empty());
     assert_eq!(detail.alias.as_deref(), Some("Translation"));
     assert_eq!(browse.quality_label, summary.quality_label);
 }
@@ -851,4 +851,15 @@ fn song_projections_require_quality_evidence_and_share_its_priority() {
         assert_eq!(browse.quality_label.as_deref(), expected, "{song}");
         assert_eq!(summary.quality_label.as_deref(), expected, "{song}");
     }
+
+    let track = browse::song(&json!({
+        "id": 42, "name": "Song",
+        "je": {"br": 2500000}, "sq": {"br": 999000}
+    }))
+    .unwrap();
+    assert_eq!(track.quality_label.as_deref(), Some("Surround"));
+    assert_eq!(
+        track.ncm.unwrap().list_quality_label.as_deref(),
+        Some("Lossless")
+    );
 }

@@ -50,6 +50,7 @@ pub struct QueueTrack {
     pub album: String,
     pub duration_secs: f64,
     pub artwork_url: Option<String>,
+    pub display: crate::application::catalog::TrackDisplay,
 }
 
 struct Preparation {
@@ -211,6 +212,7 @@ impl QueueService {
             track_id: online.track_id,
             user_id: online.user_id,
             provider_metadata: online.metadata.clone(),
+            display: online.display.clone(),
             title: entry.title.clone().unwrap_or_default(),
             artist: entry.artist.clone().unwrap_or_default(),
             album: entry.album.clone().unwrap_or_default(),
@@ -316,6 +318,7 @@ fn online_track(user_id: Option<u64>, track: QueueTrack) -> Result<OnlineQueueTr
         track_id: track.id,
         user_id: track.id.ncm().and(user_id),
         provider_metadata: track.metadata,
+        display: track.display,
         title: track.title,
         artist: track.artist,
         album: track.album,

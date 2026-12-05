@@ -2,138 +2,189 @@ use super::*;
 use crate::assets::Icon;
 use crate::{controls::ActionButton, typography::label};
 
+pub(super) const UPDATE_GROUP: &str = "settings.group_updates";
+pub(super) const UPDATE_UNAVAILABLE: &str = "settings.requires_updates";
+
 impl SettingsView {
-    pub(super) fn about(&self, cx: &mut Context<Self>) -> Vec<Section> {
+    pub(super) fn about(&self, window: &mut Window, cx: &mut App) -> Vec<Section> {
         let colors = crate::theme::colors(cx);
-        let brand = || {
-            div()
-                .p(self.unit(16.))
-                .rounded(self.unit(12.))
-                .bg(tint(colors.ink, 0.05))
-                .flex()
-                .items_center()
-                .gap(self.unit(16.))
-                .child(
-                    svg()
-                        .path(Icon::Sumi.path())
-                        .size(self.unit(32.))
-                        .text_color(rgb(colors.accent)),
-                )
-                .child(
-                    div()
-                        .text_size(self.unit(18.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Sumi · GPUI"),
-                )
-                .child(
-                    div()
-                        .rounded(self.unit(4.))
-                        .px(self.unit(6.))
-                        .text_size(self.unit(12.))
-                        .bg(tint(colors.ink, 0.1))
-                        .child(concat!("v", env!("CARGO_PKG_VERSION"))),
-                )
-                .child(div().flex_1())
-                .child(
-                    ActionButton::labeled("about-logs", crate::tr!("settings.open_logs"), 36.)
-                        .scaled(self.scale)
-                        .on_click(|_, _, cx| match crate::runtime::data_directory() {
-                            Ok(directory) => cx.reveal_path(&directory.join("logs")),
-                            Err(error) => crate::feedback::show(
-                                crate::i18n::error(&error)
-                                    .context("settings.could_not_open_logs", "error"),
-                                true,
-                                cx,
+        let brand = setting_card(self.scale, cx)
+            .px(self.unit(16.))
+            .py(self.unit(12.))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(self.unit(16.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(self.unit(16.))
+                    .child(icon(Icon::Sumi, 34. * self.scale, colors.accent))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(self.unit(8.))
+                            .text_size(self.unit(18.))
+                            .line_height(self.unit(28.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Sumi")
+                            .child(
+                                div()
+                                    .rounded_full()
+                                    .px(self.unit(6.))
+                                    .text_size(self.unit(12.))
+                                    .line_height(self.unit(18.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(colors.accent))
+                                    .bg(tint(colors.accent, 0.10))
+                                    .child(concat!("v", env!("CARGO_PKG_VERSION"))),
                             ),
-                        }),
-                )
-        };
-        let cards = || {
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(self.unit(10.))
-                .child(self.about_link(
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(self.unit(8.))
+                    .child(
+                        ActionButton::labeled(
+                            "about-check-update",
+                            crate::i18n::text(settings::CHECK_UPDATE.key),
+                            36.,
+                        )
+                        .icon(Icon::Refresh)
+                        .scaled(self.scale)
+                        .disabled(true),
+                    )
+                    .child(
+                        ActionButton::labeled("about-logs", crate::tr!("settings.open_logs"), 36.)
+                            .scaled(self.scale)
+                            .on_click(|_, _, cx| match crate::runtime::data_directory() {
+                                Ok(directory) => {
+                                    let paths =
+                                        sumi_application::runtime::RuntimePaths::in_directory(
+                                            directory,
+                                        );
+                                    cx.open_with_system(&paths.log_dir);
+                                }
+                                Err(error) => crate::feedback::show(
+                                    crate::i18n::error(&error)
+                                        .context("settings.could_not_open_logs", "error"),
+                                    true,
+                                    cx,
+                                ),
+                            }),
+                    ),
+            );
+        let link_grid = || div().grid().grid_cols(3).gap(self.unit(10.));
+        let projects = link_grid().children(
+            [
+                (
                     "about-gpui",
                     "GPUI",
                     crate::tr!("settings.native_gpu_interface_framework"),
                     "https://www.gpui.rs/",
-                    cx,
-                ))
-                .child(self.about_link(
+                ),
+                (
                     "about-amll",
                     "applemusic-like-lyrics",
                     crate::tr!("settings.reference_implementation_for_lyric_effects"),
                     "https://github.com/Steve-xmh/applemusic-like-lyrics",
-                    cx,
-                ))
-        };
-        let community = || {
-            div()
+                ),
+                (
+                    "about-ncm-api",
+                    "NeteaseCloudMusicApiEnhanced",
+                    crate::tr!("settings.netease_api_reference"),
+                    "https://github.com/neteasecloudmusicapienhanced/api-enhanced",
+                ),
+                (
+                    "about-splayer-next",
+                    "SPlayer-Next",
+                    crate::tr!("settings.interface_reference"),
+                    "https://github.com/SPlayer-Dev/SPlayer-Next",
+                ),
+            ]
+            .into_iter()
+            .map(|(id, name, description, url)| {
+                let card = self.about_link(id, name, description, url, cx);
+                crate::tooltip::hint(id, card, name, gpui_kit::base::Placement::Top, window, cx)
+            }),
+        );
+        let community = link_grid().child(
+            setting_card(self.scale, cx)
+                .id("about-project")
+                .min_w_0()
+                .px(self.unit(16.))
+                .py(self.unit(12.))
                 .flex()
-                .flex_wrap()
+                .items_center()
                 .gap(self.unit(10.))
-                .child(self.about_link(
-                    "about-project",
-                    "AudioPlayer",
-                    crate::tr!("settings.source_code_and_issue_tracker"),
-                    "https://github.com/Asaiuta/AudioPlayer",
-                    cx,
-                ))
-        };
-        let environment = || {
-            div()
-                .rounded(self.unit(12.))
-                .bg(rgb(colors.panel))
-                .p(self.unit(16.))
-                .flex()
-                .flex_col()
-                .gap(self.unit(10.))
-                .children(
-                    [
-                        (crate::tr!("settings.version"), env!("CARGO_PKG_VERSION")),
-                        (crate::tr!("settings.interface"), "GPUI / Rust"),
-                        (
-                            crate::tr!("settings.operating_system"),
-                            std::env::consts::OS,
-                        ),
-                        (crate::tr!("settings.architecture"), std::env::consts::ARCH),
-                    ]
-                    .into_iter()
-                    .map(|(name, value)| {
-                        div()
-                            .flex()
-                            .gap(self.unit(16.))
-                            .child(
-                                div()
-                                    .w(self.unit(100.))
-                                    .text_color(rgb(colors.muted))
-                                    .child(label(name)),
-                            )
-                            .child(label(value))
-                    }),
+                .cursor_pointer()
+                .hover(|card| card.shadow_md())
+                .child(icon(Icon::Globe, 20. * self.scale, colors.muted))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("Lyne"),
                 )
-        };
+                .on_click(|_, _, cx| cx.open_url("https://github.com/Asaiuta/Lyne")),
+        );
+        let environment = setting_card(self.scale, cx)
+            .px(self.unit(16.))
+            .py(self.unit(12.))
+            .flex()
+            .flex_col()
+            .gap(self.unit(6.))
+            .line_height(self.unit(20.))
+            .children(
+                [
+                    (crate::tr!("settings.version"), env!("CARGO_PKG_VERSION")),
+                    (crate::tr!("settings.interface"), "GPUI / Rust"),
+                    (
+                        crate::tr!("settings.operating_system"),
+                        std::env::consts::OS,
+                    ),
+                    (crate::tr!("settings.architecture"), std::env::consts::ARCH),
+                ]
+                .into_iter()
+                .map(|(name, value)| {
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_baseline()
+                        .gap_x(self.unit(8.))
+                        .child(div().text_color(tint(colors.ink, 0.6)).child(label(name)))
+                        .child(label(value))
+                }),
+            );
         vec![
             self.section(
                 "settings.about",
-                [self.block(settings::APPLICATION_VERSION, brand)],
+                [SettingRow::block(settings::APPLICATION_VERSION, brand)],
                 cx,
             ),
-            unavailable::section("settings.group_updates", self, cx),
+            unavailable::section(UPDATE_GROUP, self, cx),
             self.section(
                 "settings.special_thanks",
-                [self.block(settings::OPEN_SOURCE_PROJECTS, cards)],
+                [SettingRow::block(settings::OPEN_SOURCE_PROJECTS, projects)],
                 cx,
             ),
             self.section(
                 "settings.community",
-                [self.block(settings::PROJECT_HOMEPAGE, community)],
+                [SettingRow::block(settings::PROJECT_HOMEPAGE, community)],
                 cx,
             ),
             self.section(
                 "settings.environment_info",
-                [self.block(settings::RUNTIME_ENVIRONMENT, environment)],
+                [SettingRow::block(
+                    settings::RUNTIME_ENVIRONMENT,
+                    environment,
+                )],
                 cx,
             ),
         ]
@@ -147,19 +198,28 @@ impl SettingsView {
         cx: &App,
     ) -> Stateful<Div> {
         let colors = crate::theme::colors(cx);
-        div()
+        setting_card(self.scale, cx)
             .id(id)
-            .w(self.unit(218.))
-            .p(self.unit(16.))
-            .rounded(self.unit(8.))
-            .bg(tint(colors.ink, 0.05))
+            .min_w_0()
+            .px(self.unit(16.))
+            .py(self.unit(12.))
+            .flex()
+            .flex_col()
+            .gap(self.unit(2.))
             .cursor_pointer()
-            .hover(|el| el.bg(tint(colors.ink, 0.1)))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .hover(|card| card.shadow_md())
             .child(
                 div()
-                    .mt(self.unit(4.))
+                    .truncate()
+                    .line_height(self.unit(20.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .truncate()
                     .text_size(self.unit(12.))
+                    .line_height(self.unit(16.))
                     .text_color(tint(colors.muted, 0.7))
                     .child(label(description)),
             )
@@ -173,6 +233,9 @@ describe_settings! {
         "settings.application_version",
         "settings.application_version",
     );
+    CHECK_UPDATE = Setting::text(Category::About, "settings.option_check_update_now", UPDATE_UNAVAILABLE)
+        .with_status(Status::Unavailable { group: UPDATE_GROUP })
+        .located_at(settings::APPLICATION_VERSION);
     OPEN_SOURCE_PROJECTS = Setting::text(
         Category::About,
         "settings.open_source_projects",

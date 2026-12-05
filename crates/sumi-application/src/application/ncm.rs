@@ -527,6 +527,7 @@ where
             }) => prepared.map_err(|_| AppError::Timeout("Operation timed out".into()))??,
         };
         let revision = context.revision;
+        let identity = context.user_id.zip(context.cookie.clone());
         let result = tokio::select! {
             biased;
             _ = owned.closing.cancelled() => return Err(AppError::Cancelled),
@@ -538,6 +539,11 @@ where
             if std::time::Instant::now() >= deadline { return Err(AppError::Timeout("Operation timed out".into())); }
             if commit.online.account_revision.load(Ordering::Acquire) != revision {
                 return Err(AppError::Conflict("NCM account changed while request was running".into()));
+            }
+            if matches!(&result, Err(AppError::NcmSessionExpired)) {
+                if let Some((user_id, cookie)) = identity {
+                    super::accounts::expire_session(&commit, user_id, &cookie)?;
+                }
             }
             let value = result?;
             if mutation { commit.changes.publish(&[Domain::Providers]); }

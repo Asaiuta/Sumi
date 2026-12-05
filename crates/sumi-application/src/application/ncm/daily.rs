@@ -111,7 +111,6 @@ where
             .iter()
             .filter_map(browse::song)
             .filter(|entry| seen.insert(entry.id))
-            .take(30)
             .collect();
         let saved = serde_json::to_string(&tracks).map_err(|e| AppError::Failed(e.to_string()))?;
         let user = request.user_id;

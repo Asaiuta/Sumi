@@ -22,7 +22,6 @@ pub enum Action {
     SetShuffle(crate::service_adapter::state::ShuffleMode),
     ToggleLike,
     DesktopLyricsSettings,
-    SidebarSettings,
     Navigate(crate::navigation::Route),
     SongComments {
         title: String,
@@ -197,11 +196,6 @@ pub(crate) fn dispatch_view(action: Action, cx: &mut App) {
                     log::warn!("Could not open desktop lyrics settings: {error}");
                 }
             }
-            Action::SidebarSettings => {
-                let _ = settings.update(cx, |settings, cx| {
-                    settings.open_sidebar_settings(window, cx);
-                });
-            }
             Action::Shortcut(shortcut) => match shortcut {
                 shortcuts::Action::Settings => {
                     if let Err(error) =
@@ -341,6 +335,6 @@ mod tests {
         else {
             panic!("volume command");
         };
-        assert!((gain - 0.95f64.powi(3)).abs() < 1e-10);
+        assert!((gain - 0.95f64.powf(1.66)).abs() < 1e-10);
     }
 }

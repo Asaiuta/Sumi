@@ -392,6 +392,9 @@ impl Owned {
         if let Err(error) = self.state.control.drain() {
             failure.get_or_insert(error);
         }
+        if let Err(error) = super::restoration::save_playback_checkpoint(&self.state) {
+            log::warn!("Could not save playback progress: {error}");
+        }
         let shared = {
             let mut player = self.state.player.lock();
             player.request_shutdown();
@@ -442,6 +445,102 @@ mod tests {
         assert!(matches!(services.state(), Err(AppError::Closing)));
         let (second, _) = AppRuntime::start(options).unwrap();
         second.shutdown().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    // A real audio stream exercises the debug callback allocation guard.
+    #[cfg(all(windows, not(debug_assertions)))]
+    #[test]
+    fn startup_playback_restores_the_selected_queue_entry_and_saved_position() {
+        fn wait_for(
+            services: &AppServices,
+            ready: impl Fn(&playback::PlaybackSnapshot) -> bool,
+        ) -> playback::PlaybackSnapshot {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                let snapshot = services
+                    .playback()
+                    .snapshot()
+                    .unwrap()
+                    .blocking_result()
+                    .unwrap();
+                if ready(&snapshot) {
+                    return snapshot;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "Unexpected snapshot: {snapshot:?}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let directory =
+            std::env::temp_dir().join(format!("sumi-restore-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("track.wav");
+        super::super::test_support::write_wave(&path, 12);
+        let source = super::super::queue::QueueSource {
+            path: path.to_str().unwrap().into(),
+            source_key: None,
+        };
+        let mut options = AppOptions::in_directory(&directory);
+        options.engine_defaults.volume = 0.0;
+        let (runtime, services) = AppRuntime::start(options.clone()).unwrap();
+        services
+            .queue()
+            .replace_and_play(vec![source], 0)
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        wait_for(&services, |s| !s.is_loading && s.duration > 10.0);
+        services
+            .playback()
+            .seek(4.0)
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        wait_for(&services, |s| s.current_time >= 4.0);
+        services
+            .playback()
+            .pause()
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        let paused = wait_for(&services, |s| s.is_paused);
+        runtime.shutdown().unwrap();
+
+        let (runtime, services) = AppRuntime::start(options.clone()).unwrap();
+        services
+            .playback()
+            .restore_at_startup(false, true)
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        let restored = wait_for(&services, |s| {
+            !s.is_loading && s.is_paused && s.current_time >= 4.0
+        });
+        assert_eq!(
+            restored.current_queue_entry_id,
+            paused.current_queue_entry_id
+        );
+        assert!((restored.current_time - paused.current_time).abs() < 0.4);
+        runtime.shutdown().unwrap();
+
+        let (runtime, services) = AppRuntime::start(options).unwrap();
+        services
+            .playback()
+            .restore_at_startup(true, true)
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        let playing = wait_for(&services, |s| {
+            !s.is_loading && s.is_playing && s.current_time > restored.current_time + 0.1
+        });
+        assert_eq!(
+            playing.current_queue_entry_id,
+            paused.current_queue_entry_id
+        );
+        runtime.shutdown().unwrap();
         std::fs::remove_dir_all(directory).unwrap();
     }
 

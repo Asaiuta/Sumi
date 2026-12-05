@@ -21,6 +21,8 @@ fn snapshot() -> PlaybackSnapshot {
         media_id: None,
         track_id: None,
         provider_metadata: None,
+        track_display: Default::default(),
+        stream_quality: None,
         current_queue_entry_id: None,
         ncm_source_page_url: None,
         volume: 0.5,

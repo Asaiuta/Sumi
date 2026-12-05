@@ -68,8 +68,22 @@ impl SettingsView {
         sections.push(self.section(
             "settings.playback_control",
             [
-                unavailable::row("settings.option_auto_play", self, cx),
-                unavailable::row("settings.option_remember_last_track", self, cx),
+                self.toggle(
+                    "auto-play-on-startup",
+                    settings::AUTO_PLAY,
+                    |p| p.auto_play_on_startup,
+                    |p, value| p.auto_play_on_startup = value,
+                    window,
+                    cx,
+                ),
+                self.toggle(
+                    "remember-playback-progress",
+                    settings::REMEMBER_PROGRESS,
+                    |p| p.remember_playback_progress,
+                    |p, value| p.remember_playback_progress = value,
+                    window,
+                    cx,
+                ),
                 unavailable::row("settings.option_fade_enabled", self, cx),
                 unavailable::row("settings.option_fade_duration", self, cx),
                 self.row(
@@ -429,6 +443,8 @@ impl SettingsView {
 }
 
 describe_settings! {
+    AUTO_PLAY = Setting::text(Category::Player, "settings.option_auto_play", "settings.auto_play_on_startup_help");
+    REMEMBER_PROGRESS = Setting::text(Category::Player, "settings.option_remember_last_track", "settings.remember_playback_progress_help");
     SEARCH_PLAY_BEHAVIOR = Setting::text(Category::Player, "settings.option_search_play_behavior", "settings.search_play_behavior_help");
     SONG_LIST_PLAY_BEHAVIOR = Setting::text(Category::Player, "settings.option_song_list_play_behavior", "settings.song_list_play_behavior_help");
     NCM_SCROBBLE = Setting::text(Category::Player, "settings.ncm_scrobble", "settings.ncm_scrobble_help").with_status(Status::Beta);

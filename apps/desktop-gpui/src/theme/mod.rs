@@ -1,8 +1,9 @@
+use gpui_kit::component::{ActiveTheme, ThemeMode};
 use gpui_kit::*;
 
 pub mod tokens;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Colors {
     pub page: u32,
     pub ink: u32,
@@ -20,7 +21,6 @@ struct CoverColor(Option<u32>);
 impl Global for CoverColor {}
 
 pub fn colors(cx: &App) -> Colors {
-    use gpui_kit::component::{ActiveTheme, ThemeMode};
     cx.try_global::<Colors>()
         .copied()
         .unwrap_or_else(|| neutral(cx.theme().mode == ThemeMode::Dark))
@@ -31,14 +31,16 @@ pub fn update_cover(color: Option<u32>, cx: &mut App) {
         return;
     }
     cx.set_global(CoverColor(color));
-    if cx.global::<crate::preferences::Preferences>().theme_source
-        == crate::preferences::ThemeSource::Cover
+    let preferences = cx.global::<crate::preferences::Preferences>();
+    if preferences.theme_source == crate::preferences::ThemeSource::Cover
+        && preferences.follow_cover_color
     {
-        apply(
-            cx.global::<crate::preferences::Preferences>().color_mode,
-            cx,
-        );
-        cx.refresh_windows();
+        let dark = cx.theme().mode == ThemeMode::Dark;
+        let palette = generate(dark, color, preferences.global_tint);
+        if palette != colors(cx) {
+            apply_palette(dark, palette, cx);
+            cx.refresh_windows();
+        }
     }
 }
 
@@ -101,7 +103,6 @@ fn neutral(dark: bool) -> Colors {
 }
 
 pub fn apply(mode: crate::preferences::ColorMode, cx: &mut App) {
-    use gpui_kit::component::{Theme, ThemeMode};
     let dark = match mode {
         crate::preferences::ColorMode::Light => false,
         crate::preferences::ColorMode::Dark => true,
@@ -121,7 +122,12 @@ pub fn apply(mode: crate::preferences::ColorMode, cx: &mut App) {
             .flatten(),
         ThemeSource::Neutral => None,
     };
-    let palette = generate(dark, source, preferences.global_tint);
+    apply_palette(dark, generate(dark, source, preferences.global_tint), cx);
+}
+
+fn apply_palette(dark: bool, palette: Colors, cx: &mut App) {
+    use gpui_kit::component::Theme;
+
     cx.set_global(palette);
     Theme::change(
         if dark {

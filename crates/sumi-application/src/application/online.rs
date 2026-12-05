@@ -14,6 +14,7 @@ pub struct OnlineSettings {
     pub cache_enabled: bool,
     /// Byte budget for the online audio cache (LRU eviction beyond this).
     pub cache_max_bytes: u64,
+    pub motion_cover_cache_mib: u16,
     /// Descend the quality ladder when the requested tier is unavailable.
     pub quality_fallback_enabled: bool,
     /// Allow playing trial-only (grey) previews instead of treating them as
@@ -29,6 +30,7 @@ impl Default for OnlineSettings {
         Self {
             cache_enabled: true,
             cache_max_bytes: audio_cache::DEFAULT_NCM_AUDIO_CACHE_MAX_BYTES,
+            motion_cover_cache_mib: super::cache::DEFAULT_MOTION_COVER_LIMIT_MIB,
             quality_fallback_enabled: true,
             allow_trial_playback: false,
             ncm_scrobble_enabled: true,
@@ -38,14 +40,66 @@ impl Default for OnlineSettings {
 }
 
 impl OnlineSettings {
+    pub(super) fn motion_cover_limit(&self) -> u16 {
+        let value = self.motion_cover_cache_mib;
+        if super::cache::MOTION_COVER_LIMITS_MIB.contains(&value) {
+            value
+        } else {
+            super::cache::DEFAULT_MOTION_COVER_LIMIT_MIB
+        }
+    }
+
     pub fn valid_for_backup(&self) -> bool {
         (1024_u64.pow(3)..=50 * 1024_u64.pow(3)).contains(&self.cache_max_bytes)
+            && super::cache::MOTION_COVER_LIMITS_MIB.contains(&self.motion_cover_cache_mib)
             && quality::quality_rank(&self.default_level).is_some()
     }
 }
 
 pub(crate) mod audio_cache;
 pub(crate) mod quality;
+
+/// Confirmed provider levels for recent resolutions. The source must match
+/// the loaded track since quality preferences and fallback can change per URL.
+#[derive(Default)]
+pub(super) struct StreamQualities(
+    std::collections::VecDeque<(crate::TrackId, String, crate::stream_quality::StreamQuality)>,
+);
+
+impl StreamQualities {
+    pub(super) fn insert(
+        &mut self,
+        track: crate::TrackId,
+        path: String,
+        quality: crate::stream_quality::StreamQuality,
+    ) {
+        self.0.retain(|(id, old, _)| *id != track || old != &path);
+        self.0.push_back((track, path, quality));
+        if self.0.len() > 128 {
+            self.0.pop_front();
+        }
+    }
+
+    pub(super) fn get(
+        &self,
+        track: crate::TrackId,
+        path: &str,
+    ) -> Option<crate::stream_quality::StreamQuality> {
+        self.0
+            .iter()
+            .rev()
+            .find_map(|(id, resolved_path, quality)| {
+                let same_path = resolved_path == path
+                    || (!crate::source_policy::looks_like_http_url(resolved_path)
+                        && !crate::source_policy::looks_like_http_url(path)
+                        && super::playback::source_access::same_media_identity(
+                            resolved_path,
+                            path,
+                        ));
+                (*id == track && same_path).then_some(*quality)
+            })
+    }
+}
 use super::{changes::Domain, jobs::Ticket, AppError, AppServices};
 
 #[derive(Clone)]

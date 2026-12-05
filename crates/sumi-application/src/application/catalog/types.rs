@@ -236,6 +236,8 @@ pub struct NcmTrackDetails {
     pub vip: bool,
     pub cloud: bool,
     pub alias: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_quality_label: Option<String>,
 }
 
 impl CatalogTrack {
@@ -277,6 +279,16 @@ impl CatalogTrack {
             album,
             duration_secs: self.duration_secs.unwrap_or_default(),
             artwork_url: self.artwork_url,
+            display: TrackDisplay {
+                artists: self.artists,
+                album: self.album,
+                alias: self
+                    .ncm
+                    .as_ref()
+                    .map(|details| details.alias.clone())
+                    .filter(|alias| !alias.is_empty()),
+                cloud: self.ncm.is_some_and(|details| details.cloud),
+            },
         }
     }
 }
@@ -285,6 +297,15 @@ impl CatalogTrack {
 pub struct CollectionReference {
     pub id: Option<CollectionId>,
     pub name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TrackDisplay {
+    pub artists: Vec<CollectionReference>,
+    pub album: Option<CollectionReference>,
+    pub alias: Option<String>,
+    pub cloud: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

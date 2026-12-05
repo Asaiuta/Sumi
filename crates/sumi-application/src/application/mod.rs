@@ -55,6 +55,8 @@ pub enum AppError {
     Conflict(String),
     #[error("Authentication required: {0}")]
     Unauthorized(String),
+    #[error("NetEase session expired")]
+    NcmSessionExpired,
     #[error("Provider rate limited: {0}")]
     RateLimited(String),
     #[error("Provider failed: {0}")]
@@ -75,12 +77,10 @@ pub(crate) mod state_view;
 impl From<sumi_ncm_api::NcmApiError> for AppError {
     fn from(error: sumi_ncm_api::NcmApiError) -> Self {
         use sumi_ncm_api::NcmApiError;
+        if error.is_session_expired() {
+            return Self::NcmSessionExpired;
+        }
         match error {
-            NcmApiError::Api {
-                api_code: Some(301),
-                message,
-                ..
-            } => Self::Unauthorized(message),
             NcmApiError::Api {
                 http_status,
                 api_code,

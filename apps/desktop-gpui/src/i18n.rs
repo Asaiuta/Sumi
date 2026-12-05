@@ -177,7 +177,7 @@ pub fn error(error: &(impl std::fmt::Display + std::any::Any)) -> Message {
         Some(AppError::InvalidInput(_)) => "error.invalid_input",
         Some(AppError::NotFound(_)) => "error.not_found",
         Some(AppError::Conflict(_)) => "error.conflict",
-        Some(AppError::Unauthorized(_)) => "error.unauthorized",
+        Some(AppError::Unauthorized(_) | AppError::NcmSessionExpired) => "error.unauthorized",
         Some(AppError::RateLimited(_)) => "error.rate_limited",
         Some(AppError::Upstream(_)) => "error.upstream",
         Some(AppError::OutcomeUnknown(_)) => "error.outcome_unknown",

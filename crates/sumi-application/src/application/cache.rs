@@ -7,9 +7,13 @@ use crate::TrackId;
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::atomic::Ordering,
 };
 
 pub(crate) const LYRIC_DIRECTORY: &str = "online-lyrics";
+pub const MOTION_COVER_LIMITS_MIB: [u16; 4] = [100, 300, 500, 1024];
+pub const DEFAULT_MOTION_COVER_LIMIT_MIB: u16 = 300;
+pub(super) const MOTION_COVER_DIRECTORY: &str = "motion-cover";
 
 pub(crate) fn song_directory(root: &Path, provider: &str) -> PathBuf {
     root.join(format!("{provider}-audio"))
@@ -19,6 +23,7 @@ pub(crate) fn song_directory(root: &Path, provider: &str) -> PathBuf {
 pub enum ClearCache {
     Songs,
     Lyrics,
+    MotionCovers,
     All,
 }
 
@@ -26,14 +31,18 @@ pub enum ClearCache {
 pub struct CacheUsage {
     pub song_directories: [PathBuf; TrackId::PROVIDERS.len()],
     pub lyric_directory: PathBuf,
+    pub motion_cover_directory: PathBuf,
     pub cache_directory: PathBuf,
     pub song_bytes: u64,
     pub lyric_bytes: u64,
+    pub motion_cover_bytes: u64,
 }
 
 impl CacheUsage {
     pub fn total_bytes(&self) -> u64 {
-        self.song_bytes.saturating_add(self.lyric_bytes)
+        self.song_bytes
+            .saturating_add(self.lyric_bytes)
+            .saturating_add(self.motion_cover_bytes)
     }
 }
 
@@ -58,15 +67,58 @@ impl CacheService {
         let jobs = state.db_jobs.clone();
         jobs.spawn_blocking(move |cancel| {
             cancel.check()?;
-            let _pause = state.online.ncm_audio_cache.pause_downloads()?;
+            let _pause = if matches!(category, ClearCache::Songs | ClearCache::All) {
+                Some(state.online.ncm_audio_cache.pause_downloads()?)
+            } else {
+                None
+            };
             let player = &state.player_shared;
             let _cache_write = player.cache_writes.write();
+            if matches!(category, ClearCache::MotionCovers | ClearCache::All) {
+                state
+                    .online
+                    .motion_cache_epoch
+                    .fetch_add(1, Ordering::Release);
+            }
             clear_managed_cache(&state.runtime_paths.cache_dir, category, &cancel, |path| {
                 player
                     .with_unused_source(path, || remove_file(path))
                     .unwrap_or(Ok(()))
             })?;
             measure_usage(state.runtime_paths.cache_dir.clone(), &cancel)
+        })
+    }
+
+    pub fn set_motion_cover_limit(&self, mib: u16) -> Result<Ticket<CacheUsage>, AppError> {
+        if !MOTION_COVER_LIMITS_MIB.contains(&mib) {
+            return Err(AppError::InvalidInput(
+                "Invalid motion cover cache limit".into(),
+            ));
+        }
+        let state = self.0.state()?;
+        let jobs = state.db_jobs.clone();
+        jobs.spawn_blocking(move |cancel| {
+            let _write = state.player_shared.cache_writes.write();
+            cancel.check()?;
+            state
+                .online
+                .online_settings
+                .change(
+                    |settings| {
+                        settings.motion_cover_cache_mib = mib;
+                        Ok(())
+                    },
+                    |_| {},
+                )
+                .map_err(AppError::Failed)?;
+            state.changes.publish(&[super::changes::Domain::Providers]);
+            let root = &state.runtime_paths.cache_dir;
+            trim_motion_covers(
+                &root.join(MOTION_COVER_DIRECTORY),
+                mib,
+                &Cancellation::default(),
+            )?;
+            measure_usage(root.clone(), &cancel)
         })
     }
 }
@@ -91,16 +143,21 @@ fn managed_directories(root: &Path) -> impl Iterator<Item = (PathBuf, ClearCache
     TrackId::PROVIDERS
         .into_iter()
         .map(|provider| (song_directory(root, provider), ClearCache::Songs))
-        .chain([(root.join(LYRIC_DIRECTORY), ClearCache::Lyrics)])
+        .chain([
+            (root.join(LYRIC_DIRECTORY), ClearCache::Lyrics),
+            (root.join(MOTION_COVER_DIRECTORY), ClearCache::MotionCovers),
+        ])
 }
 
 fn measure_usage(root: PathBuf, cancel: &Cancellation) -> Result<CacheUsage, AppError> {
     let mut usage = CacheUsage {
         song_directories: TrackId::PROVIDERS.map(|provider| song_directory(&root, provider)),
         lyric_directory: root.join(LYRIC_DIRECTORY),
+        motion_cover_directory: root.join(MOTION_COVER_DIRECTORY),
         cache_directory: root.clone(),
         song_bytes: 0,
         lyric_bytes: 0,
+        motion_cover_bytes: 0,
     };
     for directory in &usage.song_directories {
         usage.song_bytes = usage
@@ -108,6 +165,10 @@ fn measure_usage(root: PathBuf, cancel: &Cancellation) -> Result<CacheUsage, App
             .saturating_add(directory_bytes(directory, cancel)?);
     }
     usage.lyric_bytes = directory_bytes(&usage.lyric_directory, cancel)?;
+    visit_motion_covers(&usage.motion_cover_directory, cancel, |_, size| {
+        usage.motion_cover_bytes = usage.motion_cover_bytes.saturating_add(size);
+        Ok(())
+    })?;
     Ok(usage)
 }
 
@@ -127,8 +188,54 @@ fn clear_managed_cache(
     remove: impl Fn(&Path) -> io::Result<()>,
 ) -> Result<(), AppError> {
     for (directory, kind) in managed_directories(root) {
-        if category == ClearCache::All || category == kind {
+        if (category == ClearCache::All || category == kind) && kind == ClearCache::MotionCovers {
+            visit_motion_covers(&directory, cancel, |path, _| remove(path))?;
+        } else if category == ClearCache::All || category == kind {
             visit_files(&directory, cancel, |path, _| remove(path))?;
+        }
+    }
+    Ok(())
+}
+
+fn visit_motion_covers(
+    directory: &Path,
+    cancel: &Cancellation,
+    mut visit: impl FnMut(&Path, u64) -> io::Result<()>,
+) -> Result<(), AppError> {
+    visit_files(directory, cancel, |path, size| {
+        if path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .is_some_and(|stem| {
+                stem.len() == 64 && stem.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+            && path.extension().is_some_and(|ext| ext == "mp4")
+        {
+            visit(path, size)?;
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn trim_motion_covers(
+    directory: &Path,
+    mib: u16,
+    cancel: &Cancellation,
+) -> Result<(), AppError> {
+    let budget = u64::from(mib) * 1024 * 1024;
+    let mut files = Vec::new();
+    visit_motion_covers(directory, cancel, |path, size| {
+        files.push((path.metadata()?.modified()?, path.to_path_buf(), size));
+        Ok(())
+    })?;
+    files.sort_unstable_by(|left, right| right.cmp(left));
+    let mut remaining = budget;
+    for (_, path, size) in files {
+        cancel.check()?;
+        if let Some(bytes) = remaining.checked_sub(size) {
+            remaining = bytes;
+        } else {
+            remove_file(&path).map_err(|error| failed(&path, error))?;
         }
     }
     Ok(())
@@ -145,7 +252,7 @@ fn remove_file(path: &Path) -> io::Result<()> {
     }
 }
 
-fn is_link(metadata: &fs::Metadata) -> bool {
+pub(super) fn is_link(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -198,6 +305,44 @@ fn visit_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn motion_cover_trim_and_clear_preserve_files_outside_the_cache_naming_scheme() {
+        let root =
+            std::env::temp_dir().join(format!("sumi-motion-cache-{}", rand::random::<u64>()));
+        let dir = root.join(MOTION_COVER_DIRECTORY);
+        fs::create_dir_all(&dir).unwrap();
+        let old = dir.join(format!("{:064x}.mp4", 1));
+        let current = dir.join(format!("{:064x}.mp4", 2));
+        let unrelated = dir.join("personal.mp4");
+        for path in [&old, &current] {
+            fs::File::create(path).unwrap().set_len(600 * 1024).unwrap();
+        }
+        fs::write(&unrelated, b"keep").unwrap();
+        let cancel = Cancellation::default();
+        assert_eq!(
+            measure_usage(root.clone(), &cancel)
+                .unwrap()
+                .motion_cover_bytes,
+            1200 * 1024
+        );
+        trim_motion_covers(&dir, 1, &cancel).unwrap();
+        assert_eq!(
+            measure_usage(root.clone(), &cancel)
+                .unwrap()
+                .motion_cover_bytes,
+            600 * 1024
+        );
+        clear_managed_cache(&root, ClearCache::MotionCovers, &cancel, remove_file).unwrap();
+        assert_eq!(
+            measure_usage(root.clone(), &cancel)
+                .unwrap()
+                .motion_cover_bytes,
+            0
+        );
+        assert_eq!(fs::read(&unrelated).unwrap(), b"keep");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn counts_owned_files_across_providers_and_refreshes_from_disk() {

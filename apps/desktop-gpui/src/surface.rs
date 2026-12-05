@@ -51,13 +51,30 @@ pub fn no_matching_songs(cx: &App) -> Div {
 }
 
 pub fn no_songs(loading: bool, cx: &App) -> Div {
+    if loading {
+        return self::loading(crate::tr!("account.loading"), cx);
+    }
     state(
         Some(crate::assets::Icon::Music),
-        div().child(if loading {
-            crate::tr!("account.loading")
-        } else {
-            crate::tr!("online.no_songs")
-        }),
+        div().child(crate::tr!("online.no_songs")),
+        false,
+        cx,
+    )
+}
+
+pub fn loading(message: &'static str, cx: &App) -> Div {
+    use gpui_component::{Sizable, spinner::Spinner};
+
+    let spinner = Spinner::new()
+        .icon(gpui_component::Icon::default().path("icons/next/loading.svg"))
+        .with_size(px(36.))
+        .color(tint(crate::theme::colors(cx).accent, 0.7))
+        .ease(|progress| progress);
+    state(
+        None,
+        div()
+            .child(spinner)
+            .child(crate::typography::label(message)),
         false,
         cx,
     )

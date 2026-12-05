@@ -123,7 +123,7 @@ impl CatalogService {
         let deadline = std::time::Instant::now() + REQUEST_DEADLINE;
         let client = http::http_client().clone();
         state.online.jobs.spawn_drain(async move {
-            run_catalog_fetch(&owned.closing, &cancel, deadline, async {
+            let stream = run_catalog_fetch(&owned.closing, &cancel, deadline, async {
                 match track_id {
                     crate::TrackId::Qq(_) => {
                         super::stream::qq::resolve(&client, track_id, metadata, requested_level)
@@ -136,7 +136,13 @@ impl CatalogService {
                     crate::TrackId::Ncm(_) => unreachable!("NCM streams are rejected above"),
                 }
             })
-            .await
+            .await?;
+            owned.online.stream_qualities.lock().insert(
+                stream.track_id,
+                stream.url.clone(),
+                stream.quality,
+            );
+            Ok(stream)
         })
     }
 

@@ -399,16 +399,20 @@ impl ActionButton {
     /// circular controls. The hidden content reserves the unscaled hit box.
     pub fn labeled(id: impl Into<ElementId>, label: &str, height: f32) -> Self {
         let mut button = Self::with_icon(id, label.to_owned().into(), None, height, 0);
-        button.color = ActionColor::Foreground;
         button.base = button.base.w_auto().px(px(button_padding(height)));
         button.icon = None;
         button.label = Some(label.to_owned().into());
         button.glyph = 16.;
         button.radius = 6.;
-        button.fill = 0.12;
-        button.hover_fill = 0.18;
         button.ripple = true;
-        button
+        button.secondary()
+    }
+    pub fn secondary(mut self) -> Self {
+        self.color = ActionColor::Foreground;
+        self.fill = 0.12;
+        self.hover_fill = 0.18;
+        self.pressed_fill = None;
+        self
     }
     pub fn primary(mut self) -> Self {
         self.color = ActionColor::Primary;
@@ -702,6 +706,8 @@ impl RenderOnce for ActionButton {
     }
 }
 
+pub const SCROLLBAR_WIDTH: f32 = 6.;
+
 /// Reference scrollbars occupy six logical pixels, with a rounded thumb.
 pub fn scrollbar(
     id: impl Into<ElementId>,
@@ -714,26 +720,26 @@ pub fn scrollbar(
         .styles(|style| {
             style
                 .track(|s| {
-                    s.width(px(6.))
+                    s.width(px(SCROLLBAR_WIDTH))
                         .bg(tint(ink, 0.))
                         .border_color(tint(ink, 0.))
                 })
                 .thumb(|s| {
-                    s.width(px(6.))
+                    s.width(px(SCROLLBAR_WIDTH))
                         .inset(px(0.))
                         .min_length(px(16.))
                         .radius(px(3.))
                         .bg(tint(ink, 0.15))
                 })
                 .thumb_hover(|s| {
-                    s.width(px(6.))
+                    s.width(px(SCROLLBAR_WIDTH))
                         .inset(px(0.))
                         .min_length(px(16.))
                         .radius(px(3.))
                         .bg(tint(ink, 0.5))
                 })
                 .thumb_active(|s| {
-                    s.width(px(6.))
+                    s.width(px(SCROLLBAR_WIDTH))
                         .inset(px(0.))
                         .min_length(px(16.))
                         .radius(px(3.))

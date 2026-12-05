@@ -62,68 +62,10 @@ const GROUPS: &[Group] = &[
         keys: &["settings.option_orpheus_protocol"],
     },
     Group {
-        category: Category::General,
-        title: "settings.group_perf",
-        reason: "settings.requires_perf",
-        keys: &["settings.option_show_performance_monitor"],
-    },
-    Group {
-        category: Category::Appearance,
-        title: "settings.group_wallpaper",
-        reason: "settings.requires_wallpaper",
-        keys: &[
-            "settings.option_appearance_style",
-            "settings.option_background_image",
-            "settings.option_background_blur",
-            "settings.option_background_dim",
-            "settings.option_background_scale",
-        ],
-    },
-    Group {
-        category: Category::Appearance,
-        title: "settings.group_navigation",
-        reason: "settings.requires_navigation",
-        keys: &["settings.option_layout_mode"],
-    },
-    Group {
-        category: Category::Appearance,
-        title: "settings.group_motion",
-        reason: "settings.requires_motion",
-        keys: &[
-            "settings.option_route_slide",
-            "settings.option_route_zoom",
-            "settings.option_seamless_transition",
-        ],
-    },
-    Group {
-        category: Category::Appearance,
-        title: "settings.group_player_layout",
-        reason: "settings.requires_player_layout",
-        keys: &["settings.option_playback_source_link"],
-    },
-    Group {
-        category: Category::Appearance,
-        title: "settings.group_artwork_motion",
-        reason: "settings.requires_artwork_motion",
-        keys: &[
-            #[cfg(not(windows))]
-            "settings.option_motion_cover",
-            "settings.option_player_bg_renderer",
-            "settings.option_player_bg_flow_speed",
-            "settings.option_player_bg_render_scale",
-            "settings.option_player_bg_fps",
-            "settings.option_player_bg_freeze_on_pause",
-            "settings.option_player_bg_beat",
-            "settings.option_animated_background",
-        ],
-    },
-    Group {
         category: Category::Player,
         title: "settings.group_transport",
         reason: "settings.requires_transport",
         keys: &[
-            "settings.option_auto_play",
-            "settings.option_remember_last_track",
             "settings.option_fade_enabled",
             "settings.option_fade_duration",
         ],
@@ -182,8 +124,6 @@ const GROUPS: &[Group] = &[
         keys: &[
             "settings.option_detect_background_lyrics",
             "settings.option_cjk_transform",
-            "settings.option_enable_exclude_lyrics",
-            "settings.option_exclude_lyrics_rules",
         ],
     },
     Group {
@@ -329,8 +269,6 @@ const GROUPS: &[Group] = &[
         reason: "settings.requires_server_cache",
         keys: &[
             "settings.option_cache_streaming",
-            "settings.option_motion_cover_size_limit",
-            "settings.option_clear_motion_cover",
             "settings.option_clear_artist",
             "settings.option_clear_background",
             "settings.option_clear_ttml",
@@ -339,10 +277,9 @@ const GROUPS: &[Group] = &[
     },
     Group {
         category: Category::About,
-        title: "settings.group_updates",
-        reason: "settings.requires_updates",
+        title: about::UPDATE_GROUP,
+        reason: about::UPDATE_UNAVAILABLE,
         keys: &[
-            "settings.option_check_update_now",
             "settings.option_update_channel",
             "settings.option_auto_check_update",
         ],

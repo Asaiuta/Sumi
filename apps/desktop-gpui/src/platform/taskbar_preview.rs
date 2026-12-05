@@ -258,6 +258,7 @@ mod tests {
             media_id: Some("track-a".into()),
             bytes: Arc::from([1]),
             revision: 7,
+            ..Default::default()
         };
         assert_eq!(Key::current(&playback, &artwork).unwrap().revision, 7);
         let stale = crate::service_adapter::Artwork {

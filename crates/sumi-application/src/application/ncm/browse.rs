@@ -82,7 +82,8 @@ pub(crate) fn song(value: &Value) -> Option<CatalogTrack> {
             download_max_level: super::parsers::download_ceiling(value),
             vip: value["fee"] == 1,
             cloud: value["cloud"].as_bool().unwrap_or(false),
-            alias: song.alias.unwrap_or_default().to_owned(),
+            alias: song.list_subtitle.unwrap_or_default().to_owned(),
+            list_quality_label: song.list_quality.map(str::to_owned),
         }),
     })
 }

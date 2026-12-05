@@ -37,6 +37,8 @@ pub struct PlaybackSnapshot {
     pub media_id: Option<String>,
     pub track_id: Option<crate::TrackId>,
     pub provider_metadata: Option<crate::track_metadata::ProviderTrackMetadata>,
+    pub track_display: crate::application::catalog::TrackDisplay,
+    pub stream_quality: Option<crate::stream_quality::StreamQuality>,
     pub current_queue_entry_id: Option<i64>,
     pub ncm_source_page_url: Option<String>,
     pub volume: f32,
@@ -319,6 +321,8 @@ pub(crate) fn enrich_player_state(app: &AppState, raw: RawPlaybackSnapshot) -> P
         media_id,
         track_id: None,
         provider_metadata: None,
+        track_display: Default::default(),
+        stream_quality: None,
         current_queue_entry_id: raw.current_queue_entry_id,
         ncm_source_page_url: None,
         volume: raw.volume,
@@ -363,6 +367,9 @@ pub(crate) fn enrich_player_state(app: &AppState, raw: RawPlaybackSnapshot) -> P
     };
     enrich_state_from_media_database(&app.app_db, &mut state);
     enrich_state_from_queue_entry(&app.app_db, &mut state);
+    if let Some((track, path)) = state.track_id.zip(state.file_path.as_deref()) {
+        state.stream_quality = app.online.stream_qualities.lock().get(track, path);
+    }
     state
 }
 
@@ -408,6 +415,13 @@ fn enrich_state_from_queue_entry(app_db: &AppDatabase, state: &mut PlaybackSnaps
     };
 
     state.track_id = Some(track_id);
+    if let Some(online) = entry
+        .source
+        .online()
+        .filter(|online| online.track_id == track_id)
+    {
+        state.track_display = online.display.clone();
+    }
     state.provider_metadata = entry
         .source
         .online()
@@ -525,6 +539,8 @@ mod tests {
             media_id: None,
             track_id: None,
             provider_metadata: None,
+            track_display: Default::default(),
+            stream_quality: None,
             current_queue_entry_id: None,
             ncm_source_page_url: None,
             volume: 1.0,
@@ -584,6 +600,7 @@ mod tests {
                     track_id,
                     user_id: None,
                     provider_metadata,
+                    display: Default::default(),
                     title: "Fixture Song".into(),
                     artist: "Fixture Artist".into(),
                     album: "Fixture Album".into(),
@@ -800,6 +817,7 @@ mod tests {
                     track_id,
                     user_id: None,
                     provider_metadata: metadata.clone(),
+                    display: Default::default(),
                     title: "Fixture Song".into(),
                     artist: "Fixture Artist".into(),
                     album: "Fixture Album".into(),

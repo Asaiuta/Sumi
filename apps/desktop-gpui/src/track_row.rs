@@ -6,25 +6,63 @@ use crate::{
 };
 use gpui_kit::{base::motion, prelude::FluentBuilder, *};
 
-pub fn row_height(cx: &App) -> f32 {
-    if cx
-        .global::<crate::preferences::Preferences>()
+const LIST_MARGIN: f32 = 12.;
+
+/// A playback identity change affects a list only when a matching row gains or loses its highlight.
+pub(crate) fn current_changed<T: PartialEq>(
+    previous: Option<T>,
+    next: Option<T>,
+    mut visible_ids: impl Iterator<Item = T>,
+) -> bool {
+    previous != next && visible_ids.any(|id| Some(&id) == previous.as_ref() || Some(&id) == next.as_ref())
+}
+
+fn is_compact(cx: &App) -> bool {
+    cx.global::<crate::preferences::Preferences>()
         .compact_tracks
-    {
-        60.
-    } else {
-        88.
+}
+
+fn column_frame(compact: bool) -> Div {
+    div()
+        .pl(px(12.))
+        .pr(px(if compact { 16. } else { 24. }))
+        .when(!compact, |el| {
+            el.border_2().border_color(transparent_black())
+        })
+        .flex()
+        .items_center()
+        .gap(px(12.))
+}
+
+struct Columns {
+    index: AnyElement,
+    title: AnyElement,
+    album: Option<AnyElement>,
+    actions: AnyElement,
+    duration: AnyElement,
+    size: Option<AnyElement>,
+}
+
+impl Columns {
+    fn append(self, frame: Div) -> Div {
+        let fixed = |width| div().w(px(width)).flex_shrink_0().flex().justify_center();
+        frame
+            .child(fixed(32.).child(self.index))
+            .child(div().flex_1().min_w_0().child(self.title))
+            .when_some(self.album, |row, album| {
+                row.child(div().flex_1().min_w_0().truncate().child(album))
+            })
+            .child(fixed(48.).child(self.actions))
+            .child(fixed(64.).child(self.duration))
+            .when_some(self.size, |row, size| row.child(fixed(64.).child(size)))
     }
 }
+
+pub fn row_height(cx: &App) -> f32 {
+    if is_compact(cx) { 56. } else { 88. }
+}
 pub fn cover_edge(cx: &App) -> f32 {
-    if cx
-        .global::<crate::preferences::Preferences>()
-        .compact_tracks
-    {
-        36.
-    } else {
-        48.
-    }
+    if is_compact(cx) { 36. } else { 48. }
 }
 
 pub fn quality_tag(label: impl Into<SharedString>, color: u32) -> Div {
@@ -51,45 +89,24 @@ pub fn heading(album: bool, size: bool, cx: &App) -> Div {
     )
 }
 pub fn heading_with(album: bool, size: bool, title: AnyElement, cx: &App) -> Div {
-    div()
-        .h(px(40.))
-        .flex_shrink_0()
-        .mx(px(12.))
-        .pl(px(14.))
-        .pr(px(32.))
-        .flex()
-        .items_center()
-        .gap(px(12.))
-        .text_color(tint(crate::theme::colors(cx).muted, 0.6))
-        .child(div().w(px(32.)).text_center().child("#"))
-        .child(div().flex_1().child(div().pl(px(6.)).child(title)))
-        .when(album, |el| {
-            el.child(
-                div()
-                    .flex_1()
-                    .child(crate::typography::label(crate::tr!("account.albums"))),
-            )
-        })
-        .child(
-            div()
-                .w(px(48.))
-                .text_center()
-                .child(crate::typography::label(crate::tr!("downloads.actions"))),
-        )
-        .child(
-            div()
-                .w(px(64.))
-                .text_center()
-                .child(crate::typography::label(crate::tr!("assets.duration"))),
-        )
-        .when(size, |el| {
-            el.child(
-                div()
-                    .w(px(64.))
-                    .text_center()
-                    .child(crate::typography::label(crate::tr!("downloads.size"))),
-            )
-        })
+    let compact = is_compact(cx);
+    let label = |text| crate::typography::label(text).into_any_element();
+    Columns {
+        index: div().child("#").into_any_element(),
+        title: div().pl(px(6.)).child(title).into_any_element(),
+        album: album.then(|| label(crate::tr!("account.albums"))),
+        actions: label(crate::tr!("downloads.actions")),
+        duration: label(crate::tr!("assets.duration")),
+        size: size.then(|| label(crate::tr!("downloads.size"))),
+    }
+    .append(
+        column_frame(compact)
+            .h(px(if compact { 36. } else { 40. }))
+            .flex_shrink_0()
+            .ml(px(LIST_MARGIN))
+            .mr(px(LIST_MARGIN + crate::controls::SCROLLBAR_WIDTH))
+            .text_color(tint(crate::theme::colors(cx).muted, 0.6)),
+    )
 }
 
 pub struct TrackRow {
@@ -123,9 +140,7 @@ impl TrackRow {
         activate: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Stateful<Div> {
         crate::render_probe::record(crate::render_probe::ROW);
-        let compact = cx
-            .global::<crate::preferences::Preferences>()
-            .compact_tracks;
+        let compact = is_compact(cx);
         let cover = cover_edge(cx);
         let colors = crate::theme::colors(cx);
         let pointer =
@@ -199,8 +214,7 @@ impl TrackRow {
         let check_action = activate.clone();
         let index = div()
             .id((id.clone(), "play"))
-            .w(px(32.))
-            .flex_shrink_0()
+            .w_full()
             .flex()
             .justify_center()
             .font_weight(FontWeight::BOLD)
@@ -239,59 +253,59 @@ impl TrackRow {
             .id(id.clone())
             .font(app_font(cx))
             .h(px(row_height(cx)))
-            .px(px(12.))
-            .pb(px(if compact { 4. } else { 12. }))
+            .px(px(LIST_MARGIN))
+            .pb(px(if compact { 0. } else { 12. }))
             .child(
-                div()
-                    .id((id.clone(), "card"))
-                    .h(px(if compact { 56. } else { 76. }))
-                    .pl(px(12.))
-                    .pr(px(if compact { 16. } else { 24. }))
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .rounded(px(if compact { 8. } else { 12. }))
-                    .when(!compact, |el| el.border_2())
-                    .border_color(tint(colors.accent, border))
-                    .bg(fill)
-                    .relative()
-                    .cursor_pointer()
-                    .on_hover(move |value, _, cx| {
-                        hover.update(cx, |state, cx| {
-                            state.0 = *value;
-                            if !value {
-                                state.1 = false;
-                            }
-                            cx.notify();
-                        })
-                    })
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        down.update(cx, |state, cx| {
-                            state.1 = true;
-                            cx.notify();
-                        })
-                    })
-                    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                        up.update(cx, |state, cx| {
+                self.columns(
+                    index.into_any_element(),
+                    compact,
+                    active,
+                    selection,
+                    cover,
+                    colors,
+                )
+                .append(column_frame(compact))
+                .id((id.clone(), "card"))
+                .h(px(if compact { 56. } else { 76. }))
+                .rounded(px(if compact { 8. } else { 12. }))
+                .border_color(tint(colors.accent, border))
+                .bg(fill)
+                .relative()
+                .cursor_pointer()
+                .on_hover(move |value, _, cx| {
+                    hover.update(cx, |state, cx| {
+                        state.0 = *value;
+                        if !value {
                             state.1 = false;
-                            cx.notify();
-                        })
+                        }
+                        cx.notify();
                     })
-                    .child(index)
-                    .child(self.columns(compact, active, selection, cover, colors)),
+                })
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    down.update(cx, |state, cx| {
+                        state.1 = true;
+                        cx.notify();
+                    })
+                })
+                .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                    up.update(cx, |state, cx| {
+                        state.1 = false;
+                        cx.notify();
+                    })
+                }),
             )
     }
 
     fn columns(
         self,
+        index: AnyElement,
         compact: bool,
         active: bool,
         selection: Option<bool>,
         cover: f32,
         colors: crate::theme::Colors,
-    ) -> Div {
-        div()
-            .flex_1()
+    ) -> Columns {
+        let title = div()
             .min_w_0()
             .flex()
             .items_center()
@@ -334,46 +348,31 @@ impl TrackRow {
                             })
                             .child(self.subtitle),
                     ),
-            )
-            .when_some(self.album, |el, album| {
-                el.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(if active {
-                            tint(colors.accent, 0.7)
-                        } else {
-                            rgb(colors.ink).into()
-                        })
-                        .child(album),
-                )
-            })
-            .child(
+            );
+        let metric = |value| {
+            div()
+                .text_color(rgb(colors.muted))
+                .child(value)
+                .into_any_element()
+        };
+        Columns {
+            index,
+            title: title.into_any_element(),
+            album: self.album.map(|album| {
                 div()
-                    .w(px(48.))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_center()
-                    .when(selection.is_none(), |el| el.child(self.like)),
-            )
-            .child(
-                div()
-                    .w(px(64.))
-                    .flex_shrink_0()
-                    .text_center()
-                    .text_color(rgb(colors.muted))
-                    .child(self.duration),
-            )
-            .when_some(self.size, |el, size| {
-                el.child(
-                    div()
-                        .w(px(64.))
-                        .flex_shrink_0()
-                        .text_center()
-                        .text_color(rgb(colors.muted))
-                        .child(size),
-                )
-            })
+                    .text_color(if active {
+                        tint(colors.accent, 0.7)
+                    } else {
+                        rgb(colors.ink).into()
+                    })
+                    .child(album)
+                    .into_any_element()
+            }),
+            actions: div()
+                .when(selection.is_none(), |el| el.child(self.like))
+                .into_any_element(),
+            duration: metric(self.duration),
+            size: self.size.map(metric),
+        }
     }
 }

@@ -334,7 +334,7 @@ impl Hotkeys {
     ) -> Div {
         let s = self.scale;
         let c = crate::theme::colors(cx);
-        let mut panel = panel(s, c.panel, c.border).overflow_hidden().child(
+        let mut panel = setting_card(s, cx).overflow_hidden().child(
             div()
                 .px(px(16. * s))
                 .py(px(10. * s))
@@ -450,13 +450,6 @@ fn modifier_label(modifiers: Modifiers) -> String {
     .collect::<Vec<_>>()
     .join(" + ")
 }
-fn panel(scale: f32, background: u32, border: u32) -> Div {
-    div()
-        .rounded(px(12. * scale))
-        .border_1()
-        .border_color(tint(border, 0.15))
-        .bg(rgb(background))
-}
 impl Render for Hotkeys {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let playback = self.group(
@@ -491,7 +484,7 @@ impl Render for Hotkeys {
         );
         let c = crate::theme::colors(cx);
         let s = self.scale;
-        let global = panel(s, c.panel, c.border)
+        let global = setting_card(s, cx)
             .px(px(16. * s))
             .py(px(14. * s))
             .flex()
@@ -522,7 +515,7 @@ impl Render for Hotkeys {
                 .on_change(|value, _, _, cx| preferences::change(cx, |p| p.global_enabled = value)),
             );
         let reset =
-            panel(s, c.panel, c.border)
+            setting_card(s, cx)
                 .px(px(16. * s))
                 .py(px(14. * s))
                 .flex()

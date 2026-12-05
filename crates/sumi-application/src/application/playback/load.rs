@@ -76,10 +76,19 @@ pub(super) fn load_queue_entry_with_state(
     entry: QueueEntryRecord,
     playback_state: PlayerState,
 ) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
+    load_queue_entry_at(data, entry, playback_state, 0.0)
+}
+
+pub(crate) fn load_queue_entry_at(
+    data: &Arc<AppState>,
+    entry: QueueEntryRecord,
+    playback_state: PlayerState,
+    start_position: f64,
+) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
     let autoplay = playback_state == PlayerState::Playing;
     data.playback.intent.fetch_add(1, Ordering::AcqRel);
     if entry.source.is_pending() {
-        schedule_online_entry(data, entry, Some(playback_state))?;
+        schedule_online_entry(data, entry, Some((playback_state, start_position)))?;
         let (snapshot, shared) = {
             let player = data.player.lock();
             (capture_player_state(&player), player.shared_state())
@@ -100,6 +109,7 @@ pub(super) fn load_queue_entry_with_state(
                 &resolved.access,
                 resolved.cue_range_ticks,
                 autoplay,
+                start_position,
             )
             .map_err(AppError::Failed)?;
         if !autoplay && playback_state == PlayerState::Paused {
@@ -108,6 +118,20 @@ pub(super) fn load_queue_entry_with_state(
         (capture_player_state(&player), player.shared_state())
     };
     finish_queue_entry_playback_start(data, &entry, autoplay, state_response, shared_state, true)
+}
+
+pub(crate) fn restore_queue_entry(
+    data: &Arc<AppState>,
+    entry: QueueEntryRecord,
+    state: PlayerState,
+    position: f64,
+) -> Result<(), AppError> {
+    if entry.source.online().is_some() {
+        data.playback.intent.fetch_add(1, Ordering::AcqRel);
+        schedule_online_entry(data, entry, Some((state, position)))
+    } else {
+        load_queue_entry_at(data, entry, state, position).map(|_| ())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -638,6 +662,7 @@ fn load_resolved_media_source_for_playback(
                 &resolved.access,
                 resolved.cue_range_ticks,
                 autoplay,
+                0.0,
             )
             .map_err(AppError::Failed)?;
         (capture_player_state(&player), player.shared_state())

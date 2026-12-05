@@ -17,6 +17,7 @@ fn track(id: TrackId) -> QueueTrack {
     QueueTrack {
         id,
         metadata: ProviderTrackMetadata::for_track(id),
+        display: Default::default(),
         title: "Fixture track".into(),
         artist: "Fixture artist".into(),
         album: "Fixture album".into(),

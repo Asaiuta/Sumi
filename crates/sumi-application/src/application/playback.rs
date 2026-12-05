@@ -121,6 +121,16 @@ impl PlaybackService {
         self.transport(Transport::Play)
     }
 
+    pub fn restore_at_startup(
+        &self,
+        autoplay: bool,
+        remember_progress: bool,
+    ) -> Result<Ticket<()>, AppError> {
+        self.submit(move |state| {
+            super::restoration::restore_playback(state, autoplay, remember_progress)
+        })
+    }
+
     pub fn pause(&self) -> Result<Ticket<PlaybackSnapshot>, AppError> {
         self.transport(Transport::Pause)
     }

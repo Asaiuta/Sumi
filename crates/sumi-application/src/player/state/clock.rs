@@ -2,11 +2,16 @@ use super::*;
 
 impl SharedState {
     pub fn current_time_secs(&self) -> f64 {
-        let pos = self.playback_clock.position();
-
         let sr = self.sample_rate.load(Ordering::Relaxed).max(1);
+        let state = self.state.load();
+        let pos = self.playback_clock.position();
+        // A track loaded into a paused state has no callback to consume its
+        // initial position. Keep the callback as the sole clock writer.
+        if state == PlayerState::Paused {
+            return self.playback_clock.pending_position().unwrap_or(pos) as f64 / sr as f64;
+        }
 
-        if self.state.load() != PlayerState::Playing
+        if state != PlayerState::Playing
             || (self.loading.is_loading.load(Ordering::Acquire)
                 && !self.streaming.streaming_active.load(Ordering::Acquire))
         {

@@ -58,12 +58,11 @@ impl PortableSettings {
         }
         let parsed: OnlineSettings = serde_json::from_value(online.clone()).map_err(json)?;
         let mut canonical = serde_json::to_value(&parsed).map_err(json)?;
-        // Earlier v2 exports predate listening reports.
-        if online.get("ncm_scrobble_enabled").is_none() {
-            canonical
-                .as_object_mut()
-                .unwrap()
-                .remove("ncm_scrobble_enabled");
+        // Earlier v2 exports omit fields added after the original format.
+        for field in ["ncm_scrobble_enabled", "motion_cover_cache_mib"] {
+            if online.get(field).is_none() {
+                canonical.as_object_mut().unwrap().remove(field);
+            }
         }
         if !parsed.valid_for_backup() || canonical != *online {
             return Err(invalid("Invalid online settings value"));
@@ -152,6 +151,11 @@ fn regular_directory(path: &Path) -> Result<(), AppError> {
 
 pub fn clear_profile_data(paths: &RuntimePaths) -> Result<(), AppError> {
     reset_settings(paths)?;
+    remove_file(
+        &paths
+            .app_data_dir
+            .join(super::restoration::PLAYBACK_CHECKPOINT_FILE),
+    )?;
     super::cache::clear_offline(&paths.cache_dir)?;
     for database in [&paths.app_db_path, &paths.loudness_db_path] {
         for suffix in ["-wal", "-shm", "-journal", ""] {

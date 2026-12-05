@@ -804,7 +804,8 @@ impl Render for CommentsDialog {
         };
         let body = self.body(&presentation, window, cx);
         div().absolute().child(
-            presentation.dialog(cx)
+            presentation
+                .dialog(cx)
                 .focus_handle(self.focus.clone())
                 .layer(2, true)
                 .on_ok(|_, _, _| false)

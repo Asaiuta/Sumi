@@ -21,9 +21,12 @@ use std::{
 /// NetEase Cloud Music integration state: upstream client, resolved-audio
 /// cache, and app-level online settings.
 pub struct OnlineDomainState {
+    pub(super) stream_qualities: Mutex<super::online::StreamQualities>,
+    pub(super) motion_cache_epoch: AtomicU64,
     pub(super) uploads: super::cloud_upload::Queue,
     pub(crate) daily: super::ncm::daily::DailyRequests,
     pub(crate) account_revision: AtomicU64,
+    pub(super) account_renewal: Mutex<Option<(u64, Instant)>>,
     pub(crate) jobs: Arc<super::jobs::Jobs>,
     pub(crate) cache_jobs: Arc<super::jobs::Jobs>,
     pub ncm_client: Arc<sumi_ncm_api::NcmApiClient>,

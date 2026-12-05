@@ -1727,6 +1727,7 @@ mod tests {
                 generation: 1,
                 settings_revision: 0,
                 autoplay: false,
+                start_position: 0.0,
                 cached_loudness: Some(cached.clone()),
                 session: Box::new(session),
             })
@@ -1781,6 +1782,7 @@ mod tests {
                 generation: 1,
                 settings_revision: 0,
                 autoplay: false,
+                start_position: 0.0,
                 cached_loudness: None,
                 session: Box::new(session),
             })

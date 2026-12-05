@@ -40,6 +40,30 @@ pub(crate) fn win32_window_handle(
     }
 }
 
+/// A non-client tracking change can clear GPUI's hover flag within the same HWND.
+#[cfg(windows)]
+pub(crate) fn cursor_left_client(window: &Window) -> bool {
+    use windows_sys::Win32::{
+        Foundation::{POINT, RECT},
+        Graphics::Gdi::{PtInRect, ScreenToClient},
+        UI::WindowsAndMessaging::{GetClientRect, GetCursorPos},
+    };
+
+    let Ok(handle) = win32_window_handle(window) else {
+        return false;
+    };
+    let hwnd = handle.hwnd.get() as _;
+    let mut cursor = POINT::default();
+    let mut bounds = RECT::default();
+    // SAFETY: the window owns this HWND during the call and all out-pointers are live.
+    unsafe {
+        GetCursorPos(&mut cursor) != 0
+            && ScreenToClient(hwnd, &mut cursor) != 0
+            && GetClientRect(hwnd, &mut bounds) != 0
+            && PtInRect(&bounds, cursor) == 0
+    }
+}
+
 pub enum Request {
     Show(Option<actions::Action>),
     Hide,

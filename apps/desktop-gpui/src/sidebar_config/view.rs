@@ -315,14 +315,14 @@ impl Render for Config {
             },
         )
         .warning()
-        .layer(2, true);
+        .layer(1, true);
 
         div()
             .absolute()
             .child(
                 p.dialog(cx)
                     .focus_handle(self.focus.clone())
-                    .layer(1, !self.confirm_reset)
+                    .layer(0, !self.confirm_reset)
                     .on_ok(move |_, _, _| open && !loading)
                     .on_cancel(move |_, _, _| open && !loading)
                     .request_close(move |confirm, window, cx| {

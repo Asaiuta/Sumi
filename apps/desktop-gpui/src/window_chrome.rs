@@ -1,4 +1,4 @@
-//! Native drag hitboxes must be painted outside cached view subtrees.
+//! Native drag regions and window controls.
 use gpui_kit::*;
 
 pub fn drag_region() -> Div {

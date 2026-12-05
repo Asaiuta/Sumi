@@ -35,7 +35,7 @@ pub mod player {
 }
 
 pub mod desktop_lyrics {
-    pub const UNPLAYED: u32 = 0x7d7d7d;
+    pub const PLAYED: u32 = super::DEFAULT_PRIMARY;
     pub const LOGO_DISC: u32 = 0xf55e55;
     pub const LOGO_NOTE: u32 = 0xf9bbb8;
 }

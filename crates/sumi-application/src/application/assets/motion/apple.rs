@@ -1,5 +1,5 @@
 use super::{remote, AppError, Cancellation, MotionTrack, MAX_CLIP_BYTES};
-use crate::application::transfer_client;
+use crate::application::{cache, state::AppState, transfer_client};
 use reqwest::Url;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -10,7 +10,6 @@ use std::{
 };
 
 const DOCUMENT_LIMIT: usize = 4 * 1024 * 1024;
-const CACHE_LIMIT: u64 = 300 * 1024 * 1024;
 
 fn allowed(url: &Url) -> bool {
     transfer_client::https(url)
@@ -256,40 +255,50 @@ pub(super) async fn cached(file: &Path) -> Option<Arc<[u8]>> {
     (bytes.len() as u64 == size && bytes.get(4..8) == Some(b"ftyp")).then(|| bytes.into())
 }
 
-async fn save(file: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
-    let dir = file.parent().unwrap();
-    tokio::fs::create_dir_all(dir).await?;
-    // Atomic replacement and trimming run together on the runtime's blocking pool.
+async fn save(
+    file: &Path,
+    bytes: &[u8],
+    state: Arc<AppState>,
+    epoch: u64,
+    cancel: Cancellation,
+) -> Result<(), AppError> {
     let dest = file.to_owned();
     let bytes = bytes.to_vec();
     tokio::task::spawn_blocking(move || {
+        let _write = state.player_shared.cache_writes.write();
+        cancel.check()?;
+        if state
+            .online
+            .motion_cache_epoch
+            .load(std::sync::atomic::Ordering::Acquire)
+            != epoch
+        {
+            return Ok(());
+        }
         let dir = dest.parent().unwrap();
-        crate::atomic_file::write(&dest, &bytes).map_err(std::io::Error::other)?;
-        let mut files = Vec::new();
-        for e in std::fs::read_dir(dir)? {
-            let e = e?;
-            if e.path().extension().is_some_and(|x| x == "mp4") && e.file_type()?.is_file() {
-                let m = e.metadata()?;
-                files.push((m.modified()?, m.len(), e.path()));
-            }
+        std::fs::create_dir_all(dir).map_err(|error| AppError::Failed(error.to_string()))?;
+        let metadata =
+            std::fs::symlink_metadata(dir).map_err(|error| AppError::Failed(error.to_string()))?;
+        if cache::is_link(&metadata) {
+            return Err(AppError::Failed(format!(
+                "Cache directory is a link: {}",
+                dir.display()
+            )));
         }
-        files.sort_unstable_by_key(|e| std::cmp::Reverse(e.0));
-        let mut total = 0;
-        for (_, n, p) in files {
-            total += n;
-            if total > CACHE_LIMIT {
-                let _ = std::fs::remove_file(p);
-            }
-        }
-        Ok(())
+        crate::atomic_file::write(&dest, &bytes).map_err(AppError::Failed)?;
+        let limit = state.online.online_settings.get().motion_cover_limit();
+        cache::trim_motion_covers(dir, limit, &Cancellation::default())
     })
-    .await?
+    .await
+    .map_err(|error| AppError::Failed(error.to_string()))?
 }
 
 pub(super) async fn resolve(
     track: &MotionTrack,
     dir: &Path,
     cancel: &Cancellation,
+    state: Arc<AppState>,
+    epoch: u64,
 ) -> Result<Option<Arc<[u8]>>, AppError> {
     if track.title.trim().is_empty() || track.artist.trim().is_empty() {
         return Ok(None);
@@ -303,7 +312,7 @@ pub(super) async fn resolve(
         if data.get(4..8) != Some(b"ftyp") {
             return Err(format_error());
         }
-        if let Err(e) = save(&file, data).await {
+        if let Err(e) = save(&file, data, state, epoch, cancel.clone()).await {
             log::warn!("Motion cover cache write: {e}");
         }
     }

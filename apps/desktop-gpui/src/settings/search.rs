@@ -407,6 +407,40 @@ mod tests {
     }
 
     #[test]
+    fn motion_search_locates_available_controls_in_both_languages() {
+        use crate::settings::{Status, appearance::settings};
+
+        let visibility = VisibilityState::from_preferences(
+            &crate::preferences::Preferences::default(),
+        );
+        for (locale, labels) in [
+            (Locale::Chinese, ["滑动", "缩放", "共享元素"]),
+            (Locale::English, ["slide", "zoom", "shared element"]),
+        ] {
+            for (setting, label) in [
+                settings::SLIDE_TRANSITION,
+                settings::ZOOM_TRANSITION,
+                settings::SEAMLESS_TRANSITION,
+            ]
+            .into_iter()
+            .zip(labels)
+            {
+                let row = SearchRow::from_description(setting, "".into(), locale);
+                assert!(row.normalized.contains(label));
+                assert!(matches!(row.setting.status, Status::Available));
+                assert!(row.group.is_none());
+                assert_eq!(row.target_id(visibility), setting.anchor);
+            }
+        }
+        assert_eq!(settings::SLIDE_TRANSITION.anchor, settings::PAGE_TRANSITION.key);
+        assert_eq!(settings::ZOOM_TRANSITION.anchor, settings::PAGE_TRANSITION.key);
+        assert_eq!(
+            settings::SEAMLESS_TRANSITION.anchor,
+            settings::SEAMLESS_TRANSITION.key
+        );
+    }
+
+    #[test]
     fn refresh_tracks_dynamic_descriptions_and_available_rows() {
         let first = crate::settings::download::settings::DOWNLOAD_FOLDER;
         let second = crate::settings::appearance::settings::THEME_MODE;
@@ -438,10 +472,7 @@ mod tests {
         );
         let mut state = VisibilityState {
             spectrum_enabled: false,
-            custom_theme: false,
-            progress_tooltip: false,
-            bar_lyrics: false,
-            desktop_lyric_mask: false,
+            ..VisibilityState::from_preferences(&crate::preferences::Preferences::default())
         };
         assert_eq!(row.target_id(state), "settings.enable_spectrum");
         state.spectrum_enabled = true;

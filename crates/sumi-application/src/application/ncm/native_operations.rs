@@ -3,7 +3,8 @@ use super::{
     browse::{self, Kind},
     cloud_page,
     collection::{self, CollectionKind, DetailRoute, PageItems, PageRequest},
-    favorites_page, ncm_id, NcmCatalogService, NcmCloudService, NcmPlaylistService, RequestContext,
+    favorites_page, ncm_id, read_likelist_ids, NcmCatalogService, NcmCloudService,
+    NcmPlaylistService, RequestContext,
 };
 use crate::application::catalog::{
     CatalogEntry, CatalogError, CatalogKind, CatalogPage, CatalogPageRequest, CatalogTrack,
@@ -25,6 +26,11 @@ pub struct SubscriptionCounts {
     pub playlists: u64,
     pub albums: u64,
     pub artists: u64,
+}
+
+pub struct AccountLikes {
+    pub members: HashSet<TrackId>,
+    pub ordered: Vec<TrackId>,
 }
 
 #[derive(Clone, Debug)]
@@ -201,16 +207,23 @@ impl NcmCatalogService {
         })
     }
 
-    pub fn subscription_counts(&self, user: u64) -> Result<Ticket<SubscriptionCounts>, AppError> {
+    pub fn subscription_counts(
+        &self,
+        account: (u64, u64),
+    ) -> Result<Ticket<SubscriptionCounts>, AppError> {
         self.0.perform(false, move |context| async move {
-            require_user(&context, user)?;
-            let value = checked(context.client.user_subcount(&query(&context)).await?)?;
+            require_account_revision(&context, account)?;
+            let query = query(&context);
+            let (value, albums) = tokio::try_join!(
+                async { checked(context.client.user_subcount(&query).await?) },
+                favorite_album_count(&context, account.0),
+            )?;
             Ok(SubscriptionCounts {
                 playlists: value["createdPlaylistCount"]
                     .as_u64()
                     .unwrap_or_default()
                     .saturating_add(value["subPlaylistCount"].as_u64().unwrap_or_default()),
-                albums: value["albumCount"].as_u64().unwrap_or_default(),
+                albums,
                 artists: value["artistCount"].as_u64().unwrap_or_default(),
             })
         })
@@ -224,21 +237,44 @@ impl NcmCatalogService {
     ) -> Result<Ticket<favorites_page::Page>, AppError> {
         self.0.perform(false, move |context| async move {
             require_user(&context, user)?;
-            let query = query(&context)
-                .param("uid", &user.to_string())
-                .param("limit", "100")
-                .param("offset", &offset.to_string());
-            let response = match kind {
-                Kind::Playlist => context.client.user_playlist(&query).await?,
-                Kind::Album => context.client.album_sublist(&query).await?,
-                Kind::Artist => context.client.artist_sublist(&query).await?,
-                Kind::Song => {
-                    return Err(AppError::InvalidInput("Unsupported collection kind".into()));
-                }
-            };
-            favorites_page::parse(&checked(response)?, user, kind)
+            favorites_page(&context, user, kind, offset).await
         })
     }
+}
+
+async fn favorite_album_count(context: &RequestContext, user: u64) -> Result<u64, AppError> {
+    let mut offset = 0;
+    let mut count = 0;
+    loop {
+        let page = favorites_page(context, user, Kind::Album, offset).await?;
+        count += page.items.len() as u64;
+        if !page.more {
+            return Ok(count);
+        }
+        offset += page.consumed;
+        if offset >= 100_000 {
+            return Err(AppError::Upstream("Album pagination limit exceeded".into()));
+        }
+    }
+}
+
+async fn favorites_page(
+    context: &RequestContext,
+    user: u64,
+    kind: Kind,
+    offset: usize,
+) -> Result<favorites_page::Page, AppError> {
+    let query = query(context)
+        .param("uid", &user.to_string())
+        .param("limit", &favorites_page::PAGE_SIZE.to_string())
+        .param("offset", &offset.to_string());
+    let response = match kind {
+        Kind::Playlist => context.client.user_playlist(&query).await?,
+        Kind::Album => context.client.album_sublist(&query).await?,
+        Kind::Artist => context.client.artist_sublist(&query).await?,
+        Kind::Song => return Err(AppError::InvalidInput("Unsupported collection kind".into())),
+    };
+    favorites_page::parse(&checked(response)?, user, kind)
 }
 
 impl NcmCloudService {
@@ -284,36 +320,14 @@ impl NcmCloudService {
         })
     }
 
-    pub fn account_liked_ids(&self, user: u64) -> Result<Ticket<Vec<TrackId>>, AppError> {
-        self.0.perform(false, move |context| async move {
-            require_user(&context, user)?;
-            let value = checked(
-                context
-                    .client
-                    .likelist(&query(&context).param("uid", &user.to_string()))
-                    .await?,
-            )?;
-            let raw = value["ids"]
-                .as_array()
-                .ok_or_else(|| AppError::Upstream("Like list missing ids".into()))?;
-            let mut seen = HashSet::new();
-            Ok(raw
-                .iter()
-                .filter_map(Value::as_u64)
-                .filter(|id| *id > 0 && seen.insert(*id))
-                .map(TrackId::Ncm)
-                .collect())
-        })
-    }
-
     pub fn set_online_liked(
         &self,
-        user: u64,
+        account: (u64, u64),
         id: TrackId,
         liked: bool,
     ) -> Result<Ticket<()>, AppError> {
         self.0.perform(true, move |context| async move {
-            require_user(&context, user)?;
+            require_account_revision(&context, account)?;
             let query = query(&context)
                 .param("id", &ncm_id(id)?.to_string())
                 .param("like", if liked { "true" } else { "false" });
@@ -327,11 +341,11 @@ impl NcmCatalogService {
     /// One bounded page preserves caller ordering, including omitted provider rows.
     pub fn account_song_details(
         &self,
-        user: u64,
+        account: (u64, u64),
         ids: Vec<TrackId>,
     ) -> Result<Ticket<Vec<CatalogTrack>>, AppError> {
         self.0.perform(false, move |context| async move {
-            require_user(&context, user)?;
+            require_account_revision(&context, account)?;
             let value = checked(
                 context
                     .client
@@ -352,6 +366,25 @@ impl NcmCatalogService {
 }
 
 impl NcmPlaylistService {
+    pub fn account_likes(&self, account: (u64, u64)) -> Result<Ticket<AccountLikes>, AppError> {
+        self.0.perform(false, move |context| async move {
+            require_account_revision(&context, account)?;
+            let (user, _) = account;
+            let query = query(&context).param("uid", &user.to_string());
+            let (likes, ordered) = tokio::try_join!(
+                async { checked(context.client.likelist(&query).await?) },
+                liked_playlist_order(&context, &query, user),
+            )?;
+            if !likes["ids"].is_array() && !likes["data"]["ids"].is_array() {
+                return Err(AppError::Upstream("Like list missing ids".into()));
+            }
+            Ok(AccountLikes {
+                members: read_likelist_ids(&likes).into_iter().collect(),
+                ordered,
+            })
+        })
+    }
+
     pub fn account_playlists(&self, user: u64) -> Result<Ticket<Vec<UserPlaylist>>, AppError> {
         self.0.perform(false, move |context| async move {
             require_user(&context, user)?;
@@ -469,6 +502,54 @@ impl NcmPlaylistService {
     }
 }
 
+async fn liked_playlist_order(
+    context: &RequestContext,
+    query: &NcmQuery,
+    user: u64,
+) -> Result<Vec<TrackId>, AppError> {
+    let value = checked(
+        context
+            .client
+            .user_playlist(&query.clone().param("limit", "1"))
+            .await?,
+    )?;
+    let Some(id) = liked_playlist_id(&value, user)? else {
+        return Ok(Vec::new());
+    };
+    let value = checked(
+        context
+            .client
+            .playlist_detail(&query.clone().param("id", &id.to_string()))
+            .await?,
+    )?;
+    read_liked_playlist_order(id, &value)
+}
+
+fn read_liked_playlist_order(id: u64, value: &Value) -> Result<Vec<TrackId>, AppError> {
+    let detail = collection::parse(DetailRoute::new(CollectionKind::Playlist, id), value)?;
+    Ok(detail
+        .tracks
+        .into_iter()
+        .map(|track| track.id)
+        .chain(detail.missing)
+        .collect())
+}
+
+fn liked_playlist_id(value: &Value, user: u64) -> Result<Option<u64>, AppError> {
+    let lists = value["playlist"]
+        .as_array()
+        .ok_or_else(|| AppError::Upstream("Playlist list missing".into()))?;
+    lists
+        .first()
+        .map(|row| {
+            row["id"]
+                .as_u64()
+                .filter(|id| *id > 0 && row["creator"]["userId"].as_u64() == Some(user))
+                .ok_or_else(|| AppError::Upstream("Liked playlist identity missing".into()))
+        })
+        .transpose()
+}
+
 async fn search_catalog_request(
     context: RequestContext,
     keywords: String,
@@ -515,7 +596,7 @@ where
     M: FnOnce(PlaylistEdit, NcmQuery) -> MF,
     MF: std::future::Future<Output = Result<NcmApiResponse, sumi_ncm_api::NcmApiError>>,
 {
-    require_playlist_account(context, account)?;
+    require_account_revision(context, account)?;
     let id = positive(playlist)?.to_string();
     let mutation = match &edit {
         PlaylistEdit::RemoveTracks(ids) => query(context)
@@ -536,7 +617,7 @@ where
             "Only the playlist owner may edit it".into(),
         ));
     }
-    require_playlist_account(context, account)?;
+    require_account_revision(context, account)?;
     checked(mutate(edit, mutation).await?)?;
     context
         .commit(|state| {
@@ -546,7 +627,7 @@ where
         .await
 }
 
-fn require_playlist_account(context: &RequestContext, account: (u64, u64)) -> Result<(), AppError> {
+fn require_account_revision(context: &RequestContext, account: (u64, u64)) -> Result<(), AppError> {
     require_user(context, account.0)?;
     if context.revision != account.1
         || context
@@ -556,17 +637,35 @@ fn require_playlist_account(context: &RequestContext, account: (u64, u64)) -> Re
             .load(std::sync::atomic::Ordering::Acquire)
             != account.1
     {
-        return Err(AppError::Conflict("Playlist account changed".into()));
+        return Err(AppError::Conflict("NetEase account changed".into()));
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod playlist_account_tests {
-    use super::{edit_playlist_with, PlaylistEdit};
+    use super::{edit_playlist_with, liked_playlist_id, read_liked_playlist_order, PlaylistEdit};
     use crate::application::{AppError, AppOptions, AppRuntime, AppServices};
+    use crate::TrackId;
     use serde_json::{json, Value};
     use sumi_ncm_api::NcmApiResponse;
+
+    #[test]
+    fn liked_collection_keeps_playlist_order_when_membership_order_differs() {
+        let playlists = json!({"playlist": [{"id": 12, "creator": {"userId": 42}}]});
+        let id = liked_playlist_id(&playlists, 42).unwrap().unwrap();
+        assert!(liked_playlist_id(&playlists, 43).is_err());
+
+        let detail = json!({"code": 200, "playlist": {
+            "id": 12, "name": "Liked songs",
+            "tracks": [{"id": 90, "name": "First"}, {"id": 50, "name": "Second"}],
+            "trackIds": [{"id": 90}, {"id": 50}, {"id": 70}, {"id": 10}]
+        }});
+        let order = read_liked_playlist_order(id, &detail).unwrap();
+        assert_eq!(order, [90, 50, 70, 10].map(TrackId::Ncm));
+        let membership = super::read_likelist_ids(&json!({"ids": [10, 50, 70, 90]}));
+        assert_ne!(order, membership);
+    }
 
     fn account(app: &AppServices, id: i64) -> u64 {
         app.accounts()
@@ -985,7 +1084,7 @@ mod tests {
         assert!(matches!(
             services
                 .ncm_cloud()
-                .set_online_liked(42, TrackId::Ncm(1), true)
+                .set_online_liked((42, 0), TrackId::Ncm(1), true)
                 .unwrap()
                 .blocking_result(),
             Err(AppError::Conflict(_))

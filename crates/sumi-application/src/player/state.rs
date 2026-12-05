@@ -254,6 +254,15 @@ impl PlaybackClock {
         self.callback.position_frames.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn pending_position(&self) -> Option<u64> {
+        let (generation, target, _, _) = self.seek_request_snapshot()?;
+        let consumed = self
+            .callback
+            .seek_slot_consumed_request_generation
+            .load(Ordering::Acquire);
+        (consumed != generation).then_some(target)
+    }
+
     pub(crate) fn request_seek(&self, target_frame: u64) {
         self.request_seek_serial(target_frame);
     }
@@ -507,6 +516,7 @@ pub enum AudioCommand {
         generation: u64,
         settings_revision: u64,
         autoplay: bool,
+        start_position: f64,
         /// Loudness-DB entry resolved on the loading thread, where the database
         /// handle lives. The windowed engine has no whole-track samples, so it
         /// can neither analyze nor fall back: without this the first play of a

@@ -21,6 +21,7 @@ struct ActiveSessionInstall {
     generation: u64,
     settings_revision: u64,
     autoplay: bool,
+    start_position: f64,
     cached_loudness: Option<CachedLoudness>,
     session: PersistentStreamingSession,
 }
@@ -100,6 +101,7 @@ impl StreamingSessions {
                 generation,
                 settings_revision,
                 autoplay,
+                start_position,
                 cached_loudness,
                 session,
             } => {
@@ -110,6 +112,7 @@ impl StreamingSessions {
                     generation,
                     settings_revision,
                     autoplay,
+                    start_position,
                     cached_loudness,
                     session: *session,
                 };
@@ -206,6 +209,7 @@ impl StreamingSessions {
             generation,
             settings_revision,
             autoplay,
+            start_position,
             cached_loudness,
             session,
         } = install;
@@ -233,6 +237,11 @@ impl StreamingSessions {
             self.shared_state
                 .total_frames
                 .store(active.total_frames, Ordering::Release);
+            let frame = (start_position * f64::from(active.output_sample_rate)) as u64;
+            if frame > 0 && frame < active.total_frames {
+                request_persistent_source_seek(active, start_position);
+                shared.request_seek_to_frame(frame);
+            }
             {
                 let mut identity = self.shared_state.identity.write();
                 identity.metadata = active.metadata.clone();
@@ -266,6 +275,7 @@ impl StreamingSessions {
                 generation,
                 settings_revision,
                 autoplay,
+                start_position,
                 cached_loudness,
                 session: incoming.take().expect("unpublished session remains owned"),
             });
@@ -715,11 +725,12 @@ pub(crate) fn apply_streaming_session_state(
         }
         return false;
     }
-    let ready = matches!(
-        producer.decode_state,
-        crate::player::streaming::rt_view::StreamingDecodeState::Ready
-            | crate::player::streaming::rt_view::StreamingDecodeState::EndOfStream
-    );
+    let ready = session.rt.identity().active
+        && matches!(
+            producer.decode_state,
+            crate::player::streaming::rt_view::StreamingDecodeState::Ready
+                | crate::player::streaming::rt_view::StreamingDecodeState::EndOfStream
+        );
     let finished = producer.decode_state
         == crate::player::streaming::rt_view::StreamingDecodeState::EndOfStream;
     let was_finished = shared_state

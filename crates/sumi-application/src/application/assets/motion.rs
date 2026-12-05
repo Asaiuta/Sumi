@@ -1,13 +1,14 @@
 //! Motion artwork uses a separate, explicitly selected provider. Static artwork never calls this service.
 use super::{remote, AssetService};
 use crate::application::{
+    cache::MOTION_COVER_DIRECTORY,
     jobs::{Cancellation, Ticket},
     ncm::types::ResolveNcmTrackSupplementRequest,
     AppError,
 };
 use crate::TrackId;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::sync::{atomic::Ordering, Arc};
 
 mod apple;
 
@@ -40,25 +41,29 @@ impl AssetService {
     ) -> Result<Ticket<Option<Arc<[u8]>>>, AppError> {
         let state = self.0.state()?;
         let services = self.0.clone();
-        let cache = state.runtime_paths.cache_dir.join("motion-cover");
+        let cache = state.runtime_paths.cache_dir.join(MOTION_COVER_DIRECTORY);
+        let epoch = state.online.motion_cache_epoch.load(Ordering::Acquire);
         let jobs = state.clone();
         state.online.jobs.spawn(async move {
             let resolve = async {
                 match source {
                     MotionCoverSource::Off => Ok(None),
                     MotionCoverSource::Ncm => ncm(&services, track.id, &cancel).await,
-                    MotionCoverSource::AppleMusic => apple::resolve(&track, &cache, &cancel).await,
+                    MotionCoverSource::AppleMusic => {
+                        apple::resolve(&track, &cache, &cancel, jobs, epoch).await
+                    }
                     MotionCoverSource::AppleMusicFirst => {
                         if let Some(bytes) = apple::cached(&apple::cache_path(&track, &cache)).await {
                             return Ok(Some(bytes));
                         }
                         let id = track.id;
                         let token = cancel.clone();
+                        let owner = jobs.clone();
                         let pending = jobs.online.jobs.spawn(async move {
                             tokio::select! {
                                 biased;
                                 _ = token.cancelled() => Err(AppError::Cancelled),
-                                result = apple::resolve(&track, &cache, &token) => result,
+                                result = apple::resolve(&track, &cache, &token, owner, epoch) => result,
                             }
                         })?;
                         match ncm(&services, id, &cancel).await {

@@ -19,6 +19,8 @@ pub struct Playback {
     pub media_id: Option<String>,
     pub track_id: Option<sumi_application::TrackId>,
     pub provider_metadata: Option<sumi_application::track_metadata::ProviderTrackMetadata>,
+    pub track_display: sumi_application::application::catalog::TrackDisplay,
+    pub stream_quality: Option<sumi_application::stream_quality::StreamQuality>,
     pub external_artwork_url: Option<String>,
     pub current_queue_entry_id: Option<i64>,
     pub volume: f64,
@@ -48,6 +50,8 @@ impl Default for Playback {
             media_id: None,
             track_id: None,
             provider_metadata: None,
+            track_display: Default::default(),
+            stream_quality: None,
             external_artwork_url: None,
             current_queue_entry_id: None,
             volume: 0.7,
@@ -96,6 +100,8 @@ impl Playback {
         self.media_id = state.media_id.clone();
         self.track_id = state.track_id;
         self.provider_metadata = state.provider_metadata.clone();
+        self.track_display = state.track_display.clone();
+        self.stream_quality = state.stream_quality;
         self.external_artwork_url = state.external_artwork_url.clone();
         self.current_queue_entry_id = state.current_queue_entry_id;
         self.title = state
@@ -122,6 +128,8 @@ impl Playback {
             && self.media_id == next.media_id
             && self.track_id == next.track_id
             && self.provider_metadata == next.provider_metadata
+            && self.track_display == next.track_display
+            && self.stream_quality == next.stream_quality
             && self.external_artwork_url == next.external_artwork_url
             && self.current_queue_entry_id == next.current_queue_entry_id
             && self.volume == next.volume

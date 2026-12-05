@@ -18,6 +18,17 @@ async fn persist_resolved_track(
         .unwrap_or_else(|| requested_level.to_string());
     context
         .commit(move |state| {
+            if let Some(quality) = track
+                .actual_level
+                .as_deref()
+                .and_then(crate::stream_quality::NcmQuality::parse)
+            {
+                state.online.stream_qualities.lock().insert(
+                    track.song_id,
+                    track.stream_url.clone(),
+                    crate::stream_quality::StreamQuality::Ncm(quality),
+                );
+            }
             if let Err(error) = state.app_db.record_external_media_metadata(
                 &track.stream_url,
                 track.title.as_deref(),

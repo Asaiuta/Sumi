@@ -6,11 +6,13 @@ pub(super) struct SongFacts<'a> {
     pub id: Option<u64>,
     pub title: Option<&'a str>,
     pub alias: Option<&'a str>,
+    pub list_subtitle: Option<&'a str>,
     pub artists: Vec<ArtistCredit<'a>>,
     pub album: SongAlbum<'a>,
     pub artwork: Option<&'a str>,
     pub duration_secs: Option<f64>,
     pub quality: Option<SongQuality>,
+    pub list_quality: Option<&'static str>,
 }
 
 pub(super) struct ArtistCredit<'a> {
@@ -26,16 +28,12 @@ pub(super) struct SongAlbum<'a> {
 impl<'a> SongFacts<'a> {
     pub fn read(value: &'a Value) -> Self {
         let albums = [value.get("al"), value.get("album")];
+        let list_subtitle = song_alias(value, &["alia", "alias"]);
         Self {
             id: value.get("id").and_then(positive_id),
             title: value.get("name").and_then(non_empty_text),
-            alias: ["alia", "alias", "transNames", "tns"]
-                .into_iter()
-                .filter_map(|key| value.get(key))
-                .find_map(|value| {
-                    non_empty_text(value)
-                        .or_else(|| value.as_array()?.iter().find_map(non_empty_text))
-                }),
+            alias: list_subtitle.or_else(|| song_alias(value, &["transNames", "tns"])),
+            list_subtitle,
             artists: song_artists(value),
             album: SongAlbum {
                 id: albums
@@ -61,6 +59,7 @@ impl<'a> SongFacts<'a> {
                     .map(|millis| millis / 1000.0)
             }),
             quality: SongQuality::read(value),
+            list_quality: SongQuality::for_list(value),
         }
     }
 
@@ -73,6 +72,14 @@ impl<'a> SongFacts<'a> {
                 .join(separator)
         })
     }
+}
+
+fn song_alias<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .filter_map(|key| value.get(*key))
+        .find_map(|value| {
+            non_empty_text(value).or_else(|| value.as_array()?.iter().find_map(non_empty_text))
+        })
 }
 
 fn positive_id(value: &Value) -> Option<u64> {
@@ -143,6 +150,26 @@ pub(super) enum SongQuality {
 }
 
 impl SongQuality {
+    fn for_list(value: &Value) -> Option<&'static str> {
+        [
+            Self::HiRes,
+            Self::Lossless,
+            Self::High,
+            Self::Medium,
+            Self::Low,
+        ]
+        .into_iter()
+        .find_map(|quality| {
+            let bitrate = quality.bitrate(value)?;
+            Some(match quality {
+                Self::HiRes | Self::Lossless => quality.label(),
+                _ if bitrate >= 320_000 => "HQ",
+                _ if bitrate >= 192_000 => "SQ",
+                _ => "LQ",
+            })
+        })
+    }
+
     fn read(value: &Value) -> Option<Self> {
         const PRIVILEGE_LEVELS: [&str; 6] = [
             "playMaxBrLevel",
@@ -165,17 +192,29 @@ impl SongQuality {
         ]
         .into_iter()
         .find(|quality| {
-            let (fields, level, _) = quality.provider_fields();
-            let has_audio = fields
-                .into_iter()
-                .any(|field| value.get(field).is_some_and(has_positive_bitrate));
+            let (_, level, _) = quality.provider_fields();
             let has_level = matches_level(value.get("level"), level);
             let privilege = value.get("privilege");
             let has_privilege = PRIVILEGE_LEVELS.into_iter().any(|key| {
                 matches_level(privilege.and_then(|privilege| privilege.get(key)), level)
             });
-            has_audio || has_level || has_privilege
+            quality.bitrate(value).is_some() || has_level || has_privilege
         })
+    }
+
+    fn bitrate(self, value: &Value) -> Option<u64> {
+        self.provider_fields()
+            .0
+            .into_iter()
+            .filter_map(|field| value.get(field))
+            .find_map(|format| {
+                ["br", "bitrate"].into_iter().find_map(|key| {
+                    format
+                        .get(key)
+                        .and_then(Value::as_u64)
+                        .filter(|bitrate| *bitrate > 0)
+                })
+            })
     }
 
     pub fn label(self) -> &'static str {
@@ -195,15 +234,6 @@ impl SongQuality {
             Self::Low => (["l", "lMusic"], "standard", "LQ"),
         }
     }
-}
-
-fn has_positive_bitrate(format: &Value) -> bool {
-    ["br", "bitrate"].into_iter().any(|key| {
-        format
-            .get(key)
-            .and_then(Value::as_u64)
-            .is_some_and(|bitrate| bitrate > 0)
-    })
 }
 
 fn matches_level(value: Option<&Value>, level: &str) -> bool {

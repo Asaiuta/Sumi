@@ -24,6 +24,21 @@ impl Default for PagedList {
     }
 }
 impl PagedList {
+    pub fn scroll_surface(&self, id: &'static str, content: impl IntoElement, cx: &App) -> Div {
+        div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .pr(px(crate::controls::SCROLLBAR_WIDTH))
+            .child(content)
+            .child(
+                div().absolute().inset_0().child(
+                    crate::controls::scrollbar(id, &self.handle, crate::theme::colors(cx).ink)
+                        .viewport_from_layout(),
+                ),
+            )
+    }
+
     /// A completed request can change pagination eligibility without moving a row.
     pub fn invalidate_observation(&self) {
         self.observed_geometry.set(None);
@@ -154,6 +169,35 @@ impl PagedList {
         .into_any_element()
     }
 }
+
+pub fn locate_button(
+    id: &'static str,
+    scroll: &VirtualListScrollHandle,
+    row: usize,
+    cx: &App,
+) -> Div {
+    let scroll = scroll.clone();
+    let colors = crate::theme::colors(cx);
+    div().absolute().right(px(24.)).bottom(px(20.)).child(
+        crate::theme::circle(
+            id,
+            "assets.locate_current_track",
+            crate::assets::Icon::Locate,
+            40.,
+            colors.accent,
+        )
+        .glyph(18.)
+        .bg(rgb(colors.panel))
+        .border_1()
+        .border_color(crate::controls::tint(colors.accent, 0.3))
+        .shadow_lg()
+        .on_click(move |_, window, _| {
+            scroll.scroll_to_item(row, ScrollStrategy::Center);
+            window.refresh();
+        }),
+    )
+}
+
 pub fn footer(text: &'static str, cx: &App) -> Stateful<Div> {
     div()
         .id("list-footer")

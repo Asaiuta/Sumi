@@ -346,7 +346,7 @@ impl AudioPlayer {
         path: &str,
         access: &MediaSourceAccess,
     ) -> Result<(), String> {
-        self.load_with_source_access_inner(path, path, access, None, false)
+        self.load_with_source_access_inner(path, path, access, None, false, 0.0)
     }
 
     pub(crate) fn load_with_source_identity_and_range(
@@ -356,8 +356,16 @@ impl AudioPlayer {
         access: &MediaSourceAccess,
         frame_range_ticks: Option<(u64, Option<u64>)>,
         autoplay: bool,
+        start_position: f64,
     ) -> Result<(), String> {
-        self.load_with_source_access_inner(path, identity_path, access, frame_range_ticks, autoplay)
+        self.load_with_source_access_inner(
+            path,
+            identity_path,
+            access,
+            frame_range_ticks,
+            autoplay,
+            start_position,
+        )
     }
 
     fn load_with_source_access_inner(
@@ -367,6 +375,7 @@ impl AudioPlayer {
         access: &MediaSourceAccess,
         frame_range_ticks: Option<(u64, Option<u64>)>,
         autoplay: bool,
+        start_position: f64,
     ) -> Result<(), String> {
         log::info!(
             "Loading track async (credentials={}): {}",
@@ -461,6 +470,7 @@ impl AudioPlayer {
                         generation,
                         settings_revision,
                         autoplay,
+                        start_position,
                         cached_loudness,
                         session: Box::new(session),
                     })

@@ -59,6 +59,7 @@ mod online_likes;
 mod online_playback;
 mod online_track;
 mod paged_list;
+mod paint_scale;
 mod palette;
 mod platform;
 mod player;
@@ -79,6 +80,7 @@ mod selection;
 mod service_adapter;
 mod service_config;
 mod settings;
+mod shared_cover;
 mod shell;
 mod shortcuts;
 mod sidebar_config;
@@ -103,10 +105,13 @@ mod workers;
 use gpui_kit::{prelude::FluentBuilder, *};
 use std::sync::Arc;
 
+mod performance_monitor;
+
 struct Desktop {
     covers: Arc<cover_cache::CoverCache>,
     shell: Entity<shell::Shell>,
     recognition: Entity<recognition::RecognitionDialog>,
+    sidebar_config: Entity<sidebar_config::Config>,
     header: Entity<shell::WindowHeader>,
     player: Entity<player::PlayerView>,
     settings: Entity<settings::SettingsView>,
@@ -116,10 +121,14 @@ struct Desktop {
     _appearance: Subscription,
     _preferences: Subscription,
     _lyric_library: Subscription,
+    _lyric_exclusion: Subscription,
     _covers: Task<()>,
     focus: FocusHandle,
     _bounds: Subscription,
     _placement_errors: Task<()>,
+    performance: performance_monitor::Monitor,
+    performance_task: Option<Task<()>>,
+    _performance_preference: Subscription,
 }
 impl Desktop {
     fn new(
@@ -129,6 +138,14 @@ impl Desktop {
     ) -> Self {
         feedback::connect(client.feedback.clone(), window, cx);
         client.configure_lyrics(&cx.global::<preferences::Preferences>().local_lyrics);
+        client.configure_lyric_exclusion(&cx.global::<preferences::Preferences>().lyric_exclusion);
+        let exclusion_client = client.clone();
+        let lyric_exclusion =
+            preferences::observe(preferences::Scope::LyricExclusion, cx, move |_, cx| {
+                exclusion_client.configure_lyric_exclusion(
+                    &cx.global::<preferences::Preferences>().lyric_exclusion,
+                );
+            });
         let lyric_client = client.clone();
         let lyric_library =
             preferences::observe(preferences::Scope::LyricLibrary, cx, move |_, cx| {
@@ -138,10 +155,19 @@ impl Desktop {
         let sources = cx.new(|_| media_sources::Sources::new(client.clone()));
         let settings =
             cx.new(|cx| settings::SettingsView::new(client.clone(), sources.clone(), window, cx));
-        let shell =
-            cx.new(|cx| shell::Shell::new(client.clone(), settings.clone(), sources, window, cx));
+        let sidebar_config = cx.new(|cx| sidebar_config::Config::new(client.clone(), cx));
+        let shell = cx.new(|cx| {
+            shell::Shell::new(
+                client.clone(),
+                settings.clone(),
+                sources,
+                sidebar_config.clone(),
+                window,
+                cx,
+            )
+        });
         let recognition = shell.read(cx).recognition_dialog();
-        let header = cx.new(|_| shell::WindowHeader::new(shell.downgrade()));
+        let header = cx.new(|cx| shell::WindowHeader::new(&shell, cx));
         let player =
             cx.new(|cx| player::PlayerView::new(client.clone(), settings.clone(), window, cx));
         let shell_navigation = shell.downgrade();
@@ -155,6 +181,18 @@ impl Desktop {
             },
         );
         let close = cx.new(close::CloseDialog::new);
+        let mut monitor_enabled = cx
+            .global::<preferences::Preferences>()
+            .show_performance_monitor;
+        let performance_preference = cx.observe_global::<preferences::Preferences>(move |_, cx| {
+            let enabled = cx
+                .global::<preferences::Preferences>()
+                .show_performance_monitor;
+            if enabled != monitor_enabled {
+                monitor_enabled = enabled;
+                cx.notify();
+            }
+        });
         actions::init(
             client.clone(),
             window.window_handle(),
@@ -166,6 +204,23 @@ impl Desktop {
         );
         desktop_lyrics::init(cx);
         platform::connect(client.clone(), cx);
+        let preferences = cx.global::<preferences::Preferences>();
+        if preferences.auto_play_on_startup || preferences.remember_playback_progress {
+            let request = client.services.playback().restore_at_startup(
+                preferences.auto_play_on_startup,
+                preferences.remember_playback_progress,
+            );
+            cx.spawn(async move |_, _| {
+                let result = match request {
+                    Ok(ticket) => ticket.result().await,
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = result {
+                    log::warn!("Could not restore playback on startup: {error}");
+                }
+            })
+            .detach();
+        }
         let appearance = cx.observe_window_appearance(window, |_, _, cx| {
             if cx.global::<preferences::Preferences>().color_mode == preferences::ColorMode::System
             {
@@ -190,12 +245,14 @@ impl Desktop {
             covers: client.covers.clone(),
             shell,
             recognition,
+            sidebar_config,
             header,
             player,
             settings,
             close,
             _player_navigation: player_navigation,
             _lyric_library: lyric_library,
+            _lyric_exclusion: lyric_exclusion,
             _visibility: visibility::observe(window, cx, |_, _, cx| cx.notify()),
             _appearance: appearance,
             _preferences: preferences::observe(preferences::Scope::DesktopLyrics, cx, |_, cx| {
@@ -208,6 +265,9 @@ impl Desktop {
                 window_state::WindowState::capture(window, cx)
             }),
             _placement_errors: placement_errors,
+            performance: performance_monitor::Monitor::default(),
+            performance_task: None,
+            _performance_preference: performance_preference,
         }
     }
 }
@@ -217,7 +277,38 @@ impl Render for Desktop {
         // This uncached window owner runs for every route, including account
         // popups and lists whose content may be replayed from sibling caches.
         self.covers.release_retired(window);
-        if !visibility::is_visible(window, cx) {
+        let visible = visibility::is_visible(window, cx);
+        let monitor = visible
+            && cx
+                .global::<preferences::Preferences>()
+                .show_performance_monitor;
+        if monitor {
+            self.performance.record_frame();
+            if self.performance_task.is_none() {
+                let executor = cx.background_executor().clone();
+                self.performance_task = Some(cx.spawn(async move |this, cx| {
+                    let mut start = std::time::Instant::now();
+                    loop {
+                        let (end, memory) = performance_monitor::sample_process(&executor).await;
+                        if this
+                            .update(cx, |desktop, cx| {
+                                desktop
+                                    .performance
+                                    .sample(end.duration_since(start), memory);
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        start = end;
+                    }
+                }));
+            }
+        } else if self.performance_task.take().is_some() {
+            self.performance.reset();
+        }
+        if !visible {
             return div().size_full().into_any_element();
         }
         let covered = self.player.read(cx).covers_shell();
@@ -225,12 +316,20 @@ impl Render for Desktop {
             .id("desktop-shortcuts")
             .track_focus(&self.focus)
             .key_context("Desktop")
-            .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
+            // Claim application shortcuts before a focused control can arm its
+            // Enter/Space click. Text and modal contexts keep their own input.
+            .capture_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
                 if window.context_stack().iter().any(|context| {
                     context.primary().is_some_and(|entry| {
                         matches!(
                             entry.key.as_ref(),
-                            "Input" | "TextInput" | "Dialog" | "Select" | "Menu"
+                            "Input"
+                                | "TextInput"
+                                | "Dialog"
+                                | "Select"
+                                | "Menu"
+                                | "Popover"
+                                | "PopoverContent"
                         )
                     })
                 }) {
@@ -241,6 +340,7 @@ impl Render for Desktop {
                     .shortcuts
                     .matching(&event.keystroke)
                 {
+                    window.prevent_default();
                     if crate::platform::hotkeys::owns_key(action, &event.keystroke, cx)
                         || (event.is_held && !action.repeats())
                     {
@@ -261,14 +361,28 @@ impl Render for Desktop {
             .text_color(rgb(crate::theme::colors(cx).ink))
             .bg(rgb(crate::theme::colors(cx).page))
             .when(!covered, |view| {
-                view.child(self.header.clone()).child(self.shell.clone())
+                view.child(
+                    self.header.clone().cached(
+                        StyleRefinement::default()
+                            .w_full()
+                            .h(px(64.))
+                            .flex_shrink_0(),
+                    ),
+                )
+                .child(self.shell.clone())
             })
             .when(covered, |view| view.child(div().flex_1().min_h_0()))
             .child(self.player.clone())
             .child(self.recognition.clone())
-            .child(self.settings.clone())
+            .child(
+                self.settings
+                    .clone()
+                    .cached(StyleRefinement::default().absolute().size_full()),
+            )
+            .child(self.sidebar_config.clone())
             .child(cx.global::<feedback::Feedback>().0.clone())
             .child(self.close.clone())
+            .when(monitor, |view| view.child(self.performance.element(cx)))
             .into_any_element()
     }
 }

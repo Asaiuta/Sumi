@@ -1,7 +1,11 @@
 //! Restores persisted application ownership and playback session state.
 
-use super::{state::AppState, AppError};
+use super::{playback::load, settings_file::SettingsFile, state::AppState, AppError};
+use crate::{app_database::QueueEntryRecord, player::PlayerState, TrackId};
+use serde::{Deserialize, Serialize};
 use std::sync::{atomic::Ordering, Arc};
+
+pub(super) const PLAYBACK_CHECKPOINT_FILE: &str = "playback-resume.json";
 
 pub(crate) fn restore_domain_state(state: &Arc<AppState>) {
     let restored = (|| -> Result<Option<u64>, AppError> {
@@ -31,4 +35,100 @@ pub(crate) fn restore_domain_state(state: &Arc<AppState>) {
         Ok(None) => {}
         Err(error) => log::warn!("Failed to restore active playback session: {error}"),
     }
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+struct PlaybackCheckpoint {
+    entry_id: i64,
+    track: Option<TrackId>,
+    path: Option<String>,
+    position: f64,
+}
+
+impl PlaybackCheckpoint {
+    fn store(state: &AppState) -> SettingsFile<Self> {
+        SettingsFile::load(
+            state
+                .runtime_paths
+                .app_data_dir
+                .join(PLAYBACK_CHECKPOINT_FILE),
+        )
+    }
+
+    fn matches(&self, entry: &QueueEntryRecord) -> bool {
+        self.entry_id == entry.entry_id
+            && match self.track {
+                Some(track) => entry.track_id() == Some(track),
+                None => entry.track_id().is_none() && self.path.as_deref() == entry.source.path(),
+            }
+    }
+}
+
+pub(super) fn save_playback_checkpoint(state: &AppState) -> Result<(), AppError> {
+    let shared = &state.player_shared;
+    let Some(id) = shared.current_queue_entry_id() else {
+        return Ok(());
+    };
+    if shared.loading.is_loading.load(Ordering::Acquire) || shared.duration_secs() <= 0.0 {
+        return Ok(());
+    }
+    let active_path = shared.track_identity().current_path.clone();
+    let Some(entry) = state.app_db.queue_entry_by_id("active", id)? else {
+        return Ok(());
+    };
+    if active_path.is_none() || active_path.as_deref() != entry.source.path() {
+        return Ok(());
+    }
+    let position = shared.current_time_secs();
+    let position = if position.is_finite() && position > 0.0 && position < shared.duration_secs() {
+        position
+    } else {
+        0.0
+    };
+    let track = entry.track_id();
+    PlaybackCheckpoint::store(state)
+        .change(
+            |value| {
+                *value = PlaybackCheckpoint {
+                    entry_id: id,
+                    track,
+                    path: if track.is_none() { active_path } else { None },
+                    position,
+                };
+                Ok(())
+            },
+            |_| {},
+        )
+        .map_err(AppError::Failed)?;
+    Ok(())
+}
+
+pub(super) fn restore_playback(
+    state: &Arc<AppState>,
+    autoplay: bool,
+    remember_progress: bool,
+) -> Result<(), AppError> {
+    state.closing.check()?;
+    if !(autoplay || remember_progress) || state.playback.intent.load(Ordering::Acquire) != 0 {
+        return Ok(());
+    }
+    let Some(id) = state.player_shared.current_queue_entry_id() else {
+        return Ok(());
+    };
+    let Some(entry) = state.app_db.queue_entry_by_id("active", id)? else {
+        return Ok(());
+    };
+    let checkpoint = PlaybackCheckpoint::store(state).get();
+    let position =
+        if remember_progress && checkpoint.matches(&entry) && checkpoint.position.is_finite() {
+            checkpoint.position.max(0.0)
+        } else {
+            0.0
+        };
+    let transport = if autoplay {
+        PlayerState::Playing
+    } else {
+        PlayerState::Paused
+    };
+    load::restore_queue_entry(state, entry, transport, position)
 }
