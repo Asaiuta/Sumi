@@ -3524,8 +3524,8 @@ pub struct AnyDrag {
     /// The value of the dragged item, to be dropped
     pub value: Arc<dyn Any>,
 
-    /// This is used to render the dragged item in the same place
-    /// on the original element that the drag was initiated
+    /// Window-space offset used to render the dragged item at the same point
+    /// on the original element where the drag was initiated.
     pub cursor_offset: Point<Pixels>,
 
     /// The cursor style to use while dragging

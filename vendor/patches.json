@@ -32,19 +32,23 @@
       "changes": {
         "modified": {
           "Cargo.toml": "320b988a5866ed6845e41d2a08ce5499ae82174a78759c85ed7ba09dc2e8da07",
-          "src/app.rs": "eb993e1fafb98f988b630633f140e507392eba2d566db84fb441b5169655f98d",
+          "src/app.rs": "f91ac49a559be8195566b68475025b998249df80c871c11e07421c76792a765f",
           "src/app/test_context.rs": "e40f65410509020b5756b6c6bccbaf7ddcd705c97951d16911b93af00544725b",
           "src/assets.rs": "f10889bb872ad7c69ae7e8f3fadd75bd1c10e1618573815e49fb89bbaf610889",
-          "src/elements/div.rs": "93208e9253bc9385b98163914b8f5a33cc162605800a31571d7394250ef148d5",
+          "src/element.rs": "4def052fbc334adb3f18fa6541d35903c41dc845acf2e99af70f3fe112ec4462",
+          "src/elements/div.rs": "e4fa06d8bf6d4471235a1f71592e33db11f949005f35c8538c74f8a4c7c1c43f",
           "src/platform.rs": "ec6d2990bfa6bb24a487ea33ec5d86a7197e12dd160bbcdf5394fed6f55efe2e",
           "src/platform/threaded_dispatcher.rs": "ff25cc73c63527e943fdb1f4d03e6a5288ed07b53d32ab25e77956e5709aa392",
           "src/profiler.rs": "3871b01e23506da5fa5cb2ce5d8aa92ba180f68f6ccb05afff89875ab9fb87ed",
           "src/profiler/hang.rs": "f007810cc12aec85535b82879a4fa0444bfae0fef3a2fa1b189ea475c2396b15",
           "src/profiler/journal.rs": "11192e57e3469f70d85ffc9d7bc8c35ce4a6f6f8ae40ae95d678dc7b2b420c72",
-          "src/window.rs": "414a3e7ea9e02442409cb1e53c89ce96b53efef1270c61cf572c2bae1206371f"
+          "src/scene.rs": "1dbbe15ce3d70d8d3b01ce6744fb7386f82837ef6126ffa9be50177b5cad9996",
+          "src/text_system/line_layout.rs": "494c2cae4406ef8a7dcf0f3781e075a06e160ce6f05cc5cb1387cf22b30f8040",
+          "src/view.rs": "d87b2693139c00fe57f1b0afd437f4c5ed5482405cb28cb12dfed5857c99cf3d",
+          "src/window.rs": "b213eb1997aa20858d147c90b23eb1d981007904d515ae427a61dab8a9d3709d"
         },
         "added": {
-          "README.sumi.md": "0da010e379824986048886272abefc7cf9c0836ad89b839ed154a5d9f7b77dda"
+          "README.sumi.md": "a3bdc84c74a78a61d2a56029170e11e59fe17f608f1a91bd5e540c2714ebe84f"
         },
         "removed": [
           "Cargo.lock",

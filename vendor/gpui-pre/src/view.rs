@@ -258,6 +258,16 @@ impl<T: Render> Entity<T> {
     pub fn cached(self, style: StyleRefinement) -> ViewElement<Entity<T>> {
         ViewElement::with_type_name(self, type_name::<T>()).cached(style)
     }
+
+    /// Cache a leaf whose output depends on its entity and the inherited paint
+    /// properties in the cache key. An ancestor rebuild alone leaves it valid.
+    /// The owner must notify or replace the entity when its rendering inputs change.
+    #[track_caller]
+    pub fn independently_cached(self, style: StyleRefinement) -> ViewElement<Entity<T>> {
+        let mut element = self.cached(style);
+        element.reuse_during_ancestor_rebuild = true;
+        element
+    }
 }
 
 /// The element type for [`View`] implementations. Wraps a `View` and hooks it
@@ -267,6 +277,7 @@ pub struct ViewElement<V: View> {
     view: Option<V>,
     entity_id: Option<EntityId>,
     cached_style: Option<StyleRefinement>,
+    reuse_during_ancestor_rebuild: bool,
     #[cfg(feature = "profiler")]
     view_type_name: &'static str,
     #[cfg(debug_assertions)]
@@ -289,6 +300,7 @@ impl<V: View> ViewElement<V> {
         ViewElement {
             entity_id,
             cached_style: None,
+            reuse_during_ancestor_rebuild: false,
             #[cfg(feature = "profiler")]
             view_type_name,
             view: Some(view),
@@ -320,9 +332,10 @@ impl<V: View> IntoElement for ViewElement<V> {
     }
 }
 
-struct ViewElementState {
-    prepaint_range: Range<PrepaintStateIndex>,
-    paint_range: Range<PaintIndex>,
+pub(crate) struct ViewElementState {
+    pub(crate) prepaint_range: Range<PrepaintStateIndex>,
+    pub(crate) paint_range: Range<PaintIndex>,
+    pub(crate) independently_cached: bool,
     cache_key: ViewElementCacheKey,
     /// The entities the view accessed while it was last drawn, in any phase,
     /// restored when its prepaint is reused so the window stays subscribed.
@@ -332,6 +345,7 @@ struct ViewElementState {
 struct ViewElementCacheKey {
     bounds: Bounds<Pixels>,
     content_mask: ContentMask<Pixels>,
+    paint_transform: crate::PaintTransform,
     text_style: TextStyle,
     opacity: f32,
 }
@@ -421,6 +435,7 @@ impl<V: View> Element for ViewElement<V> {
                 entity_id,
                 global_id,
                 bounds,
+                self.reuse_during_ancestor_rebuild,
                 element,
                 window,
                 cx,
@@ -528,6 +543,7 @@ fn prepaint_view(
     entity_id: EntityId,
     global_id: Option<&GlobalElementId>,
     bounds: Bounds<Pixels>,
+    reuse_during_ancestor_rebuild: bool,
     element: &mut Option<AnyElement>,
     window: &mut Window,
     cx: &mut App,
@@ -544,6 +560,7 @@ fn prepaint_view(
             global_id.unwrap(),
             |element_state, window| {
                 let content_mask = window.content_mask();
+                let paint_transform = window.paint_transform();
                 let text_style = window.text_style();
                 let opacity = window.element_opacity();
 
@@ -552,10 +569,12 @@ fn prepaint_view(
                 if let Some(mut element_state) = element_state
                     && element_state.cache_key.bounds == bounds
                     && element_state.cache_key.content_mask == content_mask
+                    && element_state.cache_key.paint_transform == paint_transform
                     && element_state.cache_key.text_style == text_style
                     && element_state.cache_key.opacity.to_bits() == opacity.to_bits()
                     && !window.dirty_views.contains(&entity_id)
                     && !window.refreshing
+                    && (reuse_during_ancestor_rebuild || !window.rebuilding_cached_view)
                 {
                     let prepaint_start = window.prepaint_index();
                     window.reuse_prepaint(element_state.prepaint_range.clone());
@@ -567,7 +586,7 @@ fn prepaint_view(
                     return (None, element_state);
                 }
 
-                let refreshing = mem::replace(&mut window.refreshing, true);
+                let rebuilding = mem::replace(&mut window.rebuilding_cached_view, true);
                 let prepaint_start = window.prepaint_index();
                 let (element, accessed_entities) = cx.detect_accessed_entities(|cx| {
                     let mut element = render(window, cx);
@@ -577,17 +596,19 @@ fn prepaint_view(
                 });
 
                 let prepaint_end = window.prepaint_index();
-                window.refreshing = refreshing;
+                window.rebuilding_cached_view = rebuilding;
 
                 (
                     Some(element),
                     ViewElementState {
                         accessed_entities,
+                        independently_cached: reuse_during_ancestor_rebuild,
                         prepaint_range: prepaint_start..prepaint_end,
                         paint_range: PaintIndex::default()..PaintIndex::default(),
                         cache_key: ViewElementCacheKey {
                             bounds,
                             content_mask,
+                            paint_transform,
                             text_style,
                             opacity,
                         },
@@ -637,11 +658,11 @@ fn paint_view(
                     // actually painted, and output replayed under a different opacity is
                     // redrawn on the next frame.
                     if let Some(element) = element {
-                        let refreshing = mem::replace(&mut window.refreshing, true);
+                        let rebuilding = mem::replace(&mut window.rebuilding_cached_view, true);
                         let ((), accessed_entities) =
                             cx.detect_accessed_entities(|cx| element.paint(window, cx));
                         element_state.accessed_entities.extend(accessed_entities);
-                        window.refreshing = refreshing;
+                        window.rebuilding_cached_view = rebuilding;
                         element_state.cache_key.opacity = opacity;
                     } else {
                         window.reuse_paint(element_state.paint_range.clone());

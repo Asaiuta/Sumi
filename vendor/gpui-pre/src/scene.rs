@@ -15,6 +15,159 @@ use std::{
     slice,
 };
 
+/// A positive uniform paint-space scale applied around an origin in device pixels.
+/// Layout and text measurement remain in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaintTransform {
+    scale: f32,
+    translation: Point<ScaledPixels>,
+}
+
+impl PaintTransform {
+    /// Construct an identity paint transform.
+    pub fn identity() -> Self {
+        Self {
+            scale: 1.,
+            translation: Point::default(),
+        }
+    }
+
+    /// Scale around an origin in device pixels.
+    pub fn around(origin: Point<ScaledPixels>, scale: f32) -> Self {
+        if !scale.is_finite() || scale <= 0. {
+            return Self::identity();
+        }
+        Self {
+            scale,
+            translation: origin.map(|coordinate| coordinate * (1. - scale)),
+        }
+    }
+
+    /// Apply another transform first, then this one.
+    pub fn compose(self, other: Self) -> Self {
+        Self {
+            scale: self.scale * other.scale,
+            translation: other.translation.map(|coordinate| coordinate * self.scale)
+                + self.translation,
+        }
+    }
+
+    /// Scale accumulated by this transform.
+    pub fn scale_factor(self) -> f32 {
+        self.scale
+    }
+
+    /// Whether this transform leaves points unchanged.
+    pub fn is_identity(self) -> bool {
+        self.scale == 1. && self.translation == Point::default()
+    }
+
+    /// Transform a point in device pixels.
+    pub fn map_point(self, point: Point<ScaledPixels>) -> Point<ScaledPixels> {
+        point.map(|coordinate| coordinate * self.scale) + self.translation
+    }
+
+    /// Inverse-transform a point in device pixels.
+    pub fn unmap_point(self, point: Point<ScaledPixels>) -> Point<ScaledPixels> {
+        point.map(|coordinate| coordinate / self.scale)
+            - self.translation.map(|coordinate| coordinate / self.scale)
+    }
+
+    /// Transform a device-pixel bounds and keep its positive, axis-aligned extent.
+    pub fn map_bounds(self, bounds: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
+        Bounds {
+            origin: self.map_point(bounds.origin),
+            size: bounds.size.map(|extent| extent * self.scale),
+        }
+    }
+
+    /// Inverse-transform device-pixel bounds.
+    pub fn unmap_bounds(self, bounds: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
+        Bounds {
+            origin: self.unmap_point(bounds.origin),
+            size: bounds.size.map(|extent| extent / self.scale),
+        }
+    }
+
+    fn transform_primitive(self, primitive: &mut Primitive) {
+        let map_bounds = |bounds: &mut Bounds<ScaledPixels>| *bounds = self.map_bounds(*bounds);
+        let map_mask = |mask: &mut ContentMask<ScaledPixels>| map_bounds(&mut mask.bounds);
+        match primitive {
+            Primitive::Shadow(shadow) => {
+                map_bounds(&mut shadow.bounds);
+                map_bounds(&mut shadow.element_bounds);
+                map_mask(&mut shadow.content_mask);
+                shadow.blur_radius = ScaledPixels(shadow.blur_radius.0 * self.scale);
+                shadow.corner_radii = shadow.corner_radii.map(|radius| *radius * self.scale);
+                shadow.element_corner_radii = shadow
+                    .element_corner_radii
+                    .map(|radius| *radius * self.scale);
+            }
+            Primitive::Quad(quad) => {
+                map_bounds(&mut quad.bounds);
+                map_mask(&mut quad.content_mask);
+                quad.corner_radii = quad.corner_radii.map(|radius| *radius * self.scale);
+                quad.border_widths = quad.border_widths.map(|width| *width * self.scale);
+            }
+            Primitive::Path(path) => {
+                map_bounds(&mut path.bounds);
+                map_mask(&mut path.content_mask);
+                path.start = self.map_point(path.start);
+                path.current = self.map_point(path.current);
+                for vertex in &mut path.vertices {
+                    vertex.xy_position = self.map_point(vertex.xy_position);
+                    map_mask(&mut vertex.content_mask);
+                }
+            }
+            Primitive::Underline(underline) => {
+                map_bounds(&mut underline.bounds);
+                map_mask(&mut underline.content_mask);
+                underline.thickness = ScaledPixels(underline.thickness.0 * self.scale);
+            }
+            Primitive::MonochromeSprite(sprite) => {
+                map_bounds(&mut sprite.bounds);
+                map_mask(&mut sprite.content_mask);
+                transform_sprite_matrix(&mut sprite.transformation, self);
+            }
+            Primitive::SubpixelSprite(sprite) => {
+                map_bounds(&mut sprite.bounds);
+                map_mask(&mut sprite.content_mask);
+                transform_sprite_matrix(&mut sprite.transformation, self);
+            }
+            Primitive::PolychromeSprite(sprite) => {
+                map_bounds(&mut sprite.bounds);
+                map_mask(&mut sprite.content_mask);
+                sprite.corner_radii = sprite.corner_radii.map(|radius| *radius * self.scale);
+            }
+            Primitive::Surface(surface) => {
+                map_bounds(&mut surface.bounds);
+                map_mask(&mut surface.content_mask);
+            }
+        }
+    }
+}
+
+impl Default for PaintTransform {
+    fn default() -> Self {
+        Self::identity()
+    }
+}
+
+fn transform_sprite_matrix(matrix: &mut TransformationMatrix, transform: PaintTransform) {
+    let [a, b] = matrix.rotation_scale[0];
+    let [c, d] = matrix.rotation_scale[1];
+    let translation = transform.translation;
+    let matrix_translation = point(
+        ScaledPixels(matrix.translation[0]),
+        ScaledPixels(matrix.translation[1]),
+    );
+    let mapped_translation = transform.map_point(matrix_translation);
+    matrix.translation = [
+        mapped_translation.x.0 - a * translation.x.0 - b * translation.y.0,
+        mapped_translation.y.0 - c * translation.x.0 - d * translation.y.0,
+    ];
+}
+
 #[allow(non_camel_case_types, unused)]
 #[expect(missing_docs)]
 pub type PathVertex_ScaledPixels = PathVertex<ScaledPixels>;
@@ -79,13 +232,29 @@ impl Scene {
             .push(PaintOperation::StartLayer(bounds));
     }
 
+    pub(crate) fn push_transformed_layer(
+        &mut self,
+        bounds: Bounds<ScaledPixels>,
+        transform: PaintTransform,
+    ) {
+        self.push_layer(transform.map_bounds(bounds));
+    }
+
     pub fn pop_layer(&mut self) {
         self.layer_stack.pop();
         self.paint_operations.push(PaintOperation::EndLayer);
     }
 
     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
-        let mut primitive = primitive.into();
+        self.insert_transformed_primitive(primitive.into(), PaintTransform::identity());
+    }
+
+    pub(crate) fn insert_transformed_primitive(
+        &mut self,
+        mut primitive: Primitive,
+        transform: PaintTransform,
+    ) {
+        transform.transform_primitive(&mut primitive);
         let clipped_bounds = primitive
             .bounds()
             .intersect(&primitive.content_mask().bounds);
