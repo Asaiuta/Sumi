@@ -26,7 +26,7 @@ class CollectorTests(unittest.TestCase):
             self.assertIn("ETW access denied", result["reason"])
             self.assertEqual(result["exit_code"], 6)
             self.assertNotIn("--stop_existing_session", result["command"])
-            self.assertTrue(result["session"].startswith("LynePerf-"))
+            self.assertTrue(result["session"].startswith("SumiPerf-"))
             self.assertIsNone(collector.log)
 
     def test_measure_failure_releases_gpu_and_owned_trace(self):

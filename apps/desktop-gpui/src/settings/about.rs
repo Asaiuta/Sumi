@@ -130,9 +130,9 @@ impl SettingsView {
                         .min_w_0()
                         .truncate()
                         .font_weight(FontWeight::MEDIUM)
-                        .child("Lyne"),
+                        .child("Sumi"),
                 )
-                .on_click(|_, _, cx| cx.open_url("https://github.com/Asaiuta/Lyne")),
+                .on_click(|_, _, cx| cx.open_url("https://github.com/Asaiuta/Sumi")),
         );
         let environment = setting_card(self.scale, cx)
             .px(self.unit(16.))

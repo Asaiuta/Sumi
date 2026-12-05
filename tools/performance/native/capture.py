@@ -26,7 +26,7 @@ def sha256(path):
 class PresentMon:
     def __init__(self, binary, pid, directory, seconds):
         self.binary, self.pid, self.directory = binary, pid, Path(directory)
-        self.session = "LynePerf-" + uuid.uuid4().hex
+        self.session = "SumiPerf-" + uuid.uuid4().hex
         self.process = None
         self.log = None
         self.record = dict(status="unavailable", reason="--presentmon was not supplied")
