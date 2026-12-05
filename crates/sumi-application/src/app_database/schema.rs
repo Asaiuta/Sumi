@@ -1,7 +1,8 @@
-use super::{DbError, DbResult};
+use super::{credentials, DbError, DbResult};
 use rusqlite::Connection;
 
-const CURRENT_SCHEMA_VERSION: i64 = 4;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 5;
+pub(super) const V4_SCHEMA_VERSION: i64 = 4;
 const V3_SCHEMA_VERSION: i64 = 3;
 const CURRENT_SCHEMA_SQL: &str = include_str!("schema.sql");
 const CATALOG_REVISION_TRIGGERS_V3_SQL: &str = r#"
@@ -66,22 +67,24 @@ pub(super) fn initialize(connection: &Connection) -> DbResult<()> {
         .map_err(|error| DbError::sqlite("read app database schema version", error))?;
 
     match version {
-        CURRENT_SCHEMA_VERSION => return Ok(()),
+        CURRENT_SCHEMA_VERSION => return credentials::finish_migration(connection),
         2 => {
             migrate_v2_to_v3(connection)?;
             migrate_v3_to_v4(connection)?;
-            return Ok(());
         }
         V3_SCHEMA_VERSION => {
             migrate_v3_to_v4(connection)?;
-            return Ok(());
         }
-        _ => {}
+        V4_SCHEMA_VERSION | 0 => {}
+        _ => {
+            return Err(DbError::Invariant(
+                "unsupported app database schema version",
+            ))
+        }
     }
     if version != 0 {
-        return Err(DbError::Invariant(
-            "unsupported app database schema version",
-        ));
+        credentials::migrate_v4(connection)?;
+        return credentials::finish_migration(connection);
     }
 
     let has_existing_objects = connection
@@ -149,7 +152,7 @@ fn migrate_v3_to_v4(connection: &Connection) -> DbResult<()> {
         .execute_batch(LOCAL_SCAN_PROBE_FAILURES_V4_SQL)
         .map_err(|error| DbError::sqlite("create local metadata failure table", error))?;
     transaction
-        .pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
+        .pragma_update(None, "user_version", V4_SCHEMA_VERSION)
         .map_err(|error| DbError::sqlite("update app database schema version", error))?;
     transaction
         .commit()
@@ -158,9 +161,24 @@ fn migrate_v3_to_v4(connection: &Connection) -> DbResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::initialize;
+    use super::{initialize, CURRENT_SCHEMA_VERSION};
     use crate::app_database::DbError;
     use rusqlite::Connection;
+
+    fn initialize_legacy_v4(connection: &Connection) {
+        super::register_collation(connection).unwrap();
+        let schema = super::CURRENT_SCHEMA_SQL
+            .replace(
+                "cookie_ciphertext BLOB NOT NULL DEFAULT X'' CHECK (typeof(cookie_ciphertext) = 'blob')",
+                "cookie TEXT NOT NULL",
+            )
+            .replace(
+                "password_ciphertext BLOB CHECK (password_ciphertext IS NULL OR typeof(password_ciphertext) = 'blob')",
+                "password TEXT",
+            )
+            .replace("PRAGMA user_version = 5", "PRAGMA user_version = 4");
+        connection.execute_batch(&schema).unwrap();
+    }
 
     #[test]
     fn initializes_the_current_schema_and_reuses_it() {
@@ -172,7 +190,7 @@ mod tests {
         let version = connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
         for (table, column) in [
             ("library_roots", "source_key"),
             ("library_roots", "cue_encoding"),
@@ -191,6 +209,8 @@ mod tests {
             ("media_items", "codec"),
             ("cover_art_cache", "file_path"),
             ("library_root_memberships", "media_id"),
+            ("ncm_accounts", "cookie_ciphertext"),
+            ("webdav_sources", "password_ciphertext"),
         ] {
             let exists: bool = connection
                 .query_row(
@@ -243,7 +263,7 @@ mod tests {
     #[test]
     fn migrates_v2_without_losing_cue_data_and_tracks_mapping_changes() {
         let connection = Connection::open_in_memory().unwrap();
-        initialize(&connection).unwrap();
+        initialize_legacy_v4(&connection);
         connection
             .execute_batch(
                 "DROP TRIGGER catalog_cue_tracks_delete;
@@ -271,7 +291,7 @@ mod tests {
         let version = connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
         let preserved: (String, String) = connection
             .query_row(
                 "SELECT source_path, physical_media_id FROM cue_tracks WHERE media_id = 'cue-a'",
@@ -351,7 +371,7 @@ mod tests {
     #[test]
     fn migrates_v3_to_v4_without_changing_catalog_revision() {
         let connection = Connection::open_in_memory().unwrap();
-        initialize(&connection).unwrap();
+        initialize_legacy_v4(&connection);
         connection
             .execute_batch(
                 "DROP TABLE library_scan_probe_failures;
@@ -367,7 +387,7 @@ mod tests {
         let version = connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
         let failure_table_exists: bool = connection
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'library_scan_probe_failures')",
@@ -384,6 +404,102 @@ mod tests {
             )
             .unwrap();
         assert_eq!(revision, 77);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resumes_credential_migration_and_cleans_legacy_database_bytes() {
+        use crate::app_database::AppDatabase;
+        use rusqlite::params;
+        use std::fs;
+
+        const COOKIE: &str = "MUSIC_U=legacy-cookie-fixture-2d3cafd5";
+        const PASSWORD: &str = "legacy-webdav-密码-4f8a322c";
+        const DELETED: &str = "legacy-deleted-cookie-fixture-8d2a6f4d";
+        let path = std::env::temp_dir().join(format!(
+            "sumi-credential-migration-{}.db",
+            rand::random::<u64>()
+        ));
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .pragma_update(None, "journal_mode", "WAL")
+            .unwrap();
+        connection
+            .pragma_update(None, "secure_delete", false)
+            .unwrap();
+        initialize_legacy_v4(&connection);
+        connection
+            .execute(
+                "INSERT INTO ncm_accounts (user_id, cookie, added_at_ms, refreshed_at_ms)
+             VALUES (42, ?1, 1, 1), (43, ?2, 1, 1)",
+                params![COOKIE, DELETED],
+            )
+            .unwrap();
+        connection
+            .execute_batch(
+                "DELETE FROM ncm_accounts WHERE user_id = 43;
+             INSERT INTO ncm_account_state (state_key, active_user_id, updated_at_ms)
+                   VALUES ('active', 42, 1);",
+            )
+            .unwrap();
+        connection.execute(
+            "INSERT INTO webdav_sources (source_key, display_name, base_url, username, password,
+                                         is_default, created_at, updated_at)
+                  VALUES ('primary', 'WebDAV', 'https://example.test', 'user', ?1, 1, 1, 1)",
+            [PASSWORD],
+        ).unwrap();
+        connection
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        let has_bytes = |data: &[u8], value: &str| {
+            data.windows(value.len())
+                .any(|window| window == value.as_bytes())
+        };
+        let original = fs::read(&path).unwrap();
+        for value in [COOKIE, PASSWORD, DELETED] {
+            assert!(has_bytes(&original, value));
+        }
+
+        // Simulate interruption after the schema transaction and before cleanup.
+        super::credentials::migrate_v4(&connection).unwrap();
+        drop(connection);
+        let database = AppDatabase::open(&path).unwrap();
+        assert_eq!(
+            database.active_ncm_cookie().unwrap().as_deref(),
+            Some(COOKIE)
+        );
+        let source = database.load_primary_webdav_source().unwrap().unwrap();
+        assert_eq!(source.password.as_deref(), Some(PASSWORD));
+        let raw = Connection::open(&path).unwrap();
+        let protected: (Vec<u8>, Vec<u8>) = raw
+            .query_row(
+                "SELECT cookie_ciphertext, password_ciphertext FROM ncm_accounts, webdav_sources",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(!protected.0.is_empty());
+        assert!(!protected.1.is_empty());
+        let legacy_artifacts: i64 = raw.query_row(
+            "SELECT (SELECT count(*) FROM sqlite_master WHERE name = 'credential_cleanup_pending')
+                  + (SELECT count(*) FROM pragma_table_info('ncm_accounts') WHERE name = 'cookie')
+                  + (SELECT count(*) FROM pragma_table_info('webdav_sources') WHERE name = 'password')",
+            [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(legacy_artifacts, 0);
+        let mut wal = path.as_os_str().to_owned();
+        wal.push("-wal");
+        for artifact in [path.as_path(), std::path::Path::new(&wal)] {
+            if artifact.exists() {
+                let data = fs::read(artifact).unwrap();
+                for value in [COOKIE, PASSWORD, DELETED] {
+                    assert!(!has_bytes(&data, value));
+                }
+            }
+        }
+        drop(raw);
+        drop(database);
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -405,7 +521,7 @@ mod tests {
     fn rejects_an_unknown_schema_version() {
         let connection = Connection::open_in_memory().unwrap();
         connection
-            .execute_batch("PRAGMA user_version = 5;")
+            .pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION + 1)
             .unwrap();
 
         let error = initialize(&connection).unwrap_err();

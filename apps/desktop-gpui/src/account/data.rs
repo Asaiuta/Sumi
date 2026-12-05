@@ -12,7 +12,7 @@ pub use sumi_application::application::{
 
 pub enum Job {
     Accounts,
-    Summary(u64),
+    Summary((u64, u64)),
     Create,
     Poll(sumi_application::application::accounts::login::QrLoginChallenge),
     Login(String),
@@ -22,7 +22,7 @@ pub enum Job {
 pub enum Outcome {
     Accounts(Accounts),
     Summary {
-        user: u64,
+        account: (u64, u64),
         counts: Counts,
     },
     Created {
@@ -57,13 +57,13 @@ pub async fn run(app: &AppServices, job: Job, cancelled: &Cancellation) -> Resul
                 app.accounts().snapshot()?.result().await?,
             ));
         }
-        Job::Summary(user) => {
+        Job::Summary(account) => {
             let counts: SubscriptionCounts = app
                 .ncm_catalog()
-                .subscription_counts(user)?
+                .subscription_counts(account)?
                 .result()
                 .await?;
-            return Ok(Outcome::Summary { user, counts });
+            return Ok(Outcome::Summary { account, counts });
         }
         Job::Logout => {
             return Ok(Outcome::Accounts(app.accounts().logout()?.result().await?));

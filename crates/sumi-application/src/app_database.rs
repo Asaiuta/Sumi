@@ -31,6 +31,7 @@ mod maintenance;
 mod media_items;
 mod ncm_accounts;
 pub use ncm_accounts::NcmAccountError;
+mod credentials;
 mod online_queue;
 mod online_track_sources;
 pub use online_track_sources::OnlineTrackSourceError;
@@ -174,8 +175,12 @@ impl AppDatabase {
 
         let conn = Connection::open(&db_path)
             .map_err(|error| DbError::sqlite("open app database", error))?;
-        let conn = prepare_connection(conn, true)?;
+        let conn = prepare_connection(conn)?;
         schema::initialize(&conn)?;
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(|error| DbError::sqlite("enable app database WAL mode", error))?;
+        conn.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(|error| DbError::sqlite("set app database WAL synchronous mode", error))?;
 
         let reader =
             Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -196,7 +201,7 @@ impl AppDatabase {
     pub fn in_memory() -> DbResult<Self> {
         let conn = Connection::open_in_memory()
             .map_err(|error| DbError::sqlite("create in-memory app database", error))?;
-        let conn = prepare_connection(conn, false)?;
+        let conn = prepare_connection(conn)?;
         schema::initialize(&conn)?;
         let db = Self {
             conn: Mutex::new(conn),
@@ -300,15 +305,9 @@ mod query_plan_tests {
     }
 }
 
-fn prepare_connection(conn: Connection, enable_wal: bool) -> DbResult<Connection> {
+fn prepare_connection(conn: Connection) -> DbResult<Connection> {
     conn.execute_batch("PRAGMA foreign_keys = ON;")
         .map_err(|error| DbError::sqlite("enable app database foreign keys", error))?;
-    if enable_wal {
-        conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(|error| DbError::sqlite("enable app database WAL mode", error))?;
-        conn.pragma_update(None, "synchronous", "NORMAL")
-            .map_err(|error| DbError::sqlite("set app database WAL synchronous mode", error))?;
-    }
     Ok(conn)
 }
 

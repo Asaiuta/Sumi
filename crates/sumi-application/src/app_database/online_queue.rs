@@ -66,12 +66,25 @@ mod tests {
         OnlineQueueTrack, QueueEntryInput, QueuePlacement, QueueSourceSelection,
     };
     use crate::track_metadata::{KugouQuality, KugouQualityHash, ProviderTrackMetadata};
+    use crate::application::catalog::{CollectionId, CollectionKind, CollectionReference, Provider, TrackDisplay};
 
     fn online(id: u64, user: u64) -> QueueEntryInput {
         QueueEntryInput::online_pending(OnlineQueueTrack {
             track_id: crate::TrackId::Ncm(id),
             user_id: Some(user),
             provider_metadata: crate::track_metadata::ProviderTrackMetadata::Ncm,
+            display: TrackDisplay {
+                artists: vec![CollectionReference {
+                    id: Some(CollectionId::new(Provider::Ncm, CollectionKind::Artist, "70").unwrap()),
+                    name: "Artist".into(),
+                }],
+                album: Some(CollectionReference {
+                    id: Some(CollectionId::new(Provider::Ncm, CollectionKind::Album, "71").unwrap()),
+                    name: "Album".into(),
+                }),
+                alias: Some("Alternative title".into()),
+                cloud: false,
+            },
             title: format!("Song {id}"),
             artist: "Artist".into(),
             album: "Album".into(),
@@ -97,6 +110,7 @@ mod tests {
         assert_eq!(rows[1].track_id(), Some(crate::TrackId::Ncm(11)));
         assert_eq!(rows[1].title.as_deref(), Some("Song 11"));
         assert_eq!(rows[1].duration_secs, Some(123.));
+        assert_eq!(rows[1].source.online().unwrap().display, online(11, 7).online_track().unwrap().display);
         db.insert_or_move_queue_entries_next_with_sources(
             "active",
             &[online(11, 7), online(12, 7), online(13, 7)],

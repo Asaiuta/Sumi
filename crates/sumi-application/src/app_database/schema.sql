@@ -182,7 +182,7 @@ CREATE TABLE ncm_accounts (
                 user_id         INTEGER PRIMARY KEY,
                 nickname        TEXT,
                 avatar_url      TEXT,
-                cookie          TEXT NOT NULL,
+                cookie_ciphertext BLOB NOT NULL DEFAULT X'' CHECK (typeof(cookie_ciphertext) = 'blob'),
                 vip_type        INTEGER,
                 level           INTEGER,
                 signin_at_ms    INTEGER,
@@ -269,7 +269,7 @@ CREATE TABLE webdav_sources (
     display_name TEXT NOT NULL,
     base_url     TEXT NOT NULL,
     username     TEXT,
-    password     TEXT,
+    password_ciphertext BLOB CHECK (password_ciphertext IS NULL OR typeof(password_ciphertext) = 'blob'),
     is_default   INTEGER NOT NULL DEFAULT 0,
     created_at   INTEGER NOT NULL,
     updated_at   INTEGER NOT NULL
@@ -518,5 +518,5 @@ CREATE INDEX idx_cleanup_library_root_memberships_media_id
     ON library_root_memberships(media_id COLLATE MEDIA_PATH);
 
 
-PRAGMA user_version = 4;
+PRAGMA user_version = 5;
 COMMIT;

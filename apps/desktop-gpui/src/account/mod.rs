@@ -4,6 +4,8 @@ mod popup;
 mod tests;
 mod trigger;
 mod view;
+#[cfg(windows)]
+mod web_login;
 use crate::{latest_request::LatestRequest, modal::FocusRestore, service_adapter::Client};
 use gpui_kit::{
     component::input::{InputEvent, TextareaState},
@@ -40,9 +42,14 @@ pub struct AccountView {
     cancelled: sumi_application::application::jobs::Cancellation,
     work: Option<Task<()>>,
     timer: Option<Task<()>>,
+    session_check: Option<Task<()>>,
+    #[cfg(windows)]
+    web_login: Option<web_login::LoginWindow>,
     _input: Subscription,
     _covers: Task<()>,
     _accounts: Task<()>,
+    _session_timer: Task<()>,
+    _activation: Subscription,
     _locale: Subscription,
 }
 impl EventEmitter<Changed> for AccountView {}
@@ -72,6 +79,29 @@ impl AccountView {
         let accounts_task = crate::updates::observe(account_changes, cx, |this, cx| {
             this.accounts_dirty = true;
             this.refresh_accounts(cx);
+        });
+        let window_handle = window.window_handle();
+        let session_timer = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(5 * 60))
+                    .await;
+                if window_handle
+                    .update(cx, |_, window, cx| {
+                        if window.is_window_active() {
+                            let _ = this.update(cx, |this, cx| this.validate_session(cx));
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.validate_session(cx);
+            }
         });
         cx.on_release(|this, cx| {
             this.cancelled.cancel();
@@ -112,9 +142,14 @@ impl AccountView {
             cancelled: data::cancellation(),
             work: None,
             timer: None,
+            session_check: None,
+            #[cfg(windows)]
+            web_login: None,
             _input: subscription,
             _covers: covers,
             _accounts: accounts_task,
+            _session_timer: session_timer,
+            _activation: activation,
             _locale: cx.observe_global_in::<crate::preferences::Preferences>(
                 window,
                 move |this, window, cx| {
@@ -131,7 +166,24 @@ impl AccountView {
             ),
         };
         this.request(data::Job::Accounts, cx);
+        this.validate_session(cx);
         this
+    }
+
+    fn validate_session(&mut self, cx: &mut Context<Self>) {
+        if self.session_check.is_some() {
+            return;
+        }
+        let app = self.client.services.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { app.accounts().refresh()?.result().await });
+        self.session_check = Some(cx.spawn(async move |this, cx| {
+            if let Err(error) = work.await {
+                log::debug!("NetEase session validation deferred: {error}");
+            }
+            let _ = this.update(cx, |this, _| this.session_check = None);
+        }));
     }
     pub fn label(&self) -> String {
         data::active(&self.accounts)
@@ -145,6 +197,21 @@ impl AccountView {
     pub fn revision(&self) -> u64 {
         self.accounts.revision
     }
+    fn apply_accounts(&mut self, accounts: data::Accounts, cx: &mut Context<Self>) {
+        if self.accounts.revision != accounts.revision
+            || self.accounts.active_user_id != accounts.active_user_id
+        {
+            self.counts = data::Counts::default();
+        }
+        self.accounts = accounts;
+        self.client.online_likes.set_account(
+            sumi_application::application::ncm::types::NcmAccountIdentity {
+                user_id: self.active_user_id(),
+                revision: self.revision(),
+            },
+        );
+        cx.emit(Changed);
+    }
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.restore_focus.capture(window, cx);
         self.open = true;
@@ -153,14 +220,18 @@ impl AccountView {
         window.focus(&self.focus, cx);
         self.request(data::Job::Accounts, cx);
     }
-    fn stop(&mut self) {
+    fn stop(&mut self, _cx: &mut App) {
         self.cancelled.cancel();
         self.lane.invalidate();
         self.timer = None;
         self.busy = false;
+        #[cfg(windows)]
+        if let Some(login) = self.web_login.take() {
+            login.close(_cx);
+        }
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.stop();
+        self.stop(cx);
         self.open = false;
         self.manual = false;
         self.key = None;
@@ -178,7 +249,7 @@ impl AccountView {
         cx.notify();
     }
     fn manual(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.stop();
+        self.stop(cx);
         self.manual = open;
         self.error = None;
         if open {
@@ -245,32 +316,30 @@ impl AccountView {
                         this.busy = false;
                         match result {
                             Ok(data::Outcome::Accounts(accounts)) => {
-                                if this.accounts.active_user_id != accounts.active_user_id {
-                                    this.counts = data::Counts::default();
-                                }
-                                this.accounts = accounts;
-                                this.client.online_likes.set_account(this.active_user_id());
-                                if data::active(&this.accounts).is_none() {
+                                this.apply_accounts(accounts, cx);
+                                let signed_in = data::active(&this.accounts).is_some();
+                                if !signed_in {
                                     this.popup_open = false;
                                 }
-                                cx.emit(Changed);
-                                if this.open
+                                if this.open && signed_in {
+                                    this.close(window, cx);
+                                } else if this.open
                                     && !this.manual
+                                    && !this.web_login_open()
                                     && this.key.is_none()
-                                    && data::active(&this.accounts).is_none()
                                 {
                                     this.request(data::Job::Create, cx);
                                 }
                             }
-                            Ok(data::Outcome::Summary { user, counts }) => {
-                                if this.active_user_id() == Some(user) {
+                            Ok(data::Outcome::Summary { account, counts }) => {
+                                if this.active_user_id() == Some(account.0)
+                                    && this.revision() == account.1
+                                {
                                     this.counts = counts;
                                 }
                             }
                             Ok(data::Outcome::SignedIn(accounts)) => {
-                                this.accounts = accounts;
-                                this.client.online_likes.set_account(this.active_user_id());
-                                cx.emit(Changed);
+                                this.apply_accounts(accounts, cx);
                                 crate::feedback::show(crate::tm!("account.signed_in"), false, cx);
                                 this.close(window, cx);
                             }
@@ -295,6 +364,9 @@ impl AccountView {
                             Ok(data::Outcome::Expired) => {
                                 this.key = None;
                                 this.status = "account.qr_expired";
+                                if this.open && !this.manual {
+                                    this.request(data::Job::Create, cx);
+                                }
                             }
                             Ok(data::Outcome::Cancelled) => {}
                             Err(error) => {
@@ -329,6 +401,13 @@ impl AccountView {
                 }
             });
         }));
+    }
+
+    fn web_login_open(&self) -> bool {
+        #[cfg(windows)]
+        return self.web_login.is_some();
+        #[cfg(not(windows))]
+        false
     }
 }
 

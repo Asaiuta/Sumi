@@ -1,6 +1,7 @@
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 use super::{
+    credentials::{open_text, seal_text},
     now_epoch_millis_i64, AppDatabase, DbError, DbResult, NcmAccountRecord, NcmAccountUpsert,
 };
 
@@ -15,7 +16,10 @@ pub enum NcmAccountError {
 }
 
 fn ncm_account_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<NcmAccountRecord> {
-    let cookie: String = row.get(3)?;
+    let ciphertext: Vec<u8> = row.get(3)?;
+    // A profile copied to another Windows user can still list and replace
+    // its accounts. An unreadable credential grants no signed-in access.
+    let cookie = open_text(&ciphertext).unwrap_or_default();
     Ok(NcmAccountRecord {
         user_id: row.get(0)?,
         nickname: row.get(1)?,
@@ -44,7 +48,7 @@ fn read_ncm_account_from_conn(
 ) -> Result<NcmAccountRecord, NcmAccountError> {
     conn.query_row(
         r#"
-        SELECT user_id, nickname, avatar_url, cookie, vip_type, level,
+        SELECT user_id, nickname, avatar_url, cookie_ciphertext, vip_type, level,
                signin_at_ms, added_at_ms, refreshed_at_ms
         FROM ncm_accounts
         WHERE user_id = ?1
@@ -92,7 +96,7 @@ impl AppDatabase {
         let mut stmt = conn
             .prepare(
                 r#"
-                SELECT user_id, nickname, avatar_url, cookie, vip_type, level,
+                SELECT user_id, nickname, avatar_url, cookie_ciphertext, vip_type, level,
                        signin_at_ms, added_at_ms, refreshed_at_ms
                 FROM ncm_accounts
                 ORDER BY added_at_ms ASC, user_id ASC
@@ -115,7 +119,7 @@ impl AppDatabase {
         };
         conn.query_row(
             r#"
-            SELECT user_id, nickname, avatar_url, cookie, vip_type, level,
+            SELECT user_id, nickname, avatar_url, cookie_ciphertext, vip_type, level,
                    signin_at_ms, added_at_ms, refreshed_at_ms
             FROM ncm_accounts
             WHERE user_id = ?1
@@ -140,6 +144,7 @@ impl AppDatabase {
         if input.user_id <= 0 {
             return Err(NcmAccountError::InvalidUserId);
         }
+        let ciphertext = seal_text(&input.cookie)?;
         let mut connection = self.connection("upserting NCM account")?;
         let conn = connection
             .transaction()
@@ -148,14 +153,14 @@ impl AppDatabase {
         conn.execute(
             r#"
             INSERT INTO ncm_accounts (
-                user_id, nickname, avatar_url, cookie, vip_type, level,
+                user_id, nickname, avatar_url, cookie_ciphertext, vip_type, level,
                 signin_at_ms, added_at_ms, refreshed_at_ms
             )
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
             ON CONFLICT(user_id) DO UPDATE SET
                 nickname = COALESCE(excluded.nickname, nickname),
                 avatar_url = COALESCE(excluded.avatar_url, avatar_url),
-                cookie = excluded.cookie,
+                cookie_ciphertext = excluded.cookie_ciphertext,
                 vip_type = COALESCE(excluded.vip_type, vip_type),
                 level = COALESCE(excluded.level, level),
                 signin_at_ms = COALESCE(excluded.signin_at_ms, signin_at_ms),
@@ -165,7 +170,7 @@ impl AppDatabase {
                 input.user_id,
                 input.nickname,
                 input.avatar_url,
-                input.cookie,
+                ciphertext,
                 input.vip_type,
                 input.level,
                 input.signin_at_ms,
@@ -200,6 +205,10 @@ impl AppDatabase {
                     level = COALESCE(?5, level),
                     refreshed_at_ms = ?6
                 WHERE user_id = ?1
+                  AND (nickname IS NOT COALESCE(?2, nickname)
+                    OR avatar_url IS NOT COALESCE(?3, avatar_url)
+                    OR vip_type IS NOT COALESCE(?4, vip_type)
+                    OR level IS NOT COALESCE(?5, level))
                 "#,
                 params![user_id, nickname, avatar_url, vip_type, level, now],
             )
@@ -248,6 +257,51 @@ impl AppDatabase {
         set_active_ncm_user_id_in_conn(&conn, None).map_err(Into::into)
     }
 
+    /// Match both the active identity and the credential captured by the request.
+    /// Clearing the credential and active pointer is one transaction.
+    pub(crate) fn update_active_ncm_cookie(
+        &self,
+        user_id: i64,
+        current: &str,
+        replacement: Option<&str>,
+    ) -> Result<bool, NcmAccountError> {
+        let mut writer = self.connection("updating active NCM credential")?;
+        let conn = writer
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|source| DbError::sqlite("begin NCM credential update", source))?;
+        let stored = conn
+            .query_row(
+                "SELECT cookie_ciphertext FROM ncm_accounts WHERE user_id = ?1
+                 AND user_id = (SELECT active_user_id FROM ncm_account_state WHERE state_key = 'active')",
+                [user_id],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .optional()
+            .map_err(|source| DbError::sqlite("read active NCM credential for update", source))?;
+        let Some(stored) = stored else {
+            return Ok(false);
+        };
+        match open_text(&stored) {
+            Ok(value) if value == current => {}
+            // An unreadable credential is exposed as signed out. Explicit
+            // logout may clear it, but it cannot serve as a renewal match.
+            Err(_) if replacement.is_none() && current.is_empty() => {}
+            _ => return Ok(false),
+        }
+        let ciphertext = seal_text(replacement.unwrap_or_default())?;
+        conn.execute(
+            "UPDATE ncm_accounts SET cookie_ciphertext = ?1 WHERE user_id = ?2",
+            params![ciphertext, user_id],
+        )
+        .map_err(|source| DbError::sqlite("update active NCM credential", source))?;
+        if replacement.is_none() {
+            set_active_ncm_user_id_in_conn(&conn, None)?;
+        }
+        conn.commit()
+            .map_err(|source| DbError::sqlite("commit NCM credential update", source))?;
+        Ok(true)
+    }
+
     pub fn delete_ncm_account(&self, user_id: i64) -> Result<(), NcmAccountError> {
         let mut connection = self.connection("deleting NCM account")?;
         let conn = connection
@@ -270,6 +324,48 @@ impl AppDatabase {
 #[cfg(test)]
 mod atomic_tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn unreadable_cookie_leaves_the_account_available_for_relogin() {
+        let database = AppDatabase::in_memory().unwrap();
+        let mut input = NcmAccountUpsert {
+            user_id: 42,
+            cookie: "MUSIC_U=fixture-before-relogin".into(),
+            nickname: None,
+            avatar_url: None,
+            vip_type: None,
+            level: None,
+            signin_at_ms: None,
+        };
+        database.upsert_ncm_account(&input).unwrap();
+        let conn = database.connection("checking credential storage").unwrap();
+        let ciphertext: Vec<u8> = conn
+            .query_row(
+                "SELECT cookie_ciphertext FROM ncm_accounts WHERE user_id = 42",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!ciphertext.is_empty());
+        assert_ne!(ciphertext, input.cookie.as_bytes());
+        conn.execute(
+            "UPDATE ncm_accounts SET cookie_ciphertext = X'010203' WHERE user_id = 42",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        assert!(database.active_ncm_cookie().unwrap().is_none());
+        let (accounts, active_user_id) = database.list_ncm_accounts().unwrap();
+        assert_eq!(active_user_id, Some(42));
+        assert!(!accounts[0].has_cookie);
+        input.cookie = "MUSIC_U=fixture-after-relogin".into();
+        database.upsert_ncm_account(&input).unwrap();
+        assert_eq!(
+            database.active_ncm_cookie().unwrap().as_deref(),
+            Some(input.cookie.as_str())
+        );
+    }
 
     #[test]
     fn account_and_active_identity_rollback_together_on_write_failure() {

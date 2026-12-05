@@ -1,6 +1,5 @@
 //! Optional loopback control adapter; disabled instances own no thread or socket.
 pub mod config;
-mod secret;
 #[cfg(test)]
 mod tests;
 
@@ -162,11 +161,15 @@ impl Mcp {
             let mut key = [0u8; 32];
             rand::rngs::OsRng.fill_bytes(&mut key);
             let mut saved = state.saved.clone();
-            saved.protected_key = secret::transform(&key, true)?;
+            saved.protected_key = sumi_application::credential_protection::protect(&key)?;
             Self::persist(state, &saved)?;
             state.saved = saved;
         }
-        let key = secret::transform(&state.saved.protected_key, false)?;
+        anyhow::ensure!(
+            state.saved.protected_key.len() <= 4096,
+            "MCP secret exceeds its storage budget"
+        );
+        let key = sumi_application::credential_protection::unprotect(&state.saved.protected_key)?;
         ensure!(key.len() == 32, "Invalid MCP key storage");
         Ok(key.iter().map(|b| format!("{b:02x}")).collect())
     }

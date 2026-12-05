@@ -3,8 +3,10 @@ use rusqlite::{params, OptionalExtension};
 use crate::webdav::WebDavConfig;
 
 use super::{
-    bool_to_sqlite, media_id_for_path, now_epoch_secs_i64, AppDatabase, DbError, DbResult,
-    LibraryRootSourceKind, StoredWebDavSource, WebDavSourceRecord,
+    bool_to_sqlite,
+    credentials::{open_text, seal_text},
+    media_id_for_path, now_epoch_secs_i64, AppDatabase, DbError, DbResult, LibraryRootSourceKind,
+    StoredWebDavSource, WebDavSourceRecord,
 };
 
 pub(super) fn webdav_source_keys_for_media_path_tx(
@@ -63,8 +65,22 @@ fn webdav_config_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WebDavCon
     Ok(WebDavConfig {
         base_url: row.get(0)?,
         username: row.get(1)?,
-        password: row.get(2)?,
+        password: read_password(row, 2)?,
     })
+}
+
+fn read_password(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Option<String>> {
+    row.get::<_, Option<Vec<u8>>>(column)?
+        .map(|ciphertext| {
+            open_text(&ciphertext).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    column,
+                    rusqlite::types::Type::Blob,
+                    Box::new(error),
+                )
+            })
+        })
+        .transpose()
 }
 
 impl AppDatabase {
@@ -77,7 +93,7 @@ impl AppDatabase {
         let conn = self.read_snapshot("loading primary WebDAV source")?;
         conn.query_row(
             r#"
-            SELECT base_url, username, password
+            SELECT base_url, username, password_ciphertext
             FROM webdav_sources
             WHERE is_default = 1
             ORDER BY updated_at DESC
@@ -136,7 +152,7 @@ impl AppDatabase {
         let conn = self.read_snapshot("loading WebDAV source config")?;
         conn.query_row(
             r#"
-            SELECT source_key, display_name, base_url, username, password, is_default, created_at, updated_at
+            SELECT source_key, display_name, base_url, username, password_ciphertext, is_default, created_at, updated_at
             FROM webdav_sources
             WHERE source_key = ?1
             "#,
@@ -148,7 +164,7 @@ impl AppDatabase {
                     config: WebDavConfig {
                         base_url: row.get(2)?,
                         username: row.get(3)?,
-                        password: row.get(4)?,
+                        password: read_password(row, 4)?,
                     },
                     is_default: row.get::<_, i64>(5)? != 0,
                     created_at_epoch_secs: row.get::<_, i64>(6)? as u64,
@@ -167,6 +183,7 @@ impl AppDatabase {
         config: &WebDavConfig,
         make_default: bool,
     ) -> DbResult<()> {
+        let password_ciphertext = config.password.as_deref().map(seal_text).transpose()?;
         let mut conn = self.connection("upserting WebDAV source")?;
         let tx = conn
             .transaction()
@@ -184,14 +201,14 @@ impl AppDatabase {
         tx.execute(
             r#"
             INSERT INTO webdav_sources
-                (source_key, display_name, base_url, username, password, is_default, created_at, updated_at)
+                (source_key, display_name, base_url, username, password_ciphertext, is_default, created_at, updated_at)
             VALUES
                 (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
             ON CONFLICT(source_key) DO UPDATE SET
                 display_name = excluded.display_name,
                 base_url = excluded.base_url,
                 username = excluded.username,
-                password = excluded.password,
+                password_ciphertext = excluded.password_ciphertext,
                 is_default = MAX(webdav_sources.is_default, excluded.is_default),
                 updated_at = excluded.updated_at
             "#,
@@ -200,7 +217,7 @@ impl AppDatabase {
                 display_name,
                 config.base_url,
                 config.username,
-                config.password,
+                password_ciphertext,
                 bool_to_sqlite(make_default),
                 now
             ],
@@ -221,7 +238,7 @@ impl AppDatabase {
         let selected = tx
             .query_row(
                 r#"
-                SELECT base_url, username, password
+                SELECT base_url, username, password_ciphertext
                 FROM webdav_sources
                 WHERE source_key = ?1
                 "#,
@@ -280,7 +297,7 @@ impl AppDatabase {
             let fallback = tx
                 .query_row(
                     r#"
-                    SELECT source_key, base_url, username, password
+                    SELECT source_key, base_url, username, password_ciphertext
                     FROM webdav_sources
                     ORDER BY updated_at DESC, created_at DESC, source_key ASC
                     LIMIT 1
@@ -292,7 +309,7 @@ impl AppDatabase {
                             WebDavConfig {
                                 base_url: row.get(1)?,
                                 username: row.get(2)?,
-                                password: row.get(3)?,
+                                password: read_password(row, 3)?,
                             },
                         ))
                     },

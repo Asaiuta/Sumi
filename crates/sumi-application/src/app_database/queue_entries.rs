@@ -10,6 +10,14 @@ use super::{
 
 pub(super) const QUEUE_ORDER_KEY_STEP: i64 = 1_i64 << 32;
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredOnlineMetadata {
+    #[serde(flatten)]
+    provider: crate::track_metadata::ProviderTrackMetadata,
+    #[serde(default)]
+    display: crate::application::catalog::TrackDisplay,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum QueueEntryError {
     #[error(transparent)]
@@ -83,14 +91,19 @@ fn queue_entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueEntryR
     let metadata_json: Option<String> = row.get(19)?;
     let online = match track_id {
         Some(track_id) => {
-            let metadata = match metadata_json {
+            let StoredOnlineMetadata {
+                provider: metadata,
+                display,
+            } = match metadata_json {
                 Some(json) => {
-                    serde_json::from_str::<crate::track_metadata::ProviderTrackMetadata>(&json)
-                        .map_err(|error| {
-                            invalid(19, format!("Invalid queue provider metadata: {error}"))
-                        })?
+                    serde_json::from_str::<StoredOnlineMetadata>(&json).map_err(|error| {
+                        invalid(19, format!("Invalid queue provider metadata: {error}"))
+                    })?
                 }
-                None => crate::track_metadata::ProviderTrackMetadata::for_track(track_id),
+                None => StoredOnlineMetadata {
+                    provider: crate::track_metadata::ProviderTrackMetadata::for_track(track_id),
+                    display: Default::default(),
+                },
             };
             if !metadata.matches_track(track_id) || (user_id.is_some() && track_id.ncm().is_none())
             {
@@ -103,6 +116,7 @@ fn queue_entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueEntryR
                 track_id,
                 user_id,
                 metadata,
+                display,
             })
         }
         None if user_id.is_some() || metadata_json.is_some() => {
@@ -641,7 +655,11 @@ fn insert_queue_entries_tx(
                         "Queue provider identity does not match its metadata or account".into(),
                     ));
                 }
-                serde_json::to_string(&track.provider_metadata).map_err(|error| {
+                serde_json::to_string(&StoredOnlineMetadata {
+                    provider: track.provider_metadata.clone(),
+                    display: track.display.clone(),
+                })
+                .map_err(|error| {
                     QueueEntryError::Database(DbError::json(
                         "encode queue provider metadata",
                         error,

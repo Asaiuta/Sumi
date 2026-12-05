@@ -8,12 +8,13 @@ use crate::application::{
     jobs::{Cancellation, Ticket},
     AppError,
 };
+use serde_json::Value;
 use std::{
     future::Future,
     sync::{atomic::Ordering, Arc},
     time::{Duration, Instant},
 };
-use sumi_ncm_api::{NcmApiClient, NcmCrypto, NcmQuery, NcmRequestOptions};
+use sumi_ncm_api::{has_login_cookie, merge_login_cookie, NcmApiClient, NcmQuery};
 
 #[derive(Clone)]
 pub struct QrLoginChallenge {
@@ -151,27 +152,13 @@ impl AccountService {
     }
 }
 
-fn anonymous_options() -> NcmRequestOptions {
-    NcmRequestOptions {
-        crypto: NcmCrypto::Weapi,
-        cookie: None,
-        e_r: None,
-    }
-}
-
 async fn request_login(
     client: Arc<NcmApiClient>,
     action: LoginAction,
 ) -> Result<LoginUpdate, AppError> {
     match action {
         LoginAction::Create => {
-            let response = client
-                .request(
-                    "/api/login/qrcode/unikey",
-                    serde_json::json!({"type":3}),
-                    anonymous_options(),
-                )
-                .await?;
+            let response = client.login_qr_key().await?;
             let key = response
                 .body
                 .get("unikey")
@@ -182,31 +169,24 @@ async fn request_login(
             Ok(LoginUpdate::Key(key.into()))
         }
         LoginAction::Poll(challenge) => {
-            let response = client
-                .request(
-                    "/api/login/qrcode/client/login",
-                    serde_json::json!({"type":3,"key":challenge.key}),
-                    anonymous_options(),
-                )
-                .await?;
-            match response.body["code"].as_i64() {
+            let response = client.login_qr_check(&challenge.key).await?;
+            match read_code(&response.body["code"]) {
                 Some(800) => Ok(LoginUpdate::Expired),
                 Some(801) => Ok(LoginUpdate::Waiting),
                 Some(802) => Ok(LoginUpdate::Scanned),
                 Some(803) => {
-                    let cookie = response.body["cookie"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| {
-                            response
-                                .cookie
-                                .iter()
-                                .filter_map(|value| value.split(';').next())
-                                .map(str::trim)
-                                .filter(|pair| pair.contains('='))
-                                .collect::<Vec<_>>()
-                                .join("; ")
-                        });
+                    let cookie = merge_login_cookie("", &response.cookie)
+                        .or_else(|| {
+                            response.body["cookie"]
+                                .as_str()
+                                .filter(|cookie| has_login_cookie(cookie))
+                                .map(str::to_owned)
+                        })
+                        .ok_or_else(|| {
+                            AppError::Upstream(
+                                "QR confirmation returned no login credential".into(),
+                            )
+                        })?;
                     verify_cookie(&client, cookie).await
                 }
                 _ => Err(AppError::Upstream("Unexpected QR login state".into())),
@@ -217,7 +197,7 @@ async fn request_login(
 }
 
 fn validate_cookie(cookie: &str) -> Result<(), AppError> {
-    if cookie.trim().is_empty() || cookie.len() > 32768 {
+    if cookie.len() > 32768 || !has_login_cookie(cookie) {
         Err(AppError::InvalidInput("Invalid login cookie".into()))
     } else {
         Ok(())
@@ -226,26 +206,116 @@ fn validate_cookie(cookie: &str) -> Result<(), AppError> {
 
 async fn verify_cookie(client: &NcmApiClient, cookie: String) -> Result<LoginUpdate, AppError> {
     validate_cookie(&cookie)?;
-    let response = client
-        .login_status(&NcmQuery::new().cookie(cookie.trim()))
-        .await?;
-    let code = response
-        .body
-        .get("code")
-        .or_else(|| response.body["data"].get("code"));
-    if code.and_then(|value| value.as_i64()) != Some(200) {
-        return Err(AppError::Unauthorized("Login credentials expired".into()));
-    }
-    let profile = read_profile_snapshot(&response.body)
-        .filter(|profile| profile.user_id > 0)
-        .ok_or_else(|| AppError::Unauthorized("Login profile missing".into()))?;
+    let profile = session_profile(client, &NcmQuery::new().cookie(cookie.trim()))
+        .await?
+        .ok_or_else(|| AppError::Unauthorized("Login credentials expired".into()))?;
     Ok(LoginUpdate::Verified { cookie, profile })
+}
+
+pub(super) fn read_code(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| value.as_str()?.parse().ok())
+}
+
+pub(super) async fn session_profile(
+    client: &NcmApiClient,
+    query: &NcmQuery,
+) -> Result<Option<NcmProfileSnapshot>, AppError> {
+    let mut profile = match client.login_status(query).await {
+        Ok(response) => authenticated_profile(&response.body)?,
+        Err(error) if error.is_session_expired() => None,
+        Err(error) => return Err(error.into()),
+    };
+    if let Some(profile) = &mut profile {
+        // Bound the optional level lookup independently of session verification.
+        if let Ok(Ok(response)) =
+            tokio::time::timeout(Duration::from_secs(2), client.user_level(query)).await
+        {
+            profile.level = read_user_level(&response.body).or(profile.level);
+        }
+    }
+    Ok(profile)
+}
+
+fn read_user_level(body: &Value) -> Option<i64> {
+    (read_code(&body["code"]) == Some(200))
+        .then(|| read_code(&body["data"]["level"]).filter(|level| *level >= 0))
+        .flatten()
+}
+
+fn authenticated_profile(body: &Value) -> Result<Option<NcmProfileSnapshot>, AppError> {
+    let data = body
+        .get("data")
+        .filter(|data| data.is_object())
+        .unwrap_or(body);
+    let code = read_code(&body["code"]).or_else(|| read_code(&data["code"]));
+    if code == Some(301) {
+        return Ok(None);
+    }
+    if code != Some(200) || (data.get("account").is_none() && data.get("profile").is_none()) {
+        return Err(AppError::Upstream(
+            "Unrecognized NetEase login status".into(),
+        ));
+    }
+    if !data["account"].is_object()
+        || data["account"]["anonimous"].as_bool() == Some(true)
+        || !data["profile"].is_object()
+    {
+        return Ok(None);
+    }
+    let profile = read_profile_snapshot(body).filter(|profile| {
+        data["profile"]["userId"].as_i64() == Some(profile.user_id)
+            && profile.user_id > 0
+            && profile.nickname.is_some()
+    });
+    Ok(profile)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::application::{AppOptions, AppRuntime};
+
+    #[test]
+    fn user_level_is_displayed_only_on_a_valid_provider_response() {
+        assert_eq!(
+            read_user_level(&serde_json::json!({"code":200,"data":{"level":0}})),
+            Some(0)
+        );
+        assert_eq!(
+            read_user_level(&serde_json::json!({"code":200,"data":{"level":8}})),
+            Some(8)
+        );
+        assert_eq!(
+            read_user_level(&serde_json::json!({"code":200,"data":{}})),
+            None
+        );
+        assert_eq!(
+            read_user_level(&serde_json::json!({"code":301,"data":{"level":8}})),
+            None
+        );
+    }
+
+    #[test]
+    fn login_status_requires_an_authenticated_profile() {
+        let account = serde_json::json!({"id": 42});
+        let profile = serde_json::json!({"userId": 42, "nickname": "Test account"});
+        let signed_in = serde_json::json!({
+            "data": {"code": "200", "account": account, "profile": profile}
+        });
+        assert_eq!(
+            authenticated_profile(&signed_in).unwrap().unwrap().user_id,
+            42
+        );
+        let guest = serde_json::json!({
+            "code": 200, "account": {"id": 42, "anonimous": true}, "profile": profile
+        });
+        assert!(authenticated_profile(&guest).unwrap().is_none());
+        let signed_out = serde_json::json!({"code": 200, "account": account, "profile": null});
+        assert!(authenticated_profile(&signed_out).unwrap().is_none());
+        assert!(authenticated_profile(&serde_json::json!({"code": 200})).is_err());
+        assert!(validate_cookie("MUSIC_A=guest").is_err());
+        assert!(validate_cookie("MUSIC_U=token==").is_ok());
+    }
 
     #[test]
     fn cancelled_login_drops_verification_and_does_not_save_credentials() {

@@ -10,6 +10,13 @@ use gpui_kit::{
 };
 
 impl AccountView {
+    pub(super) fn vip_badge() -> Img {
+        img("ncm-vip.png")
+            .w(px(95. / 3.))
+            .h(px(16.))
+            .flex_shrink_0()
+    }
+
     pub fn trigger(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = crate::theme::colors(cx);
         let Some(account) = data::active(&self.accounts) else {
@@ -87,6 +94,9 @@ impl AccountView {
                                 .unwrap_or_else(|| account.user_id.to_string()),
                         )),
                 )
+                .when(account.vip_type.is_some_and(|vip| vip > 0), |el| {
+                    el.child(Self::vip_badge())
+                })
                 .child(
                     svg()
                         .path(Icon::ChevronDown.path())

@@ -26,6 +26,21 @@ impl AccountView {
                     .flex_col()
                     .items_center()
                     .gap(p.unit(8.))
+                    .when(cfg!(windows), |row| {
+                        #[cfg(windows)]
+                        let row = row.child(
+                            ActionButton::labeled(
+                                "login-web",
+                                crate::tr!("account.web_login"),
+                                32.,
+                            )
+                            .scaled(p.scale)
+                            .fill(0.)
+                            .hover_fill(0.08)
+                            .on_click(cx.listener(|this, _, _, cx| this.start_web_login(cx))),
+                        );
+                        row
+                    })
                     .child(
                         svg()
                             .path(Icon::Sumi.path())
@@ -79,7 +94,7 @@ impl AccountView {
                                 )
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if !this.busy && this.key.is_none() {
+                                if !this.busy && !this.web_login_open() && this.key.is_none() {
                                     this.request(data::Job::Create, cx);
                                 }
                             })),

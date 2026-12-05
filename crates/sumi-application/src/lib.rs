@@ -6,6 +6,7 @@ pub mod application;
 pub(crate) mod atomic_file;
 pub mod audio_settings;
 pub mod config;
+pub mod credential_protection;
 pub mod cue_sheet;
 pub mod diagnostics;
 pub mod download;

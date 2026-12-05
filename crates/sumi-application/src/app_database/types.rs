@@ -529,6 +529,8 @@ pub struct QueueOnlineIdentity {
     pub track_id: crate::TrackId,
     pub user_id: Option<u64>,
     pub metadata: crate::track_metadata::ProviderTrackMetadata,
+    #[serde(default)]
+    pub display: crate::application::catalog::TrackDisplay,
 }
 
 impl QueueEntrySource {
@@ -606,6 +608,7 @@ pub struct OnlineQueueTrack {
     pub track_id: crate::TrackId,
     pub user_id: Option<u64>,
     pub provider_metadata: crate::track_metadata::ProviderTrackMetadata,
+    pub display: crate::application::catalog::TrackDisplay,
     pub title: String,
     pub artist: String,
     pub album: String,

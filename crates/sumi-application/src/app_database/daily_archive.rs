@@ -36,15 +36,15 @@ impl AppDatabase {
                 |row| row.get(0),
             )
             .map_err(|source| DbError::sqlite("read daily recommendation day", source))?;
-        conn.execute(
-            "DELETE FROM ncm_daily_archive WHERE day < date(?1, '-13 days')",
-            [&today],
-        )
-        .map_err(|source| DbError::sqlite("prune daily recommendation archives", source))?;
-        let mut statement = conn.prepare(
-            "SELECT day FROM ncm_daily_archive WHERE user_id=?1 AND day<=?2 ORDER BY day DESC LIMIT 14",
-        )
-        .map_err(|source| DbError::sqlite("prepare daily recommendation archive list", source))?;
+        let mut statement = conn
+            .prepare(
+                "SELECT day FROM ncm_daily_archive
+             WHERE user_id=?1 AND day BETWEEN date(?2, '-13 days') AND ?2
+             ORDER BY day DESC LIMIT 14",
+            )
+            .map_err(|source| {
+                DbError::sqlite("prepare daily recommendation archive list", source)
+            })?;
         let days = statement
             .query_map(params![user, today], |row| row.get::<_, String>(0))
             .map_err(|source| DbError::sqlite("query daily recommendation archive list", source))?
@@ -81,22 +81,41 @@ impl AppDatabase {
         if tracks.len() > MAX_DAILY_ARCHIVE_BYTES {
             return Err(DailyArchiveError::PayloadTooLarge);
         }
-        let conn = self.connection("saving daily recommendation archive")?;
+        let mut writer = self.connection("saving daily recommendation archive")?;
+        let conn = writer
+            .transaction()
+            .map_err(|source| DbError::sqlite("begin daily recommendation archive save", source))?;
         conn.execute(
             "INSERT INTO ncm_daily_archive(user_id, day, tracks_json) VALUES (?1,?2,?3)
              ON CONFLICT(user_id,day) DO UPDATE SET tracks_json=excluded.tracks_json",
             params![user, day, tracks],
         )
         .map_err(|source| DbError::sqlite("save daily recommendation archive", source))?;
+        prune(&conn, day)?;
+        conn.commit().map_err(|source| {
+            DbError::sqlite("commit daily recommendation archive save", source)
+        })?;
         Ok(())
     }
 
     pub(crate) fn prune_daily_archive(&self) -> DbResult<()> {
         let conn = self.connection("pruning daily recommendation archives")?;
-        conn.execute("DELETE FROM ncm_daily_archive WHERE day < date('now','localtime','-6 hours','-13 days')", [])
-            .map_err(|source| DbError::sqlite("prune daily recommendation archives", source))?;
-        Ok(())
+        let day: String = conn
+            .query_row("SELECT date('now', 'localtime', '-6 hours')", [], |row| {
+                row.get(0)
+            })
+            .map_err(|source| DbError::sqlite("read daily recommendation day", source))?;
+        prune(&conn, &day)
     }
+}
+
+fn prune(conn: &rusqlite::Connection, today: &str) -> DbResult<()> {
+    conn.execute(
+        "DELETE FROM ncm_daily_archive WHERE day < date(?1, '-13 days')",
+        [today],
+    )
+    .map_err(|source| DbError::sqlite("prune daily recommendation archives", source))?;
+    Ok(())
 }
 
 #[cfg(test)]

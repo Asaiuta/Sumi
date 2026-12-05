@@ -25,7 +25,7 @@ impl AccountView {
         self.popup_restore.capture(window, cx);
         self.popup_open = true;
         window.focus(&self.popup_focus, cx);
-        self.request(data::Job::Summary(user), cx);
+        self.request(data::Job::Summary((user, self.revision())), cx);
     }
     fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.popup_open = false;
@@ -66,6 +66,10 @@ impl AccountView {
     ) -> impl IntoElement {
         let colors = crate::theme::colors(cx);
         let account = data::active(&self.accounts);
+        let level = account.and_then(|account| account.level);
+        let vip = account
+            .and_then(|account| account.vip_type)
+            .is_some_and(|vip| vip > 0);
         let name = account.and_then(|a| a.nickname.clone()).unwrap_or_default();
         let image = account
             .and_then(|a| a.avatar_url.as_ref())
@@ -125,6 +129,30 @@ impl AccountView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(label(name)),
             )
+            .when(level.is_some() || vip, |panel| {
+                use crate::theme::tokens::{WARNING, WARNING_INK};
+                panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .when_some(level, |badges, level| {
+                            badges.child(
+                                div()
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .rounded_full()
+                                    .bg(tint(WARNING, 0.15))
+                                    .text_color(rgb(WARNING_INK))
+                                    .text_size(px(10.))
+                                    .line_height(px(10.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(label(format!("Lv.{level}"))),
+                            )
+                        })
+                        .when(vip, |badges| badges.child(Self::vip_badge())),
+                )
+            })
             .child(divider())
             .child(
                 div().w_full().flex().items_stretch().gap(px(4.)).children(

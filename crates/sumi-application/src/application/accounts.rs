@@ -9,7 +9,7 @@ use std::{
     sync::{atomic::Ordering, Arc},
     time::Duration,
 };
-use sumi_ncm_api::{NcmApiClient, NcmQuery};
+use sumi_ncm_api::{merge_login_cookie, NcmApiClient, NcmQuery};
 
 // Credentials remain internal even for clients which never serialize the DTO.
 #[derive(Clone, Debug, Serialize)]
@@ -77,7 +77,7 @@ pub struct AccountService(AppServices);
 #[derive(Clone, Copy)]
 enum RemoteAction {
     Select(i64),
-    Refresh,
+    Refresh { renew: bool },
     Logout,
     SignIn,
 }
@@ -85,6 +85,9 @@ enum RemoteAction {
 #[derive(Default)]
 struct RemoteUpdate {
     profile: Option<NcmProfileSnapshot>,
+    cookie: Option<String>,
+    expired: bool,
+    renewal_attempted: bool,
     signed_in: bool,
 }
 
@@ -159,7 +162,7 @@ impl AccountService {
     }
 
     pub fn refresh(&self) -> Result<Ticket<AccountSnapshot>, AppError> {
-        self.start_with(RemoteAction::Refresh, request_update)
+        self.start_with(RemoteAction::Refresh { renew: false }, request_update)
     }
 
     pub fn logout(&self) -> Result<Ticket<AccountSnapshot>, AppError> {
@@ -206,16 +209,13 @@ impl AccountService {
                     Some(account)
                 }
                 RemoteAction::Logout => {
-                    guard_pending_foreign_online_entry(&prepare, None)?;
                     let account = prepare
                         .app_db
                         .active_ncm_account()
                         .map_err(AppError::from)?;
-                    prepare
-                        .app_db
-                        .clear_active_ncm_account()
-                        .map_err(AppError::from)?;
-                    identity_changed(&prepare)?;
+                    if let Some(account) = &account {
+                        expire_session(&prepare, account.user_id, &account.cookie)?;
+                    }
                     account
                 }
                 _ => prepare
@@ -229,7 +229,16 @@ impl AccountService {
             })
         }, move |prepared| async move {
             let prepared = prepared?.result().await?;
-            let account_id = prepared.account.as_ref().map(|account| account.user_id);
+            let identity = prepared.account.as_ref().map(|account| (account.user_id, account.cookie.clone()));
+            let action = if matches!(action, RemoteAction::Refresh { .. }) && identity.is_some() {
+                let last_attempt = owned.online.account_renewal.lock();
+                let renew = last_attempt.is_none_or(|(revision, at)| {
+                    revision != prepared.revision || at.elapsed() >= Duration::from_secs(24 * 60 * 60)
+                });
+                RemoteAction::Refresh { renew }
+            } else {
+                action
+            };
             let update = tokio::select! {
                 biased;
                 _ = owned.closing.cancelled() => return Err(AppError::Cancelled),
@@ -243,7 +252,27 @@ impl AccountService {
                 if commit.online.account_revision.load(Ordering::Acquire) != prepared.revision {
                     return Err(AppError::Conflict("NCM account changed while request was running".into()));
                 }
+                let account_id = identity.as_ref().map(|(id, _)| *id);
                 let mut changed = false;
+                if let Some((user_id, current)) = &identity {
+                    if update.expired {
+                        expire_session(&commit, *user_id, current)?;
+                        return snapshot(&commit);
+                    }
+                    if update.profile.is_some()
+                        && !commit.app_db.active_ncm_account()?.is_some_and(|account| {
+                            account.user_id == *user_id && account.cookie == *current
+                        })
+                    {
+                        return Err(AppError::Conflict("NCM credential changed while checking the session".into()));
+                    }
+                    if let Some(cookie) = update.cookie.as_deref().filter(|cookie| *cookie != current) {
+                        changed |= commit.app_db.update_active_ncm_cookie(*user_id, current, Some(cookie))?;
+                    }
+                }
+                if update.renewal_attempted {
+                    *commit.online.account_renewal.lock() = Some((prepared.revision, std::time::Instant::now()));
+                }
                 if let Some(profile) = update.profile {
                     if Some(profile.user_id) != account_id {
                         return Err(AppError::Conflict("NCM profile belongs to another account".into()));
@@ -263,6 +292,25 @@ impl AccountService {
             }).await?.result().await
         })
     }
+}
+
+pub(super) fn expire_session(
+    state: &Arc<AppState>,
+    user_id: i64,
+    cookie: &str,
+) -> Result<(), AppError> {
+    let active = state.app_db.active_ncm_account()?;
+    if !active.is_some_and(|account| account.user_id == user_id && account.cookie == cookie) {
+        return Ok(());
+    }
+    guard_pending_foreign_online_entry(state, None)?;
+    if state
+        .app_db
+        .update_active_ncm_cookie(user_id, cookie, None)?
+    {
+        identity_changed(state)?;
+    }
+    Ok(())
 }
 
 fn snapshot(state: &Arc<AppState>) -> Result<AccountSnapshot, AppError> {
@@ -347,7 +395,13 @@ async fn request_update(
         return Ok(RemoteUpdate::default());
     };
     if account.cookie.trim().is_empty() {
-        return Ok(RemoteUpdate::default());
+        return Ok(RemoteUpdate {
+            expired: matches!(
+                action,
+                RemoteAction::Refresh { .. } | RemoteAction::Select(_)
+            ),
+            ..Default::default()
+        });
     }
     let query = NcmQuery::new().cookie(account.cookie.trim());
     match action {
@@ -367,24 +421,38 @@ async fn request_update(
                 ..Default::default()
             })
         }
-        RemoteAction::Refresh | RemoteAction::Select(_) => {
-            if matches!(action, RemoteAction::Refresh) {
-                if let Err(error) = client.login_refresh(&query).await {
-                    log::warn!("NCM refresh failed for user {}: {error}", account.user_id);
-                }
+        RemoteAction::Refresh { .. } | RemoteAction::Select(_) => {
+            let Some(profile) = login::session_profile(&client, &query).await? else {
+                return Ok(RemoteUpdate {
+                    expired: true,
+                    ..Default::default()
+                });
+            };
+            if profile.user_id != account.user_id {
+                return Ok(RemoteUpdate {
+                    expired: true,
+                    ..Default::default()
+                });
             }
-            let profile = match client.user_account(&query).await {
-                Ok(response) => read_profile_snapshot(&response.body),
-                Err(error) => {
-                    log::warn!(
-                        "NCM profile refresh failed for user {}: {error}",
-                        account.user_id
-                    );
-                    None
+            let renewal_attempted = matches!(action, RemoteAction::Refresh { renew: true });
+            let cookie = if renewal_attempted {
+                match client.login_refresh(&query).await {
+                    Ok(response) if login::read_code(&response.body["code"]) == Some(200) => {
+                        merge_login_cookie(&account.cookie, &response.cookie)
+                    }
+                    Ok(_) => None,
+                    Err(error) => {
+                        log::debug!("NCM session renewal failed: {error}");
+                        None
+                    }
                 }
+            } else {
+                None
             };
             Ok(RemoteUpdate {
-                profile,
+                profile: Some(profile),
+                cookie,
+                renewal_attempted,
                 ..Default::default()
             })
         }
@@ -553,19 +621,22 @@ mod tests {
         let (entered, started) = std::sync::mpsc::channel();
         let (release, wait) = tokio::sync::oneshot::channel();
         let pending = accounts
-            .start_with(RemoteAction::Refresh, move |_, account, _| async move {
-                assert_eq!(account.unwrap().cookie, "old-local-fixture");
-                entered.send(()).unwrap();
-                wait.await.unwrap();
-                Ok(RemoteUpdate {
-                    profile: Some(NcmProfileSnapshot {
-                        user_id: 42,
-                        nickname: Some("stale".into()),
+            .start_with(
+                RemoteAction::Refresh { renew: false },
+                move |_, account, _| async move {
+                    assert_eq!(account.unwrap().cookie, "old-local-fixture");
+                    entered.send(()).unwrap();
+                    wait.await.unwrap();
+                    Ok(RemoteUpdate {
+                        profile: Some(NcmProfileSnapshot {
+                            user_id: 42,
+                            nickname: Some("stale".into()),
+                            ..Default::default()
+                        }),
                         ..Default::default()
-                    }),
-                    ..Default::default()
-                })
-            })
+                    })
+                },
+            )
             .unwrap();
         started.recv_timeout(Duration::from_secs(2)).unwrap();
         accounts
@@ -586,6 +657,68 @@ mod tests {
             .contains("local-fixture"));
         owner.shutdown().unwrap();
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn renewal_keeps_identity_and_an_old_failure_cannot_clear_the_new_cookie() {
+        let dir =
+            std::env::temp_dir().join(format!("sumi-account-renew-{}", rand::random::<u64>()));
+        let (owner, services) = AppRuntime::start(AppOptions::in_directory(&dir)).unwrap();
+        let accounts = services.accounts();
+        let revision = accounts
+            .save(input(42, "MUSIC_U=old"))
+            .unwrap()
+            .blocking_result()
+            .unwrap()
+            .revision;
+        let renewed = accounts
+            .start_with(
+                RemoteAction::Refresh { renew: false },
+                |_, _, action| async move {
+                    assert!(matches!(action, RemoteAction::Refresh { renew: true }));
+                    Ok(RemoteUpdate {
+                        cookie: Some("MUSIC_U=new".into()),
+                        renewal_attempted: true,
+                        ..Default::default()
+                    })
+                },
+            )
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        assert_eq!(renewed.revision, revision);
+        let snapshot = accounts
+            .submit(|state| {
+                expire_session(state, 42, "MUSIC_U=old")?;
+                assert_eq!(
+                    state.app_db.active_ncm_cookie()?.as_deref(),
+                    Some("MUSIC_U=new")
+                );
+                snapshot(state)
+            })
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        assert_eq!(snapshot.active_user_id, Some(42));
+        let expired = accounts
+            .start_with(
+                RemoteAction::Refresh { renew: false },
+                |_, _, action| async move {
+                    assert!(matches!(action, RemoteAction::Refresh { renew: false }));
+                    Ok(RemoteUpdate {
+                        expired: true,
+                        ..Default::default()
+                    })
+                },
+            )
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        assert!(expired.revision > revision);
+        assert_eq!(expired.active_user_id, None);
+        assert!(!expired.accounts[0].has_cookie);
+        owner.shutdown().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

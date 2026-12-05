@@ -546,7 +546,7 @@ fn eapi_header_fields(cookies: &HashMap<String, String>) -> Map<String, Value> {
     fields
 }
 
-fn parse_cookie(cookie: &str) -> HashMap<String, String> {
+pub(crate) fn parse_cookie(cookie: &str) -> HashMap<String, String> {
     cookie
         .split(';')
         .filter_map(|part| part.trim().split_once('='))

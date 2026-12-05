@@ -32,3 +32,16 @@ pub enum NcmApiError {
     #[error("NCM returned a response that is not a JSON object")]
     InvalidResponse,
 }
+
+impl NcmApiError {
+    /// NetEase's explicit login-required response.
+    pub fn is_session_expired(&self) -> bool {
+        matches!(
+            self,
+            Self::Api {
+                api_code: Some(301),
+                ..
+            }
+        )
+    }
+}
