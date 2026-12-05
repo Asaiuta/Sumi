@@ -96,16 +96,21 @@ pwsh -NoProfile -File apps/desktop-gpui/scripts/run.ps1
 
 ## 致谢
 
-- [SPlayer](https://github.com/SPlayer-Dev/SPlayer) —— 项目设计与音乐播放器体验参考
-- [SPlayer-Next](https://github.com/SPlayer-Dev/SPlayer-Next) —— 当前界面与交互体验参考
+- [SPlayer](https://github.com/SPlayer-Dev/SPlayer) / [SPlayer-Next](https://github.com/SPlayer-Dev/SPlayer-Next) —— 项目设计、音乐播放器体验与当前界面交互的参考
 - [GPUI](https://www.gpui.rs/) —— 原生 GPU 加速桌面界面框架
 - [NeteaseCloudMusicApi](https://github.com/neteasecloudmusicapienhanced/api-enhanced) —— 网易云音乐 API 参考
 - [applemusic-like-lyrics](https://github.com/Steve-xmh/applemusic-like-lyrics) —— Apple Music 风格歌词显示参考
 
 ## 开源许可
 
-Sumi 遵循 [GNU Affero General Public License v3.0（AGPL-3.0）](https://www.gnu.org/licenses/agpl-3.0.html)，与 SPlayer 的开源许可保持一致。使用、修改和分发本项目时，请遵守 [LICENSE](LICENSE) 中的许可条款。
+Sumi 以 [GNU Affero General Public License v3.0（AGPL-3.0）](https://www.gnu.org/licenses/agpl-3.0.html) 发布。界面设计源自 [SPlayer](https://github.com/SPlayer-Dev/SPlayer)，同样遵循 AGPL-3.0，许可副本见 `apps/desktop-gpui/assets/licenses/SPlayer-Next-AGPL-3.0.txt`。
+
+- **修改与分发**：分发修改后的作品时须同样以 AGPL-3.0 授权，并提供完整的对应源代码。
+- **派生作品**：整体仍受 AGPL-3.0 约束，须保留本项目的许可与版权声明。
+- **署名**：须保留 Sumi 与 SPlayer 原作者及版权信息；可添加自己的署名，但不得移除或篡改原始声明。
+- **商业使用**：分发或通过网络提供服务时，须按 AGPL-3.0 提供完整的对应源代码。本项目涉及第三方音乐服务，商业使用请自行评估法律风险。
+- **免责**：本软件按「现状」提供，不附带任何形式的担保，详见 AGPL-3.0 第 15–17 条。
 
 ## 免责声明
 
-在线音乐功能依赖第三方服务。使用时请遵守相关服务协议及所在地法律法规。本项目按现状提供，不保证软件或第三方服务持续可用。
+本项目仅供个人学习与研究使用，禁止用于商业及非法用途。部分功能依赖第三方 API，使用者须自行确保其使用符合相关法律法规及服务协议。对于因使用本项目而产生的任何直接或间接后果，作者不承担任何责任。
