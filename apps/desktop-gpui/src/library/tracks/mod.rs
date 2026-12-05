@@ -7,7 +7,6 @@ use crate::{
     modal::FocusRestore,
     navigation::{Navigate, Route},
     service_adapter::{Client, Command, state::Snapshot},
-    theme::*,
 };
 use gpui_kit::{component::input::InputState, prelude::FluentBuilder, *};
 use std::sync::Arc;
@@ -18,6 +17,7 @@ pub(super) enum Event {
     ReloadPlaylist,
     ManageRoots,
     CollapseDetail(bool),
+    AvailabilityChanged,
 }
 
 pub(super) struct Tracks {
@@ -56,10 +56,14 @@ impl Tracks {
             &track_filter,
             |this, filter, _: &crate::track_filter::Changed, cx| {
                 if this.active {
+                    let was_empty = this.is_empty();
                     this.visible = filter.read(cx).visible.clone();
                     this.album_layout = filter.read(cx).album.clone();
                     this.summarize_selection();
                     this.update_current_row();
+                    if was_empty != this.is_empty() {
+                        cx.emit(Event::AvailabilityChanged);
+                    }
                     cx.notify();
                 }
             },
@@ -177,13 +181,21 @@ impl Tracks {
         cx.notify();
     }
 
-    pub fn sync_snapshot(&mut self, snapshot: Arc<Snapshot>, cx: &mut Context<Self>) {
+    pub fn sync_snapshot(
+        &mut self,
+        snapshot: Arc<Snapshot>,
+        rows_changed: bool,
+        cx: &mut Context<Self>,
+    ) {
         let changed = self.snapshot.playback.media_id != snapshot.playback.media_id;
         self.snapshot = snapshot;
+        let previous = self.current_row;
         if changed {
             self.update_current_row();
         }
-        cx.notify();
+        if rows_changed || previous != self.current_row {
+            cx.notify();
+        }
     }
 
     fn update_current_row(&mut self) {
@@ -396,10 +408,10 @@ impl Tracks {
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     if this.selection.active {
                         this.selection.toggle_visible(key);
+                        cx.notify();
                     } else if event.click_count() == 2 {
                         this.play(index);
                     }
-                    cx.notify();
                 })),
                 index,
                 cx,
@@ -540,24 +552,9 @@ impl Tracks {
                     )
                 })
                 .child(
-                    div()
-                        .id("playlist-drop-surface")
-                        .on_drag_move(cx.listener(
-                            |this, event: &DragMoveEvent<drag::Drag>, _, cx| {
-                                this.drag_move(event, cx)
-                            },
-                        ))
-                        .on_drop(
-                            cx.listener(|this, event: &drag::Drag, _, cx| {
-                                this.drop_track(event, cx)
-                            }),
-                        )
-                        .capture_any_mouse_up(cx.listener(|this, _, _, _| this.drag.auto.stop()))
-                        .flex_1()
-                        .min_h_0()
-                        .relative()
-                        .pr(px(6.))
-                        .child(
+                    self.scroll
+                        .scroll_surface(
+                            "library-scrollbar",
                             self.scroll
                                 .render("library-list", cx, move |this, row, window, cx| {
                                     if row == count {
@@ -570,9 +567,21 @@ impl Tracks {
                                         this.album_layout.wrap(row, track, cx)
                                     }
                                 })
-                                .h_full()
                                 .min_h_0(),
+                            cx,
                         )
+                        .id("playlist-drop-surface")
+                        .on_drag_move(cx.listener(
+                            |this, event: &DragMoveEvent<drag::Drag>, _, cx| {
+                                this.drag_move(event, cx)
+                            },
+                        ))
+                        .on_drop(
+                            cx.listener(|this, event: &drag::Drag, _, cx| {
+                                this.drop_track(event, cx)
+                            }),
+                        )
+                        .capture_any_mouse_up(cx.listener(|this, _, _, _| this.drag.auto.stop()))
                         .when_some(drop_top, |el, top| {
                             el.child(
                                 div()
@@ -584,11 +593,6 @@ impl Tracks {
                                     .bg(rgb(crate::theme::colors(cx).accent)),
                             )
                         })
-                        .child(crate::controls::scrollbar(
-                            "library-scrollbar",
-                            &self.scroll.handle,
-                            crate::theme::colors(cx).ink,
-                        ))
                         .when(self.visible.is_empty(), |el| {
                             el.child(
                                 div()
@@ -601,34 +605,17 @@ impl Tracks {
                                     .child(crate::tr!("library.no_data")),
                             )
                         })
-                        .when(self.current_row.is_some() && !self.selection.active, |el| {
-                            el.child(
-                                div().absolute().right(px(26.)).bottom(px(20.)).child(
-                                    circle(
-                                        "library-locate",
-                                        "assets.locate_current_track",
-                                        Icon::Locate,
-                                        40.,
-                                        crate::theme::colors(cx).accent,
-                                    )
-                                    .glyph(20.)
-                                    .bg(rgb(crate::theme::colors(cx).panel))
-                                    .border_1()
-                                    .border_color(tint(crate::theme::colors(cx).accent, 0.3))
-                                    .shadow_lg()
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            if let Some(index) = this.current_row {
-                                                this.scroll
-                                                    .handle
-                                                    .scroll_to_item(index, ScrollStrategy::Center);
-                                                cx.notify();
-                                            }
-                                        },
-                                    )),
-                                ),
-                            )
-                        }),
+                        .when_some(
+                            self.current_row.filter(|_| !self.selection.active),
+                            |el, row| {
+                                el.child(crate::paged_list::locate_button(
+                                    "library-locate",
+                                    &self.scroll.handle,
+                                    row,
+                                    cx,
+                                ))
+                            },
+                        ),
                 )
             })
     }

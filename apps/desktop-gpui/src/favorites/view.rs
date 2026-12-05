@@ -109,11 +109,22 @@ impl Render for FavoritesView {
             window,
             cx,
         );
+        let frame_epoch = self.shared_anchors.frame_epoch();
         let page = div()
             .size_full()
             .min_h_0()
             .flex()
             .flex_col()
+            .child(
+                canvas(
+                    move |_, _, _| {
+                        frame_epoch.advance();
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(self.heading(opacity.value, cx));
         if self.items.is_empty() {
             return page.child(self.empty(cx).opacity(opacity.value));
@@ -180,6 +191,9 @@ impl Render for FavoritesView {
                             .children(this.items.iter().skip(row * columns).take(columns).map(
                                 |collection| {
                                     let route = DetailRoute::from_collection(collection);
+                                    let key =
+                                        crate::shared_cover::key_for_catalog_collection(collection);
+                                    let anchor = this.shared_anchor(&key);
                                     crate::cover_card::CoverCard {
                                         id: ("favorite-cover", collection_key(collection)).into(),
                                         title: collection.title.clone(),
@@ -206,7 +220,7 @@ impl Render for FavoritesView {
                                         artist,
                                         edge,
                                     }
-                                    .render(window, cx)
+                                    .render_shared(anchor, window, cx)
                                     .on_click(cx.listener(
                                         move |_, _, _, cx| {
                                             if let Some(route) = route {

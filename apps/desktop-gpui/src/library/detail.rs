@@ -35,7 +35,7 @@ impl LibraryView {
                 a0 = timestamp(collection.map_or(0., |c| c.duration))
             ),
         ));
-        crate::detail_header::DetailHeader {
+        let header = crate::detail_header::DetailHeader {
             title,
             artist,
             image: collection.and_then(|item| self.client.covers.get(&item.cover_id, 160., window)),
@@ -51,9 +51,9 @@ impl LibraryView {
             metadata: crate::detail_header::metadata(fields, cx).into_any_element(),
             badges: None,
             actions: self.actions(window, cx).into_any_element(),
-        }
-        .render(window, cx)
-        .when(artist, |el| {
+        };
+        let header = header.render_shared(self.shared_cover_anchor.clone(), window, cx);
+        header.when(artist, |el| {
             let view = cx.entity().downgrade();
             el.child(
                 crate::controls::BarTabs::new(

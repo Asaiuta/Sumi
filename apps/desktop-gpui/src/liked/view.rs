@@ -280,7 +280,7 @@ impl LikedView {
         } else if self.online && self.user.is_none() {
             crate::tr!("liked.sign_in_to_view_your_online_liked_songs")
         } else if self.loading || (!self.online && !self.likes.ready) {
-            crate::tr!("cloud.loading")
+            return crate::surface::loading(crate::tr!("cloud.loading"), cx);
         } else if self.online {
             crate::tr!("liked.no_liked_online_tracks_yet")
         } else {
@@ -363,6 +363,7 @@ impl LikedView {
 }
 impl Render for LikedView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::render_probe::record(crate::render_probe::LIKED);
         let count = self.visible.len();
         let current_song = (self.online && count > 0)
             .then_some(self.snapshot.playback.track_id)
@@ -391,23 +392,14 @@ impl Render for LikedView {
             )
         })
         .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .relative()
-                .pr(px(6.))
-                .child(
-                    self.scroll
-                        .render("liked-list", cx, move |this, row, window, cx| {
-                            this.list_row(row, count, current_song, window, cx)
-                        })
-                        .h_full(),
-                )
-                .child(crate::controls::scrollbar(
-                    "liked-scrollbar",
-                    &self.scroll.handle,
-                    crate::theme::colors(cx).ink,
-                )),
+            self.scroll.scroll_surface(
+                "liked-scrollbar",
+                self.scroll
+                    .render("liked-list", cx, move |this, row, window, cx| {
+                        this.list_row(row, count, current_song, window, cx)
+                    }),
+                cx,
+            ),
         )
     }
 }

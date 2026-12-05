@@ -24,6 +24,11 @@ struct DailySnapshot {
     data: Arc<DailyRecommendations>,
 }
 
+struct PlaybackAction {
+    _task: Task<()>,
+    play_all: bool,
+}
+
 impl DailySnapshot {
     fn is_current_data(&self, identity: DailyIdentity, data: &Arc<DailyRecommendations>) -> bool {
         self.identity == identity && Arc::ptr_eq(&self.data, data)
@@ -46,12 +51,16 @@ pub struct DailyView {
     loading: bool,
     lane: LatestRequest<DailyRequest>,
     request: Option<Task<()>>,
-    action: Option<Task<()>>,
+    action: Option<PlaybackAction>,
     selection: Selection<sumi_application::TrackId>,
     scroll: PagedList,
+    heading: Entity<view::Heading>,
+    current_row: Option<usize>,
+    likes_revision: u64,
     picker: Option<Entity<crate::playlist_picker::PlaylistPicker>>,
     _account: Subscription,
     _updates: Task<()>,
+    _covers: Task<()>,
     _downloads: Subscription,
 }
 impl EventEmitter<Navigate> for DailyView {}
@@ -79,18 +88,29 @@ impl DailyView {
         });
         let updates = client
             .updates
-            .subscribe(crate::updates::COVERS | crate::updates::TRACK | crate::updates::LIKES);
+            .subscribe(crate::updates::TRACK | crate::updates::LIKES);
         let task = crate::updates::observe(updates, cx, |this, cx| {
-            if this.active {
+            let likes_revision = this.client.online_likes.snapshot().revision;
+            let likes_changed = this.likes_revision != likes_revision;
+            this.likes_revision = likes_revision;
+            if this.active && (this.sync_current_row() || likes_changed && this.has_tracks()) {
                 cx.notify();
             }
         });
+        let covers = client.updates.subscribe(crate::updates::COVERS);
+        let covers = crate::updates::observe(covers, cx, |this, cx| {
+            if this.active && this.has_tracks() {
+                cx.notify();
+            }
+        });
+        let owner = cx.entity().downgrade();
         Self {
             _downloads: cx.observe(&crate::downloads::owner(cx), |this, _, cx| {
-                if this.active {
+                if this.active && this.has_tracks() {
                     cx.notify();
                 }
             }),
+            likes_revision: client.online_likes.snapshot().revision,
             client,
             account,
             identity: DailyIdentity {
@@ -106,10 +126,32 @@ impl DailyView {
             action: None,
             selection: Default::default(),
             scroll: Default::default(),
+            heading: cx.new(|_| view::Heading::new(owner)),
+            current_row: None,
             picker: None,
             _account: subscription,
             _updates: task,
+            _covers: covers,
         }
+    }
+
+    fn has_tracks(&self) -> bool {
+        self.data
+            .as_ref()
+            .is_some_and(|data| !data.tracks.is_empty())
+    }
+
+    fn sync_current_row(&mut self) -> bool {
+        let next = self.data.as_ref().and_then(|data| {
+            let current = self.client.state.snapshot().playback.track_id?;
+            data.tracks.iter().position(|track| track.id == current)
+        });
+        std::mem::replace(&mut self.current_row, next) != next
+    }
+
+    fn notify_heading(&self, cx: &mut Context<Self>) {
+        self.heading.update(cx, |_, cx| cx.notify());
+        cx.notify();
     }
     pub fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.active == active {
@@ -125,6 +167,7 @@ impl DailyView {
             self.lane.invalidate();
             self.loading = false;
             self.data = None;
+            self.current_row = None;
             self.selection.exit();
         }
     }
@@ -138,13 +181,14 @@ impl DailyView {
             self.identity = identity;
             self.lane.invalidate();
             self.data = None;
+            self.current_row = None;
             self.error = None;
             self.loading = false;
             self.selection.exit();
             if self.active {
                 self.load(None, false, cx);
             }
-            cx.notify();
+            self.notify_heading(cx);
         }
     }
     fn load(&mut self, day: Option<String>, refresh: bool, cx: &mut Context<Self>) {
@@ -161,7 +205,7 @@ impl DailyView {
         self.error = None;
         self.selection.exit();
         self.pump(cx);
-        cx.notify();
+        self.notify_heading(cx);
     }
     fn pump(&mut self, cx: &mut Context<Self>) {
         if !self.active {
@@ -184,12 +228,13 @@ impl DailyView {
                     match result {
                         Ok(data) => {
                             this.data = Some(Arc::new(data));
+                            this.sync_current_row();
                             this.error = None;
                             this.scroll.reset();
                         }
                         Err(error) => this.error = Some(crate::i18n::error(&error)),
                     }
-                    cx.notify();
+                    this.notify_heading(cx);
                 }
                 this.pump(cx);
             });
@@ -226,7 +271,18 @@ impl DailyView {
             .filter(|track| !selected || self.selection.contains(track.id))
             .cloned()
             .collect();
-        self.submit(tracks, action, cx);
+        self.submit(tracks, action, false, cx);
+    }
+
+    fn play_all(&mut self, cx: &mut Context<Self>) {
+        if let Some(data) = &self.data {
+            self.submit(
+                data.tracks.clone(),
+                crate::online_playback::QueueAction::Play(0),
+                true,
+                cx,
+            );
+        }
     }
     fn play_row(
         &mut self,
@@ -240,13 +296,14 @@ impl DailyView {
             return;
         }
         let tracks = scope.select(row, data.tracks.len(), |index| data.tracks[index].clone());
-        self.submit(tracks, scope.action(row), cx);
+        self.submit(tracks, scope.action(row), false, cx);
     }
 
     fn submit(
         &mut self,
         tracks: Vec<sumi_application::application::catalog::CatalogTrack>,
         action: sumi_application::application::queue::QueueAction,
+        play_all: bool,
         cx: &mut Context<Self>,
     ) {
         if self.action.is_some() {
@@ -263,7 +320,8 @@ impl DailyView {
         }
         let client = self.client.clone();
         let revision = snapshot.identity.revision;
-        self.action = crate::online_playback::queue_task(
+        let selection_epoch = self.selection.active.then_some(self.selection.epoch);
+        let task = crate::online_playback::queue_task(
             client,
             tracks,
             Some((Some(user), revision)),
@@ -273,14 +331,33 @@ impl DailyView {
                 this.action = None;
                 if snapshot.is_current(this) {
                     match result {
-                        Ok(Some(())) => this.selection.exit(),
+                        Ok(Some(())) => {
+                            if let Some(epoch) = selection_epoch {
+                                this.selection.complete(epoch);
+                            }
+                        }
                         Ok(None) => {}
                         Err(e) => crate::feedback::show(crate::i18n::error(&e), true, cx),
                     }
                 }
-                cx.notify();
+                if this.active {
+                    if play_all {
+                        this.notify_heading(cx);
+                    } else if selection_epoch.is_some() || this.selection.active {
+                        cx.notify();
+                    }
+                }
             },
         );
+        self.action = task.map(|task| PlaybackAction {
+            _task: task,
+            play_all,
+        });
+        if play_all {
+            self.notify_heading(cx);
+        } else if self.selection.active {
+            cx.notify();
+        }
     }
     fn batch_action(
         &mut self,

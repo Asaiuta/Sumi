@@ -30,6 +30,10 @@ pub struct LibraryView {
     playlist_editor: Entity<crate::playlists::editor::PlaylistEditor>,
     roots: Entity<roots::RootManager>,
     detail_collapsed: bool,
+    shared_cover_anchor: crate::shared_cover::Anchor,
+    shared_cover_epoch: crate::shared_cover::FrameEpoch,
+    cover_revision: u64,
+    likes_revision: u64,
     refresh: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
     _updates: Task<()>,
@@ -50,13 +54,13 @@ impl LibraryView {
             cx.subscribe(&tracks, |_, _, event: &Navigate, cx| {
                 cx.emit(Navigate(event.0.clone()))
             }),
-            cx.observe(&tracks, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &tracks,
                 window,
                 |this, _, event: &tracks::Event, window, cx| match event {
                     tracks::Event::ReloadPlaylist => this.load_playlist(cx),
                     tracks::Event::ManageRoots => this.manage_roots(window, cx),
+                    tracks::Event::AvailabilityChanged => cx.notify(),
                     tracks::Event::CollapseDetail(collapsed) => {
                         if this.detail_collapsed != *collapsed {
                             this.detail_collapsed = *collapsed;
@@ -111,7 +115,12 @@ impl LibraryView {
         let playlist_updates = client.updates.subscribe(crate::updates::PLAYLISTS);
         let playlist_updates_task =
             crate::updates::observe(playlist_updates, cx, Self::load_playlist);
+        let shared_cover_epoch = crate::shared_cover::FrameEpoch::default();
+        let shared_cover_anchor =
+            crate::shared_cover::Anchor::with_frame_epoch(shared_cover_epoch.clone());
         let mut this = Self {
+            cover_revision: client.covers.revision(),
+            likes_revision: client.likes.snapshot().revision,
             snapshot: client.state.snapshot(),
             client,
             route: Route::Library,
@@ -123,6 +132,8 @@ impl LibraryView {
             playlist_editor,
             roots,
             detail_collapsed: false,
+            shared_cover_epoch,
+            shared_cover_anchor,
             refresh: None,
             _subscriptions: subscriptions,
             _updates: updates_task,
@@ -134,13 +145,20 @@ impl LibraryView {
 
     fn sync_catalog(&mut self, cx: &mut Context<Self>) {
         let next = self.client.state.snapshot();
-        let changed = !Arc::ptr_eq(&self.snapshot.catalog.library, &next.catalog.library)
+        let catalog_changed = !Arc::ptr_eq(&self.snapshot.catalog.library, &next.catalog.library)
             || !Arc::ptr_eq(
                 &self.snapshot.catalog.collections,
                 &next.catalog.collections,
             );
+        let status_changed = self.snapshot.catalog.status != next.catalog.status;
+        let cover_revision = self.client.covers.revision();
+        let covers_changed = self.cover_revision != cover_revision;
+        self.cover_revision = cover_revision;
+        let likes_revision = self.client.likes.snapshot().revision;
+        let likes_changed = self.likes_revision != likes_revision;
+        self.likes_revision = likes_revision;
         self.snapshot = next;
-        if changed {
+        if catalog_changed {
             if self.route == Route::Folders {
                 self.folders.update(cx, |folders, cx| {
                     folders.synchronize(self.snapshot.catalog.collections.clone(), false, cx)
@@ -148,11 +166,14 @@ impl LibraryView {
             }
             self.project_tracks(cx);
         } else {
+            let rows_changed = status_changed || covers_changed || likes_changed;
             self.tracks.update(cx, |tracks, cx| {
-                tracks.sync_snapshot(self.snapshot.clone(), cx)
+                tracks.sync_snapshot(self.snapshot.clone(), rows_changed, cx)
             });
         }
-        cx.notify();
+        if catalog_changed || status_changed || covers_changed {
+            cx.notify();
+        }
     }
 
     fn project_tracks(&mut self, cx: &mut Context<Self>) {
@@ -196,6 +217,8 @@ impl LibraryView {
             return;
         }
         self.active = false;
+        self.shared_cover_epoch.advance();
+        self.shared_cover_anchor.invalidate();
         self.albums
             .update(cx, |albums, cx| albums.activate(false, cx));
         self.roots.update(cx, |roots, cx| roots.dismiss(cx));
@@ -222,6 +245,7 @@ impl LibraryView {
         if !same_artist {
             self.detail_collapsed = false;
         }
+        self.shared_cover_epoch.advance();
         if matches!(route, Route::ArtistAlbums(_)) {
             self.detail_collapsed = true;
         }
@@ -230,12 +254,27 @@ impl LibraryView {
         self.playlist_source.update(cx, |source, _| source.reset());
         self.tracks
             .update(cx, |tracks, cx| tracks.configure(route.clone(), window, cx));
-        self.albums
-            .update(cx, |view, cx| view.configure(route.clone(), cx));
+        if should_configure_embedded_albums(&route) {
+            self.albums
+                .update(cx, |view, cx| view.configure(route.clone(), cx));
+        }
         if route != Route::Folders {
             self.folders.update(cx, |folders, _| folders.deactivate());
         }
         self.activate(cx);
+    }
+
+    pub fn shared_cover_anchor(&self) -> crate::shared_cover::Anchor {
+        self.shared_cover_anchor.clone()
+    }
+
+    pub fn shared_collection_anchor(
+        &mut self,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) -> crate::shared_cover::Anchor {
+        self.albums
+            .update(cx, |albums, _| albums.shared_anchor(key))
     }
 
     /// Reacquire released data while retaining this route's query and scroll.
@@ -405,7 +444,6 @@ impl LibraryView {
                                 let _ = batch.update(cx, |this, cx| {
                                     this.tracks
                                         .update(cx, |tracks, cx| tracks.enter_selection(cx));
-                                    cx.notify();
                                 });
                             }),
                     );
@@ -472,10 +510,44 @@ impl LibraryView {
             ))
     }
 }
+
+fn should_configure_embedded_albums(route: &Route) -> bool {
+    matches!(route, Route::ArtistAlbums(_))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_configure_embedded_albums;
+    use crate::navigation::Route;
+
+    #[test]
+    fn embedded_albums_are_not_reconfigured_when_leaving_artist_albums() {
+        assert!(!should_configure_embedded_albums(&Route::Album(
+            "Album".into()
+        )));
+        assert!(!should_configure_embedded_albums(&Route::Artist(
+            "Artist".into()
+        )));
+        assert!(should_configure_embedded_albums(&Route::ArtistAlbums(
+            "Artist".into()
+        )));
+    }
+}
 impl Render for LibraryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::render_probe::record(crate::render_probe::LIBRARY);
         let mut page = div().size_full().min_h_0().flex().flex_col();
+        let shared_cover_epoch = self.shared_cover_epoch.clone();
+        page = page.child(
+            canvas(
+                move |_, _, _| {
+                    shared_cover_epoch.advance();
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        );
         if self.route == Route::Folders {
             page = page.child(self.folder_heading(cx)).child(
                 div()

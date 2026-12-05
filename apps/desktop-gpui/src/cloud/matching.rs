@@ -137,10 +137,10 @@ impl CloudView {
             return;
         };
         let app = self.client.services.clone();
-        let user = self.user;
+        let account = self.user.map(|user| (user, self.account_revision));
         let work = cx
             .background_executor()
-            .spawn(async move { candidates(&app, user, &query).await });
+            .spawn(async move { candidates(&app, account, &query).await });
         self.matching.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -254,7 +254,7 @@ impl CloudView {
 
 async fn candidates(
     app: &sumi_application::application::AppServices,
-    user: Option<u64>,
+    account: Option<(u64, u64)>,
     query: &str,
 ) -> std::result::Result<Vec<CatalogTrack>, crate::i18n::Message> {
     if query.is_empty() || query.chars().count() > 256 {
@@ -266,10 +266,10 @@ async fn candidates(
             .ok()
             .filter(|id| *id > 0 && *id <= i64::MAX as u64)
             .ok_or(crate::tm!("cloud.enter_a_valid_netease_track_id"))?;
-        let user = user.ok_or(crate::tm!("cloud.sign_in_to_netease_music_first"))?;
+        let account = account.ok_or(crate::tm!("cloud.sign_in_to_netease_music_first"))?;
         let entries = app
             .ncm_catalog()
-            .account_song_details(user, vec![TrackId::Ncm(id)])
+            .account_song_details(account, vec![TrackId::Ncm(id)])
             .map_err(|error| crate::i18n::error(&error))?
             .result()
             .await

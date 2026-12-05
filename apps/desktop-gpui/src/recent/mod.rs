@@ -5,7 +5,7 @@ use crate::{
     local_catalog::TrackPresentation as _,
     modal::FocusRestore,
     paged_list::PagedList,
-    service_adapter::{Client, Command, state::Snapshot},
+    service_adapter::{Client, Command, state::Playback},
 };
 use data::Track;
 use gpui_kit::{component::input::InputState, *};
@@ -21,7 +21,10 @@ pub struct RecentView {
     filter: Entity<crate::track_filter::TrackFilter>,
     _filter: Subscription,
     current_row: Option<usize>,
-    snapshot: Arc<Snapshot>,
+    playback: Arc<Playback>,
+    cover_revision: u64,
+    likes_revision: u64,
+    online_likes_revision: u64,
     pub(super) input: Entity<InputState>,
     scroll: PagedList,
     error: Option<crate::i18n::Message>,
@@ -36,7 +39,6 @@ pub struct RecentView {
     _input: Subscription,
     _changes: Task<()>,
     _visuals: Task<()>,
-    _downloads: Subscription,
 }
 
 impl RecentView {
@@ -69,18 +71,8 @@ impl RecentView {
         let visuals = client
             .updates
             .subscribe(crate::updates::TRACK | crate::updates::COVERS | crate::updates::LIKES);
-        let visuals_task = crate::updates::observe(visuals, cx, |this, cx| {
-            if this.active {
-                this.read_playback();
-                cx.notify();
-            }
-        });
+        let visuals_task = crate::updates::observe(visuals, cx, Self::sync_rows);
         Self {
-            _downloads: cx.observe(&crate::downloads::owner(cx), |this, _, cx| {
-                if this.active {
-                    cx.notify();
-                }
-            }),
             row_actions: cx.new(|cx| crate::list_actions::ListActions::new(client.clone(), cx)),
             client: client.clone(),
             active: false,
@@ -90,7 +82,10 @@ impl RecentView {
             filter,
             _filter: filter_sub,
             current_row: None,
-            snapshot: client.state.snapshot(),
+            playback: client.state.snapshot().playback.clone(),
+            cover_revision: client.covers.revision(),
+            likes_revision: client.likes.snapshot().revision,
+            online_likes_revision: client.online_likes.snapshot().revision,
             input,
             scroll: PagedList::default(),
             error: None,
@@ -110,19 +105,51 @@ impl RecentView {
     pub fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
         self.active = active;
         if active {
-            self.read_playback();
+            self.sync_rows(cx);
             self.reload(cx);
         }
     }
-    fn read_playback(&mut self) {
-        self.snapshot = self.client.state.snapshot();
-        self.locate_current();
+    fn sync_rows(&mut self, cx: &mut Context<Self>) {
+        if !self.active {
+            return;
+        }
+        let next = self.client.state.snapshot().playback.clone();
+        let playback_changed = (self.playback.track_id != next.track_id
+            || self.playback.media_id != next.media_id
+            || self.playback.file_path != next.file_path)
+            && self.visible.iter().any(|&index| {
+                let track = &self.tracks[index];
+                track.current(&self.playback) != track.current(&next)
+            });
+        self.playback = next;
+        if playback_changed {
+            self.locate_current();
+        }
+        let covers = self.client.covers.revision();
+        let likes = self.client.likes.snapshot().revision;
+        let online_likes = self.client.online_likes.snapshot().revision;
+        let artwork_changed = std::mem::replace(&mut self.cover_revision, covers) != covers;
+        let likes_changed = std::mem::replace(&mut self.likes_revision, likes) != likes;
+        let online_likes_changed =
+            std::mem::replace(&mut self.online_likes_revision, online_likes) != online_likes;
+        let rows_changed = self.visible.iter().any(|&index| {
+            let track = &self.tracks[index];
+            (artwork_changed && track.artwork_key().is_some())
+                || if track.track_id.is_some() {
+                    online_likes_changed
+                } else {
+                    likes_changed && track.media_id.is_some()
+                }
+        });
+        if playback_changed || rows_changed {
+            cx.notify();
+        }
     }
     fn locate_current(&mut self) {
         self.current_row = self
             .visible
             .iter()
-            .position(|&i| self.tracks[i].current(&self.snapshot.playback));
+            .position(|&i| self.tracks[i].current(&self.playback));
     }
     fn filter(&mut self, cx: &mut Context<Self>) {
         let sort = crate::track_sort::preference("history", true, cx);

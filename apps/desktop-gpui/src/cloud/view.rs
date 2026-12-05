@@ -162,11 +162,12 @@ impl CloudView {
         {
             return crate::surface::no_matching_songs(cx);
         }
+        if self.user.is_some() && self.loading && self.error.is_none() {
+            return crate::surface::loading(crate::tr!("cloud.loading"), cx);
+        }
         let message = self.error.clone().unwrap_or_else(|| {
             if self.user.is_none() {
                 crate::tr!("cloud.sign_in_to_view_your_cloud_library")
-            } else if self.loading {
-                crate::tr!("cloud.loading")
             } else {
                 crate::tr!("cloud.your_cloud_library_is_empty")
             }
@@ -300,6 +301,7 @@ impl CloudView {
 
 impl Render for CloudView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::render_probe::record(crate::render_probe::CLOUD);
         self.deletion.restore_pending_focus(window, cx);
         let page = div()
             .size_full()
@@ -315,7 +317,7 @@ impl Render for CloudView {
             return page.child(self.empty(cx));
         }
         let count = self.visible.len();
-        let current_song = self.client.state.snapshot().playback.track_id;
+        let current_song = self.current_song;
         self.scroll
             .sync(count, 1, px(crate::track_row::row_height(cx)));
         page.child(if self.selection.active {
@@ -329,30 +331,17 @@ impl Render for CloudView {
             )
         })
         .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .relative()
-                .child(div().size_full().pr(px(6.)).child(self.scroll.render(
-                    "cloud-list",
-                    cx,
-                    move |this, row, window, cx| {
+            self.scroll.scroll_surface(
+                "cloud-scrollbar",
+                self.scroll
+                    .render("cloud-list", cx, move |this, row, window, cx| {
                         if row == count {
                             return this.list_footer(cx);
                         }
                         this.track_row(row, current_song, window, cx)
-                    },
-                )))
-                .child(
-                    div().absolute().inset_0().child(
-                        crate::controls::scrollbar(
-                            "cloud-scrollbar",
-                            &self.scroll.handle,
-                            crate::theme::colors(cx).ink,
-                        )
-                        .viewport_from_layout(),
-                    ),
-                ),
+                    }),
+                cx,
+            ),
         )
     }
 }

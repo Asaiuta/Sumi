@@ -44,6 +44,7 @@ pub struct CollectionsView {
     scroll: crate::paged_list::PagedList,
     cover_revision: u64,
     width: Pixels,
+    shared_anchors: crate::shared_cover::AnchorSet,
     _updates: Task<()>,
 }
 impl EventEmitter<Navigate> for CollectionsView {}
@@ -75,12 +76,16 @@ impl CollectionsView {
             scroll: crate::paged_list::PagedList::default(),
             cover_revision: 0,
             width: px(0.),
+            shared_anchors: crate::shared_cover::AnchorSet::default(),
             _updates: updates_task,
         };
         this.reindex(cx);
         this
     }
     pub fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.active && !active {
+            self.shared_anchors.advance_frame();
+        }
         self.active = active;
         if active {
             self.refresh(cx);
@@ -112,6 +117,7 @@ impl CollectionsView {
         if self.route == route {
             return;
         }
+        self.shared_anchors.advance_frame();
         self.route = route;
         self.sort = Sort::Default;
         self.scroll.reset();
@@ -127,6 +133,9 @@ impl CollectionsView {
         } else {
             &self.collections.albums
         }
+    }
+    pub fn shared_anchor(&self, key: &str) -> crate::shared_cover::Anchor {
+        self.shared_anchors.shared_anchor(key)
     }
     fn reindex(&mut self, cx: &mut Context<Self>) {
         self.indices.clear();
@@ -195,6 +204,10 @@ impl CollectionsView {
         } else {
             Route::Album(item.name.clone())
         };
+        let key = crate::shared_cover::key_for_route(&route)
+            .expect("collection cards navigate to local collection details");
+        let anchor = self.shared_anchor(&key);
+        let image = self.client.covers.get(&item.cover_id, edge * 1.1, window);
         crate::cover_card::CoverCard {
             id: SharedString::from(format!(
                 "{}:{}",
@@ -208,11 +221,11 @@ impl CollectionsView {
             } else {
                 item.artist.clone()
             },
-            image: self.client.covers.get(&item.cover_id, edge * 1.1, window),
+            image,
             artist,
             edge,
         }
-        .render(window, cx)
+        .render_shared(anchor, window, cx)
         .on_click(cx.listener(move |_, _, _, cx| cx.emit(Navigate(route.clone()))))
         .into_any_element()
     }
@@ -340,7 +353,9 @@ impl Render for CollectionsView {
                 canvas(
                     {
                         let view = cx.entity().downgrade();
+                        let frame_epoch = self.shared_anchors.frame_epoch();
                         move |bounds, _, cx| {
+                            frame_epoch.advance();
                             let _ = view.update(cx, |view, cx| {
                                 if view.width != bounds.size.width {
                                     view.width = bounds.size.width;

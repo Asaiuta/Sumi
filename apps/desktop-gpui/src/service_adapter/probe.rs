@@ -1,6 +1,18 @@
 //! Measurement worker wiring; the service client stores no test transport state.
 use super::Client;
 
+pub(crate) fn publish_track_id(client: &Client, track_id: Option<sumi_application::TrackId>) {
+    if client.state.update_playback(|playback| {
+        if playback.track_id == track_id {
+            return false;
+        }
+        playback.track_id = track_id;
+        true
+    }) {
+        client.updates.publish(crate::updates::TRACK);
+    }
+}
+
 pub(crate) fn start(
     client: &Client,
     directory: std::path::PathBuf,

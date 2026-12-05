@@ -55,12 +55,14 @@ impl HomeView {
                         .await
                         .map(|data| (data.tracks.len(), data.tracks)),
                     HeroSource::OnlineLikes
-                        if likes.user == Some(user) && !likes.ordered.is_empty() =>
+                        if likes.user == Some(user)
+                            && likes.account_revision == account.revision
+                            && !likes.ordered.is_empty() =>
                     {
                         // Retain a bounded preview; remaining identities resolve only when played.
                         let ids = likes.ordered.iter().take(50).copied().collect();
                         app.ncm_catalog()
-                            .account_song_details(user, ids)?
+                            .account_song_details((user, account.revision), ids)?
                             .result()
                             .await
                             .map(|tracks| (likes.ordered.len(), tracks))

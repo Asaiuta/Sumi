@@ -9,7 +9,7 @@ use sumi_application::{
 };
 pub async fn load(
     app: &AppServices,
-    user: u64,
+    account: (u64, u64),
     ids: &[TrackId],
     known: Arc<Vec<Arc<CatalogTrack>>>,
     generation: u64,
@@ -27,7 +27,7 @@ pub async fn load(
         }
         rows.extend(
             app.ncm_catalog()
-                .account_song_details(user, batch.to_vec())?
+                .account_song_details(account, batch.to_vec())?
                 .result()
                 .await?
                 .into_iter()

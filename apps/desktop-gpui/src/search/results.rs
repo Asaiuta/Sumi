@@ -218,6 +218,9 @@ impl SearchView {
                                     return None;
                                 };
                                 let entry = entry.clone();
+                                let key =
+                                    crate::shared_cover::key_for_catalog_collection(collection);
+                                let anchor = self.shared_anchor(&key);
                                 Some(
                                     crate::cover_card::CoverCard {
                                         id: ("search-card", collection_key(collection)).into(),
@@ -234,7 +237,7 @@ impl SearchView {
                                         artist: self.kind == Kind::Artist,
                                         edge,
                                     }
-                                    .render(window, cx)
+                                    .render_shared(anchor, window, cx)
                                     .on_click(cx.listener(
                                         move |this, _, window, cx| {
                                             this.pick_catalog(entry.clone(), window, cx)
@@ -248,6 +251,7 @@ impl SearchView {
             .collect()
     }
     pub(super) fn results(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let frame_epoch = self.shared_anchors.frame_epoch();
         let (width, columns) = result_grid_dimensions(
             self.kind,
             f32::from(window.viewport_size().width),
@@ -275,6 +279,16 @@ impl SearchView {
             .min_h_0()
             .flex()
             .flex_col()
+            .child(
+                canvas(
+                    move |_, _, _| {
+                        frame_epoch.advance();
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(self.heading(window, cx))
             .when(self.items.is_empty(), |el| {
                 if let Some(error) = self.error.clone() {
@@ -295,14 +309,12 @@ impl SearchView {
                         true,
                         cx,
                     ))
+                } else if self.loading {
+                    el.child(crate::surface::loading(crate::tr!("account.loading"), cx))
                 } else {
                     el.child(crate::surface::state(
-                        (!self.loading).then_some(Icon::SearchX),
-                        div().child(if self.loading {
-                            crate::tr!("account.loading")
-                        } else {
-                            crate::tr!("search.no_matching_results")
-                        }),
+                        Some(Icon::SearchX),
+                        div().child(crate::tr!("search.no_matching_results")),
                         false,
                         cx,
                     ))
@@ -313,54 +325,45 @@ impl SearchView {
                     el.child(crate::track_row::heading(true, false, cx))
                 })
                 .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .pr(px(6.))
-                        .child(
-                            self.scroll
-                                .render("search-list", cx, move |this, i, window, cx| {
-                                    if i == content_rows {
-                                        if this.continuation.is_some()
-                                            && !this.loading
-                                            && this.error.is_none()
-                                        {
-                                            let view = cx.entity().downgrade();
-                                            cx.defer(move |cx| {
-                                                let _ =
-                                                    view.update(cx, |this, cx| this.load_more(cx));
-                                            });
-                                        }
-                                        crate::paged_list::footer(
-                                            if this.loading {
-                                                crate::tr!("account.loading")
-                                            } else if this.error.is_some() {
-                                                crate::tr!("cloud.could_not_load_click_to_retry")
-                                            } else if this.continuation.is_some() {
-                                                crate::tr!("favorites.load_more")
-                                            } else {
-                                                crate::tr!("cloud.no_more")
-                                            },
-                                            cx,
-                                        )
-                                        .on_click(cx.listener(|this, _, _, cx| this.load_more(cx)))
-                                        .into_any_element()
-                                    } else if song {
-                                        this.result_row(i, window, cx)
-                                    } else {
-                                        this.result_cards(i..i + 1, columns, edge, window, cx)
-                                            .remove(0)
+                    self.scroll.scroll_surface(
+                        "search-results-scrollbar",
+                        self.scroll
+                            .render("search-list", cx, move |this, i, window, cx| {
+                                if i == content_rows {
+                                    if this.continuation.is_some()
+                                        && !this.loading
+                                        && this.error.is_none()
+                                    {
+                                        let view = cx.entity().downgrade();
+                                        cx.defer(move |cx| {
+                                            let _ = view.update(cx, |this, cx| this.load_more(cx));
+                                        });
                                     }
-                                })
-                                .when(!song, |list| list.pt(px(8.)))
-                                .h_full(),
-                        )
-                        .child(crate::controls::scrollbar(
-                            "search-results-scrollbar",
-                            &self.scroll.handle,
-                            crate::theme::colors(cx).ink,
-                        )),
+                                    crate::paged_list::footer(
+                                        if this.loading {
+                                            crate::tr!("account.loading")
+                                        } else if this.error.is_some() {
+                                            crate::tr!("cloud.could_not_load_click_to_retry")
+                                        } else if this.continuation.is_some() {
+                                            crate::tr!("favorites.load_more")
+                                        } else {
+                                            crate::tr!("cloud.no_more")
+                                        },
+                                        cx,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| this.load_more(cx)))
+                                    .into_any_element()
+                                } else if song {
+                                    this.result_row(i, window, cx)
+                                } else {
+                                    this.result_cards(i..i + 1, columns, edge, window, cx)
+                                        .remove(0)
+                                }
+                            })
+                            .when(!song, |list| list.pt(px(8.)))
+                            .h_full(),
+                        cx,
+                    ),
                 )
             })
     }

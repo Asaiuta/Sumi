@@ -5,8 +5,30 @@ use crate::{
     menu::{ContextMenuExt, MenuItem},
     typography::label,
 };
+use chrono::Datelike;
 use gpui_kit::prelude::FluentBuilder;
 use sumi_application::application::queue::QueueAction;
+
+const CALENDAR_SIZE: f32 = 112.;
+const HEADING_TOP: f32 = 8.;
+const HEADING_BOTTOM: f32 = 12.;
+
+pub(super) struct Heading(WeakEntity<DailyView>);
+
+impl Heading {
+    pub(super) fn new(owner: WeakEntity<DailyView>) -> Self {
+        Self(owner)
+    }
+}
+
+impl Render for Heading {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::render_probe::record(crate::render_probe::DAILY_HEADING);
+        self.0
+            .update(cx, |view, cx| view.heading(cx))
+            .unwrap_or_else(|_| div())
+    }
+}
 
 impl DailyView {
     fn row_menu(
@@ -41,7 +63,7 @@ impl DailyView {
                                 .and_then(|data| data.tracks.get(row))
                                 .cloned()
                             {
-                                this.submit(vec![track], action, cx);
+                                this.submit(vec![track], action, false, cx);
                             }
                         }
                     }
@@ -120,15 +142,15 @@ impl DailyView {
 
     fn heading_calendar(&self, accent: u32, muted: u32) -> Div {
         // Archives roll at 06:00; the "today" calendar still shows the civil date.
-        let selected = self.data.as_ref().map(|d| {
+        let selected = self.data.as_ref().and_then(|d| {
             if d.day == d.today {
-                chrono::Local::now().format("%Y-%m-%d").to_string()
+                Some(chrono::Local::now().date_naive())
             } else {
-                d.day.clone()
+                chrono::NaiveDate::parse_from_str(&d.day, "%Y-%m-%d").ok()
             }
         });
         let calendar = div()
-            .size(px(112.))
+            .size(px(CALENDAR_SIZE))
             .rounded(px(16.))
             .border_1()
             .border_color(tint(accent, 0.15))
@@ -139,7 +161,7 @@ impl DailyView {
             .items_center()
             .justify_center()
             .text_color(rgb(accent));
-        if let Some(date) = selected.as_deref() {
+        if let Some(date) = selected {
             calendar
                 .child(
                     div()
@@ -147,9 +169,7 @@ impl DailyView {
                         .line_height(px(16.))
                         .text_color(tint(muted, 0.6))
                         .child(crate::i18n::month_label(
-                            date.get(5..7)
-                                .and_then(|value| value.parse().ok())
-                                .unwrap_or(0),
+                            date.month(),
                             crate::i18n::Locale::current(),
                         )),
                 )
@@ -158,7 +178,7 @@ impl DailyView {
                         .text_size(px(36.))
                         .line_height(px(45.))
                         .font_weight(FontWeight::BOLD)
-                        .child(date.get(8..).unwrap_or_default().to_owned()),
+                        .child(date.day().to_string()),
                 )
                 .child(
                     div()
@@ -166,21 +186,15 @@ impl DailyView {
                         .line_height(px(16.))
                         .text_color(tint(muted, 0.6))
                         .child({
-                            use chrono::Datelike;
-                            chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
-                                .map(|date| {
-                                    [
-                                        crate::tr!("daily.mon"),
-                                        crate::tr!("daily.tue"),
-                                        crate::tr!("daily.wed"),
-                                        crate::tr!("daily.thu"),
-                                        crate::tr!("daily.fri"),
-                                        crate::tr!("daily.sat"),
-                                        crate::tr!("daily.sun"),
-                                    ]
-                                        [date.weekday().num_days_from_monday() as usize]
-                                })
-                                .unwrap_or("")
+                            [
+                                crate::tr!("daily.mon"),
+                                crate::tr!("daily.tue"),
+                                crate::tr!("daily.wed"),
+                                crate::tr!("daily.thu"),
+                                crate::tr!("daily.fri"),
+                                crate::tr!("daily.sat"),
+                                crate::tr!("daily.sun"),
+                            ][date.weekday().num_days_from_monday() as usize]
                         }),
                 )
         } else {
@@ -207,10 +221,14 @@ impl DailyView {
                     .icon(Icon::Play)
                     .round()
                     .tonal(colors.accent)
-                    .disabled(count == 0 || self.loading || self.action.is_some())
-                    .on_click(
-                        cx.listener(|this, _, _, cx| this.play(QueueAction::Play(0), false, cx)),
-                    ),
+                    .glyph(18.)
+                    .ripple(false)
+                    .disabled(
+                        count == 0
+                            || self.loading
+                            || self.action.as_ref().is_some_and(|action| action.play_all),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.play_all(cx))),
             )
             .child(
                 ActionButton::new(
@@ -221,6 +239,9 @@ impl DailyView {
                     colors.ink,
                 )
                 .round()
+                .secondary()
+                .glyph(18.)
+                .disabled(self.identity.user_id.is_none())
                 .dropdown_menu(move |menu, _, _| {
                     let reload = owner.clone();
                     let batch = owner.clone();
@@ -247,6 +268,7 @@ impl DailyView {
                 ActionButton::labeled("daily-date", &date_label, 36.)
                     .icon(Icon::CalendarDays)
                     .round()
+                    .ripple(false)
                     .trailing_icon(Icon::ChevronDown)
                     .disabled(dates.is_none())
                     .dropdown_menu(move |mut menu, _, _| {
@@ -258,7 +280,7 @@ impl DailyView {
                                     MenuItem::new(if day == today {
                                         crate::tr!("daily.today").into()
                                     } else {
-                                        day.clone()
+                                        crate::i18n::date_label(day, crate::i18n::Locale::current())
                                     })
                                     .on_click(
                                         move |_, _, cx| {
@@ -272,6 +294,7 @@ impl DailyView {
                         }
                         menu
                     })
+                    .anchor(Anchor::TopRight)
             })
     }
 
@@ -299,8 +322,8 @@ impl DailyView {
             .unwrap_or_else(|| crate::tr!("daily.based_on_your_music_taste").into());
         div()
             .px(px(20.))
-            .pt(px(8.))
-            .pb(px(12.))
+            .pt(px(HEADING_TOP))
+            .pb(px(HEADING_BOTTOM))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -325,16 +348,18 @@ impl DailyView {
                                     .font_weight(FontWeight::BOLD)
                                     .child(label(crate::tr!("assets.daily_picks"))),
                             )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .text_size(px(14.))
-                                    .text_color(tint(colors.muted, 0.6))
-                                    .child(icon(Icon::Music, 14., colors.muted).opacity(0.6))
-                                    .child(crate::tf!("daily.songs", count = count)),
-                            ),
+                            .when(count > 0, |row| {
+                                row.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .text_size(px(14.))
+                                        .text_color(tint(colors.muted, 0.6))
+                                        .child(icon(Icon::Music, 14., colors.muted).opacity(0.6))
+                                        .child(crate::tf!("daily.songs", count = count)),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -349,10 +374,11 @@ impl DailyView {
 }
 impl Render for DailyView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::render_probe::record(crate::render_probe::DAILY);
         let count = self.data.as_ref().map_or(0, |d| d.tracks.len());
-        let current_song = (count > 0)
-            .then(|| self.client.state.snapshot().playback.track_id)
-            .flatten();
+        let current_song = self
+            .current_row
+            .and_then(|row| self.data.as_ref()?.tracks.get(row).map(|track| track.id));
         self.scroll
             .sync(count, 1, px(crate::track_row::row_height(cx)));
         let mut page = div()
@@ -360,7 +386,14 @@ impl Render for DailyView {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(self.heading(cx))
+            .child(
+                self.heading.clone().independently_cached(
+                    StyleRefinement::default()
+                        .w_full()
+                        .h(px(HEADING_TOP + CALENDAR_SIZE + HEADING_BOTTOM))
+                        .flex_shrink_0(),
+                ),
+            )
             .children(self.picker.clone());
         let retry = |cx: &mut Context<Self>| {
             ActionButton::labeled("daily-retry", crate::tr!("cloud.retry"), 30.)
@@ -374,7 +407,7 @@ impl Render for DailyView {
             } else if self.identity.user_id.is_none() {
                 crate::tr!("daily.sign_in_to_see_daily_recommendations").into()
             } else if self.loading {
-                crate::tr!("daily.loading").into()
+                return page.child(crate::surface::loading(crate::tr!("daily.loading"), cx));
             } else {
                 crate::tr!("daily.no_daily_recommendations_available").into()
             };
@@ -415,82 +448,95 @@ impl Render for DailyView {
             crate::track_row::heading(true, false, cx)
         })
         .child(
-            div().flex_1().min_h_0().child(
-                self.scroll
-                    .render("daily-list", cx, move |this, row, window, cx| {
-                        if row == count {
-                            return crate::paged_list::footer(crate::tr!("cloud.no_more"), cx)
-                                .into_any_element();
-                        }
-                        let Some(entry) = this
-                            .data
-                            .as_ref()
-                            .and_then(|data| data.tracks.get(row))
-                            .cloned()
-                        else {
-                            return div().into_any_element();
-                        };
-                        let presentation = crate::online_track::presentation(
-                            &entry,
-                            row,
-                            current_song,
-                            &this.client,
-                            crate::online_track::PresentationOptions {
-                                show_album: true,
-                                metadata_links: !this.selection.active,
-                            },
-                            window,
-                            cx,
-                        );
-                        if this.selection.active {
-                            let id = entry.id;
-                            let selected = this.selection.contains(id);
-                            let toggle = cx.listener(move |this, _, _, cx| {
-                                this.selection.toggle_visible(id);
-                                cx.notify();
-                            });
-                            presentation
-                                .render_selection(Some(selected), window, cx, toggle)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.selection.toggle_visible(id);
-                                    cx.notify();
-                                }))
-                                .into_any_element()
-                        } else {
-                            let owner = cx.entity().downgrade();
-                            let Some(snapshot) = this.snapshot() else {
+            self.scroll
+                .scroll_surface(
+                    "daily-scrollbar",
+                    self.scroll
+                        .render("daily-list", cx, move |this, row, window, cx| {
+                            if row == count {
+                                return crate::paged_list::footer(crate::tr!("cloud.no_more"), cx)
+                                    .into_any_element();
+                            }
+                            let Some(entry) = this
+                                .data
+                                .as_ref()
+                                .and_then(|data| data.tracks.get(row))
+                                .cloned()
+                            else {
                                 return div().into_any_element();
                             };
-                            let menu_entry = entry.clone();
-                            let id = entry.id;
-                            let play = cx.listener(move |this, _, _, cx| {
-                                if let Some(scope) =
-                                    this.client.row_play_scope(current_song == Some(id), cx)
-                                {
-                                    this.play_row(row, id, scope, cx);
-                                }
-                            });
-                            let row_element = presentation.render(window, cx, play);
-                            crate::online_track::on_double_click(
-                                row_element,
+                            let presentation = crate::online_track::presentation(
+                                &entry,
+                                row,
+                                current_song,
+                                &this.client,
+                                crate::online_track::PresentationOptions {
+                                    show_album: true,
+                                    metadata_links: !this.selection.active,
+                                },
+                                window,
                                 cx,
-                                move |this, cx| this.play(QueueAction::Play(row), false, cx),
-                            )
-                            .context_menu(move |menu, _, cx| {
-                                Self::row_menu(
-                                    menu,
-                                    owner.clone(),
-                                    snapshot.clone(),
-                                    row,
-                                    menu_entry.clone(),
+                            );
+                            if this.selection.active {
+                                let id = entry.id;
+                                let selected = this.selection.contains(id);
+                                let toggle = cx.listener(move |this, _, _, cx| {
+                                    this.selection.toggle_visible(id);
+                                    cx.notify();
+                                });
+                                presentation
+                                    .render_selection(Some(selected), window, cx, toggle)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.selection.toggle_visible(id);
+                                        cx.notify();
+                                    }))
+                                    .into_any_element()
+                            } else {
+                                let owner = cx.entity().downgrade();
+                                let Some(snapshot) = this.snapshot() else {
+                                    return div().into_any_element();
+                                };
+                                let menu_entry = entry.clone();
+                                let id = entry.id;
+                                let play = cx.listener(move |this, _, _, cx| {
+                                    if let Some(scope) =
+                                        this.client.row_play_scope(current_song == Some(id), cx)
+                                    {
+                                        this.play_row(row, id, scope, cx);
+                                    }
+                                });
+                                let row_element = presentation.render(window, cx, play);
+                                crate::online_track::on_double_click(
+                                    row_element,
                                     cx,
+                                    move |this, cx| this.play(QueueAction::Play(row), false, cx),
                                 )
-                            })
-                            .into_any_element()
-                        }
+                                .context_menu(move |menu, _, cx| {
+                                    Self::row_menu(
+                                        menu,
+                                        owner.clone(),
+                                        snapshot.clone(),
+                                        row,
+                                        menu_entry.clone(),
+                                        cx,
+                                    )
+                                })
+                                .into_any_element()
+                            }
+                        })
+                        .h_full(),
+                    cx,
+                )
+                .when(!self.selection.active, |body| {
+                    body.when_some(self.current_row, |body, row| {
+                        body.child(crate::paged_list::locate_button(
+                            "daily-locate",
+                            &self.scroll.handle,
+                            row,
+                            cx,
+                        ))
                     })
-                    .h_full(),
-            ),
+                }),
         )
     }
 }

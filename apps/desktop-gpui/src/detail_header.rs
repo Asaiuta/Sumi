@@ -15,6 +15,24 @@ pub struct DetailHeader {
 }
 impl DetailHeader {
     pub fn render(self, window: &mut Window, cx: &mut App) -> Div {
+        self.render_with_anchor(None, window, cx)
+    }
+
+    pub fn render_shared(
+        self,
+        anchor: crate::shared_cover::Anchor,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Div {
+        self.render_with_anchor(Some(anchor), window, cx)
+    }
+
+    fn render_with_anchor(
+        self,
+        anchor: Option<crate::shared_cover::Anchor>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Div {
         let t = motion::transition(
             "detail-header-collapse",
             if self.collapsed { 1. } else { 0. },
@@ -30,12 +48,13 @@ impl DetailHeader {
                 .when(self.artist, |el| el.mb(px(16. - 4. * t)))
                 .flex()
                 .gap(px(20. - 8. * t))
-                .child(crate::cover_image::zoomed(
+                .child(crate::cover_image::detail(
                     self.image,
                     self.artist,
                     edge,
-                    if self.artist { edge / 2. } else { 12. },
-                    1.,
+                    anchor,
+                    window,
+                    cx,
                 ))
                 .child(
                     div()

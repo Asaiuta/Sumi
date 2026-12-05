@@ -1,12 +1,20 @@
 //! Native measurement adapter. Excluded from ordinary builds.
 use super::*;
 
+pub(crate) fn publish_playback(view: &Shell, track_id: Option<u64>) {
+    crate::service_adapter::probe::publish_track_id(
+        &view.client,
+        track_id.map(sumi_application::TrackId::Ncm),
+    );
+}
+
 pub(crate) struct ProbeViews {
     pub account: Entity<crate::account::AccountView>,
     pub cloud: Option<Entity<crate::cloud::CloudView>>,
     pub liked: Option<Entity<crate::liked::LikedView>>,
     pub search: Option<Entity<crate::search::SearchView>>,
     pub online: Option<Entity<crate::online::OnlineView>>,
+    pub daily: Option<Entity<crate::daily::DailyView>>,
 }
 
 pub(crate) fn state(
@@ -86,6 +94,27 @@ pub(crate) fn state(
     };
     serde_json::json!({
         "route": format!("{:?}", view.displayed_route),
+        "motion_preferences": {
+            "seamless_transition": cx.global::<Preferences>().seamless_transition,
+            "route_transition": cx.global::<Preferences>().route_transition,
+            "reduce_motion_preference": cx.global::<Preferences>().reduce_motion,
+            "reduce_motion_effective": cx.reduce_motion(),
+            "player_layout": cx.global::<Preferences>().player_layout,
+        },
+        "route_motion": view.route_motion.as_ref().map(|motion| {
+            let (opacity, offset, scale, moving) = motion.sample();
+            serde_json::json!({
+                "opacity": opacity,
+                "offset": f32::from(offset),
+                "scale": scale,
+                "moving": moving,
+                "leaving": motion.leaving,
+                "elapsed_ms": motion.started.elapsed().as_secs_f32() * 1000.,
+            })
+        }),
+        "shared_cover": view.shared_cover.as_ref().map(|shared| {
+            crate::shared_cover::probe::state(&shared.motion, Some(&shared.key))
+        }),
         "initialized_pages": {
             "library": true, "home": view.home.is_some(), "statistics": view.statistics.is_some(),
             "recent": view.recent.is_some(), "liked": view.liked.is_some(), "daily": view.daily.is_some(),
@@ -115,5 +144,6 @@ pub(crate) fn views(view: &Shell) -> ProbeViews {
         liked: view.liked.clone(),
         search: view.search.clone(),
         online: view.online.clone(),
+        daily: view.daily.clone(),
     }
 }

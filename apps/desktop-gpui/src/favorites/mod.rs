@@ -22,6 +22,7 @@ pub struct FavoritesView {
     loading: bool,
     error: Option<crate::i18n::Message>,
     scroll: PagedList,
+    shared_anchors: crate::shared_cover::AnchorSet,
     lane: LatestRequest<(u64, Kind, usize)>,
     task: Option<Task<()>>,
     kind_transition: Option<Task<()>>,
@@ -65,6 +66,7 @@ impl FavoritesView {
             loading: false,
             error: None,
             scroll: PagedList::default(),
+            shared_anchors: crate::shared_cover::AnchorSet::default(),
             lane: LatestRequest::default(),
             task: None,
             kind_transition: None,
@@ -74,6 +76,9 @@ impl FavoritesView {
         }
     }
     pub fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.active && !active {
+            self.shared_anchors.advance_frame();
+        }
         self.active = active;
         if active {
             self.scroll.invalidate_observation();
@@ -82,6 +87,9 @@ impl FavoritesView {
                 self.load_more(cx);
             }
         }
+    }
+    pub fn shared_anchor(&self, key: &str) -> crate::shared_cover::Anchor {
+        self.shared_anchors.shared_anchor(key)
     }
     fn sync_account(&mut self, cx: &mut Context<Self>) {
         let user = self.account.read(cx).active_user_id();
@@ -95,6 +103,7 @@ impl FavoritesView {
         }
     }
     fn reset(&mut self) {
+        self.shared_anchors.advance_frame();
         self.lane.invalidate();
         self.items.clear();
         self.identities.clear();

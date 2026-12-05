@@ -536,8 +536,9 @@ impl HomeView {
         let columns = ((width + 16.) / 156.).floor().max(1.) as u16;
         let edge = (width - (columns as f32 - 1.) * 16.) / columns as f32;
         let feed = &self.feed.value;
-        for (kind, title, subtitle, cards) in [
+        for (section, kind, title, subtitle, cards) in [
             (
+                "home-recommended-playlists",
                 CollectionKind::Playlist,
                 if feed.authenticated {
                     crate::tr!("home.made_for_you")
@@ -552,18 +553,21 @@ impl HomeView {
                 &feed.recommended_playlists,
             ),
             (
+                "home-radar-playlists",
                 CollectionKind::Playlist,
                 crate::tr!("home.radar"),
                 crate::tr!("home.keeps_recommending_music_for_your_taste"),
                 &feed.radar_playlists,
             ),
             (
+                "home-featured-artists",
                 CollectionKind::Artist,
                 crate::tr!("home.artists"),
                 crate::tr!("home.discover_artists_you_may_like"),
                 &feed.featured_artists,
             ),
             (
+                "home-new-albums",
                 CollectionKind::Album,
                 crate::tr!("home.new_releases"),
                 crate::tr!("home.freshly_released_albums"),
@@ -582,8 +586,11 @@ impl HomeView {
                     .child(div().grid().grid_cols(columns).gap(px(16.)).children(
                         cards.iter().take(12).map(|item| {
                             let route = Route::Online(DetailRoute::new(kind, item.id));
+                            let key = crate::shared_cover::key_for_route(&route)
+                                .expect("home collection cards have an online identity");
+                            let anchor = self.shared_anchors.instance_anchor(&key, section);
                             crate::cover_card::CoverCard {
-                                id: (title, item.id).into(),
+                                id: (section, item.id).into(),
                                 title: item.title.clone(),
                                 subtitle: item.subtitle.clone().unwrap_or_default(),
                                 image: item.cover_url.as_deref().and_then(|key| {
@@ -592,10 +599,13 @@ impl HomeView {
                                 artist: kind == CollectionKind::Artist,
                                 edge,
                             }
-                            .render(window, cx)
-                            .on_click(
-                                cx.listener(move |_, _, _, cx| cx.emit(Navigate(route.clone()))),
-                            )
+                            .render_shared(anchor, window, cx)
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.shared_anchors.select_instance(&key, section);
+                                    cx.emit(Navigate(route.clone()));
+                                },
+                            ))
                         }),
                     )),
             );
@@ -640,11 +650,22 @@ impl Render for HomeView {
                 .collapsed_sidebar,
         );
         let content_width = (width - sidebar - 6.).min(1400.) - 48.;
+        let frame_epoch = self.shared_anchors.frame_epoch();
         div()
             .size_full()
             .min_h_0()
             .line_height(px(20.))
             .relative()
+            .child(
+                canvas(
+                    move |_, _, _| {
+                        frame_epoch.advance();
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(
                 div()
                     .id("home-scroll")

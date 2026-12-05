@@ -67,6 +67,7 @@ impl ProgressCell {
 }
 impl Render for ProgressCell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::render_probe::record(crate::render_probe::DOWNLOAD_PROGRESS);
         let colors = crate::theme::colors(cx);
         div()
             .w(px(128.))
@@ -121,6 +122,7 @@ pub struct DownloadsView {
     restore: crate::modal::FocusRestore,
     _state: Subscription,
     _updates: Task<()>,
+    _covers: Task<()>,
     visible: bool,
     _visibility: Vec<Subscription>,
 }
@@ -128,13 +130,25 @@ pub struct DownloadsView {
 impl DownloadsView {
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = super::owner(cx);
-        let observer = cx.observe(&state, |_, _, cx| {
-            cx.notify();
+        let observer = cx.observe(&state, |view, _, cx| {
+            if view.active {
+                cx.notify();
+            }
         });
         let updates = client.updates.subscribe(crate::updates::DOWNLOADS);
         let updates_task = crate::updates::observe(updates, cx, |view, cx| {
             if view.active {
                 view.refresh(cx);
+            }
+        });
+        let covers = client.updates.subscribe(crate::updates::COVERS);
+        let covers_task = crate::updates::observe(covers, cx, |view, cx| {
+            if view.active
+                && view.page.as_ref().is_some_and(|page| {
+                    page.jobs.iter().any(|job| job.track.cover_url.is_some())
+                })
+            {
+                cx.notify();
             }
         });
         Self {
@@ -170,6 +184,7 @@ impl DownloadsView {
             restore: crate::modal::FocusRestore::default(),
             _state: observer,
             _updates: updates_task,
+            _covers: covers_task,
         }
     }
     pub fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -692,6 +707,7 @@ impl DownloadsView {
 }
 impl Render for DownloadsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::render_probe::record(crate::render_probe::DOWNLOADS);
         let colors = crate::theme::colors(cx);
         let enabled = super::enabled(cx);
         let count = self.page.as_ref().map_or(0, |p| p.total);

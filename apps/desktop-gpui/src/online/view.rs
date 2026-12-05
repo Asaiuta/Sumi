@@ -271,7 +271,7 @@ impl OnlineView {
             badges,
             actions: self.actions(window, cx).into_any_element(),
         }
-        .render(window, cx)
+        .render_shared(self.shared_cover_anchor.clone(), window, cx)
         .when(artist, |el| el.child(self.tabs(window, cx)))
     }
     fn tabs(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -360,123 +360,110 @@ impl OnlineView {
                 })
             })
             .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .pr(px(6.))
-                    .child(
-                        self.scroll
-                            .render("online-list", cx, move |this, row, window, cx| {
-                                if row == count {
-                                    if this.more() && !this.loading && this.error.is_none() {
-                                        let view = cx.entity().downgrade();
-                                        cx.defer(move |cx| {
-                                            let _ = view.update(cx, |this, cx| this.load_more(cx));
-                                        });
-                                    }
-                                    return crate::paged_list::footer(
-                                        if this.loading {
-                                            crate::tr!("account.loading")
-                                        } else if this.error.is_some() {
-                                            crate::tr!("cloud.could_not_load_click_to_retry")
-                                        } else if this.more() {
-                                            crate::tr!("favorites.load_more")
-                                        } else {
-                                            crate::tr!("cloud.no_more")
-                                        },
-                                        cx,
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| this.load_more(cx)))
-                                    .into_any_element();
+                self.scroll.scroll_surface(
+                    "online-scrollbar",
+                    self.scroll
+                        .render("online-list", cx, move |this, row, window, cx| {
+                            if row == count {
+                                if this.more() && !this.loading && this.error.is_none() {
+                                    let view = cx.entity().downgrade();
+                                    cx.defer(move |cx| {
+                                        let _ = view.update(cx, |this, cx| this.load_more(cx));
+                                    });
                                 }
-                                let Some(detail) = &this.detail else {
-                                    return div().into_any_element();
-                                };
-                                if albums {
-                                    div()
-                                        .w_full()
-                                        .h(px(edge + 96.))
-                                        .px(px(20.))
-                                        .grid()
-                                        .grid_cols(columns as u16)
-                                        .items_start()
-                                        .gap(px(20.))
-                                        .children(
-                                            detail
-                                                .albums
-                                                .iter()
-                                                .skip(row * columns)
-                                                .take(columns)
-                                                .map(|entry| {
-                                                    let route = CollectionRoute::from_catalog(
-                                                        entry.clone(),
-                                                        false,
+                                return crate::paged_list::footer(
+                                    if this.loading {
+                                        crate::tr!("account.loading")
+                                    } else if this.error.is_some() {
+                                        crate::tr!("cloud.could_not_load_click_to_retry")
+                                    } else if this.more() {
+                                        crate::tr!("favorites.load_more")
+                                    } else {
+                                        crate::tr!("cloud.no_more")
+                                    },
+                                    cx,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.load_more(cx)))
+                                .into_any_element();
+                            }
+                            let Some(detail) = &this.detail else {
+                                return div().into_any_element();
+                            };
+                            if albums {
+                                div()
+                                    .w_full()
+                                    .h(px(edge + 96.))
+                                    .px(px(20.))
+                                    .grid()
+                                    .grid_cols(columns as u16)
+                                    .items_start()
+                                    .gap(px(20.))
+                                    .children(
+                                        detail.albums.iter().skip(row * columns).take(columns).map(
+                                            |entry| {
+                                                let route = CollectionRoute::from_catalog(
+                                                    entry.clone(),
+                                                    false,
+                                                );
+                                                let key =
+                                                    crate::shared_cover::key_for_catalog_collection(
+                                                        entry,
                                                     );
-                                                    crate::cover_card::CoverCard {
-                                                        id: (
-                                                            "artist-album",
-                                                            super::data::collection_key(entry),
-                                                        )
-                                                            .into(),
-                                                        title: entry.title.clone(),
-                                                        subtitle: entry
-                                                            .track_count
-                                                            .map(|n| {
-                                                                crate::tf!("online.tracks", n = n)
-                                                            })
-                                                            .unwrap_or_default(),
-                                                        image: entry.artwork_url.as_ref().and_then(
-                                                            |url| {
-                                                                this.client.covers.get(
-                                                                    url,
-                                                                    edge * 1.1,
-                                                                    window,
-                                                                )
-                                                            },
+                                                let anchor = this.shared_anchor(&key);
+                                                crate::cover_card::CoverCard {
+                                                    id: (
+                                                        "artist-album",
+                                                        super::data::collection_key(entry),
+                                                    )
+                                                        .into(),
+                                                    title: entry.title.clone(),
+                                                    subtitle: entry
+                                                        .track_count
+                                                        .map(|n| crate::tf!("online.tracks", n = n))
+                                                        .unwrap_or_default(),
+                                                    image: entry.artwork_url.as_ref().and_then(
+                                                        |url| {
+                                                            this.client.covers.get(
+                                                                url,
+                                                                edge * 1.1,
+                                                                window,
+                                                            )
+                                                        },
+                                                    ),
+                                                    artist: false,
+                                                    edge,
+                                                }
+                                                .render_shared(anchor, window, cx)
+                                                .on_click(cx.listener(move |_, _, _, cx| {
+                                                    cx.emit(Navigate(
+                                                        super::data::navigation_route(
+                                                            route.clone(),
                                                         ),
-                                                        artist: false,
-                                                        edge,
-                                                    }
-                                                    .render(window, cx)
-                                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                                        cx.emit(Navigate(
-                                                            super::data::navigation_route(
-                                                                route.clone(),
-                                                            ),
-                                                        ))
-                                                    }))
-                                                }),
-                                        )
-                                        .into_any_element()
-                                } else {
-                                    let track =
-                                        this.track_row(row, album_column, current_song, window, cx);
-                                    this.album_layout.wrap(row, track, cx)
-                                }
-                            })
-                            .h_full(),
-                    )
-                    .child(crate::controls::scrollbar(
-                        "online-scrollbar",
-                        &self.scroll.handle,
-                        crate::theme::colors(cx).ink,
-                    )),
+                                                    ))
+                                                }))
+                                            },
+                                        ),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                let track =
+                                    this.track_row(row, album_column, current_song, window, cx);
+                                this.album_layout.wrap(row, track, cx)
+                            }
+                        })
+                        .h_full(),
+                    cx,
+                ),
             )
     }
     fn status(&self, cx: &mut Context<Self>) -> Div {
-        let failed = self.error.is_some();
-        let message = self
-            .error
-            .as_ref()
-            .map(ToString::to_string)
-            .unwrap_or_else(|| {
-                if self.loading {
-                    crate::tr!("account.loading").to_owned()
-                } else {
-                    crate::tr!("online.no_songs").to_owned()
-                }
-            });
+        let (message, failed) = match &self.error {
+            Some(error) => (error.to_string(), true),
+            None if self.loading => {
+                return crate::surface::loading(crate::tr!("account.loading"), cx);
+            }
+            None => (crate::tr!("online.no_songs").to_owned(), false),
+        };
         let content = div()
             .child(crate::typography::label(message))
             .when(failed, |el| {
@@ -535,11 +522,22 @@ impl OnlineView {
 }
 impl Render for OnlineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let frame_epoch = self.shared_anchors.frame_epoch();
         div()
             .size_full()
             .min_h_0()
             .flex()
             .flex_col()
+            .child(
+                canvas(
+                    move |_, _, _| {
+                        frame_epoch.advance();
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(self.heading(window, cx))
             .child(self.row_actions.clone())
             .child(self.body(window, cx))

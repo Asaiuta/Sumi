@@ -32,6 +32,7 @@ pub struct HomeView {
     account_revision: Option<u64>,
     feed_task: Option<Task<()>>,
     scroll: ScrollHandle,
+    shared_anchors: crate::shared_cover::AnchorSet,
     _updates: Task<()>,
     _summary_updates: Task<()>,
     _accounts: Subscription,
@@ -88,6 +89,7 @@ impl HomeView {
             account_revision: None,
             feed_task: None,
             scroll: ScrollHandle::new(),
+            shared_anchors: crate::shared_cover::AnchorSet::default(),
             _updates: task,
             _summary_updates: summary_updates_task,
             _accounts: accounts_task,
@@ -111,12 +113,16 @@ impl HomeView {
             self.load_feed(cx);
             cx.notify();
         } else {
+            self.shared_anchors.advance_frame();
             self.library = Arc::new(crate::local_catalog::empty_library());
             self.hero.clear();
             self.online_hero = None;
             self.hero_lane.invalidate();
             self.feed.deactivate();
         }
+    }
+    pub fn shared_anchor(&self, key: &str) -> crate::shared_cover::Anchor {
+        self.shared_anchors.shared_anchor(key)
     }
     fn sync_library(&mut self) -> bool {
         let library = self.client.state.snapshot().catalog.clone().library.clone();
@@ -217,6 +223,7 @@ impl HomeView {
     fn sync_account(&mut self, cx: &App) {
         let revision = Some(self.account.read(cx).revision());
         if revision != self.account_revision {
+            self.shared_anchors.advance_frame();
             self.account_revision = revision;
             self.feed.account_changed(self.active);
             self.online_hero = None;

@@ -135,7 +135,7 @@ impl RecentView {
         let client = self.client.clone();
         let view = cx.entity().downgrade();
         let track_id = track.id;
-        let current = track.current(&self.client.state.snapshot().playback);
+        let current = track.current(&self.playback);
         let play = cx.listener(move |this, _, _, cx| {
             if let Some(scope) = this.client.row_play_scope(current, cx) {
                 this.play_row(row, scope, cx);
@@ -161,7 +161,7 @@ impl RecentView {
             .into_any_element(),
             id: ("recent-track", track.id).into(),
             number: row + 1,
-            current: track.current(&self.snapshot.playback),
+            current,
             title: crate::typography::label(track.title().to_owned()).into_any_element(),
             subtitle: div()
                 .flex()
@@ -337,45 +337,22 @@ impl RecentView {
     }
 
     fn track_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex_1()
-            .min_h_0()
-            .relative()
-            .pr(px(6.))
-            .child(
+        self.scroll
+            .scroll_surface(
+                "recent-scrollbar",
                 self.scroll
                     .render("recent-tracks", cx, |this, row, window, cx| {
                         this.row(row, window, cx)
                     }),
+                cx,
             )
-            .child(crate::controls::scrollbar(
-                "recent-scrollbar",
-                &self.scroll.handle,
-                crate::theme::colors(cx).ink,
-            ))
             .when_some(self.current_row, |el, row| {
-                el.child(
-                    div().absolute().right(px(26.)).bottom(px(20.)).child(
-                        circle(
-                            "recent-locate",
-                            "assets.locate_current_track",
-                            Icon::Locate,
-                            40.,
-                            crate::theme::colors(cx).accent,
-                        )
-                        .glyph(20.)
-                        .bg(rgb(crate::theme::colors(cx).panel))
-                        .border_1()
-                        .border_color(tint(crate::theme::colors(cx).accent, 0.3))
-                        .shadow_lg()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.scroll
-                                .handle
-                                .scroll_to_item(row, ScrollStrategy::Center);
-                            cx.notify();
-                        })),
-                    ),
-                )
+                el.child(crate::paged_list::locate_button(
+                    "recent-locate",
+                    &self.scroll.handle,
+                    row,
+                    cx,
+                ))
             })
             .into_any_element()
     }

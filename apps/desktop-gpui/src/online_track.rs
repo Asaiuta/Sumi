@@ -61,6 +61,15 @@ pub fn presentation<T: EventEmitter<Navigate> + 'static>(
         show_album,
         metadata_links,
     } = options;
+    let list_quality = match &entry.ncm {
+        Some(facts) => facts.list_quality_label.as_deref().or_else(|| {
+            entry
+                .quality_label
+                .as_deref()
+                .filter(|quality| matches!(*quality, "Hi-Res" | "Lossless" | "HQ" | "MQ" | "LQ"))
+        }),
+        None => entry.quality_label.as_deref(),
+    };
     let key = crate::ncm::track_key(entry.id);
     let artwork = entry
         .artwork_url
@@ -134,13 +143,13 @@ pub fn presentation<T: EventEmitter<Navigate> + 'static>(
             .items_center()
             .min_w_0()
             .gap(px(4.))
-            .when_some(entry.quality_label.as_deref(), |el, quality| {
+            .when_some(list_quality, |el, quality| {
                 el.child(tag(
-                    quality.to_owned(),
-                    if quality == "HQ" {
-                        crate::theme::colors(cx).muted
-                    } else {
+                    if quality == "MQ" { "SQ" } else { quality }.to_owned(),
+                    if matches!(quality, "Hi-Res" | "Lossless") {
                         tokens::WARNING
+                    } else {
+                        crate::theme::colors(cx).muted
                     },
                 ))
             })
@@ -153,19 +162,29 @@ pub fn presentation<T: EventEmitter<Navigate> + 'static>(
                     crate::theme::colors(cx).muted,
                 ))
             })
-            .children(entry.artists.iter().enumerate().map(|(i, artist)| {
+            .child(
                 div()
                     .min_w_0()
+                    .flex_1()
                     .flex()
                     .items_center()
-                    .when(i > 0, |el| el.child(" / "))
-                    .child(link(
-                        ("track-artist", i).into(),
-                        artist.name.clone(),
-                        metadata_links.then(|| reference_route(artist)).flatten(),
-                        cx,
-                    ))
-            }))
+                    .overflow_hidden()
+                    .children(entry.artists.iter().enumerate().map(|(i, artist)| {
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .when(i > 0, |el| {
+                                el.child(div().px(px(2.)).opacity(0.5).child("/"))
+                            })
+                            .child(link(
+                                ("track-artist", i).into(),
+                                artist.name.clone(),
+                                metadata_links.then(|| reference_route(artist)).flatten(),
+                                cx,
+                            ))
+                    })),
+            )
             .into_any_element(),
         album: show_album.then(|| {
             link(
@@ -215,7 +234,7 @@ pub(crate) fn subtitle(track: &CatalogTrack) -> String {
         .join(" · ")
 }
 
-fn reference_route(reference: &CollectionReference) -> Option<Route> {
+pub(crate) fn reference_route(reference: &CollectionReference) -> Option<Route> {
     let id = reference.id.as_ref()?;
     let collection = CatalogCollection {
         id: id.clone(),

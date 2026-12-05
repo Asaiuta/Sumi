@@ -11,7 +11,13 @@ use std::{
         mpsc::{self, SyncSender},
     },
 };
-use sumi_application::{TrackId, application::AppServices};
+use sumi_application::{
+    TrackId,
+    application::{
+        AppServices,
+        ncm::{native_operations::AccountLikes, types::NcmAccountIdentity},
+    },
+};
 
 #[derive(Clone, Default)]
 pub struct Snapshot {
@@ -20,6 +26,7 @@ pub struct Snapshot {
     pub members: HashSet<TrackId>,
     pub ready: bool,
     pub revision: u64,
+    pub account_revision: u64,
 }
 #[derive(Clone, Copy)]
 enum Job {
@@ -28,7 +35,6 @@ enum Job {
 }
 #[derive(Default)]
 struct State {
-    generation: u64,
     snapshot: Arc<Snapshot>,
     pending: VecDeque<Job>,
 }
@@ -61,14 +67,14 @@ impl OnlineLikes {
             .spawn("sumi-online-likes", move || {
                 while receiver.recv().is_ok() {
                     while !stop.load(Ordering::Acquire) {
-                        let (job, generation, previous) = {
+                        let (job, previous) = {
                             let Ok(mut state) = worker.lock() else {
                                 return;
                             };
                             let Some(job) = state.pending.pop_front() else {
                                 break;
                             };
-                            (job, state.generation, state.snapshot.clone())
+                            (job, state.snapshot.clone())
                         };
                         let Some(user) = previous.user else {
                             continue;
@@ -77,17 +83,26 @@ impl OnlineLikes {
                         let Ok(mut state) = worker.lock() else {
                             return;
                         };
-                        if state.generation != generation {
+                        if state.snapshot.account_revision != previous.account_revision
+                            || state.snapshot.user != Some(user)
+                        {
                             continue;
                         }
                         match result {
-                            Ok(ordered) => {
+                            Ok(likes) => {
+                                if previous.ready
+                                    && previous.members == likes.members
+                                    && previous.ordered == likes.ordered
+                                {
+                                    continue;
+                                }
                                 state.snapshot = Arc::new(Snapshot {
                                     user: Some(user),
-                                    members: ordered.iter().copied().collect(),
-                                    ordered,
+                                    members: likes.members,
+                                    ordered: likes.ordered,
                                     ready: true,
                                     revision: previous.revision + 1,
+                                    account_revision: previous.account_revision,
                                 })
                             }
                             Err(error) => {
@@ -115,21 +130,23 @@ impl OnlineLikes {
             .map(|s| s.snapshot.clone())
             .unwrap_or_default()
     }
-    pub fn set_account(&self, user: Option<u64>) {
+    pub fn set_account(&self, account: NcmAccountIdentity) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
-        if state.snapshot.user == user {
+        if state.snapshot.user == account.user_id
+            && state.snapshot.account_revision == account.revision
+        {
             return;
         }
-        state.generation += 1;
         state.pending.clear();
         state.snapshot = Arc::new(Snapshot {
-            user,
+            user: account.user_id,
+            account_revision: account.revision,
             revision: state.snapshot.revision + 1,
             ..Snapshot::default()
         });
-        if user.is_some() {
+        if account.user_id.is_some() {
             state.pending.push_back(Job::Refresh);
         }
         drop(state);
@@ -169,9 +186,13 @@ impl OnlineLikes {
         Ok(())
     }
 }
-fn run(app: &AppServices, user: u64, previous: &Snapshot, job: Job) -> Result<Vec<TrackId>> {
+fn run(app: &AppServices, user: u64, previous: &Snapshot, job: Job) -> Result<AccountLikes> {
+    let account = (user, previous.account_revision);
     match job {
-        Job::Refresh => Ok(app.ncm_cloud().account_liked_ids(user)?.blocking_result()?),
+        Job::Refresh => Ok(app
+            .ncm_playlists()
+            .account_likes(account)?
+            .blocking_result()?),
         Job::Toggle(id) => {
             ensure!(
                 previous.ready,
@@ -179,15 +200,17 @@ fn run(app: &AppServices, user: u64, previous: &Snapshot, job: Job) -> Result<Ve
             );
             let liked = !previous.members.contains(&id);
             app.ncm_cloud()
-                .set_online_liked(user, id, liked)?
+                .set_online_liked(account, id, liked)?
                 .blocking_result()?;
-            let mut ids = previous.ordered.clone();
+            let mut members = previous.members.clone();
+            let mut ordered = previous.ordered.clone();
             if liked {
-                ids.insert(0, id);
+                members.insert(id);
             } else {
-                ids.retain(|i| *i != id);
+                members.remove(&id);
+                ordered.retain(|track| *track != id);
             }
-            Ok(ids)
+            Ok(AccountLikes { members, ordered })
         }
     }
 }

@@ -287,6 +287,14 @@ enum VisualAction {
     Locale {
         locale: crate::i18n::Locale,
     },
+    MotionSettings {
+        seamless_transition: bool,
+        route_transition: crate::preferences::RouteTransition,
+        #[serde(default)]
+        reduce_motion: bool,
+        #[serde(default)]
+        player_layout: Option<crate::preferences::PlayerLayout>,
+    },
     MenuFixture {
         x: f32,
         y: f32,
@@ -317,6 +325,9 @@ enum VisualAction {
         artwork_key: String,
         #[serde(default)]
         owned: bool,
+    },
+    PlaybackTrackFixture {
+        track_id: Option<u64>,
     },
     SearchResultsFixture {
         artwork_cache_keys: std::collections::HashMap<String, String>,
@@ -394,6 +405,7 @@ fn visual(
         liked,
         search,
         online,
+        daily,
     } = crate::shell::probe::views(shell.read(cx));
     match action {
         VisualAction::PlayerBarPresenceFixture { present } => {
@@ -433,8 +445,18 @@ fn visual(
                     .update(cx, |view, cx| {
                         crate::online::probe::row_menu(view, artwork_key, owned, window, cx)
                     }),
+                "daily" => daily
+                    .context("daily page has not been opened")?
+                    .update(cx, |view, cx| crate::daily::probe::seed(view, artwork_key, cx)),
                 _ => bail!("Unsupported row fixture route"),
             }
+        }
+        VisualAction::PlaybackTrackFixture { track_id } => {
+            ensure!(
+                std::env::var("HTTPS_PROXY").is_ok_and(|value| value == "http://127.0.0.1:9"),
+                "playback track fixture requires offline proxy"
+            );
+            crate::shell::probe::publish_playback(shell.read(cx), track_id);
         }
         VisualAction::SearchResultsFixture { artwork_cache_keys } => search
             .context("search page has not been opened")?
@@ -474,6 +496,14 @@ fn visual(
             })).unwrap_or(Value::Null);
             state["feedback"] = crate::feedback::probe::snapshot(cx);
             state["full_player"] = full.into();
+            state["player_shared_cover_active"] =
+                crate::player::probe::shared_cover_active(player.read(cx)).into();
+            state["player_shared_cover"] =
+                crate::player::probe::shared_cover(player.read(cx)).unwrap_or(Value::Null);
+            state["full_player_motion"] =
+                crate::player::probe::full_player_motion().unwrap_or(Value::Null);
+            state["player_layout_motion"] =
+                crate::player::probe::layout_motion(player.read(cx)).unwrap_or(Value::Null);
             state["queue"] = queue.into();
             state["volume_popup_open"] = volume_open.into();
             state["volume_control_dragging"] = control_dragging.into();
@@ -581,6 +611,25 @@ fn visual(
         }
         VisualAction::Locale { locale } => {
             crate::preferences::change(cx, |preferences| preferences.locale = locale);
+        }
+        VisualAction::MotionSettings {
+            seamless_transition,
+            route_transition,
+            reduce_motion,
+            player_layout,
+        } => {
+            ensure!(
+                std::env::var("HTTPS_PROXY").is_ok_and(|value| value == "http://127.0.0.1:9"),
+                "motion fixtures require offline proxy"
+            );
+            crate::preferences::change(cx, |preferences| {
+                preferences.seamless_transition = seamless_transition;
+                preferences.route_transition = route_transition;
+                preferences.reduce_motion = reduce_motion;
+                if let Some(player_layout) = player_layout {
+                    preferences.player_layout = player_layout;
+                }
+            });
         }
         VisualAction::MenuFixture { x, y } => crate::menu::probe::open(x, y, window, cx),
         VisualAction::FeedbackFixture { index } => crate::feedback::probe::report(index, cx),

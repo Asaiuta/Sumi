@@ -50,6 +50,8 @@ pub struct OnlineView {
     loading: bool,
     error: Option<crate::i18n::Message>,
     collapsed: bool,
+    shared_anchors: crate::shared_cover::AnchorSet,
+    shared_cover_anchor: crate::shared_cover::Anchor,
     requests: LatestRequest<Request>,
     fetch: Option<Task<()>>,
     description_open: bool,
@@ -59,6 +61,9 @@ pub struct OnlineView {
     prepare: Option<Task<()>>,
     subscription: Option<Task<()>>,
     subscription_state: subscription::Projection,
+    current_song: Option<sumi_application::TrackId>,
+    cover_revision: u64,
+    likes_revision: u64,
     _input: Subscription,
     _updates: Task<()>,
     _downloads: Subscription,
@@ -72,6 +77,8 @@ impl OnlineView {
         if self.active != active {
             self.active = active;
             if !active {
+                self.shared_anchors.advance_frame();
+                self.shared_cover_anchor.invalidate();
                 self.editor.update(cx, |editor, cx| editor.invalidate(cx));
             }
             cx.notify();
@@ -109,7 +116,17 @@ impl OnlineView {
             .updates
             .subscribe(crate::updates::TRACK | crate::updates::COVERS | crate::updates::LIKES);
         let updates_task = crate::updates::observe(updates, cx, |this, cx| {
-            if this.active {
+            let covers = this.client.covers.revision();
+            let likes = this.client.online_likes.snapshot().revision;
+            let song = this.client.state.snapshot().playback.track_id;
+            let covers_changed = covers != this.cover_revision;
+            let rows_changed = this.route.as_ref().is_some_and(|route| !route.albums())
+                && (likes != this.likes_revision
+                    || this.current_track_changed(song));
+            this.cover_revision = covers;
+            this.likes_revision = likes;
+            this.current_song = song;
+            if this.active && (covers_changed || rows_changed) {
                 cx.notify();
             }
         });
@@ -142,7 +159,13 @@ impl OnlineView {
         let editor_subscription = cx.subscribe(&editor, |this, _, event: &editor::Finished, cx| {
             this.editor_finished(event, cx);
         });
+        let shared_anchors = crate::shared_cover::AnchorSet::default();
+        let shared_cover_anchor =
+            crate::shared_cover::Anchor::with_frame_epoch(shared_anchors.frame_epoch());
         Self {
+            current_song: client.state.snapshot().playback.track_id,
+            cover_revision: client.covers.revision(),
+            likes_revision: client.online_likes.snapshot().revision,
             _downloads: cx.observe(&crate::downloads::owner(cx), |this, _, cx| {
                 if this.active {
                     cx.notify();
@@ -167,6 +190,8 @@ impl OnlineView {
             loading: false,
             error: None,
             collapsed: false,
+            shared_anchors,
+            shared_cover_anchor,
             requests: LatestRequest::default(),
             fetch: None,
             description_open: false,
@@ -181,6 +206,23 @@ impl OnlineView {
             _providers: providers_task,
             _accounts: accounts_task,
         }
+    }
+
+    fn current_track_changed(&self, current: Option<sumi_application::TrackId>) -> bool {
+        self.detail.as_ref().is_some_and(|detail| {
+            crate::track_row::current_changed(
+                self.current_song,
+                current,
+                self.visible.iter().map(|&index| detail.tracks[index].id),
+            )
+        })
+    }
+    pub fn shared_anchor(&self, key: &str) -> crate::shared_cover::Anchor {
+        self.shared_anchors.shared_anchor(key)
+    }
+
+    pub fn shared_cover_anchor(&self) -> crate::shared_cover::Anchor {
+        self.shared_cover_anchor.clone()
     }
     pub fn configure(&mut self, route: DetailRoute, window: &mut Window, cx: &mut Context<Self>) {
         self.configure_route(CollectionRoute::Ncm(route), window, cx);
@@ -218,6 +260,8 @@ impl OnlineView {
             .as_ref()
             .is_some_and(|detail| detail.section_loaded(route.section()));
         if !same {
+            self.shared_anchors.advance_frame();
+            self.shared_cover_anchor.invalidate();
             self.collection_generation = self.collection_generation.wrapping_add(1);
         }
         self.route = Some(route.clone());
@@ -239,6 +283,8 @@ impl OnlineView {
         }
     }
     fn invalidate_collection(&mut self, cx: &mut Context<Self>) {
+        self.shared_anchors.advance_frame();
+        self.shared_cover_anchor.invalidate();
         self.requests.invalidate();
         // Ownership is hidden until refreshed account-bound detail arrives.
         if let Some(detail) = &mut self.detail

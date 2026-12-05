@@ -43,6 +43,7 @@ pub struct SearchView {
     error: Option<crate::i18n::Message>,
     dialog_error: Option<crate::i18n::Message>,
     scroll: crate::paged_list::PagedList,
+    shared_anchors: crate::shared_cover::AnchorSet,
     body_scroll: ScrollHandle,
     body_height: Pixels,
     option_bounds: std::collections::HashMap<usize, Bounds<Pixels>>,
@@ -66,6 +67,9 @@ impl EventEmitter<Navigate> for SearchView {}
 impl SearchView {
     pub(crate) fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.active != active {
+            if !active {
+                self.shared_anchors.advance_frame();
+            }
             self.active = active;
             cx.notify();
         }
@@ -89,17 +93,17 @@ impl SearchView {
         let updates_task = crate::updates::observe(updates, cx, |this, cx| {
             let revision = this.client.covers.revision();
             let likes_revision = this.client.online_likes.snapshot().revision;
-            let current_song = this.client.state.snapshot().playback.clone().track_id;
-            if revision != this.cover_revision
-                || likes_revision != this.likes_revision
-                || current_song != this.current_song
+            let current_song = this.client.state.snapshot().playback.track_id;
+            let covers_changed = revision != this.cover_revision;
+            let song_changed =
+                likes_revision != this.likes_revision || current_song != this.current_song;
+            this.cover_revision = revision;
+            this.likes_revision = likes_revision;
+            this.current_song = current_song;
+            if (covers_changed && (this.active || this.open))
+                || (song_changed && this.active && this.kind == Kind::Song)
             {
-                this.cover_revision = revision;
-                this.likes_revision = likes_revision;
-                this.current_song = current_song;
-                if this.active || this.open {
-                    cx.notify();
-                }
+                cx.notify();
             }
         });
         let input = cx.new(|cx| {
@@ -158,6 +162,7 @@ impl SearchView {
             error: None,
             dialog_error: None,
             scroll: crate::paged_list::PagedList::default(),
+            shared_anchors: crate::shared_cover::AnchorSet::default(),
             body_scroll: ScrollHandle::new(),
             body_height: px(0.),
             option_bounds: Default::default(),
@@ -176,6 +181,9 @@ impl SearchView {
             _updates: updates_task,
             _history_errors: history_errors,
         }
+    }
+    pub fn shared_anchor(&self, key: &str) -> crate::shared_cover::Anchor {
+        self.shared_anchors.shared_anchor(key)
     }
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.restore_focus.capture(window, cx);
@@ -229,6 +237,7 @@ impl SearchView {
             self.selected = None;
             self.dialog_error = None;
         }
+        self.shared_anchors.advance_frame();
         self.items.clear();
         self.identities.clear();
         self.continuation = None;

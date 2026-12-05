@@ -75,15 +75,17 @@ impl PlaylistSidebar {
         let view = cx.entity().downgrade();
         let online = self.online;
         div()
+            .w_full()
             .h(px(48. * expanded))
             .overflow_hidden()
             .flex_shrink_0()
             .opacity(expanded)
             .pl(px(24.))
-            .pr(px(23.))
+            .pr(px(22.))
             .flex()
             .items_center()
             .justify_between()
+            .gap(px(8.))
             .child(
                 crate::select_field::SelectField::new(
                     "playlist-source",
@@ -107,7 +109,8 @@ impl PlaylistSidebar {
                     26.,
                     colors.ink,
                 )
-                .glyph(14.)
+                .w(px(31.2))
+                .glyph(13.)
                 .fill(0.05)
                 .hover_fill(0.1)
                 .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),

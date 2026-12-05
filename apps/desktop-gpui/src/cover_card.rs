@@ -16,7 +16,21 @@ pub struct CoverCard {
     pub edge: f32,
 }
 impl CoverCard {
-    pub fn render(self, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    pub fn render_shared(
+        self,
+        anchor: crate::shared_cover::Anchor,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Stateful<Div> {
+        self.render_with_anchor(Some(anchor), window, cx)
+    }
+
+    fn render_with_anchor(
+        self,
+        anchor: Option<crate::shared_cover::Anchor>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Stateful<Div> {
         let Self {
             id,
             title,
@@ -26,6 +40,9 @@ impl CoverCard {
             edge,
         } = self;
         let radius = if artist { edge / 2. } else { 12. };
+        let shared_hidden = anchor
+            .as_ref()
+            .is_some_and(crate::shared_cover::Anchor::is_hidden);
         let hover = window.use_keyed_state((id.clone(), "hover"), cx, |_, _| false);
         let amount = motion::transition(
             (id.clone(), "motion"),
@@ -58,18 +75,20 @@ impl CoverCard {
                     .relative()
                     .rounded(px(radius))
                     .overflow_hidden()
-                    .child(crate::cover_image::zoomed(
+                    .child(crate::cover_image::zoomed_shared(
                         image,
                         artist,
                         edge,
                         radius,
                         1. + 0.08 * image_amount,
+                        anchor,
                     ))
                     .child(
                         div()
                             .absolute()
                             .inset_0()
                             .rounded(px(radius))
+                            .opacity(if shared_hidden { 0. } else { 1. })
                             .bg(tint(tokens::BLACK, image_amount * 0.2)),
                     )
                     .child(
@@ -80,7 +99,7 @@ impl CoverCard {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .opacity(amount)
+                            .opacity(if shared_hidden { 0. } else { amount })
                             .when(artist, |el| {
                                 el.left(px((edge - 36.) / 2.)).top(px((edge - 36.) / 2.))
                             })
