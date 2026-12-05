@@ -30,11 +30,14 @@ impl PlayerView {
         &self,
         column: AppleColumn,
         cover: Cover,
+        metadata: &TrackMetadata,
+        control_regions: &immersive::ControlRegions,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let ink = self.ink;
         let playback = &self.snapshot.playback;
+        let player = cx.entity().downgrade();
         let title = div()
             .w_full()
             .flex()
@@ -55,12 +58,30 @@ impl PlayerView {
                             .font_weight(FontWeight::MEDIUM)
                             .child(playback.title.clone()),
                     )
+                    .when_some(metadata.alias.as_ref(), |el, alias| {
+                        el.child(
+                            div()
+                                .truncate()
+                                .text_size(px(column.time_size))
+                                .line_height(px(column.time_size * 1.2))
+                                .text_color(tint(ink, 0.64))
+                                .child(alias.clone()),
+                        )
+                    })
                     .child(
                         div()
-                            .truncate()
-                            .text_color(tint(ink, 0.45))
-                            .child(playback.artist.clone()),
-                    ),
+                            .text_color(tint(ink, 0.64))
+                            .child(metadata.artists(ink, &player)),
+                    )
+                    .when_some(metadata.album.as_ref(), |el, album| {
+                        el.child(
+                            div()
+                                .text_size(px(column.time_size))
+                                .line_height(px(column.time_size * 1.3))
+                                .text_color(tint(ink, 0.64))
+                                .child(album.render("apple-album", ink, &player)),
+                        )
+                    }),
             )
             .child(
                 crate::likes::for_track(
@@ -81,22 +102,20 @@ impl PlayerView {
                 .fill(0.16)
                 .hover_fill(0.22),
             )
-            .child(
-                self.track_menu_button(
-                    circle(
-                        "apple-more",
-                        "assets.more_77",
-                        Icon::MoreHorizontal,
-                        32.,
-                        ink,
-                    )
-                    .glyph(16.)
-                    .fill(0.16)
-                    .hover_fill(0.22),
-                    false,
-                    cx,
-                ),
-            );
+            .child(Self::track_menu_button(
+                circle(
+                    "apple-more",
+                    "assets.more_77",
+                    Icon::MoreHorizontal,
+                    32.,
+                    ink,
+                )
+                .glyph(16.)
+                .fill(0.16)
+                .hover_fill(0.22),
+                false,
+                cx.entity().downgrade(),
+            ));
         let controls = div()
             .absolute()
             .left(px(cover.center_x - cover.edge / 2.))
@@ -106,6 +125,7 @@ impl PlayerView {
             .flex_col()
             .gap(px(column.group_gap))
             .child(title)
+            .child(metadata.badges(column.time_size, ink, &player))
             .child(
                 div()
                     .flex()
@@ -131,36 +151,7 @@ impl PlayerView {
                             .flex()
                             .justify_center()
                             .items_center()
-                            .child(div().absolute().inset_0().child(self.time_full.clone()))
-                            .when_some(self.full_quality(), |el, quality| {
-                                el.child(
-                                    div()
-                                        .id("apple-quality")
-                                        .role(Role::Button)
-                                        .aria_label(crate::tr!("assets.output_information"))
-                                        .cursor_pointer()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(4.))
-                                        .px(px(6.))
-                                        .py(px(2.))
-                                        .rounded(px(4.))
-                                        .bg(tint(ink, 0.15))
-                                        .text_size(px(column.time_size))
-                                        .line_height(px(column.time_size))
-                                        .text_color(tint(ink, 0.8))
-                                        .when(matches!(quality, "Lossless" | "Hi-Res"), |el| {
-                                            el.child(
-                                                icon(Icon::Lossless, column.time_size * 1.2, ink)
-                                                    .opacity(0.8),
-                                            )
-                                        })
-                                        .child(quality)
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.toolbox.open(toolbox::Tool::Output, window, cx)
-                                        })),
-                                )
-                            }),
+                            .child(div().absolute().inset_0().child(self.time_full.clone())),
                     ),
             )
             .child(self.transport(TransportLayout::Apple(column), cx))
@@ -170,9 +161,9 @@ impl PlayerView {
         div()
             .absolute()
             .inset_0()
-            .child(self.immersive_controls(controls, "apple-column", cx))
+            .child(control_regions.track(controls))
             .child(
-                self.immersive_controls(
+                control_regions.track(
                     div()
                         .absolute()
                         .right(px(24.))
@@ -200,8 +191,6 @@ impl PlayerView {
                                 cx,
                             ),
                         ),
-                    "apple-utilities",
-                    cx,
                 ),
             )
     }

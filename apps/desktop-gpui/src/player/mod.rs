@@ -2,7 +2,6 @@ use crate::preferences::PlayerLayout;
 use crate::theme::tokens;
 use crate::{
     assets::{Icon, icon},
-    local_catalog::TrackPresentation as _,
     lyric_content::active_line,
     service_adapter::{
         Client, Command,
@@ -16,6 +15,7 @@ mod bar;
 mod comments;
 mod copy_lyrics;
 mod equalizer;
+mod fluid;
 mod fm;
 mod full;
 mod heading;
@@ -40,7 +40,9 @@ pub(crate) use transport::repeat_label_key;
 mod volume;
 use crate::controls::{ease, spring_cover, tint};
 use crate::menu::MenuItem;
-use gpui_kit::base::motion::{self, Easing, Presence, Transition};
+use gpui_kit::base::motion::{
+    self, Easing, MotionStatus, Presence, PresencePhase, PresenceSample, Transition,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::{
@@ -69,6 +71,43 @@ fn delete_target(
     Some((media_id, title))
 }
 
+fn anchored_cover(
+    anchor: crate::shared_cover::Anchor,
+    image: Arc<RenderImage>,
+    radius: f32,
+) -> Div {
+    div().size_full().child(
+        canvas(
+            move |_, _, _| image.clone(),
+            move |bounds, image, window, _| {
+                let visible_bounds = bounds.intersect(&window.content_mask().bounds);
+                let visible =
+                    visible_bounds.size.width > px(0.) && visible_bounds.size.height > px(0.);
+                if anchor.record_visible(
+                    window.transform_bounds(bounds),
+                    radius * window.paint_transform().scale_factor(),
+                    Some(image.clone()),
+                    visible,
+                ) {
+                    return;
+                }
+                let image_bounds = ObjectFit::Cover.get_bounds(bounds, image.size(0));
+                if let Err(error) = window.paint_image(
+                    bounds,
+                    image_bounds,
+                    Corners::all(px(radius)),
+                    image,
+                    0,
+                    false,
+                ) {
+                    log::error!("Cannot paint player cover: {error}");
+                }
+            },
+        )
+        .size_full(),
+    )
+}
+
 pub struct PlayerView {
     client: Arc<Client>,
     snapshot: Arc<Snapshot>,
@@ -84,9 +123,11 @@ pub struct PlayerView {
     subtitle: Entity<timed_text::TimedText>,
     lyric_view: Entity<lyrics::LyricView>,
     full_visuals: Entity<full::FullVisuals>,
+    full_metadata: full::MetadataRequest,
     #[cfg(windows)]
     motion_cover: Entity<motion_cover::MotionCover>,
     spectrum: Entity<spectrum::Spectrum>,
+    fluid_background: Entity<fluid::Fluid>,
     compact: bool,
     _bounds: Subscription,
     _theme: Subscription,
@@ -105,7 +146,14 @@ pub struct PlayerView {
     _updates: Task<()>,
     full_visible: bool,
     shell_covered: bool,
-    coverage_transition: Option<Task<()>>,
+    bar_cover: crate::shared_cover::Anchor,
+    full_cover: crate::shared_cover::Anchor,
+    shared_cover_motion: Option<crate::shared_cover::Motion>,
+    shared_player_from: Option<f32>,
+    layout_motion: Option<full::LayoutMotion>,
+    layout_presentation: Option<full::LayoutPresentation>,
+    player_layout: PlayerLayout,
+    layout_picker: full::LayoutPicker,
     viewport_size: Size<Pixels>,
     visible: bool,
     _visibility: Vec<Subscription>,
@@ -167,6 +215,194 @@ mod delete_target_tests {
 }
 
 impl PlayerView {
+    fn begin_shared_cover_motion(
+        &mut self,
+        source: &crate::shared_cover::Anchor,
+        target: &crate::shared_cover::Anchor,
+        duration: Duration,
+        easing: Easing,
+    ) -> bool {
+        let motion = if let Some(mut active) = self.shared_cover_motion.take() {
+            if active.current_snapshot().is_none() {
+                self.shared_cover_motion = Some(active);
+                return false;
+            }
+            active.retarget(target.clone(), duration, easing);
+            active
+        } else {
+            let Some(snapshot) = source.snapshot() else {
+                return false;
+            };
+            crate::shared_cover::Motion::new(snapshot, target.clone(), duration, easing)
+        };
+
+        source.set_hidden(true);
+        target.set_hidden(true);
+        target.arm();
+        self.shared_cover_motion = Some(motion);
+        true
+    }
+
+    fn clear_shared_cover_motion(&mut self) {
+        self.shared_cover_motion = None;
+        self.shared_player_from = None;
+        self.bar_cover.set_hidden(false);
+        self.full_cover.set_hidden(false);
+    }
+
+    fn transition_to_full_player(&mut self, expanded: bool, cx: &mut Context<Self>) {
+        let preferences = cx.global::<crate::preferences::Preferences>();
+        if !preferences.seamless_transition
+            || preferences.reduce_motion
+            || cx.reduce_motion()
+            || !matches!(
+                preferences.player_layout,
+                PlayerLayout::Classic | PlayerLayout::Apple
+            )
+        {
+            self.clear_shared_cover_motion();
+            return;
+        }
+
+        // Reversals start from the displayed opacity and cover geometry.
+        let from = if let Some(from) = self.shared_player_from {
+            self.shared_cover_motion
+                .as_ref()
+                .and_then(|motion| motion.sample())
+                .map_or(f32::from(self.full), |sample| {
+                    from + (f32::from(self.full) - from) * sample.progress
+                })
+        } else if self.full != self.shell_covered || (!self.full && self.full_visible) {
+            return;
+        } else {
+            f32::from(self.full)
+        };
+
+        let (source, target, duration, easing) = if expanded {
+            (
+                self.bar_cover.clone(),
+                self.full_cover.clone(),
+                Duration::from_millis(360),
+                Easing::CubicBezier {
+                    x1: 0.25,
+                    y1: 1.,
+                    x2: 0.35,
+                    y2: 1.,
+                },
+            )
+        } else {
+            (
+                self.full_cover.clone(),
+                self.bar_cover.clone(),
+                Duration::from_millis(340),
+                Easing::CubicBezier {
+                    x1: 0.2,
+                    y1: 0.9,
+                    x2: 0.3,
+                    y2: 1.,
+                },
+            )
+        };
+        if self.begin_shared_cover_motion(&source, &target, duration, easing) {
+            self.shared_player_from = Some(from);
+        } else {
+            self.clear_shared_cover_motion();
+        }
+    }
+
+    fn full_player_presence(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (PresenceSample, bool) {
+        let cover = self
+            .shared_cover_motion
+            .as_ref()
+            .and_then(|motion| motion.sample());
+        let shared = self.shared_player_from;
+        let mut presence = Presence::new("full-player-presence", self.full)
+            .transition(
+                Transition::new(if shared.is_some() {
+                    Duration::ZERO
+                } else {
+                    Duration::from_millis(500)
+                })
+                .easing(Easing::CubicBezier {
+                    x1: 0.7,
+                    y1: 0.,
+                    x2: 0.3,
+                    y2: 1.,
+                }),
+            )
+            .sample(window, cx);
+        if let (Some(from), Some(cover)) = (shared, cover)
+            && cover.phase != crate::shared_cover::MotionPhase::Complete
+        {
+            // Both the page opacity and artwork use the destination's first-paint clock.
+            presence = PresenceSample {
+                phase: if self.full {
+                    PresencePhase::Entering
+                } else {
+                    PresencePhase::Exiting
+                },
+                progress: from + (f32::from(self.full) - from) * cover.progress,
+                status: if cover.phase == crate::shared_cover::MotionPhase::WaitingForTarget {
+                    MotionStatus::Delayed
+                } else {
+                    MotionStatus::Running
+                },
+            };
+            window.request_animation_frame();
+        } else if self.shared_cover_motion.is_some()
+            && cover.is_none_or(|cover| cover.phase == crate::shared_cover::MotionPhase::Complete)
+        {
+            self.clear_shared_cover_motion();
+        }
+        if presence.status == MotionStatus::Finished {
+            if self.shell_covered != self.full {
+                self.shell_covered = self.full;
+                window.request_animation_frame();
+            }
+            if !self.full && self.full_visible {
+                self.full_visible = false;
+                self.sync_background(cx);
+            }
+        }
+        (presence, shared.is_some())
+    }
+
+    fn transition_player_layout(
+        &mut self,
+        next: PlayerLayout,
+        preferences: &crate::preferences::Preferences,
+        cx: &mut Context<Self>,
+    ) {
+        self.layout_motion = if self.full
+            && self.shared_player_from.is_none()
+            && self.visible
+            && preferences.seamless_transition
+            && !preferences.reduce_motion
+            && !cx.reduce_motion()
+        {
+            self.layout_presentation.map(full::LayoutMotion::new)
+        } else {
+            self.clear_shared_cover_motion();
+            None
+        };
+        self.player_layout = next;
+    }
+
+    fn player_cover(&self, edge: f32, radius: f32, cx: &App) -> Div {
+        let image = self.images.read(cx).pixels().cloned();
+        match image {
+            Some(image) => anchored_cover(self.bar_cover.clone(), image, radius).size(px(edge)),
+            None => {
+                self.bar_cover.invalidate();
+                self.artwork(edge, radius, cx)
+            }
+        }
+    }
+
     fn add_to_playlist(
         &mut self,
         ids: Vec<crate::selection::TrackRef>,
@@ -354,6 +590,7 @@ impl PlayerView {
         let images = cx.new(images::Pipeline::new);
         let image_updates = cx.observe(&images, |this, _, cx| {
             this.sync_controls(cx);
+            this.sync_fluid_background(cx);
             if this.visible {
                 cx.notify();
             }
@@ -361,7 +598,13 @@ impl PlayerView {
         let visibility = crate::visibility::observe(window, cx, |this, visible, cx| {
             this.visible = visible;
             if !visible {
+                this.clear_shared_cover_motion();
+                this.bar_cover.invalidate();
+                this.full_cover.invalidate();
+                this.layout_motion = None;
+                this.layout_presentation = None;
                 this.full_visible = false;
+                this.layout_picker.reset();
                 this.full_visuals.update(cx, |view, cx| view.clear(cx));
                 this.full_hovered = false;
             } else if this.full {
@@ -385,8 +628,10 @@ impl PlayerView {
             cx.new(|cx| transport::Transport::new(client.clone(), TransportLayout::Bar, cx));
         let full_transport =
             cx.new(|cx| transport::Transport::new(client.clone(), TransportLayout::Full, cx));
-        let heading = cx.new(|cx| heading::Heading::new(client.clone(), cx));
+        let player = cx.entity().downgrade();
+        let heading = cx.new(|cx| heading::Heading::new(client.clone(), player, cx));
         let immersive = cx.new(|_| immersive::Mode::default());
+        let player_layout = cx.global::<crate::preferences::Preferences>().player_layout;
         let immersive_subscription = cx.observe(&immersive, |this, _, cx| {
             this.sync_spectrum(cx);
             cx.notify();
@@ -409,7 +654,9 @@ impl PlayerView {
             #[cfg(windows)]
             motion_cover: cx.new(motion_cover::MotionCover::new),
             full_visuals: cx.new(|_| full::FullVisuals::default()),
+            full_metadata: Default::default(),
             spectrum: cx.new(|cx| spectrum::Spectrum::new(&client, window, cx)),
+            fluid_background: cx.new(fluid::Fluid::new),
             compact: compact_layout(window.viewport_size().width.into()),
             _bounds: cx.observe_window_bounds(window, |this, window, cx| {
                 this.viewport_size = window.viewport_size();
@@ -435,7 +682,14 @@ impl PlayerView {
             _updates: updates_task,
             full_visible: false,
             shell_covered: false,
-            coverage_transition: None,
+            bar_cover: crate::shared_cover::Anchor::default(),
+            full_cover: crate::shared_cover::Anchor::default(),
+            shared_cover_motion: None,
+            shared_player_from: None,
+            layout_motion: None,
+            layout_presentation: None,
+            player_layout,
+            layout_picker: full::LayoutPicker::new(cx),
             viewport_size: window.viewport_size(),
             visible: crate::visibility::is_visible(window, cx),
             _visibility: visibility,
@@ -454,7 +708,16 @@ impl PlayerView {
                 crate::preferences::Scope::Player,
                 cx,
                 |this, cx| {
-                    this.immersive.update(cx, |mode, cx| mode.reveal(cx));
+                    let preferences = cx.global::<crate::preferences::Preferences>().clone();
+                    if this.player_layout != preferences.player_layout {
+                        this.transition_player_layout(preferences.player_layout, &preferences, cx);
+                    } else if !preferences.seamless_transition
+                        || preferences.reduce_motion
+                        || cx.reduce_motion()
+                    {
+                        this.clear_shared_cover_motion();
+                        this.layout_motion = None;
+                    }
                     this.sync_background(cx);
                     this.reset_immersive(cx);
                     this.sync_controls(cx);
@@ -469,19 +732,31 @@ impl PlayerView {
     fn read_updates(&mut self, cx: &mut Context<Self>) {
         let next = self.client.state.snapshot();
         let playback_changed = !Arc::ptr_eq(&next.playback, &self.snapshot.playback);
+        let track_changed = self.snapshot.playback.track_id != next.playback.track_id
+            || self.snapshot.playback.media_id != next.playback.media_id
+            || self.snapshot.playback.file_path != next.playback.file_path;
+        if track_changed {
+            self.clear_shared_cover_motion();
+            self.bar_cover.invalidate();
+            self.full_cover.invalidate();
+            self.layout_motion = None;
+        }
         let library_changed = !Arc::ptr_eq(&next.catalog.library, &self.snapshot.catalog.library);
         let mut changed = (playback_changed
             && !same_presentation(&self.snapshot.playback, &next.playback))
             || self.snapshot.lyrics.revision != next.lyrics.revision
-            || (library_changed && known_quality(&next) != known_quality(&self.snapshot));
+            || (library_changed
+                && full::local_track(&next).map(|track| track.updated_at_epoch_secs)
+                    != full::local_track(&self.snapshot).map(|track| track.updated_at_epoch_secs));
         self.snapshot = next;
+        if track_changed || (playback_changed && self.full) {
+            self.sync_full_metadata(cx);
+        }
         let art = &self.snapshot.artwork;
         if art.revision != self.images.read(cx).revision() {
-            let revision = art.revision;
-            let bytes = art.bytes.clone();
             let keep_background = self.snapshot.playback.file_path.is_some();
             self.images.update(cx, |images, cx| {
-                images.replace_artwork(revision, bytes, keep_background, cx);
+                images.replace_artwork(art, keep_background, cx);
             });
             changed = true;
         }
@@ -491,6 +766,7 @@ impl PlayerView {
         }
         if playback_changed {
             self.sync_spectrum(cx);
+            self.sync_fluid_background(cx);
         }
         if changed && self.visible {
             cx.notify();
@@ -503,7 +779,7 @@ impl PlayerView {
                 .global::<crate::preferences::Preferences>()
                 .auto_immersive;
         self.immersive
-            .update(cx, |mode, cx| mode.activity(enabled, cx));
+            .update(cx, |mode, cx| mode.set_enabled(enabled, cx));
     }
     pub(crate) fn show_player(&mut self, full: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.snapshot.playback.file_path.is_some() {
@@ -518,37 +794,23 @@ impl PlayerView {
         if self.full == full {
             return;
         }
+        self.transition_to_full_player(full, cx);
         self.full = full;
+        self.sync_full_metadata(cx);
         self.shell_covered = false;
-        self.coverage_transition = None;
         if full {
             self.full_visible = self.visible;
             self.viewport_size = window.viewport_size();
         }
-        self.sync_background(cx);
-        let duration = if cx.reduce_motion() {
-            Duration::ZERO
-        } else {
-            Duration::from_millis(500)
-        };
-        self.coverage_transition = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(duration).await;
-            let _ = this.update(cx, |this, cx| {
-                this.coverage_transition = None;
-                if this.full && this.visible {
-                    this.shell_covered = true;
-                } else if !this.full {
-                    this.full_visible = false;
-                    this.sync_background(cx);
-                }
-                cx.notify();
-            });
-        }));
         if !full {
+            self.layout_presentation = None;
+            self.layout_motion = None;
+            self.layout_picker.dismiss(window, cx);
+            self.full_hovered = false;
             self.lyric_view.update(cx, |view, _| view.deactivate());
             self.full_visuals.update(cx, |view, cx| view.clear(cx));
         }
-        self.immersive.update(cx, |mode, cx| mode.reveal(cx));
+        self.sync_background(cx);
         self.reset_immersive(cx);
         self.sync_controls(cx);
         cx.notify();
@@ -594,11 +856,16 @@ impl PlayerView {
         });
     }
     fn sync_background(&mut self, cx: &mut Context<Self>) {
+        self.sync_fluid_background(cx);
         #[cfg(windows)]
         self.sync_motion_cover(cx);
         let (fullscreen_cover, uses_background) = {
             let preferences = cx.global::<crate::preferences::Preferences>();
-            let fullscreen_cover = preferences.player_layout == PlayerLayout::FullCover;
+            let fullscreen_cover = preferences.player_layout == PlayerLayout::FullCover
+                || self
+                    .layout_motion
+                    .as_ref()
+                    .is_some_and(full::LayoutMotion::needs_full_cover);
             (
                 fullscreen_cover,
                 preferences.player_background == crate::preferences::PlayerBackground::Blur
@@ -620,6 +887,26 @@ impl PlayerView {
             } else {
                 images.clear_background(cx);
             }
+        });
+    }
+
+    fn sync_fluid_background(&self, cx: &mut Context<Self>) {
+        let prefs = cx.global::<crate::preferences::Preferences>();
+        let options = prefs.fluid_background;
+        let scene = (self.full_visible
+            && self.visible
+            && prefs.player_background == crate::preferences::PlayerBackground::Fluid)
+            .then(|| fluid::Scene {
+                viewport: self.viewport_size,
+                artwork: self.images.read(cx).pixels().cloned(),
+                options,
+            });
+        let running = scene.is_some()
+            && self.full
+            && !cx.reduce_motion()
+            && (self.snapshot.playback.playing || !options.freeze_on_pause);
+        self.fluid_background.update(cx, |background, cx| {
+            background.configure(scene, running, &self.spectrum, cx)
         });
     }
     fn artwork(&self, edge: f32, radius: f32, cx: &App) -> Div {
@@ -675,8 +962,9 @@ impl PlayerView {
                 cx,
             )
         });
-        self.heading
-            .update(cx, |view, cx| view.configure(compact, colors.accent, cx));
+        self.heading.update(cx, |view, cx| {
+            view.configure(compact, colors.accent, colors.muted, cx)
+        });
         self.bar_slider
             .update(cx, |slider, cx| slider.set_active(!self.full, cx));
         self.full_slider
@@ -856,17 +1144,17 @@ impl Render for PlayerView {
         if !crate::visibility::is_visible(window, cx) {
             return div().id("player");
         }
+        if self
+            .layout_motion
+            .as_ref()
+            .is_some_and(full::LayoutMotion::finished)
+        {
+            self.layout_motion = None;
+            self.sync_background(cx);
+        }
         let size = window.viewport_size();
-        let presence = Presence::new("full-player-presence", self.full)
-            .transition(
-                Transition::new(Duration::from_millis(500)).easing(Easing::CubicBezier {
-                    x1: 0.7,
-                    y1: 0.,
-                    x2: 0.3,
-                    y2: 1.,
-                }),
-            )
-            .sample(window, cx);
+        let (presence, shared) = self.full_player_presence(window, cx);
+        crate::render_probe::record_full_player_motion(presence, shared);
         let full_visible = presence.should_render();
         let has_track = self.snapshot.playback.file_path.is_some();
         // UnoCSS utility curves, verified against the installed reference.
@@ -913,41 +1201,44 @@ impl Render for PlayerView {
                     .id("full-player-overlay")
                     .absolute()
                     .left_0()
-                    .bottom(px(f32::from(size.height) * (presence.progress - 1.)))
+                    .bottom(px(if shared {
+                        0.
+                    } else {
+                        f32::from(size.height) * (presence.progress - 1.)
+                    }))
+                    .opacity(if shared { presence.progress } else { 1. })
                     .w(size.width)
                     .h(size.height)
                     .occlude()
                     .child(full),
             );
         }
-        view.id("player")
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if this.full && event.keystroke.key == "escape" {
-                    this.mode(false, window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .child(self.queue_view.clone())
-            .child(self.copy_lyrics.clone())
-            .children(self.toolbox.elements())
-            .children(self.playlist_picker.clone())
-            .child(self.comments.clone())
-            .child(self.delete_confirmation(cx))
+        view.when_some(self.shared_cover_motion.clone(), |view, motion| {
+            view.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .bottom_0()
+                    .w(size.width)
+                    .h(size.height)
+                    .child(crate::shared_cover::overlay(motion)),
+            )
+        })
+        .id("player")
+        .track_focus(&self.focus)
+        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if this.full && event.keystroke.key == "escape" {
+                this.mode(false, window, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .child(self.queue_view.clone())
+        .child(self.copy_lyrics.clone())
+        .children(self.toolbox.elements())
+        .children(self.playlist_picker.clone())
+        .child(self.comments.clone())
+        .child(self.delete_confirmation(cx))
     }
-}
-
-fn known_quality(snapshot: &Snapshot) -> Option<&'static str> {
-    if snapshot.playback.track_id.is_some() {
-        return None;
-    }
-    snapshot
-        .playback
-        .media_id
-        .as_ref()
-        .and_then(|id| snapshot.catalog.collections.media_indices.get(id))
-        .and_then(|&index| snapshot.catalog.library.tracks.get(index))
-        .and_then(|track| track.quality())
 }
 
 // Clock corrections and seek identity belong to the timed leaves; stable chrome
@@ -961,6 +1252,8 @@ pub(crate) fn same_presentation(a: &Playback, b: &Playback) -> bool {
         && a.file_path == b.file_path
         && a.media_id == b.media_id
         && a.track_id == b.track_id
+        && a.track_display == b.track_display
+        && a.stream_quality == b.stream_quality
         && a.volume == b.volume
         && a.repeat == b.repeat
         && a.shuffle == b.shuffle

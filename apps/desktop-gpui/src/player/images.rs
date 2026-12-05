@@ -127,18 +127,19 @@ impl Pipeline {
 
     pub fn replace_artwork(
         &mut self,
-        revision: u64,
-        bytes: Arc<[u8]>,
+        artwork: &crate::service_adapter::Artwork,
         keep_background: bool,
         cx: &mut Context<Self>,
     ) {
-        self.revision = revision;
+        self.revision = artwork.revision;
         self.artwork.clear(cx);
-        crate::theme::update_cover(None, cx);
+        if !artwork.pending && artwork.bytes.is_empty() {
+            crate::theme::update_cover(None, cx);
+        }
         if !keep_background || self.viewport.is_none() {
             self.clear_background(cx);
         }
-        self.artwork.pending = (!bytes.is_empty()).then_some(bytes);
+        self.artwork.pending = (!artwork.bytes.is_empty()).then(|| artwork.bytes.clone());
         self.decode_artwork(cx);
     }
 
@@ -171,7 +172,10 @@ impl Pipeline {
                         crate::theme::update_cover(artwork.color, cx);
                         this.artwork.pixels = Some(artwork.pixels);
                     }
-                    Err(error) => log::error!("Cannot decode player artwork: {error}"),
+                    Err(error) => {
+                        crate::theme::update_cover(None, cx);
+                        log::error!("Cannot decode player artwork: {error}");
+                    }
                 }
                 this.prepare_background(cx);
                 cx.notify();

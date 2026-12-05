@@ -1,12 +1,50 @@
-use gpui_kit::{Context, Task};
+use gpui_kit::{Bounds, Context, ParentElement, Pixels, Point, Styled, Task, canvas};
 use std::time::{Duration, Instant};
+use std::{cell::RefCell, rc::Rc};
 
 const IDLE_DELAY: Duration = Duration::from_secs(3);
+
+/// Control bounds from the current layout, independent of mouse hitbox occlusion.
+#[derive(Clone, Default)]
+pub(super) struct ControlRegions(Rc<RefCell<Vec<Bounds<Pixels>>>>);
+
+impl ControlRegions {
+    pub fn track<E: ParentElement>(&self, element: E) -> E {
+        let regions = self.clone();
+        element.child(
+            canvas(
+                move |bounds, window, _| {
+                    regions
+                        .0
+                        .borrow_mut()
+                        .push(bounds.intersect(&window.content_mask().bounds));
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+    }
+
+    pub fn contains(&self, position: &Point<Pixels>) -> bool {
+        self.0
+            .borrow()
+            .iter()
+            .any(|bounds| bounds.contains(position))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PointerRegion {
+    Outside,
+    Content,
+    Controls,
+}
 
 pub(super) struct Mode {
     active: bool,
     eligible: bool,
-    controls_hovered: bool,
+    pointer: PointerRegion,
     last_activity: Instant,
     timer: Option<Task<()>>,
 }
@@ -16,7 +54,7 @@ impl Default for Mode {
         Self {
             active: false,
             eligible: false,
-            controls_hovered: false,
+            pointer: PointerRegion::Outside,
             last_activity: Instant::now(),
             timer: None,
         }
@@ -28,44 +66,43 @@ impl Mode {
         self.active
     }
 
-    pub fn reveal(&mut self, cx: &mut Context<Self>) {
-        self.set_active(false, cx);
+    pub fn has_pointer(&self) -> bool {
+        self.pointer != PointerRegion::Outside
     }
 
-    pub fn activity(&mut self, enabled: bool, cx: &mut Context<Self>) {
+    pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.eligible = enabled;
         if !enabled {
-            self.timer = None;
-            self.controls_hovered = false;
-            self.reveal(cx);
-            return;
+            self.pointer = PointerRegion::Outside;
         }
-        if self.controls_hovered {
-            self.reveal(cx);
-            return;
-        }
-        self.last_activity = Instant::now();
-        self.reveal(cx);
-        self.arm_timer(cx);
+        self.reveal_and_wait(cx);
     }
 
-    pub fn controls_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        if self.controls_hovered == hovered {
-            return;
-        }
-        self.controls_hovered = hovered;
-        if hovered {
+    pub fn pointer_moved(&mut self, over_controls: bool, cx: &mut Context<Self>) {
+        self.pointer = if over_controls {
+            PointerRegion::Controls
+        } else {
+            PointerRegion::Content
+        };
+        self.reveal_and_wait(cx);
+    }
+
+    fn reveal_and_wait(&mut self, cx: &mut Context<Self>) {
+        self.set_active(false, cx);
+        if !self.eligible || self.pointer == PointerRegion::Controls {
             self.timer = None;
-            self.reveal(cx);
-        } else if self.eligible {
+        } else {
             self.last_activity = Instant::now();
             self.arm_timer(cx);
         }
     }
 
-    pub fn player_leave(&mut self, cx: &mut Context<Self>) {
+    pub fn pointer_left(&mut self, cx: &mut Context<Self>) {
+        if !self.has_pointer() {
+            return;
+        }
+        self.pointer = PointerRegion::Outside;
         self.timer = None;
-        self.controls_hovered = false;
         self.set_active(self.eligible, cx);
     }
 
@@ -77,17 +114,14 @@ impl Mode {
     }
 
     fn arm_timer(&mut self, cx: &mut Context<Self>) {
-        if !self.eligible || self.controls_hovered || self.timer.is_some() {
+        if self.timer.is_some() {
             return;
         }
         self.timer = Some(cx.spawn(async move |this, cx| {
             loop {
                 let remaining = this.update(cx, |this, cx| {
                     let remaining = IDLE_DELAY.saturating_sub(this.last_activity.elapsed());
-                    if !this.eligible || this.controls_hovered {
-                        this.timer = None;
-                        None
-                    } else if remaining.is_zero() {
+                    if remaining.is_zero() {
                         this.set_active(true, cx);
                         this.timer = None;
                         None

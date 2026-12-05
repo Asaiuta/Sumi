@@ -31,6 +31,7 @@ mod fonts;
 mod general;
 mod hotkeys;
 mod local_lyrics;
+mod lyric_exclusion;
 mod lyrics;
 mod media_sources;
 mod navigation;
@@ -65,6 +66,15 @@ struct Section {
     beta: bool,
     note: Option<&'static str>,
     rows: Vec<SettingRow>,
+}
+
+fn setting_card(scale: f32, cx: &App) -> Div {
+    let colors = crate::theme::colors(cx);
+    div()
+        .rounded(px(12. * scale))
+        .border_1()
+        .border_color(tint(colors.border, 0.15))
+        .bg(rgb(colors.panel))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -166,8 +176,8 @@ pub struct SettingsView {
     input: Entity<InputState>,
     custom_color: Entity<color::ColorField>,
     fonts: Entity<fonts::FontDialog>,
-    pub(crate) sidebar_config: Entity<crate::sidebar_config::Config>,
     lyric_repository: Entity<local_lyrics::RepositoryDialog>,
+    lyric_rules: Entity<lyric_exclusion::Editor>,
     hotkeys: Entity<hotkeys::Hotkeys>,
     data_settings: Entity<general::DataSettings>,
     sources: Entity<crate::media_sources::Sources>,
@@ -175,6 +185,7 @@ pub struct SettingsView {
     sidebar_scroll: ScrollHandle,
     content_scroll: ScrollHandle,
     ratio: slider::PreferenceSlider,
+    fluid_sliders: appearance::FluidSliders,
     cache_size: Entity<SliderState>,
     usage: Entity<cache::Usage>,
     spectrum_width: slider::PreferenceSlider,
@@ -242,8 +253,8 @@ impl SettingsView {
             cx.new(|cx| crate::text_input::localized_state("settings.search_settings", window, cx));
         let custom_color = cx.new(|cx| color::ColorField::new(color::Target::Theme, window, cx));
         let fonts = cx.new(|cx| fonts::FontDialog::new(window, cx));
-        let sidebar_config = cx.new(|cx| crate::sidebar_config::Config::new(client.clone(), cx));
         let lyric_repository = cx.new(|cx| local_lyrics::RepositoryDialog::new(client.clone(), cx));
+        let lyric_rules = cx.new(|cx| lyric_exclusion::Editor::new(window, cx));
         let hotkeys = cx.new(|cx| hotkeys::Hotkeys::new(window, cx));
         let data_settings = cx.new(|cx| general::DataSettings::new(client.services.clone(), cx));
         let ratio = slider::PreferenceSlider::field(
@@ -252,6 +263,7 @@ impl SettingsView {
             |p| p.cover_ratio,
             |p, value| p.cover_ratio = value,
         );
+        let fluid_sliders = appearance::FluidSliders::new(cx);
         let cache_size = cx.new(|_| {
             SliderState::new()
                 .min(1.)
@@ -293,7 +305,7 @@ impl SettingsView {
                 cx.notify();
             }),
             cx.observe(&usage, |_, _, cx| cx.notify()),
-            cx.observe(&sidebar_config, |_, _, cx| cx.notify()),
+            cx.observe(&lyric_rules, |_, _, cx| cx.notify()),
             cx.observe(&data_settings, |_, _, cx| cx.notify()),
             cx.observe(&sources, |_, _, cx| cx.notify()),
             cx.observe(&audio, |_, _, cx| cx.notify()),
@@ -332,8 +344,8 @@ impl SettingsView {
             input,
             custom_color,
             fonts,
-            sidebar_config,
             lyric_repository,
+            lyric_rules,
             hotkeys,
             data_settings,
             sources,
@@ -341,6 +353,7 @@ impl SettingsView {
             sidebar_scroll: ScrollHandle::new(),
             content_scroll: ScrollHandle::new(),
             ratio,
+            fluid_sliders,
             cache_size,
             usage,
             spectrum_width,
@@ -391,10 +404,6 @@ impl SettingsView {
         self.open(window, cx);
     }
 
-    pub(crate) fn open_sidebar_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_category(Category::Appearance, window, cx);
-        self.locate = Some(search::Locate::new("sidebar.customize_sidebar"));
-    }
     fn select_category(&mut self, category: Category, cx: &mut Context<Self>) {
         if self.category != category && category == Category::LocalCache {
             self.usage.update(cx, |usage, cx| usage.refresh(cx));
@@ -407,6 +416,8 @@ impl SettingsView {
         self.custom_color.update(cx, |field, cx| field.dismiss(cx));
         self.external_fields.dismiss_color_pickers(cx);
         self.ai.update(cx, |model, cx| model.suspend(window, cx));
+        self.lyric_rules
+            .update(cx, |editor, cx| editor.close(window, cx));
         self.download.update(cx, |model, _| model.suspend());
         self.download_picker = None;
         self.open = false;
@@ -461,17 +472,13 @@ impl SettingsView {
         control: impl IntoElement,
         cx: &App,
     ) -> SettingRow {
-        let row = div()
+        let row = setting_card(self.scale, cx)
             .w_full()
             .flex()
             .items_center()
             .gap(self.unit(16.))
             .px(self.unit(16.))
             .py(self.unit(14.))
-            .rounded(self.unit(12.))
-            .border_1()
-            .border_color(tint(crate::theme::colors(cx).border, 0.15))
-            .bg(rgb(crate::theme::colors(cx).panel))
             .child(
                 div()
                     .flex_1()
@@ -581,7 +588,7 @@ impl SettingsView {
             Category::MediaSources => self.media_source_settings(window, cx),
             Category::Downloads => self.download_settings(window, cx),
             Category::LocalCache => self.cache(window, cx),
-            Category::About => self.about(cx),
+            Category::About => self.about(window, cx),
         }
     }
 }
@@ -770,7 +777,7 @@ impl Render for SettingsView {
                         hotkeys_topmost
                             && !self.usage.read(cx).confirming()
                             && !self.ai.read(cx).is_open()
-                            && !self.sidebar_config.read(cx).is_open()
+                            && !self.lyric_rules.read(cx).is_open()
                             && !self.lyric_repository.read(cx).is_open(),
                     )
                     .focus_handle(self.focus.clone())
@@ -781,8 +788,8 @@ impl Render for SettingsView {
             )
             .child(hotkey_confirmation)
             .child(self.fonts.clone())
-            .child(self.sidebar_config.clone())
             .child(self.lyric_repository.clone())
+            .child(self.lyric_rules.clone())
             .child(self.audio_confirmation(cx))
             .child(self.usage.clone())
             .child(self.data_settings.clone())

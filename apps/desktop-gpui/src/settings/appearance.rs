@@ -1,4 +1,36 @@
 use super::*;
+use preferences::{FluidBackground, FluidRenderer, PlayerBackground};
+
+pub(super) struct FluidSliders {
+    speed: slider::PreferenceSlider,
+    scale: slider::PreferenceSlider,
+    fps: slider::PreferenceSlider,
+}
+
+impl FluidSliders {
+    pub(super) fn new(cx: &mut Context<SettingsView>) -> Self {
+        Self {
+            speed: slider::PreferenceSlider::field(
+                cx,
+                FluidBackground::SPEED,
+                |p| p.fluid_background.speed,
+                |p, value| p.fluid_background.speed = value,
+            ),
+            scale: slider::PreferenceSlider::field(
+                cx,
+                FluidBackground::SCALE,
+                |p| p.fluid_background.scale,
+                |p, value| p.fluid_background.scale = value,
+            ),
+            fps: slider::PreferenceSlider::field(
+                cx,
+                FluidBackground::FPS,
+                |p| p.fluid_background.fps,
+                |p, value| p.fluid_background.fps = value,
+            ),
+        }
+    }
+}
 
 impl SettingsView {
     pub(super) fn appearance(&self, window: &mut Window, cx: &mut App) -> Vec<Section> {
@@ -8,7 +40,7 @@ impl SettingsView {
             .update(cx, |field, cx| field.configure(self.scale, window, cx));
         vec![
             self.appearance_theme(window, cx),
-            unavailable::section("settings.group_wallpaper", self, cx),
+            self.appearance_style(window, cx),
             self.appearance_fonts(window, cx),
             self.appearance_layout(window, cx),
             self.appearance_motion(window, cx),
@@ -90,6 +122,28 @@ impl SettingsView {
         )
     }
 
+    fn appearance_style(&self, window: &mut Window, cx: &mut App) -> Section {
+        self.section(
+            "settings.appearance_style",
+            [self.row(
+                settings::APPEARANCE_STYLE,
+                |_, _| {
+                    crate::select_field::SelectField::new(
+                        "appearance-style",
+                        crate::i18n::text(settings::APPEARANCE_STYLE.key),
+                        &[crate::tr!("settings.solid_background")],
+                        0,
+                    )
+                    .scaled(self.scale)
+                    .disabled(true)
+                },
+                cx,
+                window,
+            )],
+            cx,
+        )
+    }
+
     fn appearance_fonts(&self, window: &mut Window, cx: &mut App) -> Section {
         let fonts = self.fonts.clone();
         self.section(
@@ -124,7 +178,6 @@ impl SettingsView {
         self.section(
             "settings.layout",
             [
-                unavailable::row("settings.option_layout_mode", self, cx),
                 self.row(
                     settings::SONG_LIST_STYLE,
                     |_window, cx| {
@@ -146,38 +199,12 @@ impl SettingsView {
                     window,
                 ),
                 self.toggle(
-                    "collapsed-sidebar",
-                    settings::COLLAPSE_SIDEBAR,
-                    |p| p.collapsed_sidebar,
-                    |p, v| p.collapsed_sidebar = v,
-                    window,
-                    cx,
-                ),
-                self.toggle(
                     "sidebar-playlist-cover",
                     settings::SHOW_PLAYLIST_COVERS,
                     |p| p.sidebar_playlist_cover,
                     |p, v| p.sidebar_playlist_cover = v,
                     window,
                     cx,
-                ),
-                self.row(
-                    settings::CUSTOMIZE_SIDEBAR,
-                    |_, _| {
-                        let config = self.sidebar_config.clone();
-                        crate::controls::ActionButton::labeled(
-                            "configure-sidebar",
-                            crate::tr!("settings.configure"),
-                            32.,
-                        )
-                        .fill(0.06)
-                        .scaled(self.scale)
-                        .on_click(move |_, window, cx| {
-                            config.update(cx, |config, cx| config.open(window, cx));
-                        })
-                    },
-                    cx,
-                    window,
                 ),
                 self.toggle(
                     "bar-show-quality",
@@ -201,53 +228,48 @@ impl SettingsView {
             window,
             cx,
         );
-        let fade = cx.global::<Preferences>().route_fade;
+        use preferences::RouteTransition;
+        let transition = cx.global::<Preferences>().route_transition;
         let route = self.row(
             settings::PAGE_TRANSITION,
             |_window, _cx| {
                 crate::select_field::SelectField::new(
                     "route-transition",
                     crate::i18n::text(settings::PAGE_TRANSITION.key),
-                    &[crate::tr!("settings.none"), crate::tr!("settings.fade")],
-                    usize::from(fade),
-                )
-                .scaled(self.scale)
-                .on_change(|index, _, cx| preferences::change(cx, |p| p.route_fade = index == 1))
-            },
-            cx,
-            window,
-        );
-        self.section(
-            "settings.transitions_animations",
-            [
-                reduce,
-                route,
-                unavailable::row("settings.option_route_slide", self, cx),
-                unavailable::row("settings.option_route_zoom", self, cx),
-                unavailable::row("settings.option_seamless_transition", self, cx),
-            ],
-            cx,
-        )
-    }
-
-    fn appearance_bar(&self, window: &mut Window, cx: &mut App) -> Section {
-        let time = self.row(
-            settings::TIME_DISPLAY_FORMAT,
-            |_window, cx| {
-                crate::select_field::SelectField::new(
-                    "time-format",
-                    crate::i18n::text(settings::TIME_DISPLAY_FORMAT.key),
-                    &preferences::TimeFormat::labels(),
-                    cx.global::<Preferences>().time_format.index(),
+                    &[
+                        crate::tr!("settings.none"),
+                        crate::tr!("settings.fade"),
+                        crate::tr!("settings.slide"),
+                        crate::tr!("settings.zoom"),
+                    ],
+                    transition as usize,
                 )
                 .scaled(self.scale)
                 .on_change(|index, _, cx| {
-                    preferences::change(cx, |p| p.time_format = preferences::TimeFormat::ALL[index])
+                    if let Some(&transition) = RouteTransition::ALL.get(index) {
+                        preferences::change(cx, |prefs| prefs.route_transition = transition);
+                    }
                 })
             },
             cx,
             window,
         );
+        let seamless = self.toggle(
+            "seamless-transition",
+            settings::SEAMLESS_TRANSITION,
+            |p| p.seamless_transition,
+            |p, value| p.seamless_transition = value,
+            window,
+            cx,
+        );
+        self.section(
+            "settings.transitions_animations",
+            [reduce, route, seamless],
+            cx,
+        )
+    }
+
+    fn appearance_bar(&self, window: &mut Window, cx: &mut App) -> Section {
         let modes = [
             preferences::BarLyricMode::Original,
             preferences::BarLyricMode::Translation,
@@ -282,7 +304,7 @@ impl SettingsView {
             "progress-lyrics",
             settings::SHOW_LYRIC_IN_TOOLTIP,
             |p| p.progress_lyrics,
-            |p, v| p.progress_lyrics = v,
+            |p, value| p.progress_lyrics = value,
             window,
             cx,
         );
@@ -315,7 +337,6 @@ impl SettingsView {
                     window,
                     cx,
                 ),
-                time,
             ],
             cx,
         )
@@ -337,27 +358,8 @@ impl SettingsView {
             window,
         );
         self.section(
-            "settings.player_view",
+            "settings.full_player",
             [
-                self.row(
-                    settings::PLAYER_LAYOUT,
-                    |_window, cx| {
-                        crate::select_field::SelectField::new(
-                            "cover-layout",
-                            crate::i18n::text(settings::PLAYER_LAYOUT.key),
-                            &preferences::PlayerLayout::ALL.map(preferences::PlayerLayout::label),
-                            cx.global::<Preferences>().player_layout as usize,
-                        )
-                        .scaled(self.scale)
-                        .on_change(|index, _, cx| {
-                            preferences::change(cx, |p| {
-                                p.player_layout = preferences::PlayerLayout::ALL[index]
-                            })
-                        })
-                    },
-                    cx,
-                    window,
-                ),
                 ratio,
                 self.toggle(
                     "auto-center",
@@ -375,7 +377,6 @@ impl SettingsView {
                     window,
                     cx,
                 ),
-                unavailable::row("settings.option_playback_source_link", self, cx),
                 self.toggle(
                     "follow-cover-color",
                     settings::FOLLOW_COVER_COLOR,
@@ -413,8 +414,6 @@ impl SettingsView {
                     cx,
                     window,
                 ),
-                #[cfg(not(windows))]
-                unavailable::row("settings.option_motion_cover", self, cx),
                 self.toggle(
                     "auto-immersive",
                     settings::AUTO_IMMERSIVE_MODE,
@@ -437,47 +436,107 @@ impl SettingsView {
     }
 
     fn appearance_player_background(&self, window: &mut Window, cx: &mut App) -> Section {
-        self.section(
-            "settings.player_background",
-            [
-                self.row(
-                    settings::PLAYER_BACKGROUND,
-                    |_window, cx| {
-                        crate::select_field::SelectField::new(
-                            "player-background",
-                            crate::i18n::text(settings::PLAYER_BACKGROUND.key),
-                            &preferences::PlayerBackground::labels(),
-                            cx.global::<Preferences>().player_background.index(),
+        let prefs = cx.global::<Preferences>();
+        let background = prefs.player_background;
+        let fluid = prefs.fluid_background;
+        let mut rows = vec![self.row(
+            settings::PLAYER_BACKGROUND,
+            |_, _| {
+                crate::select_field::SelectField::new(
+                    "player-background",
+                    crate::tr!("settings.background_style"),
+                    &PlayerBackground::labels(),
+                    background.index(),
+                )
+                .scaled(self.scale)
+                .on_change(|index, _, cx| {
+                    preferences::change(cx, |p| p.player_background = PlayerBackground::ALL[index])
+                })
+            },
+            cx,
+            window,
+        )];
+
+        let visibility = VisibilityState::from_preferences(cx.global::<Preferences>());
+        if settings::FLUID_RENDERER.visibility.is_visible(visibility) {
+            rows.push(self.row(
+                settings::FLUID_RENDERER,
+                |_, _| {
+                    crate::select_field::SelectField::new(
+                        "fluid-renderer",
+                        crate::tr!("settings.fluid_renderer"),
+                        &FluidRenderer::labels(),
+                        fluid.renderer as usize,
+                    )
+                    .scaled(self.scale)
+                    .on_change(|index, _, cx| {
+                        preferences::change(cx, |p| {
+                            p.fluid_background.renderer = FluidRenderer::ALL[index]
+                        })
+                    })
+                },
+                cx,
+                window,
+            ));
+            for (setting, slider, value, marks) in [
+                (
+                    settings::FLUID_SPEED,
+                    &self.fluid_sliders.speed,
+                    fluid.speed,
+                    &[0.1, 4., 10.][..],
+                ),
+                (
+                    settings::FLUID_SCALE,
+                    &self.fluid_sliders.scale,
+                    fluid.scale,
+                    &[0.5, 1., 2.][..],
+                ),
+                (
+                    settings::FLUID_FPS,
+                    &self.fluid_sliders.fps,
+                    fluid.fps,
+                    &[24., 60., 120.][..],
+                ),
+            ] {
+                slider::sync(&slider.state, value, window, cx);
+                rows.push(self.row(
+                    setting,
+                    |_, _| {
+                        slider::SettingSlider::new(
+                            &slider.state,
+                            crate::i18n::text(setting.key),
+                            marks,
                         )
                         .scaled(self.scale)
-                        .on_change(|index, _, cx| {
-                            preferences::change(cx, |p| {
-                                p.player_background = preferences::PlayerBackground::ALL[index]
-                            })
-                        })
                     },
                     cx,
                     window,
+                ));
+            }
+            rows.extend([
+                self.toggle(
+                    "fluid-freeze",
+                    settings::FLUID_FREEZE,
+                    |p| p.fluid_background.freeze_on_pause,
+                    |p, value| p.fluid_background.freeze_on_pause = value,
+                    window,
+                    cx,
                 ),
-                unavailable::row("settings.option_animated_background", self, cx),
-                unavailable::row("settings.option_player_bg_renderer", self, cx),
-                unavailable::row("settings.option_player_bg_flow_speed", self, cx),
-                unavailable::row("settings.option_player_bg_render_scale", self, cx),
-                unavailable::row("settings.option_player_bg_fps", self, cx),
-                unavailable::row("settings.option_player_bg_freeze_on_pause", self, cx),
-                unavailable::row("settings.option_player_bg_beat", self, cx),
-            ],
-            cx,
-        )
+                self.toggle(
+                    "fluid-beat",
+                    settings::FLUID_BEAT,
+                    |p| p.fluid_background.beat,
+                    |p, value| p.fluid_background.beat = value,
+                    window,
+                    cx,
+                ),
+            ]);
+        }
+        self.section("settings.player_background", rows, cx)
     }
 }
 
 describe_settings! {
-    BAR_MODE = Setting::text(Category::Appearance, "settings.bar_mode", "settings.bar_mode_help").with_status(Status::Beta).child_of(SHOW_LYRIC_WHILE_PLAYING, SettingVisibility::BarLyrics);
-    BAR_QUALITY = Setting::text(Category::Appearance, "settings.bar_quality", "settings.bar_quality_help").with_status(Status::Beta);
-    SOURCE_BADGE = Setting::text(Category::Appearance, "settings.source_badge", "settings.source_badge_help").with_status(Status::Beta);
-    SCREEN_AWAKE = Setting::text(Category::Appearance, "settings.screen_awake", "settings.screen_awake_help").with_status(Status::Beta).when(|_, _| cfg!(windows));
-
     THEME_MODE = Setting::text(
         Category::Appearance,
         "settings.theme_mode",
@@ -498,6 +557,11 @@ describe_settings! {
         "settings.global_tint",
         "settings.apply_theme_color_tint_to_the_entire_interface",
     );
+    APPEARANCE_STYLE = Setting::text(
+        Category::Appearance,
+        "settings.appearance_style",
+        "settings.main_background_style",
+    );
     FONT_SETTINGS = Setting::text(
         Category::Appearance,
         "settings.font_settings",
@@ -508,21 +572,12 @@ describe_settings! {
         "settings.song_list_style",
         "settings.display_density_of_song_lists",
     );
-    COLLAPSE_SIDEBAR = Setting::text(
-        Category::Appearance,
-        "settings.collapse_sidebar",
-        "settings.collapse_the_sidebar_to_icon_only_mode",
-    );
     SHOW_PLAYLIST_COVERS = Setting::text(
         Category::Appearance,
         "settings.show_playlist_covers",
         "settings.show_playlist_covers_instead_of_default_icons_in_the_sidebar",
     );
-    CUSTOMIZE_SIDEBAR = Setting::text(
-        Category::Appearance,
-        "sidebar.customize_sidebar",
-        "sidebar.customize_description",
-    );
+    BAR_QUALITY = Setting::text(Category::Appearance, "settings.bar_quality", "settings.bar_quality_help").with_status(Status::Beta);
     REDUCE_MOTION = Setting::text(
         Category::Appearance,
         "settings.reduce_motion",
@@ -533,11 +588,27 @@ describe_settings! {
         "settings.page_transition",
         "settings.animation_effect_when_switching_pages",
     );
+    SLIDE_TRANSITION = Setting::text(
+        Category::Appearance,
+        "settings.option_route_slide",
+        "settings.animation_effect_when_switching_pages",
+    ).located_at(settings::PAGE_TRANSITION);
+    ZOOM_TRANSITION = Setting::text(
+        Category::Appearance,
+        "settings.option_route_zoom",
+        "settings.animation_effect_when_switching_pages",
+    ).located_at(settings::PAGE_TRANSITION);
+    SEAMLESS_TRANSITION = Setting::text(
+        Category::Appearance,
+        "settings.option_seamless_transition",
+        "settings.support_element_transitions_between_pages",
+    );
     SHOW_LYRIC_WHILE_PLAYING = Setting::text(
         Category::Appearance,
         "settings.show_lyric_while_playing",
         "settings.replace_artist_name_with_current_lyric_in_the_bottom_player_ba",
     );
+    BAR_MODE = Setting::text(Category::Appearance, "settings.bar_mode", "settings.bar_mode_help").with_status(Status::Beta).child_of(SHOW_LYRIC_WHILE_PLAYING, SettingVisibility::BarLyrics);
     SHOW_PROGRESS_TOOLTIP = Setting::text(
         Category::Appearance,
         "settings.show_progress_tooltip",
@@ -553,40 +624,42 @@ describe_settings! {
         "settings.snap_to_nearest_lyric",
         "settings.automatically_snap_to_the_nearest_lyric_line_when_adjusting_pr",
     );
-    TIME_DISPLAY_FORMAT = Setting::text(
-        Category::Appearance,
-        "settings.time_display_format",
-        "settings.how_to_display_time_in_the_player_bar_and_full_player_click_to",
-    );
-    PLAYER_BACKGROUND = Setting::text(
-        Category::Appearance,
-        "settings.player_background",
-        "settings.background_type_of_the_full_screen_player",
-    );
-    MOTION_COVER = Setting::text(Category::Appearance, "settings.option_motion_cover", "settings.motion_source_help").with_status(Status::Beta);
-    PLAYER_LAYOUT = Setting::text(
-        Category::Appearance,
-        "settings.player_layout",
-        "settings.player_layout_help",
-    ).with_status(Status::Beta);
     COVER_LYRICS_RATIO = Setting::text(
         Category::Appearance,
         "settings.cover_lyrics_ratio",
         "settings.width_ratio_of_artwork_and_lyrics_in_the_player",
-    );
+    ).when(classic_layout);
     AUTO_CENTER_COVER = Setting::text(
         Category::Appearance,
         "settings.auto_center_cover",
         "settings.center_cover_and_hide_lyric_area_when_no_lyrics_available",
-    );
+    ).when(classic_layout);
+    SOURCE_BADGE = Setting::text(Category::Appearance, "settings.source_badge", "settings.source_badge_help").with_status(Status::Beta);
     FOLLOW_COVER_COLOR = Setting::text(
         Category::Appearance,
         "settings.follow_cover_color",
         "settings.lyric_color_follows_the_current_cover_art",
     );
+    MOTION_COVER = Setting::text(Category::Appearance, "settings.option_motion_cover", "settings.motion_source_help").with_status(Status::Beta).when(|_, _| cfg!(windows));
     AUTO_IMMERSIVE_MODE = Setting::text(
         Category::Appearance,
         "settings.auto_immersive_mode",
         "settings.hide_top_bottom_bars_and_the_cursor_when_the_mouse_is_idle_or",
     );
+    SCREEN_AWAKE = Setting::text(Category::Appearance, "settings.screen_awake", "settings.screen_awake_help").with_status(Status::Beta).when(|_, _| cfg!(windows));
+    PLAYER_BACKGROUND = Setting::text(
+        Category::Appearance,
+        "settings.background_style",
+        "settings.background_type_of_the_full_screen_player",
+    );
+    FLUID_RENDERER = Setting::text(Category::Appearance, "settings.fluid_renderer", "settings.fluid_renderer_help").child_of(PLAYER_BACKGROUND, SettingVisibility::FluidBackground);
+    FLUID_SPEED = Setting::text(Category::Appearance, "settings.fluid_speed", "settings.fluid_speed_help").child_of(PLAYER_BACKGROUND, SettingVisibility::FluidBackground);
+    FLUID_SCALE = Setting::text(Category::Appearance, "settings.fluid_scale", "settings.fluid_scale_help").child_of(PLAYER_BACKGROUND, SettingVisibility::FluidBackground);
+    FLUID_FPS = Setting::text(Category::Appearance, "settings.fluid_fps", "settings.fluid_fps_help").child_of(PLAYER_BACKGROUND, SettingVisibility::FluidBackground);
+    FLUID_FREEZE = Setting::text(Category::Appearance, "settings.fluid_freeze", "settings.fluid_freeze_help").child_of(PLAYER_BACKGROUND, SettingVisibility::FluidBackground);
+    FLUID_BEAT = Setting::text(Category::Appearance, "settings.fluid_beat", "settings.fluid_beat_help").child_of(PLAYER_BACKGROUND, SettingVisibility::FluidMesh);
+}
+
+fn classic_layout(_: &SettingsView, cx: &App) -> bool {
+    cx.global::<Preferences>().player_layout == preferences::PlayerLayout::Classic
 }

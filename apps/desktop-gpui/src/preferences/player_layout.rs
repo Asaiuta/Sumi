@@ -13,15 +13,6 @@ pub enum PlayerLayout {
 impl PlayerLayout {
     pub const ALL: [Self; 4] = [Self::Classic, Self::FullCover, Self::FullLyric, Self::Apple];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Classic => crate::tr!("settings.classic_player_layout"),
-            Self::FullCover => crate::tr!("settings.fullscreen_cover"),
-            Self::FullLyric => crate::tr!("settings.option_full_lyric_layout"),
-            Self::Apple => crate::tr!("settings.option_apple_layout"),
-        }
-    }
-
     pub fn split_ratio(self, classic_ratio: f32) -> f32 {
         match self {
             Self::Classic => classic_ratio,

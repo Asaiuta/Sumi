@@ -1,17 +1,23 @@
-//! The title/like group remains clean when the adjacent subtitle clock changes.
+//! The title row remains clean when the adjacent subtitle clock changes.
 use super::*;
 
 pub(super) struct Heading {
     client: Arc<Client>,
+    player: WeakEntity<PlayerView>,
     title: String,
     identity: Option<crate::selection::TrackRef>,
     compact: bool,
     ink: u32,
+    muted: u32,
     likes_revision: (u64, u64),
     _updates: Task<()>,
 }
 impl Heading {
-    pub fn new(client: Arc<Client>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        client: Arc<Client>,
+        player: WeakEntity<PlayerView>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let updates = client
             .updates
             .subscribe(crate::updates::PLAYBACK | crate::updates::LIKES);
@@ -24,10 +30,12 @@ impl Heading {
         });
         let mut heading = Self {
             client,
+            player,
             title: String::new(),
             identity: None,
             compact: false,
             ink: 0,
+            muted: 0,
             likes_revision: (0, 0),
             _updates: task,
         };
@@ -52,10 +60,11 @@ impl Heading {
             cx.notify();
         }
     }
-    pub fn configure(&mut self, compact: bool, ink: u32, cx: &mut Context<Self>) {
-        if self.compact != compact || self.ink != ink {
+    pub fn configure(&mut self, compact: bool, ink: u32, muted: u32, cx: &mut Context<Self>) {
+        if self.compact != compact || self.ink != ink || self.muted != muted {
             self.compact = compact;
             self.ink = ink;
+            self.muted = muted;
             cx.notify();
         }
     }
@@ -70,7 +79,7 @@ impl Render for Heading {
             .items_center()
             .min_w_0()
             .text_size(px(if compact { 14. } else { 16. }))
-            .line_height(px(if compact { 17.5 } else { 24. }))
+            .line_height(px(if compact { 17.5 } else { 22. }))
             .font_weight(if compact {
                 FontWeight::MEDIUM
             } else {
@@ -79,6 +88,7 @@ impl Render for Heading {
             .child(
                 div()
                     .min_w_0()
+                    .mr(px(4.))
                     .truncate()
                     .child(crate::typography::label(self.title.clone())),
             )
@@ -92,6 +102,23 @@ impl Render for Heading {
                     self.ink,
                 )
                 .my(px(-4.)),
+            )
+            .child(
+                div().flex_shrink_0().my(px(-4.)).child(
+                    PlayerView::track_menu_button(
+                        circle(
+                            "bar-more",
+                            "assets.more_77",
+                            crate::assets::Icon::MoreHorizontal,
+                            button,
+                            self.muted,
+                        )
+                        .glyph(glyph),
+                        compact,
+                        self.player.clone(),
+                    )
+                    .anchor(Anchor::BottomLeft),
+                ),
             )
     }
 }

@@ -21,6 +21,7 @@ pub(super) struct Spectrum {
     running: bool,
     wake: Option<Task<()>>,
     signal: Signal,
+    bass: f32,
     _visibility: Vec<Subscription>,
     _preferences: Subscription,
 }
@@ -34,6 +35,7 @@ impl Spectrum {
             running: false,
             wake: None,
             signal: Signal::default(),
+            bass: 0.,
             _visibility: crate::visibility::observe(window, cx, |this, visible, cx| {
                 this.visible = visible;
                 this.refresh(cx);
@@ -77,13 +79,32 @@ impl Spectrum {
             && !preferences.reduce_motion
     }
 
+    pub(super) fn bass(&self) -> f32 {
+        self.bass
+    }
+
+    fn beat_enabled(&self, preferences: &crate::preferences::Preferences) -> bool {
+        use crate::preferences::{FluidRenderer, PlayerBackground};
+        self.presentation.shown
+            && self.visible
+            && self.presentation.playing
+            && !preferences.reduce_motion
+            && preferences.player_background == PlayerBackground::Fluid
+            && preferences.fluid_background.renderer == FluidRenderer::Mesh
+            && preferences.fluid_background.beat
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let p = cx.global::<crate::preferences::Preferences>();
         let shown = self.spectrum_visible(p);
         if !shown {
             self.signal = Signal::default();
         }
-        let running = shown && self.presentation.playing && self.monitor.is_some();
+        let beat = self.beat_enabled(p);
+        if !beat {
+            self.bass = 0.;
+        }
+        let running = (shown && self.presentation.playing || beat) && self.monitor.is_some();
         if running == self.running {
             return;
         }
@@ -113,10 +134,19 @@ impl Spectrum {
             return false;
         };
         crate::render_probe::record(crate::render_probe::SPECTRUM_READ);
+        let prefs = cx.global::<crate::preferences::Preferences>();
+        let shown = self.spectrum_visible(prefs);
         if let Some(frame) = telemetry.spectrum {
-            self.signal.step(frame, Instant::now());
+            if self.beat_enabled(prefs) {
+                self.bass = smooth(self.bass, bass_level(&frame), FRAME.as_secs_f32());
+            }
+            if shown {
+                self.signal.step(frame, Instant::now());
+            }
         }
-        cx.notify();
+        if shown {
+            cx.notify();
+        }
         true
     }
 }
@@ -240,13 +270,25 @@ impl Signal {
 }
 
 fn frequency_range(bins: usize, rate: u32) -> std::ops::Range<usize> {
-    if bins == 0 || rate <= 160 {
+    let range = log_bins(bins, rate, 80., 2000.);
+    (range.start + 8).min(range.end)..range.end
+}
+
+fn log_bins(bins: usize, rate: u32, min: f32, max: f32) -> std::ops::Range<usize> {
+    if bins == 0 || rate as f32 <= 2. * min {
         return 0..0;
     }
     let ratio = (rate as f32 / 40.).ln();
     let index = |hz: f32| (((hz / 20.).ln() / ratio) * bins as f32).floor() as usize;
-    let start = (index(80.) + 8).min(bins);
-    start..(index(2000.) + 1).clamp(start, bins)
+    index(min).min(bins)..(index(max) + 1).min(bins)
+}
+
+fn bass_level(frame: &SpectrumFrame) -> f32 {
+    let range = log_bins(frame.data.len(), frame.sample_rate, 40., 160.);
+    frame.data[range]
+        .iter()
+        .map(|&value| level(value))
+        .fold(0., f32::max)
 }
 fn level(value: f32) -> f32 {
     if value.is_finite() {

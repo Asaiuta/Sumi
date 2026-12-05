@@ -19,7 +19,9 @@ impl PlayerView {
                     .rounded(px(8.))
                     .overflow_hidden()
                     .cursor_pointer()
-                    .child(self.artwork(edge, 8., cx))
+                    .role(Role::Button)
+                    .aria_label(crate::tr!("shortcuts.open_player_view"))
+                    .child(self.player_cover(edge, 8., cx))
                     .hover(|el| el.opacity(0.8))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.mode(true, window, cx);
@@ -38,36 +40,34 @@ impl PlayerView {
                             StyleRefinement::default().w_full().h(px(if compact {
                                 17.5
                             } else {
-                                24.
+                                22.
                             })),
                         ),
                     )
                     .child(self.subtitle.clone()),
             )
-            .child(
-                self.track_menu_button(
-                    circle(
-                        "bar-more",
-                        "assets.more_77",
-                        Icon::MoreHorizontal,
-                        if compact { 24. } else { 28. },
-                        crate::theme::colors(cx).muted,
-                    )
-                    .glyph(if compact { 15. } else { 18. }),
-                    compact,
-                    cx,
-                )
-                .anchor(Anchor::BottomLeft),
-            )
     }
 
     pub(super) fn track_menu_button(
-        &self,
         button: crate::controls::ActionButton,
         show_quality: bool,
-        cx: &mut Context<Self>,
+        owner: WeakEntity<Self>,
     ) -> crate::menu::MenuTrigger {
-        let owner = cx.entity().downgrade();
+        button.dropdown_menu(move |menu, _, cx| {
+            let Some(view) = owner.upgrade() else {
+                return menu;
+            };
+            view.read(cx).track_menu(menu, show_quality, &owner, cx)
+        })
+    }
+
+    fn track_menu(
+        &self,
+        mut menu: crate::menu::Menu,
+        show_quality: bool,
+        owner: &WeakEntity<Self>,
+        cx: &App,
+    ) -> crate::menu::Menu {
         let local_path = self
             .snapshot
             .playback
@@ -108,124 +108,117 @@ impl PlayerView {
         let ink = self.ink;
         let fm_options = self.snapshot.playback.fm.clone();
         let download_track = crate::downloads::playback_track(&self.snapshot.playback);
-        button.dropdown_menu(move |mut menu, _, cx| {
-            if crate::downloads::enabled(cx)
-                && let Some(track) = &download_track
-            {
-                menu = menu.item(
-                    crate::menu::MenuItem::new(crate::tr!("assets.download_song"))
-                        .submenu(crate::downloads::quality_menu(track.clone())),
+        if crate::downloads::enabled(cx)
+            && let Some(track) = &download_track
+        {
+            menu = menu.item(
+                crate::menu::MenuItem::new(crate::tr!("assets.download_song"))
+                    .submenu(crate::downloads::quality_menu(track.clone())),
+            );
+        }
+        if apple {
+            let mut tools = Self::utility_menu(crate::menu::Menu::default().cover(ink), owner)
+                .item(
+                    MenuItem::new(crate::tr!("assets.desktop_lyric"))
+                        .icon(Icon::Captions)
+                        .on_click(|_, _, cx| crate::desktop_lyrics::toggle(cx)),
+                );
+            if let Some(options) = fm_options.clone() {
+                let owner = owner.clone();
+                tools = tools.item(
+                    MenuItem::new(crate::tr!("assets.fm_mode_scene"))
+                        .icon(Icon::Radio)
+                        .on_click(move |_, window, cx| {
+                            let _ = owner.update(cx, |this, cx| {
+                                this.toolbox
+                                    .open(toolbox::Tool::Fm(options.clone()), window, cx)
+                            });
+                        }),
                 );
             }
-            if apple {
-                let mut tools = Self::utility_menu(crate::menu::Menu::default().cover(ink), &owner)
-                    .item(
-                        MenuItem::new(crate::tr!("assets.desktop_lyric"))
-                            .icon(Icon::Captions)
-                            .on_click(|_, _, cx| crate::desktop_lyrics::toggle(cx)),
-                    );
-                if let Some(options) = fm_options.clone() {
-                    let owner = owner.clone();
-                    tools = tools.item(
-                        MenuItem::new(crate::tr!("assets.fm_mode_scene"))
-                            .icon(Icon::Radio)
-                            .on_click(move |_, window, cx| {
-                                let _ = owner.update(cx, |this, cx| {
-                                    this.toolbox.open(
-                                        toolbox::Tool::Fm(options.clone()),
-                                        window,
-                                        cx,
-                                    )
-                                });
-                            }),
-                    );
-                }
-                menu = menu
-                    .cover(ink)
-                    .item(MenuItem::new(crate::tr!("assets.more_controls")).submenu(tools));
-            }
-            if show_quality
-                && cx
-                    .global::<crate::preferences::Preferences>()
-                    .show_bar_quality_switch
-            {
-                menu = menu.item(
-                    crate::menu::MenuItem::new(crate::tr!("settings.online_audio_quality"))
-                        .submenu(crate::settings::playback_quality_menu(services.clone())),
-                );
-            }
-            let owner = owner.clone();
-            let path = context.local_path.clone();
-            let copy_source = context.copy_source.clone();
-            let delete_media_id = context.media_id.clone();
-            let delete_title = context.title.clone();
-            let copy_title = context.title.clone();
-            let track_id = context.track_id;
-            let services = services.clone();
-            super::track_menu::build(
-                menu.min_w(px(220.)).label(context.title.clone()),
-                context.clone(),
-                move |action, window, cx| {
-                    let _ = owner.update(cx, |this, cx| match action {
-                        super::track_menu::Action::AddToPlaylist => {
-                            if let Some(target) =
-                                super::full::playlist_target(&this.snapshot.playback)
-                            {
-                                this.dismiss_toolbox(window, cx);
-                                let user = this.client.online_likes.snapshot().user;
-                                this.add_to_playlist(vec![target], user, window, cx);
-                            }
+            menu = menu
+                .cover(ink)
+                .item(MenuItem::new(crate::tr!("assets.more_controls")).submenu(tools));
+        }
+        if show_quality
+            && cx
+                .global::<crate::preferences::Preferences>()
+                .show_bar_quality_switch
+        {
+            menu = menu.item(
+                crate::menu::MenuItem::new(crate::tr!("settings.online_audio_quality"))
+                    .submenu(crate::settings::playback_quality_menu(services.clone())),
+            );
+        }
+        let owner = owner.clone();
+        let path = context.local_path.clone();
+        let copy_source = context.copy_source.clone();
+        let delete_media_id = context.media_id.clone();
+        let delete_title = context.title.clone();
+        let copy_title = context.title.clone();
+        let track_id = context.track_id;
+        super::track_menu::build(
+            menu.min_w(px(220.)).label(context.title.clone()),
+            context.clone(),
+            move |action, window, cx| {
+                let _ = owner.update(cx, |this, cx| match action {
+                    super::track_menu::Action::AddToPlaylist => {
+                        if let Some(target) = super::full::playlist_target(&this.snapshot.playback)
+                        {
+                            this.dismiss_toolbox(window, cx);
+                            let user = this.client.online_likes.snapshot().user;
+                            this.add_to_playlist(vec![target], user, window, cx);
                         }
-                        super::track_menu::Action::Comments => {
-                            this.open_comments(window, cx);
+                    }
+                    super::track_menu::Action::Comments => {
+                        this.open_comments(window, cx);
+                    }
+                    super::track_menu::Action::CopyFile => {
+                        if let Some(source) = copy_source.clone() {
+                            crate::file_clipboard::copy(source, services.clone(), cx);
                         }
-                        super::track_menu::Action::CopyFile => {
-                            if let Some(source) = copy_source.clone() {
-                                crate::file_clipboard::copy(source, services.clone(), cx);
-                            }
+                    }
+                    super::track_menu::Action::CopyTitle
+                    | super::track_menu::Action::CopyId
+                    | super::track_menu::Action::Share => {
+                        if let Some(value) =
+                            super::track_menu::clipboard_value(action, &copy_title, track_id)
+                        {
+                            cx.write_to_clipboard(ClipboardItem::new_string(value));
                         }
-                        super::track_menu::Action::CopyTitle
-                        | super::track_menu::Action::CopyId
-                        | super::track_menu::Action::Share => {
-                            if let Some(value) =
-                                super::track_menu::clipboard_value(action, &copy_title, track_id)
-                            {
-                                cx.write_to_clipboard(ClipboardItem::new_string(value));
-                            }
+                    }
+                    super::track_menu::Action::SearchSame => {
+                        if let Some(action) = super::track_menu::player_action(
+                            super::track_menu::Action::SearchSame,
+                            this.snapshot.playback.title.clone(),
+                            this.snapshot.playback.artist.clone(),
+                            this.snapshot.playback.track_id,
+                        ) {
+                            cx.defer(move |cx| crate::actions::dispatch(action, cx));
                         }
-                        super::track_menu::Action::SearchSame => {
-                            if let Some(action) = super::track_menu::player_action(
-                                super::track_menu::Action::SearchSame,
-                                this.snapshot.playback.title.clone(),
-                                this.snapshot.playback.artist.clone(),
-                                this.snapshot.playback.track_id,
-                            ) {
-                                cx.defer(move |cx| crate::actions::dispatch(action, cx));
-                            }
+                    }
+                    super::track_menu::Action::OpenLocation => {
+                        if let Some(path) = &path {
+                            cx.reveal_path(std::path::Path::new(path));
                         }
-                        super::track_menu::Action::OpenLocation => {
-                            if let Some(path) = &path {
-                                cx.reveal_path(std::path::Path::new(path));
-                            }
+                    }
+                    super::track_menu::Action::CopyPath => {
+                        if let Some(path) = &path {
+                            cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
                         }
-                        super::track_menu::Action::CopyPath => {
-                            if let Some(path) = &path {
-                                cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-                            }
-                        }
-                        super::track_menu::Action::DeleteFile => {
-                            this.confirm_delete_file(
-                                delete_media_id.clone(),
-                                path.clone(),
-                                delete_title.clone(),
-                                window,
-                                cx,
-                            );
-                        }
-                    });
-                },
-            )
-        })
+                    }
+                    super::track_menu::Action::DeleteFile => {
+                        this.confirm_delete_file(
+                            delete_media_id.clone(),
+                            path.clone(),
+                            delete_title.clone(),
+                            window,
+                            cx,
+                        );
+                    }
+                });
+            },
+        )
     }
 
     pub(super) fn bar(&self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {

@@ -7,8 +7,10 @@ pub(super) enum SettingVisibility {
     Always,
     SpectrumEnabled,
     CustomTheme,
-    ProgressTooltip,
     BarLyrics,
+    ProgressTooltip,
+    FluidBackground,
+    FluidMesh,
     DesktopLyricMask,
 }
 
@@ -16,18 +18,25 @@ pub(super) enum SettingVisibility {
 pub(super) struct VisibilityState {
     pub(super) spectrum_enabled: bool,
     pub(super) custom_theme: bool,
-    pub(super) progress_tooltip: bool,
     pub(super) bar_lyrics: bool,
+    pub(super) progress_tooltip: bool,
+    pub(super) fluid_background: bool,
+    pub(super) fluid_mesh: bool,
     pub(super) desktop_lyric_mask: bool,
 }
 
 impl VisibilityState {
     pub(super) fn from_preferences(preferences: &Preferences) -> Self {
+        let fluid_background =
+            preferences.player_background == preferences::PlayerBackground::Fluid;
         Self {
             spectrum_enabled: preferences.spectrum_enabled,
             custom_theme: preferences.theme_source == preferences::ThemeSource::Custom,
-            progress_tooltip: preferences.progress_tooltip,
             bar_lyrics: preferences.bar_lyrics,
+            progress_tooltip: preferences.progress_tooltip,
+            fluid_background,
+            fluid_mesh: fluid_background
+                && preferences.fluid_background.renderer == preferences::FluidRenderer::Mesh,
             desktop_lyric_mask: preferences.desktop_lyric.background_mask,
         }
     }
@@ -37,10 +46,12 @@ impl SettingVisibility {
     pub(super) fn is_visible(self, state: VisibilityState) -> bool {
         match self {
             Self::Always => true,
-            Self::BarLyrics => state.bar_lyrics,
             Self::SpectrumEnabled => state.spectrum_enabled,
             Self::CustomTheme => state.custom_theme,
+            Self::BarLyrics => state.bar_lyrics,
             Self::ProgressTooltip => state.progress_tooltip,
+            Self::FluidBackground => state.fluid_background,
+            Self::FluidMesh => state.fluid_mesh,
             Self::DesktopLyricMask => state.desktop_lyric_mask,
         }
     }
