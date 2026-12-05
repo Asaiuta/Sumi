@@ -16,12 +16,14 @@ pub use desktop_lyric::{DesktopAlignment, DesktopLyric};
 pub use invalidation::{Scope, observe, observe_in};
 pub use player_layout::PlayerLayout;
 pub use sumi_application::application::assets::motion::MotionCoverSource;
+mod fluid;
 mod local_lyrics;
+pub use fluid::{FluidBackground, FluidRenderer};
 pub use local_lyrics::LocalLyricLibrary;
 mod lyric_offsets;
 mod lyrics;
 pub use lyric_offsets::LyricOffsets;
-pub use lyrics::{LyricAlignment, LyricStyle};
+pub use lyrics::{LyricAlignment, LyricExclusion, LyricStyle};
 
 // Each persisted field declares its default and its consumer notification in one place.
 // Passive fields are observed globally or read when their action is invoked.
@@ -53,7 +55,8 @@ preferences! {
     global_tint: bool = false => Theme;
     follow_cover_color: bool = true => FollowCover;
     reduce_motion: bool = false => Motion;
-    route_fade: bool = true => Shell;
+    route_transition: RouteTransition = RouteTransition::Fade => Shell;
+    seamless_transition: bool = false => SharedElements;
     collapsed_sidebar: bool = false => Shell;
     #[serde(flatten)]
     sidebar: crate::sidebar_preferences::SidebarPreferences = Default::default() => Shell;
@@ -87,9 +90,13 @@ preferences! {
     motion_cover_source: MotionCoverSource = MotionCoverSource::Off => Player;
     player_background: PlayerBackground = PlayerBackground::default() => Player;
     #[serde(default)]
+    fluid_background: FluidBackground = FluidBackground::default() => Player;
+    #[serde(default)]
     player_layout: PlayerLayout = PlayerLayout::Classic => Player;
     cover_ratio: f32 = 0.45 => Player;
     lyrics: LyricStyle = LyricStyle::default() => Player;
+    #[serde(default)]
+    lyric_exclusion: LyricExclusion = LyricExclusion::default() => LyricExclusion;
     local_lyrics: LocalLyricLibrary = LocalLyricLibrary::default() => LyricLibrary;
     lyric_offsets: LyricOffsets = LyricOffsets::default() => Lyrics;
     fonts: fonts::FontPreferences = fonts::FontPreferences::default() => Fonts;
@@ -97,6 +104,12 @@ preferences! {
     shortcuts: crate::shortcuts::Bindings = crate::shortcuts::Bindings::default() => Shortcuts;
     global_shortcuts: crate::shortcuts::Bindings = crate::shortcuts::Bindings::default() => Shortcuts;
     global_enabled: bool = true => Shortcuts;
+    #[serde(default)]
+    show_performance_monitor: bool = false => Passive;
+    #[serde(default)]
+    auto_play_on_startup: bool = false => Passive;
+    #[serde(default)]
+    remember_playback_progress: bool = false => Passive;
     remember_window_state: bool = true => Passive;
     close_action: CloseAction = CloseAction::default() => Passive;
     remember_close_choice: bool = false => Passive;
@@ -106,6 +119,20 @@ preferences! {
     sleep_timer_minutes: u16 = 30 => Passive;
     sleep_timer_wait_track_end: bool = false => Passive;
     fm_options: sumi_application::application::ncm::radio::FmOptions = Default::default() => Passive;
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteTransition {
+    None,
+    #[default]
+    Fade,
+    Slide,
+    Zoom,
+}
+
+impl RouteTransition {
+    pub const ALL: [Self; 4] = [Self::None, Self::Fade, Self::Slide, Self::Zoom];
 }
 fn show_source_by_default() -> bool {
     true
@@ -179,6 +206,7 @@ impl Preferences {
             0.45
         };
         self.lyrics.normalize();
+        self.fluid_background.normalize();
         self.local_lyrics.normalize();
         self.lyric_offsets.normalize();
         self.desktop_lyric.normalize();
@@ -206,13 +234,15 @@ pub enum PlayerBackground {
     #[default]
     Blur,
     Solid,
+    Fluid,
 }
 impl PlayerBackground {
-    pub const ALL: [Self; 2] = [Self::Blur, Self::Solid];
-    pub fn labels() -> [&'static str; 2] {
+    pub const ALL: [Self; 3] = [Self::Blur, Self::Solid, Self::Fluid];
+    pub fn labels() -> [&'static str; 3] {
         [
             crate::tr!("preferences.blur"),
             crate::tr!("preferences.solid"),
+            crate::tr!("settings.fluid_background"),
         ]
     }
 
@@ -255,14 +285,6 @@ impl TimeFormat {
         Self::RemainingTotal,
         Self::CurrentRemaining,
     ];
-    pub fn labels() -> [&'static str; 3] {
-        [
-            crate::tr!("preferences.elapsed_total"),
-            crate::tr!("preferences.remaining_total"),
-            crate::tr!("preferences.elapsed_remaining"),
-        ]
-    }
-
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|v| *v == self).unwrap_or(0)
     }
@@ -397,5 +419,45 @@ mod preference_compatibility_tests {
         assert!(fields.contains_key("sidebar_hidden_keys"));
         assert!(fields.contains_key("sidebar_nav_groups"));
         assert!(!fields.contains_key("sidebar"));
+    }
+}
+
+#[cfg(test)]
+mod motion_preference_tests {
+    use super::{Preferences, RouteTransition};
+
+    #[test]
+    fn motion_preferences_use_reference_defaults_and_round_trip() {
+        let defaults = Preferences::default();
+        assert_eq!(defaults.route_transition, RouteTransition::Fade);
+        assert!(!defaults.seamless_transition);
+        assert!(!defaults.reduce_motion);
+
+        for (transition, serialized) in RouteTransition::ALL
+            .into_iter()
+            .zip(["none", "fade", "slide", "zoom"])
+        {
+            let preferences = Preferences {
+                route_transition: transition,
+                seamless_transition: true,
+                reduce_motion: true,
+                ..defaults.clone()
+            };
+            let document = serde_json::to_value(&preferences).unwrap();
+            assert_eq!(document["route_transition"], serialized);
+            let restored: Preferences = serde_json::from_value(document).unwrap();
+            assert_eq!(restored.route_transition, transition);
+            assert!(restored.seamless_transition);
+            assert!(restored.reduce_motion);
+        }
+    }
+
+    #[test]
+    fn motion_preferences_require_current_schema_fields() {
+        for field in ["route_transition", "seamless_transition"] {
+            let mut document = serde_json::to_value(Preferences::default()).unwrap();
+            document.as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<Preferences>(document).is_err());
+        }
     }
 }

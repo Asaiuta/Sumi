@@ -382,7 +382,18 @@ impl SettingsView {
                 ],
                 cx,
             ),
-            unavailable::section("settings.group_perf", self, cx),
+            self.section(
+                "settings.group_perf",
+                [self.toggle(
+                    "show-performance-monitor",
+                    settings::PERFORMANCE_MONITOR,
+                    |p| p.show_performance_monitor,
+                    |p, value| p.show_performance_monitor = value,
+                    window,
+                    cx,
+                )],
+                cx,
+            ),
             self.section(
                 "settings.backup_reset",
                 [
@@ -459,6 +470,7 @@ impl SettingsView {
 }
 
 describe_settings! {
+    PERFORMANCE_MONITOR = Setting::text(Category::General, "settings.option_show_performance_monitor", "settings.performance_monitor_help");
     INTERFACE_LANGUAGE = Setting::text(
         Category::General,
         "settings.interface_language",

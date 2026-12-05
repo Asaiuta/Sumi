@@ -8,8 +8,97 @@
 //! Indices are part of the probe wire format. Append new surfaces at the end and
 //! never renumber an existing entry.
 
+#[cfg(feature = "native-probe")]
+#[derive(Clone, Copy)]
+pub(crate) struct PresenceMotionSnapshot {
+    pub phase: gpui_kit::base::motion::PresencePhase,
+    pub progress: f32,
+    pub status: gpui_kit::base::motion::MotionStatus,
+    pub elapsed: std::time::Duration,
+    pub shared: bool,
+}
+
+#[cfg(feature = "native-probe")]
+mod full_player_motion {
+    use super::PresenceMotionSnapshot;
+    use gpui_kit::base::motion::{MotionStatus, PresencePhase, PresenceSample};
+    use std::{cell::RefCell, time::Instant};
+
+    struct RecordedSample {
+        phase: PresencePhase,
+        started_at: Instant,
+        progress: f32,
+        status: MotionStatus,
+        shared: bool,
+    }
+
+    thread_local! {
+        static SAMPLE: RefCell<Option<RecordedSample>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn record(sample: PresenceSample, shared: bool) {
+        let now = Instant::now();
+        SAMPLE.with(|latest| {
+            let mut latest = latest.borrow_mut();
+            let started_at = latest.as_ref().map_or(now, |previous| match sample.phase {
+                PresencePhase::Entering | PresencePhase::Exiting
+                    if sample.phase != previous.phase =>
+                {
+                    now
+                }
+                PresencePhase::Present | PresencePhase::Absent
+                    if sample.phase != previous.phase
+                        && !matches!(
+                            previous.phase,
+                            PresencePhase::Entering | PresencePhase::Exiting
+                        ) =>
+                {
+                    now
+                }
+                _ => previous.started_at,
+            });
+            *latest = Some(RecordedSample {
+                phase: sample.phase,
+                started_at,
+                progress: sample.progress,
+                status: sample.status,
+                shared,
+            });
+        });
+    }
+
+    pub(super) fn snapshot() -> Option<PresenceMotionSnapshot> {
+        SAMPLE.with(|latest| {
+            latest
+                .borrow()
+                .as_ref()
+                .map(|sample| PresenceMotionSnapshot {
+                    phase: sample.phase,
+                    progress: sample.progress,
+                    status: sample.status,
+                    elapsed: sample.started_at.elapsed(),
+                    shared: sample.shared,
+                })
+        })
+    }
+}
+
+#[cfg(feature = "native-probe")]
+pub fn record_full_player_motion(sample: gpui_kit::base::motion::PresenceSample, shared: bool) {
+    full_player_motion::record(sample, shared);
+}
+
+#[cfg(not(feature = "native-probe"))]
+#[inline(always)]
+pub fn record_full_player_motion(_: gpui_kit::base::motion::PresenceSample, _: bool) {}
+
+#[cfg(feature = "native-probe")]
+pub fn full_player_motion() -> Option<PresenceMotionSnapshot> {
+    full_player_motion::snapshot()
+}
+
 #[cfg_attr(not(feature = "native-probe"), allow(dead_code))]
-pub const SURFACES: [&str; 17] = [
+pub const SURFACES: [&str; 24] = [
     "desktop",
     "shell",
     "header",
@@ -27,6 +116,13 @@ pub const SURFACES: [&str; 17] = [
     "motion_decode",
     "motion_present",
     "palette_sample",
+    "detail_cover",
+    "daily",
+    "daily_heading",
+    "downloads",
+    "download_progress",
+    "liked",
+    "cloud",
 ];
 
 pub const DESKTOP: usize = 0;
@@ -46,6 +142,13 @@ pub const SPECTRUM_READ: usize = 13;
 pub const MOTION_DECODE: usize = 14;
 pub const MOTION_PRESENT: usize = 15;
 pub const PALETTE_SAMPLE: usize = 16;
+pub const DETAIL_COVER: usize = 17;
+pub const DAILY: usize = 18;
+pub const DAILY_HEADING: usize = 19;
+pub const DOWNLOADS: usize = 20;
+pub const DOWNLOAD_PROGRESS: usize = 21;
+pub const LIKED: usize = 22;
+pub const CLOUD: usize = 23;
 
 #[cfg(feature = "native-probe")]
 mod queue_frames {

@@ -4,7 +4,7 @@ use crate::menu::ContextMenuExt;
 use gpui_kit::base::v_virtual_list;
 pub(super) struct Sidebar {
     playlists: Entity<crate::playlists::PlaylistSidebar>,
-    config: Entity<crate::sidebar_config::Config>,
+    pub(super) config: Entity<crate::sidebar_config::Config>,
     history: Entity<History>,
     _history: Subscription,
     expansion: motion::TransitionState<f32>,
@@ -315,12 +315,104 @@ impl Sidebar {
     }
 }
 
+pub(super) fn toggle(width: f32, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
+    let collapsed = cx.global::<Preferences>().collapsed_sidebar;
+    let label = if collapsed {
+        crate::tr!("sidebar.expand")
+    } else {
+        crate::tr!("sidebar.collapse")
+    };
+    let colors = crate::theme::colors(cx);
+    let (hovered, hover) = crate::surface::hover_progress(
+        "sidebar-toggle-hover".into(),
+        "sidebar-toggle-bend".into(),
+        0. ..=1.,
+        None,
+        200,
+        window,
+        cx,
+    );
+    let focus = window
+        .use_keyed_state("sidebar-toggle-focus", cx, |_, cx| cx.focus_handle())
+        .read(cx)
+        .clone();
+    let keyboard_focus = focus.is_focused(window) && window.last_input_was_keyboard();
+    let visible = *hovered.read(cx) || keyboard_focus;
+    let opacity = motion::transition(
+        "sidebar-toggle-opacity",
+        if visible { 1. } else { 0. },
+        standard(160),
+        window,
+        cx,
+    );
+    gpui_kit::base::Button::new("sidebar-toggle")
+        .accessibility_label(SharedString::from(label))
+        .track_focus(&focus)
+        .absolute()
+        .left(px(width - 4.))
+        .top(relative(0.5))
+        .mt(px(-22.))
+        .w(px(32.))
+        .h(px(44.))
+        .occlude()
+        .cursor_pointer()
+        .opacity(opacity)
+        .on_hover(move |value, _, cx| crate::surface::set_hover(&hovered, *value, cx))
+        .on_click(|_, _, cx| {
+            crate::preferences::change(cx, |p| p.collapsed_sidebar = !p.collapsed_sidebar)
+        })
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    if opacity == 0. {
+                        return;
+                    }
+                    let color = rgb(colors.page)
+                        .blend(tint(colors.muted, 0.56).into())
+                        .blend(tint(colors.accent, 0.62 * hover).into());
+                    paint_toggle(window, bounds.center(), color, hover, collapsed);
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+}
+
+fn paint_toggle(
+    window: &mut Window,
+    center: Point<Pixels>,
+    color: Rgba,
+    hover: f32,
+    collapsed: bool,
+) {
+    let direction = if collapsed { -1. } else { 1. };
+    let bend = direction * hover;
+    let end_x = center.x + px(4. * bend);
+    let upper = point(end_x, center.y - px(17.));
+    let lower = point(end_x, center.y + px(17.));
+    let join_x = center.x + px(0.7 * bend);
+    let radius = px(1.5);
+    let mut stroke = PathBuilder::stroke(radius * 2.);
+    stroke.move_to(upper);
+    stroke.line_to(point(join_x, center.y - px(3.)));
+    stroke.curve_to(
+        point(join_x, center.y + px(3.)),
+        point(center.x - px(0.7 * bend), center.y),
+    );
+    stroke.line_to(lower);
+    if let Ok(stroke) = stroke.build() {
+        window.paint_path(stroke, color);
+        for end in [upper, lower] {
+            let cap = Bounds::new(end - point(radius, radius), size(radius * 2., radius * 2.));
+            window.paint_quad(fill(cap, color).corner_radii(radius));
+        }
+    }
+}
+
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::render_probe::record(crate::render_probe::SIDEBAR);
-        div()
-            .size_full()
-            .relative()
-            .child(self.sidebar(window, cx))
+        div().size_full().relative().child(self.sidebar(window, cx))
     }
 }

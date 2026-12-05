@@ -1,15 +1,26 @@
-//! Window controls must paint every frame: GPUI 0.3.12 does not replay their
-//! native hitboxes when a cached view is reused. Shell keeps navigation ownership.
+//! Window controls and branding. Shell keeps navigation ownership.
 use super::*;
 use crate::assets::Icon;
 use crate::menu::MenuItem;
 
 pub struct WindowHeader {
     shell: WeakEntity<Shell>,
+    _subscriptions: [Subscription; 3],
 }
 impl WindowHeader {
-    pub fn new(shell: WeakEntity<Shell>) -> Self {
-        Self { shell }
+    pub(crate) fn new(shell: &Entity<Shell>, cx: &mut Context<Self>) -> Self {
+        let account = shell.read(cx).account.clone();
+        let history = shell.read(cx).history.clone();
+        Self {
+            shell: shell.downgrade(),
+            _subscriptions: [
+                cx.observe(&account, |_, _, cx| cx.notify()),
+                cx.observe(&history, |_, _, cx| cx.notify()),
+                crate::preferences::observe(crate::preferences::Scope::Shell, cx, |_, cx| {
+                    cx.notify()
+                }),
+            ],
+        }
     }
 }
 impl Render for WindowHeader {

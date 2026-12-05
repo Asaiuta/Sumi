@@ -1,10 +1,11 @@
 use super::*;
 use crate::assets::Icon;
+use crate::controls::ActionButton;
 use crate::formatting::format_bytes;
 use crate::theme::tokens;
 use sumi_application::application::{
     AppServices,
-    cache::{CacheUsage, ClearCache},
+    cache::{CacheUsage, ClearCache, MOTION_COVER_LIMITS_MIB},
 };
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -43,12 +44,23 @@ impl Usage {
         if self.request.is_some() {
             return;
         }
-        self.error = None;
         let service = self.services.cache();
         let ticket = match clear {
             Some(category) => service.clear(category),
             None => service.usage(),
         };
+        self.receive(ticket, cx);
+    }
+
+    fn receive(
+        &mut self,
+        ticket: Result<
+            sumi_application::application::jobs::Ticket<CacheUsage>,
+            sumi_application::application::AppError,
+        >,
+        cx: &mut Context<Self>,
+    ) {
+        self.error = None;
         self.request = Some(cx.spawn(async move |this, cx| {
             let result = match ticket {
                 Ok(ticket) => ticket.result().await,
@@ -89,6 +101,7 @@ impl Usage {
                 (match category {
                     ClearCache::Songs => usage.song_bytes,
                     ClearCache::Lyrics => usage.lyric_bytes,
+                    ClearCache::MotionCovers => usage.motion_cover_bytes,
                     ClearCache::All => usage.total_bytes(),
                 }) == 0
             })
@@ -132,40 +145,33 @@ impl Usage {
                 .items_center()
                 .gap(unit(12.))
         };
-        let mut card = div()
-            .w_full()
-            .rounded(unit(12.))
-            .overflow_hidden()
-            .border_1()
-            .border_color(tint(colors.border, 0.15))
-            .bg(rgb(colors.panel))
-            .child(
-                line()
-                    .child(div().flex_1().child(crate::typography::label(title)))
-                    .child(crate::typography::label(if busy {
-                        crate::tr!("settings.calculating").into()
-                    } else {
-                        table.map_or_else(
-                            || crate::tr!("settings.total_741").into(),
-                            |usage| -> SharedString {
-                                crate::tf!("settings.total", a0 = format_bytes(usage.total_bytes()))
-                                    .into()
-                            },
-                        )
-                    }))
-                    .child(
-                        circle(
-                            "cache-usage-refresh",
-                            "assets.refresh",
-                            Icon::Refresh,
-                            32.,
-                            colors.muted,
-                        )
-                        .scaled(scale)
-                        .disabled(busy || self.confirming())
-                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                    ),
-            );
+        let mut card = setting_card(scale, cx).w_full().overflow_hidden().child(
+            line()
+                .child(div().flex_1().child(crate::typography::label(title)))
+                .child(crate::typography::label(if busy {
+                    crate::tr!("settings.calculating").into()
+                } else {
+                    table.map_or_else(
+                        || crate::tr!("settings.total_741").into(),
+                        |usage| -> SharedString {
+                            crate::tf!("settings.total", a0 = format_bytes(usage.total_bytes()))
+                                .into()
+                        },
+                    )
+                }))
+                .child(
+                    circle(
+                        "cache-usage-refresh",
+                        "assets.refresh",
+                        Icon::Refresh,
+                        32.,
+                        colors.muted,
+                    )
+                    .scaled(scale)
+                    .disabled(busy || self.confirming())
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                ),
+        );
         for (index, (category, name, icon)) in [
             (
                 ClearCache::Songs,
@@ -176,6 +182,11 @@ impl Usage {
                 ClearCache::Lyrics,
                 crate::tr!("settings.lyric_cache"),
                 Icon::Captions,
+            ),
+            (
+                ClearCache::MotionCovers,
+                crate::tr!("settings.motion_cover_cache"),
+                Icon::Music,
             ),
         ]
         .into_iter()
@@ -197,6 +208,10 @@ impl Usage {
                         ClearCache::Lyrics => (
                             usage.lyric_directory.display().to_string(),
                             usage.lyric_bytes,
+                        ),
+                        ClearCache::MotionCovers => (
+                            usage.motion_cover_directory.display().to_string(),
+                            usage.motion_cover_bytes,
                         ),
                         ClearCache::All => {
                             unreachable!("the usage card lists individual categories")
@@ -284,6 +299,7 @@ impl Render for Usage {
         let name = match selected {
             Some(ClearCache::Songs) => crate::tr!("settings.song_files"),
             Some(ClearCache::Lyrics) => crate::tr!("settings.lyric_cache"),
+            Some(ClearCache::MotionCovers) => crate::tr!("settings.motion_cover_cache"),
             _ => "",
         };
         let prompt = crate::confirmation::Confirmation::new(
@@ -338,6 +354,10 @@ impl SettingsView {
         let disabled = model.disabled();
         let enabled = model.value.as_ref().is_some_and(|v| v.cache_enabled);
         let bytes = model.value.as_ref().map_or(4 * GIB, |v| v.cache_max_bytes);
+        let limit = model
+            .value
+            .as_ref()
+            .map(|settings| settings.motion_cover_cache_mib);
         if !self.cache_dragging && !model.busy() {
             let value = ((bytes as f64 / GIB as f64) as f32).clamp(1., 50.);
             slider::sync(&self.cache_size, value, window, cx);
@@ -455,8 +475,40 @@ impl SettingsView {
         let clear_all = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             usage.update(cx, |usage, cx| usage.confirm(ClearCache::All, window, cx));
         };
+        let usage = self.usage.clone();
+        let busy = usage.read(cx).request.is_some() || usage.read(cx).confirming();
+        let motion_limit = self.row(
+            settings::MOTION_LIMIT,
+            move |_, _| {
+                crate::select_field::SelectField::new(
+                    "motion-cover-cache-limit",
+                    crate::i18n::text(settings::MOTION_LIMIT.key),
+                    &["100 MiB", "300 MiB", "500 MiB", "1 GiB"],
+                    MOTION_COVER_LIMITS_MIB
+                        .iter()
+                        .position(|mib| Some(*mib) == limit)
+                        .unwrap_or(1),
+                )
+                .scaled(scale)
+                .disabled(disabled || busy)
+                .on_change(move |index, _, cx| {
+                    usage.update(cx, |usage, cx| {
+                        let mib = MOTION_COVER_LIMITS_MIB[index];
+                        if usage.request.is_none() && !usage.confirming() && Some(mib) != limit {
+                            usage.receive(usage.services.cache().set_motion_cover_limit(mib), cx);
+                        }
+                    })
+                })
+            },
+            cx,
+            window,
+        );
+        let clear_motion = self.usage.clone();
+        let clear_motion_disabled = clear_motion
+            .read(cx)
+            .clear_disabled(ClearCache::MotionCovers);
         let mut management = vec![
-            unavailable::row("settings.option_motion_cover_size_limit", self, cx),
+            motion_limit,
             directory,
             self.block(settings::USAGE, || {
                 div().w_full().child(UsageCard {
@@ -464,7 +516,25 @@ impl SettingsView {
                     scale,
                 })
             }),
-            unavailable::row("settings.option_clear_motion_cover", self, cx),
+            self.row(
+                settings::CLEAR_MOTION,
+                move |_, _| {
+                    ActionButton::labeled(
+                        "clear-motion-cover-cache",
+                        crate::tr!("assets.clear"),
+                        32.,
+                    )
+                    .scaled(scale)
+                    .disabled(clear_motion_disabled)
+                    .on_click(move |_, window, cx| {
+                        clear_motion.update(cx, |usage, cx| {
+                            usage.confirm(ClearCache::MotionCovers, window, cx);
+                        })
+                    })
+                },
+                cx,
+                window,
+            ),
             unavailable::row("settings.option_clear_artist", self, cx),
             unavailable::row("settings.option_clear_background", self, cx),
             self.row(
@@ -516,6 +586,8 @@ impl SettingsView {
 }
 
 describe_settings! {
+    MOTION_LIMIT = Setting::text(Category::LocalCache, "settings.option_motion_cover_size_limit", "settings.motion_cover_cache_help");
+    CLEAR_MOTION = Setting::text(Category::LocalCache, "settings.option_clear_motion_cover", "settings.motion_cover_cache_help");
     SONG_CACHE = Setting::text(
         Category::LocalCache,
         "settings.song_cache",
