@@ -12,7 +12,7 @@
 
 <p align="center">简体中文 · <a href="README.en.md">English</a></p>
 
-> **开发预览中**：Sumi 目前只做 Windows 桌面端，安装包在 [Releases](https://github.com/Asaiuta/Sumi/releases) 提供。
+> **当前为预览版**：Windows 安装包直接在 [Releases](https://github.com/Asaiuta/Sumi/releases) 页下载。
 >
 > **使用范围**：本项目仅供个人学习与研究使用，**禁止用于商业及非法用途**，详见文末「免责声明」。
 
@@ -136,7 +136,7 @@ Sumi 用 **Rust + GPUI** 从零重写：界面和过渡动画全部由 GPU 原�
 | 高级歌词 | 在线多源优选、注音与逐词音译、背景声部、更多渲染模式 |
 | 媒体服务器 | Subsonic / Navidrome / Jellyfin / Emby 聚合 |
 | 灵动岛 / 任务栏歌词 | 外部歌词窗口仍在规划 |
-| 分发 | 安装包构建流程已就绪（Inno Setup，按用户安装）；自动更新、macOS / Linux 构建待做 |
+| 分发 | Windows 安装包已发布（Inno Setup，按用户安装）；代码签名、自动更新、macOS / Linux 构建待做 |
 | AutoMix | 目前是固定 500 ms 交叉淡化；自动选点、节拍对齐、混音组件管理尚未实现 |
 | 听歌生态 | 网络代理、Last.fm 记录、Discord 状态 |
 | 插件 | 原生插件宿主、权限模型与第三方扩展 |
@@ -146,7 +146,7 @@ Sumi 用 **Rust + GPUI** 从零重写：界面和过渡动画全部由 GPU 原�
 
 现在有三个选择：
 
-1. **等发布** —— 点仓库右上角 **Watch → Custom → Releases**，有安装包时会收到通知。
+1. **直接下载** —— Windows 安装包见 [Releases](https://github.com/Asaiuta/Sumi/releases)。当前构建未签名，SmartScreen 会提示「未知发布者」，点「更多信息 → 仍要运行」即可。
 2. **自己构建** —— 见下方折叠块，需要开发环境。
 3. **提需求** —— 在 Issues 里说你想要什么功能或遇到了什么问题，比等更有效。
 

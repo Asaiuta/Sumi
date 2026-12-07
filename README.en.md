@@ -12,7 +12,7 @@
 
 <p align="center">English · <a href="README.md">简体中文</a></p>
 
-> **Development preview**: Sumi targets Windows desktop only for now. Installers are available on the [Releases](https://github.com/Asaiuta/Sumi/releases) page.
+> **Current build is a preview**: download the Windows installer straight from the [Releases](https://github.com/Asaiuta/Sumi/releases) page.
 >
 > **Scope of use**: this project is for personal study and research only. **Commercial and illegal use is prohibited.** See the disclaimer at the end of this file.
 
@@ -136,7 +136,7 @@ Test setup: i5-12500H / 15.68 GiB / 2560×1440 @ 96 DPI.
 | Advanced lyrics | Online multi-source selection, annotations and per-word romanization, backing vocals, more rendering modes |
 | Media servers | Subsonic / Navidrome / Jellyfin / Emby aggregation |
 | Dynamic island / taskbar lyrics | A separate lyrics window is still being planned |
-| Distribution | Installer pipeline is in place; automatic updates and macOS / Linux builds are next |
+| Distribution | Windows installer is published (Inno Setup, per-user); code signing, automatic updates and macOS / Linux builds are next |
 | AutoMix | Currently a fixed 500 ms crossfade; automatic cue points, beat alignment and mix component management are not implemented |
 | Listening ecosystem | Network proxy, Last.fm scrobbling, Discord presence |
 | Plugins | Native plugin host, permission model and third-party extensions |
@@ -146,7 +146,7 @@ Test setup: i5-12500H / 15.68 GiB / 2560×1440 @ 96 DPI.
 
 Three options right now:
 
-1. **Wait for a release** — click **Watch → Custom → Releases** at the top right of the repository and you will be notified when an installer is available.
+1. **Download it** — grab the Windows installer from [Releases](https://github.com/Asaiuta/Sumi/releases). Builds are unsigned, so SmartScreen shows an unknown-publisher prompt; choose **More info → Run anyway**.
 2. **Build it yourself** — see the section below; it needs a development environment.
 3. **File a request** — tell us in Issues what you want or what broke; that is more effective than waiting.
 
