@@ -44,10 +44,12 @@ function Read-ResourceVersion([string]$Path) {
 }
 
 function ConvertTo-QuadVersion([string]$Semantic) {
-    $parts = $Semantic.Split('.')
+    # Windows VERSIONINFO 只接受四段纯数字，语义化后缀（-preview.2、+build）在这里剥离。
+    $core = $Semantic.Split('-')[0].Split('+')[0]
+    $parts = $core.Split('.')
     switch ($parts.Count) {
-        3 { return "$Semantic.0" }
-        4 { return $Semantic }
+        3 { return "$core.0" }
+        4 { return $core }
         default { throw "cannot convert version '$Semantic' to a four-part version" }
     }
 }
@@ -87,17 +89,15 @@ try {
     if ($sourceDir -match '\s') {
         throw "build output path contains whitespace and cannot be passed to ISCC: $sourceDir"
     }
+    $languagePath = Join-Path $repoRoot 'installer/languages/ChineseSimplified.isl'
+    if (-not (Test-Path -LiteralPath $languagePath)) {
+        throw "missing installer language file: $languagePath (download it from https://jrsoftware.org/files/istrans/)"
+    }
     $defineArguments = @(
         ('/DSourceDir={0}' -f $sourceDir),
         ('/DAppVersion={0}' -f $Version),
         ('/DAppVersionQuad={0}' -f $quadVersion)
     )
-    if (Test-Path -LiteralPath (Join-Path (Split-Path $iscc -Parent) 'Languages\ChineseSimplified.isl')) {
-        $defineArguments += '/DCHINESE_LANG=1'
-    }
-    else {
-        Write-Output 'ChineseSimplified.isl not found in the Inno Setup Languages directory; the installer ships with English UI only.'
-    }
 
     & $iscc @defineArguments $issPath
     if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }

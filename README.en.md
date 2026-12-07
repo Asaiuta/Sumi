@@ -1,0 +1,198 @@
+<div align="center">
+  <img alt="Sumi" width="96" src="apps/desktop-gpui/assets/icons/sumi.svg" />
+  <h1>Sumi</h1>
+  <p><strong>A native, lightweight desktop music player that pairs a modern look with a high-fidelity audio engine</strong></p>
+  <p>
+    <img alt="Platform" src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square" />
+    <img alt="Built with" src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20GPUI-DEA584?style=flat-square" />
+    <img alt="Status" src="https://img.shields.io/badge/Status-Development%20Preview-orange?style=flat-square" />
+    <img alt="License" src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" />
+  </p>
+</div>
+
+<p align="center">English · <a href="README.md">简体中文</a></p>
+
+> **Development preview**: Sumi targets Windows desktop only for now. Installers are available on the [Releases](https://github.com/Asaiuta/Sumi/releases) page.
+>
+> **Scope of use**: this project is for personal study and research only. **Commercial and illegal use is prohibited.** See the disclaimer at the end of this file.
+
+## Screenshots
+
+| Local library (light) | Full-screen player (classic layout) |
+| :---: | :---: |
+| ![Sumi local library](docs/images/library-light.png) | ![Sumi full-screen player, classic layout](docs/images/player-classic.png) |
+
+<details>
+<summary>More screenshots (home / Apple Music style player / dark mode with English UI / settings)</summary>
+
+| Home and shortcuts | Full-screen player (Apple Music style) |
+| :---: | :---: |
+| ![Sumi home](docs/images/home-light.png) | ![Sumi Apple Music style player](docs/images/player-apple.png) |
+
+| Dark mode with English UI | Appearance and modular settings center |
+| :---: | :---: |
+| ![Sumi dark mode in English](docs/images/library-dark-en.png) | ![Sumi settings in dark mode](docs/images/settings-dark.png) |
+
+</details>
+
+## Why Sumi?
+
+Most good-looking music players run inside Electron or a WebView: smooth, but with a high idle memory cost. Classic lightweight native players save resources, yet their UI and interactions stopped evolving a decade ago.
+
+Sumi is rewritten from scratch in **Rust + GPUI**: the UI and all of its transitions are drawn natively by the GPU, with no browser engine inside. Long audio is decoded as it plays, so a whole track is never read into memory at once.
+
+### Resource usage (measured on one machine)
+
+Same machine, same 1280×800 foreground window, same 51.3 MiB local FLAC, same 592-track library; 60 s of sampling after settling, median of two rounds. The primary memory metric is the **private working set** — the number Windows Task Manager shows in its "Memory" column. RSS includes shared system pages and is reference only:
+
+| Scenario | Sumi | SPlayer-Next 1.2.1 (Electron) | Ratio |
+| --- | ---: | ---: | ---: |
+| Idle · private working set | 32–33 MiB | 217–220 MiB | 6.5× |
+| Playing · private working set | 47–53 MiB | 229 MiB | 4.3–4.9× |
+| Idle / playing · RSS (reference) | 94 / 118–129 MiB | 528–533 / 541–545 MiB | — |
+| Playing · CPU (single core %) | 6 % | 28–36 % | 4.6–6× |
+| Processes / threads / handles | 1 / 59–77 / 650–870 | 4 / 210–214 / 2750+ | — |
+| Cold start to stable frame | 1.2–2.0 s | 2.1–3.3 s | — |
+| Playing · GPU dedicated memory | 30 MiB | 36 MiB | — |
+
+Test setup: i5-12500H / 15.68 GiB / 2560×1440 @ 96 DPI.
+
+## Highlights
+
+- **Audiophile output chain** — native decoding of FLAC / APE / WV and other lossless formats, with CUE sheet splitting; exclusive output bypasses the system mixer and hands audio straight to the sound card.
+- **A full tuning toolbox** — 10-band equalizer (IIR / FIR), loudness normalization, gapless next-track preloading, with sample rate and bit depth always visible.
+- **More than play and pause** — speed and pitch control, A-B loop, sleep timer, and audio recognition.
+- **Four full-screen player layouts** — classic, full cover, full lyrics and Apple Music style, with artwork-derived colors and a live spectrum.
+- **Word-level lyrics, on your desktop** — word-level highlighting, translations and romanization, spring-driven scrolling; desktop lyrics float above other windows with per-language fonts for Chinese, Japanese, Korean and English.
+- **A library that manages itself** — add a folder and Sumi scans it and watches for changes; batch-edit tags and covers, browse by artist / album / folder, with listening-footprint stats.
+- **Native to Windows** — system media controls, taskbar playback progress, global hotkeys, light and dark themes, live Chinese/English switching, configuration backup and restore.
+
+<details>
+<summary>Full capability list (including online music and AI control)</summary>
+
+### Audio engine and toolbox
+
+- Supports FLAC, MP3, WAV, AAC, M4A, OGG, Opus, ALAC, APE, WV, AIFF and other common lossless and lossy formats, plus local **CUE sheet splitting** (UTF-8 / GB18030 / Shift-JIS detected automatically).
+- **Windows WASAPI exclusive mode**: bypasses the system mixer so system volume, effects and resampling never touch the output.
+- 64-bit floating-point DSP chain, **IIR / FIR 10-band equalizer** (with preamp and presets), loudness normalization, and gapless next-track preloading, with live sample rate, bit depth and output device status.
+- **Speed and pitch control** (0.5x–2.0x rate with ±12 semitones, pitch sync supported), **A-B loop**, **sleep timer** (including "stop after the current track"), and **audio recognition** (system loopback or microphone).
+
+### Player and lyrics
+
+- **Four full-screen layouts** — classic, full cover, full lyrics and Apple Music style, with blurred artwork backdrops, automatic immersive mode and a live spectrum.
+- Word-level highlighting, translations and per-line romanization, spring scrolling with tunable physics, timing offset, and credits filtering; a **local lyrics folder** can be added (TTML / LRC preferred).
+- **Standalone desktop lyrics** — floating on top, one-click lock, two-line display, word-level highlighting, outline and translucent backdrop, with per-language font settings for Chinese, Japanese, Korean and English.
+
+### Library, tags and statistics
+
+- Add a music folder and Sumi scans it and watches for changes; browse by song, artist, album or folder tree with multi-disc grouping, plus pinyin and natural numeric sorting, in-page filtering, batch actions, playlists / queue / playback history.
+- **Network media sources** — WebDAV folders can be added as library sources, and the connection can be tested before saving.
+- **Built-in metadata editor** — edit title, artist, album, cover and embedded lyrics for a single track or a batch (up to 200), with online tag and cover matching.
+- A 90-day listening heatmap, preferred listening hours, lossless track ratio, and rankings of your most-played songs / albums / artists.
+
+### Desktop integration
+
+- Light / dark / follow-system / artwork-derived themes, a customizable sidebar, live Chinese/English switching, global hotkeys, configuration backup and restore.
+- Deep Windows integration: system media controls (SMTC), taskbar playback progress, thumbnail controls and cover preview.
+- **Local AI playback control (MCP)** — a local MCP server that is off by default, with encrypted key protection and one-click setup for mainstream AI clients, so an assistant can search your local library and control playback.
+
+### Online music (still evolving)
+
+- NetEase Cloud Music account login (QR code or official web login), daily recommendations (with archive), personal FM, heartbeat mode, cloud drive management, song comments, and download management with embedded cover / tags / lyrics.
+- It uses **unofficial interfaces**, for personal use only, and features may break at any time as the service changes. QQ Music / Kugou are read-only search; see "Status" below.
+
+</details>
+
+## Requirements and current boundaries
+
+- **System**: Windows 10 / 11, 64-bit.
+- **No extra runtime needed**: playback itself does not depend on WebView2 (only the "official web login" entry uses the WebView2 Runtime installed on the system).
+- **Bring your own music**: Sumi ships no catalog and offers no music downloads; the local library must point at your own music folders.
+- **Windows only**: there is no macOS / Linux / mobile build yet; online features depend on third-party services, and their availability is not guaranteed by this project.
+
+## Status
+
+### Ready
+
+| Module | Details |
+| --- | --- |
+| Local playback and audio | Multi-format decoding, CUE splitting, WASAPI exclusive mode, IIR/FIR EQ, loudness normalization, speed and pitch, A-B loop, sleep timer, audio recognition |
+| Library and organization | Multi-folder watching, playlists / queue / history, batch metadata editing, listening statistics, WebDAV network media sources |
+| Lyrics | Word-level highlighting, translations and romanization, four full-screen layouts, desktop lyrics, local lyrics folder |
+| System integration | Themes and artwork-derived colors, Chinese/English UI, global hotkeys, SMTC and taskbar, local MCP control |
+| Online music | NetEase login, daily recommendations, personal FM, heartbeat mode, cloud drive, comments, download management; QQ Music / Kugou search and details |
+
+### Being polished
+
+- **Library and player details** — row menus, multi-DPI scaling, keyboard focus and audio device switching are being aligned item by item.
+- **Live spectrum** — it already renders; performance baselines and visual calibration across scaling factors are in progress.
+- **QQ / Kugou playback** — search, album / artist / playlist details work; playback and downloads are still limited by source licensing and will be wired in once the conditions allow.
+
+### Roadmap (TODO)
+
+| Area | Notes |
+| --- | --- |
+| Advanced lyrics | Online multi-source selection, annotations and per-word romanization, backing vocals, more rendering modes |
+| Media servers | Subsonic / Navidrome / Jellyfin / Emby aggregation |
+| Dynamic island / taskbar lyrics | A separate lyrics window is still being planned |
+| Distribution | Installer pipeline is in place; automatic updates and macOS / Linux builds are next |
+| AutoMix | Currently a fixed 500 ms crossfade; automatic cue points, beat alignment and mix component management are not implemented |
+| Listening ecosystem | Network proxy, Last.fm scrobbling, Discord presence |
+| Plugins | Native plugin host, permission model and third-party extensions |
+| VCP ecosystem | Expose the local library and playback control to a VCP agent as a VCP plugin, similar in shape to the existing MCP control |
+
+## Get it and try it
+
+Three options right now:
+
+1. **Wait for a release** — click **Watch → Custom → Releases** at the top right of the repository and you will be notified when an installer is available.
+2. **Build it yourself** — see the section below; it needs a development environment.
+3. **File a request** — tell us in Issues what you want or what broke; that is more effective than waiting.
+
+<details>
+<summary>Build from source (Windows, needs a development environment)</summary>
+
+You need:
+
+- Visual Studio C++ build tools
+- PowerShell 7.4+
+- `rustup` (this repository pins the Rust version through `rust-toolchain.toml`)
+
+```powershell
+# Build the native desktop app and verify its Windows runtime dependencies
+pwsh -NoProfile -File scripts/build-desktop.ps1
+
+# Build a per-user Windows installer (requires Inno Setup 6.7+)
+pwsh -NoProfile -File scripts/package-installer.ps1
+
+# Launch the app
+pwsh -NoProfile -File apps/desktop-gpui/scripts/run.ps1
+```
+
+For the detailed development boundaries, run parameters and test instructions, see [apps/desktop-gpui/README.md](apps/desktop-gpui/README.md) and [docs/testing.md](docs/testing.md).
+
+</details>
+
+## Acknowledgements
+
+- [SPlayer](https://github.com/SPlayer-Dev/SPlayer) / [SPlayer-Next](https://github.com/SPlayer-Dev/SPlayer-Next) — reference for the project design, the player experience and the UI interactions
+- [GPUI](https://www.gpui.rs/) — the native GPU-accelerated desktop UI framework
+- [NeteaseCloudMusicApi](https://github.com/neteasecloudmusicapienhanced/api-enhanced) — reference for the NetEase Cloud Music API
+- [applemusic-like-lyrics](https://github.com/Steve-xmh/applemusic-like-lyrics) — reference for the Apple Music style lyrics display
+
+## License
+
+Sumi is released under the [GNU Affero General Public License v3.0 (AGPL-3.0)](https://www.gnu.org/licenses/agpl-3.0.html). The UI design derives from [SPlayer](https://github.com/SPlayer-Dev/SPlayer), which is also AGPL-3.0; a copy of that license is included at `apps/desktop-gpui/assets/licenses/SPlayer-Next-AGPL-3.0.txt`.
+
+- **Modification and distribution**: distributed modified versions must also be licensed under AGPL-3.0, and the complete corresponding source code must be provided.
+- **Derivative works**: the whole work remains bound by AGPL-3.0, and this project's license and copyright notices must be retained.
+- **Attribution**: keep the Sumi and SPlayer author and copyright notices; you may add your own, but the original notices must not be removed or altered.
+- **Warranty**: the software is provided "as is", without warranty of any kind; see sections 15–17 of AGPL-3.0.
+
+## Disclaimer
+
+Some features of this project use third-party NetEase Cloud Music API services. They are provided for personal study and research only, and must not be used for commercial or illegal purposes.
+
+The developers of this project undertake to strictly comply with applicable laws, regulations and the NetEase Cloud Music API terms of use, and will not use this project for any illegal activity. Any dispute or liability arising from the use of this project is borne by the user. The developers accept no direct or indirect liability for any consequence of using this project, and reserve the right to pursue users who break the law.
+
+Users must comply with applicable laws and regulations when using this project, and must not use it for any commercial or illegal purpose. Any violation is entirely at the user's own risk. Users also bear all risks and responsibilities arising from the use of this project. The developers make no warranty regarding the services and content provided by this project.

@@ -4,6 +4,8 @@
 
 icons/sumi.svg is based on the user-provided square SVG. Its background card and border are removed, and the foreground bars use currentColor so the native views can apply the active accent color. The center bar uses the same 65% opacity as the inner bars to balance the mark with the Poppins Medium wordmark.
 
+tray/sumi-app.ico is the application icon (EXE resource, shortcuts, installer). It is generated from icons/sumi.svg by scripts/make-app-icon.py: the same five bars on a white rounded card, so the black mark stays readable on any wallpaper. Sizes 16/24/32 use an equal-width waveform variant because the original bar geometry collapses below 48 px. tray/sumi-light.ico and tray/sumi-dark.ico remain the transparent tray icons.
+
 ## Current visual baseline: SPlayer-Next 1.2.0
 
 `icons/next/` comes from the installed renderer at

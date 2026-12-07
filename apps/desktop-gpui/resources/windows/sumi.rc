@@ -1,6 +1,6 @@
 #include <winver.h>
 
-1 ICON "sumi-light.ico"
+1 ICON "sumi-app.ico"
 
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION 0,1,0,0

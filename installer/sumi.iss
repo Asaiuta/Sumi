@@ -35,7 +35,7 @@ PrivilegesRequired=lowest
 MinVersion=10.0.17763
 OutputDir={#RepoRoot}\output\installer
 OutputBaseFilename=Sumi-{#AppVersion}-x64-setup
-SetupIconFile={#RepoRoot}\apps\desktop-gpui\assets\tray\sumi-light.ico
+SetupIconFile={#RepoRoot}\apps\desktop-gpui\assets\tray\sumi-app.ico
 UninstallDisplayIcon={app}\{#AppExeName}
 UninstallDisplayName={#AppName}
 LicenseFile={#RepoRoot}\LICENSE
@@ -56,9 +56,8 @@ VersionInfoCopyright=Copyright (C) 2026 Sumi contributors. AGPL-3.0
 SetupLogging=yes
 
 [Languages]
-#ifdef CHINESE_LANG
-Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
-#endif
+; 中文语言文件随仓库携带（installer/languages），不依赖目标机器上的 Inno Setup 语言包。
+Name: "chinesesimplified"; MessagesFile: "languages\ChineseSimplified.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
@@ -97,6 +96,10 @@ begin
 
   DataDir := ExpandConstant('{localappdata}\Sumi');
   if not DirExists(DataDir) then
+    Exit;
+
+  // 静默卸载没有交互界面，一律保留用户数据。
+  if UninstallSilent then
     Exit;
 
   if IsChineseLanguage then

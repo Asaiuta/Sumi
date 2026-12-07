@@ -10,7 +10,9 @@
   </p>
 </div>
 
-> **开发预览中**：Sumi 目前只做 Windows 桌面端，还没有可直接下载的安装包。
+<p align="center">简体中文 · <a href="README.en.md">English</a></p>
+
+> **开发预览中**：Sumi 目前只做 Windows 桌面端，安装包在 [Releases](https://github.com/Asaiuta/Sumi/releases) 提供。
 >
 > **使用范围**：本项目仅供个人学习与研究使用，**禁止用于商业及非法用途**，详见文末「免责声明」。
 
@@ -53,7 +55,7 @@ Sumi 用 **Rust + GPUI** 从零重写：界面和过渡动画全部由 GPU 原�
 | 冷启动到画面稳定 | 1.2–2.0 s | 2.1–3.3 s | — |
 | 播放中 · GPU 专用显存 | 30 MiB | 36 MiB | — |
 
-口径：i5-12500H / 15.68 GiB / 2560×1440 @ 96 DPI；原始记录与复现命令见 [docs/performance/desktop-vs-electron-20261208.md](docs/performance/desktop-vs-electron-20261208.md)。
+口径：i5-12500H / 15.68 GiB / 2560×1440 @ 96 DPI；
 
 ## 核心亮点
 
@@ -133,7 +135,7 @@ Sumi 用 **Rust + GPUI** 从零重写：界面和过渡动画全部由 GPU 原�
 | 高级歌词 | 在线多源优选、注音与逐词音译、背景声部、更多渲染模式 |
 | 媒体服务器 | Subsonic / Navidrome / Jellyfin / Emby 聚合 |
 | 灵动岛 / 任务栏歌词 | 外部歌词窗口仍在规划 |
-| 分发 | 安装包、自动更新、macOS / Linux 构建 |
+| 分发 | 安装包构建流程已就绪（Inno Setup，按用户安装）；自动更新、macOS / Linux 构建待做 |
 | AutoMix | 目前是固定 500 ms 交叉淡化；自动选点、节拍对齐、混音组件管理尚未实现 |
 | 听歌生态 | 网络代理、Last.fm 记录、Discord 状态 |
 | 插件 | 原生插件宿主、权限模型与第三方扩展 |
@@ -159,6 +161,9 @@ Sumi 用 **Rust + GPUI** 从零重写：界面和过渡动画全部由 GPU 原�
 ```powershell
 # 构建原生桌面应用并检查 Windows 运行库依赖
 pwsh -NoProfile -File scripts/build-desktop.ps1
+
+# 生成按用户安装的 Windows 安装包（需要 Inno Setup 6.7+）
+pwsh -NoProfile -File scripts/package-installer.ps1
 
 # 启动应用
 pwsh -NoProfile -File apps/desktop-gpui/scripts/run.ps1
