@@ -117,7 +117,9 @@ pub fn open_source_seek_bench() -> SourceSeekBench {
             window_owner: DecodedMemoryOwner::ActiveWindow,
         },
         None,
-        super::streaming::producer::ProducerAdmission::default().try_acquire().expect("reserve benchmark producer"),
+        super::streaming::producer::ProducerAdmission::default()
+            .try_acquire()
+            .expect("reserve benchmark producer"),
     )
     .expect("start source-seek benchmark session");
     SourceSeekBench {

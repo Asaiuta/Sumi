@@ -66,7 +66,10 @@ impl AudioPlayer {
                 "Gapless(windowed) preload is already ready for another request".to_string(),
             );
         }
-        let producer_slot = self.producer_admission.try_acquire().map_err(|error| error.to_string())?;
+        let producer_slot = self
+            .producer_admission
+            .try_acquire()
+            .map_err(|error| error.to_string())?;
         let reservation = self.workers.reserve(super::workers::Kind::Preload)?;
         let setup_cancel = reservation.cancellation();
         let cancel = setup_cancel.token();

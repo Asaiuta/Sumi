@@ -389,7 +389,10 @@ impl AudioPlayer {
         // before this reset or finds the new generation and is dropped. Taken
         // before the worker reservation, the order the audio thread uses.
         let commit = shared.loading.load_publication.lock();
-        let producer_slot = self.producer_admission.try_acquire().map_err(|error| error.to_string())?;
+        let producer_slot = self
+            .producer_admission
+            .try_acquire()
+            .map_err(|error| error.to_string())?;
         let reservation = workers.reserve(workers::Kind::Decode)?;
         let setup_cancel = reservation.cancellation();
         let load_cancel = setup_cancel.token();

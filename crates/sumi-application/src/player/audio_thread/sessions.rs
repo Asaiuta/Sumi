@@ -662,7 +662,6 @@ impl StreamingSessions {
             drop(producer);
         }
     }
-
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
