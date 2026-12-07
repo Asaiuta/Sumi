@@ -51,16 +51,21 @@ jobs:
 
       - name: Install Inno Setup
         run: |
-          choco install innosetup --no-progress -y --version=6.7.3
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host 'pinned 6.7.3 unavailable, falling back to the latest package'
+          # winget 拿到的是当前稳定版（6.7.x），iss 用到的 ArchitecturesAllowed=x64compatible
+          # 需要 6.3+；choco 上的 innosetup 包不一定跟进到该版本，只作兜底。
+          winget install --id JRSoftware.InnoSetup -e --silent --disable-interactivity `
+            --accept-source-agreements --accept-package-agreements
+          $iscc = Get-ChildItem -Path ${env:ProgramFiles(x86)}, $env:ProgramFiles, (Join-Path $env:LOCALAPPDATA 'Programs') `
+            -Filter 'ISCC.exe' -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $iscc) {
             choco install innosetup --no-progress -y
+            $iscc = Get-ChildItem -Path ${env:ProgramFiles(x86)}, $env:ProgramFiles `
+              -Filter 'ISCC.exe' -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 1
           }
-          $iscc = Get-ChildItem -Path ${env:ProgramFiles(x86)}, $env:ProgramFiles -Filter 'ISCC.exe' -Recurse -Depth 2 -ErrorAction SilentlyContinue |
-            Select-Object -First 1
           if (-not $iscc) { throw 'ISCC.exe missing after install' }
           "ISCC_PATH=$($iscc.FullName)" | Add-Content -LiteralPath $env:GITHUB_ENV
           Write-Host "ISCC=$($iscc.FullName)"
+          Write-Host ((Get-Item -LiteralPath $iscc.FullName).VersionInfo.FileVersion)
 
       - name: Resolve version from tag
         run: |
