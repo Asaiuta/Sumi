@@ -62,7 +62,6 @@ pub struct OnlineView {
     subscription: Option<Task<()>>,
     subscription_state: subscription::Projection,
     current_song: Option<sumi_application::TrackId>,
-    cover_revision: u64,
     likes_revision: u64,
     _input: Subscription,
     _updates: Task<()>,
@@ -114,19 +113,15 @@ impl OnlineView {
         );
         let updates = client
             .updates
-            .subscribe(crate::updates::TRACK | crate::updates::COVERS | crate::updates::LIKES);
+            .subscribe(crate::updates::TRACK | crate::updates::LIKES);
         let updates_task = crate::updates::observe(updates, cx, |this, cx| {
-            let covers = this.client.covers.revision();
             let likes = this.client.online_likes.snapshot().revision;
             let song = this.client.state.snapshot().playback.track_id;
-            let covers_changed = covers != this.cover_revision;
             let rows_changed = this.route.as_ref().is_some_and(|route| !route.albums())
-                && (likes != this.likes_revision
-                    || this.current_track_changed(song));
-            this.cover_revision = covers;
+                && (likes != this.likes_revision || this.current_track_changed(song));
             this.likes_revision = likes;
             this.current_song = song;
-            if this.active && (covers_changed || rows_changed) {
+            if this.active && rows_changed {
                 cx.notify();
             }
         });
@@ -164,7 +159,6 @@ impl OnlineView {
             crate::shared_cover::Anchor::with_frame_epoch(shared_anchors.frame_epoch());
         Self {
             current_song: client.state.snapshot().playback.track_id,
-            cover_revision: client.covers.revision(),
             likes_revision: client.online_likes.snapshot().revision,
             _downloads: cx.observe(&crate::downloads::owner(cx), |this, _, cx| {
                 if this.active {

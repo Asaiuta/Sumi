@@ -3,14 +3,19 @@
 //! Provides WebDAV directory browsing (PROPFIND) and credential management.
 //! Audio playback of WebDAV files is handled by the decoder with Basic Auth.
 
-use quick_xml::events::Event;
 use quick_xml::Reader;
+use quick_xml::events::Event;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use thiserror::Error;
 
 const WEBDAV_BROWSE_PATH_MAX_LEN: usize = 4096;
 const WEBDAV_SOURCE_KEY_MAX_LEN: usize = 80;
+const WEBDAV_RESPONSE_MAX_BYTES: usize = 8 * 1024 * 1024;
+const WEBDAV_ENTRY_MAX: usize = 10_000;
+const WEBDAV_FIELD_MAX_BYTES: usize = 8 * 1024;
+const WEBDAV_TOTAL_FIELD_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Error, Debug)]
 pub enum WebDavError {
@@ -60,6 +65,12 @@ impl std::fmt::Debug for WebDavConfig {
             .field("password", &self.password.as_ref().map(|_| "********"))
             .finish()
     }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct WebDavListing {
+    pub(crate) entries: Vec<DavEntry>,
+    pub(crate) truncated: bool,
 }
 
 /// A single entry returned by PROPFIND
@@ -201,13 +212,35 @@ impl WebDavConfig {
     /// Issue a PROPFIND Depth:1 on `path` and return the directory listing.
     /// `path` is relative to the server root (e.g. "/music/jazz").
     pub fn list(&self, path: &str) -> Result<Vec<DavEntry>, WebDavError> {
+        let listing = self.list_with_budget(path, WEBDAV_ENTRY_MAX)?;
+        if listing.truncated {
+            return Err(WebDavError::Xml(format!(
+                "WebDAV directory exceeded the {}-entry browse limit",
+                WEBDAV_ENTRY_MAX
+            )));
+        }
+        Ok(listing.entries)
+    }
+
+    pub(crate) fn list_for_scan(
+        &self,
+        path: &str,
+        remaining_entries: usize,
+    ) -> Result<WebDavListing, WebDavError> {
+        self.list_with_budget(path, remaining_entries)
+    }
+
+    fn list_with_budget(
+        &self,
+        path: &str,
+        entry_budget: usize,
+    ) -> Result<WebDavListing, WebDavError> {
         if !self.is_configured() {
             return Err(WebDavError::InvalidBaseUrl(
                 "base URL is not configured".to_string(),
             ));
         }
         validate_browse_path(path)?;
-
         let normalized_base = self.normalized_base_url()?;
         let url = self.resolve_url(path)?;
         log::info!(
@@ -216,40 +249,28 @@ impl WebDavConfig {
             normalized_base,
             path
         );
-
         let client = browse_client()?;
         let propfind = reqwest::Method::from_bytes(b"PROPFIND")
-            .map_err(|e| WebDavError::Http(format!("Invalid WebDAV method: {}", e)))?;
-        let mut req = client
-            .request(propfind, &url)
+            .map_err(|error| WebDavError::Http(format!("Invalid WebDAV method: {error}")))?;
+        let mut request = client.request(propfind, &url)
             .header("Depth", "1")
             .header("Content-Type", "application/xml")
-            .body(
-                r#"<?xml version="1.0"?>
-<d:propfind xmlns:d="DAV:">
-  <d:prop>
-    <d:displayname/>
-    <d:resourcetype/>
-    <d:getcontentlength/>
-    <d:getcontenttype/>
-  </d:prop>
-</d:propfind>"#,
-            );
-
-        if let (Some(u), Some(p)) = (&self.username, &self.password) {
-            req = req.basic_auth(u, Some(p));
+            .body(r#"<?xml version="1.0"?>
+<d:propfind xmlns:d="DAV:"><d:prop><d:displayname/><d:resourcetype/><d:getcontentlength/><d:getcontenttype/></d:prop></d:propfind>"#);
+        if let (Some(username), Some(password)) = (&self.username, &self.password) {
+            request = request.basic_auth(username, Some(password));
         }
-
-        let response = req.send().map_err(|e| WebDavError::Http(e.to_string()))?;
+        let response = request
+            .send()
+            .map_err(|error| WebDavError::Http(error.to_string()))?;
         let status = response.status();
         if !status.is_success() && status.as_u16() != 207 {
-            return Err(WebDavError::Http(format!("Server returned {}", status)));
+            return Err(WebDavError::Http(format!("Server returned {status}")));
         }
-
-        let body = response
-            .text()
-            .map_err(|e| WebDavError::Http(e.to_string()))?;
-        parse_propfind_response(&body, self)
+        let body = read_limited_body(response, WEBDAV_RESPONSE_MAX_BYTES)?;
+        let body = std::str::from_utf8(&body)
+            .map_err(|error| WebDavError::Xml(format!("response is not UTF-8: {error}")))?;
+        parse_propfind_response_limited(body, self, entry_budget)
     }
 
     /// Convert to decoder credentials
@@ -303,11 +324,24 @@ fn is_parent_path_segment(segment: &str) -> bool {
 }
 
 /// Parse a WebDAV multi-status XML response into DavEntry list.
+#[cfg(test)]
 fn parse_propfind_response(xml: &str, config: &WebDavConfig) -> Result<Vec<DavEntry>, WebDavError> {
+    Ok(parse_propfind_response_limited(xml, config, WEBDAV_ENTRY_MAX)?.entries)
+}
+
+fn parse_propfind_response_limited(
+    xml: &str,
+    config: &WebDavConfig,
+    entry_budget: usize,
+) -> Result<WebDavListing, WebDavError> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
 
     let mut entries: Vec<DavEntry> = Vec::new();
+    let mut total_field_bytes = 0_usize;
+    let mut truncated = false;
+    let mut root_seen = false;
+    let mut depth = 0_usize;
 
     // Per-response state
     let mut in_response = false;
@@ -325,8 +359,12 @@ fn parse_propfind_response(xml: &str, config: &WebDavConfig) -> Result<Vec<DavEn
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) => {
                 let local = local_name(e.name().as_ref());
+                if depth == 0 {
+                    begin_multistatus(&local, &mut root_seen)?;
+                }
+                depth += 1;
                 match local.as_str() {
-                    "response" => {
+                    "response" if depth == 2 => {
                         in_response = true;
                         current_href.clear();
                         current_name.clear();
@@ -339,36 +377,53 @@ fn parse_propfind_response(xml: &str, config: &WebDavConfig) -> Result<Vec<DavEn
                     }
                     _ => {}
                 }
-                // N-2 fix: move `local` into `current_tag` instead of cloning
                 current_tag = local;
             }
             Ok(Event::Empty(ref e)) => {
                 let local = local_name(e.name().as_ref());
-                if local == "collection" && in_response {
+                if depth == 0 {
+                    begin_multistatus(&local, &mut root_seen)?;
+                } else if local == "collection" && in_response {
                     is_collection = true;
                 }
             }
             Ok(Event::Text(ref e)) => {
+                if depth == 0 && !e.is_empty() {
+                    return Err(WebDavError::Xml("Text outside WebDAV multistatus".into()));
+                }
                 if !in_response {
                     buf.clear();
                     continue;
                 }
-                let text = e.unescape().unwrap_or_default().to_string();
+                let text = e.unescape().map_err(|e| WebDavError::Xml(e.to_string()))?;
+                total_field_bytes = total_field_bytes.saturating_add(text.len());
+                if text.len() > WEBDAV_FIELD_MAX_BYTES
+                    || total_field_bytes > WEBDAV_TOTAL_FIELD_MAX_BYTES
+                {
+                    return Err(WebDavError::Xml(
+                        "WebDAV response exceeded field budget".into(),
+                    ));
+                }
                 match current_tag.as_str() {
-                    "href" => current_href = text,
-                    "displayname" => current_name = text,
+                    "href" => current_href = text.to_string(),
+                    "displayname" => current_name = text.to_string(),
                     "getcontentlength" => {
                         content_length = text.trim().parse().ok();
                     }
                     "getcontenttype" => {
-                        content_type = Some(text);
+                        content_type = Some(text.to_string());
                     }
                     _ => {}
                 }
             }
             Ok(Event::End(ref e)) => {
                 let local = local_name(e.name().as_ref());
-                if local == "response" && in_response {
+                depth = depth
+                    .checked_sub(1)
+                    .ok_or_else(|| WebDavError::Xml("Unexpected WebDAV closing tag".into()))?;
+                current_tag.clear();
+                if local == "response" && depth == 1 && in_response {
+                    in_response = false;
                     let display_name = if current_name.is_empty() {
                         // Fall back to last path segment
                         current_href
@@ -382,6 +437,10 @@ fn parse_propfind_response(xml: &str, config: &WebDavConfig) -> Result<Vec<DavEn
                     };
 
                     match config.normalize_href(&current_href) {
+                        Ok(_) if entries.len() == entry_budget => {
+                            // Validate the rest of the bounded XML body before returning.
+                            truncated = true;
+                        }
                         Ok(mut normalized) => {
                             normalize_entry_trailing_slash(&mut normalized, is_collection);
                             log::debug!(
@@ -402,17 +461,59 @@ fn parse_propfind_response(xml: &str, config: &WebDavConfig) -> Result<Vec<DavEn
                             log::warn!("Skipped invalid WebDAV href: {}", error);
                         }
                     }
-                    in_response = false;
                 }
             }
-            Ok(Event::Eof) => break,
+            Ok(Event::Eof) if root_seen && depth == 0 => break,
+            Ok(Event::Eof) => {
+                return Err(WebDavError::Xml("Incomplete WebDAV multistatus".into()));
+            }
             Err(e) => return Err(WebDavError::Xml(e.to_string())),
             _ => {}
         }
         buf.clear();
     }
 
-    Ok(entries)
+    Ok(WebDavListing { entries, truncated })
+}
+
+fn begin_multistatus(name: &str, root_seen: &mut bool) -> Result<(), WebDavError> {
+    if *root_seen || name != "multistatus" {
+        return Err(WebDavError::Xml(
+            "Expected one WebDAV multistatus document".into(),
+        ));
+    }
+    *root_seen = true;
+    Ok(())
+}
+
+fn ensure_webdav_body_within_limit(actual: usize, limit: usize) -> Result<(), WebDavError> {
+    if actual > limit {
+        return Err(WebDavError::Http(format!(
+            "WebDAV response exceeded its {limit}-byte budget"
+        )));
+    }
+    Ok(())
+}
+
+fn read_limited_body(
+    response: reqwest::blocking::Response,
+    limit: usize,
+) -> Result<Vec<u8>, WebDavError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err(WebDavError::Http(format!(
+            "WebDAV response exceeded its {limit}-byte budget"
+        )));
+    }
+    let mut bytes = Vec::with_capacity(limit.min(64 * 1024));
+    let mut limited = response.take(limit as u64 + 1);
+    limited
+        .read_to_end(&mut bytes)
+        .map_err(|error| WebDavError::Http(error.to_string()))?;
+    ensure_webdav_body_within_limit(bytes.len(), limit)?;
+    Ok(bytes)
 }
 
 /// Strip XML namespace prefix and return the local name
@@ -582,7 +683,10 @@ fn normalize_entry_trailing_slash(entry: &mut NormalizedWebDavUrl, is_collection
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_propfind_response, validate_browse_path, WebDavConfig, WebDavError};
+    use super::{
+        WEBDAV_FIELD_MAX_BYTES, WebDavConfig, WebDavError, ensure_webdav_body_within_limit,
+        parse_propfind_response, parse_propfind_response_limited, validate_browse_path,
+    };
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::thread;
@@ -616,9 +720,197 @@ mod tests {
     }
 
     fn assert_basic_auth(request: &str) {
-        assert!(request
-            .to_ascii_lowercase()
-            .contains("authorization: basic ywxpy2u6c2vjcmv0\r\n"));
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: basic ywxpy2u6c2vjcmv0\r\n")
+        );
+    }
+
+    #[test]
+    fn webdav_body_budget_accepts_equal_and_rejects_over_budget() {
+        assert!(ensure_webdav_body_within_limit(4, 4).is_ok());
+        assert!(ensure_webdav_body_within_limit(5, 4).is_err());
+    }
+
+    #[test]
+    fn propfind_parser_enforces_entry_and_field_budgets() {
+        let config = WebDavConfig {
+            base_url: "https://nas.example.test/dav".to_string(),
+            username: None,
+            password: None,
+        };
+        let xml = r#"<d:multistatus xmlns:d="DAV:">
+            <d:response><d:href>/dav/one.flac</d:href></d:response>
+            <d:response><d:href>/dav/two.flac</d:href></d:response>
+        </d:multistatus>"#;
+        let result = parse_propfind_response_limited(xml, &config, 1).unwrap();
+        assert_eq!(result.entries.len(), 1);
+        assert!(result.truncated);
+
+        let long_href = format!("/dav/{}.flac", "x".repeat(WEBDAV_FIELD_MAX_BYTES));
+        let oversized_xml = format!(
+            "<d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>{long_href}</d:href></d:response></d:multistatus>"
+        );
+        assert!(parse_propfind_response_limited(&oversized_xml, &config, 10).is_err());
+    }
+
+    #[test]
+    fn propfind_parser_requires_one_complete_multistatus_document() {
+        let config = WebDavConfig {
+            base_url: "https://nas.example.test/dav".into(),
+            username: None,
+            password: None,
+        };
+        let empty = r#"<d:multistatus xmlns:d="DAV:"/>"#;
+        assert!(parse_propfind_response(empty, &config).unwrap().is_empty());
+        for malformed in [
+            "",
+            "<html/>",
+            "<multistatus><response><href>/dav/first.flac</href></response>",
+            "<multistatus><response><href>/dav/first.flac</href>",
+            "<multistatus/><multistatus/>",
+            "<multistatus/>trailing",
+        ] {
+            assert!(
+                matches!(
+                    parse_propfind_response(malformed, &config),
+                    Err(WebDavError::Xml(_))
+                ),
+                "{malformed:?}"
+            );
+        }
+        let truncated_after_budget = "<multistatus>
+            <response><href>/dav/first.flac</href></response>
+            <response><href>/dav/second.flac</href></response>
+            <response><href>/dav/third.flac</href>";
+        assert!(matches!(
+            parse_propfind_response_limited(truncated_after_budget, &config, 1),
+            Err(WebDavError::Xml(_))
+        ));
+    }
+
+    #[test]
+    fn truncated_propfind_preserves_existing_scan_memberships() {
+        use crate::app_database::{LibraryRootScanStatus, LibraryRootSourceKind};
+        use crate::application::{
+            AppOptions, AppRuntime,
+            analysis::{
+                library::LibraryScanMode,
+                tasks::{TaskKind, TaskStatus},
+            },
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let config = WebDavConfig {
+            base_url: format!("http://{address}/dav"),
+            username: None,
+            password: None,
+        };
+        let directory = std::env::temp_dir().join(format!(
+            "sumi-webdav-truncated-listing-{}",
+            rand::random::<u64>()
+        ));
+        let (owner, app) = AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
+        let state = app.state().unwrap();
+        let database = &state.app_db;
+        database
+            .upsert_webdav_source("fixture", "Fixture", &config, false)
+            .unwrap();
+        let root = database
+            .upsert_library_root(
+                Some("fixture"),
+                "/",
+                LibraryRootSourceKind::WebDav,
+                "Fixture",
+                LibraryRootScanStatus::Idle,
+            )
+            .unwrap();
+        // Index both files, then serve XML with only one complete file response
+        // inside a correctly framed HTTP reply.
+        let existing = ["/a.flac", "/b.flac"].map(|path| {
+            database
+                .record_media_metadata(
+                    &config.resolve_url(path).unwrap(),
+                    &Default::default(),
+                    Some(1.0),
+                    Some(44_100),
+                    Some(2),
+                )
+                .unwrap()
+        });
+        let seed_task = 0;
+        database.begin_library_scan_seen_set(seed_task).unwrap();
+        database
+            .mark_library_scan_seen_media_ids(seed_task, &existing)
+            .unwrap();
+        assert_eq!(
+            database
+                .finalize_library_root_scan(root, seed_task, 1)
+                .unwrap()
+                .track_count,
+            2
+        );
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_http_request(&mut stream);
+            assert!(request.starts_with("PROPFIND "));
+            let (headers, received_body) = request.split_once("\r\n\r\n").unwrap();
+            let expected = headers
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .map_or(0, |(_, value)| value.trim().parse::<usize>().unwrap());
+            let mut remaining = vec![0; expected.saturating_sub(received_body.len())];
+            stream.read_exact(&mut remaining).unwrap();
+            write_http_response(
+                &mut stream,
+                "207 Multi-Status",
+                "Content-Type: application/xml\r\n",
+                "<multistatus xmlns=\"DAV:\"><response><href>/dav/a.flac</href></response>
+                 <response><href>/dav/b.flac</href>",
+            );
+        });
+        let analysis = app.analysis();
+        let started = analysis
+            .rescan_library(root, LibraryScanMode::Incremental)
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let task = loop {
+            let task = analysis
+                .task(started.task_id, TaskKind::LibraryScan)
+                .unwrap()
+                .blocking_result()
+                .unwrap();
+            if task.status.is_terminal() {
+                break task;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "WebDAV fixture scan did not terminate"
+            );
+            thread::sleep(Duration::from_millis(10));
+        };
+        server.join().unwrap();
+        assert_eq!(task.status, TaskStatus::Error);
+        assert!(
+            task.error
+                .unwrap()
+                .contains("Incomplete WebDAV multistatus")
+        );
+        let members = database.load_library_scan_snapshot(root).unwrap();
+        assert_eq!(members.len(), existing.len());
+        assert!(
+            existing
+                .iter()
+                .all(|id| members.values().any(|row| &row.media_id == id))
+        );
+        drop(state);
+        owner.shutdown().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -648,9 +940,11 @@ mod tests {
             config.resolve_url("/music/song.flac").unwrap(),
             "https://nas.example.test/dav/music/song.flac"
         );
-        assert!(config
-            .resolve_url("https://evil.example/song.flac")
-            .is_err());
+        assert!(
+            config
+                .resolve_url("https://evil.example/song.flac")
+                .is_err()
+        );
     }
 
     #[test]
@@ -667,18 +961,26 @@ mod tests {
                 .unwrap(),
             "https://nas.example.test/dav/music/album/song.flac"
         );
-        assert!(config
-            .normalize_media_url("https://other.example.test/dav/music/song.flac")
-            .is_err());
-        assert!(config
-            .normalize_media_url("https://nas.example.test/dav/music-archive/song.flac")
-            .is_err());
-        assert!(config
-            .normalize_media_url("https://user:secret@nas.example.test/dav/music/song.flac")
-            .is_err());
-        assert!(config
-            .normalize_media_url("https://nas.example.test/dav/music/%2e%2e/secret.flac")
-            .is_err());
+        assert!(
+            config
+                .normalize_media_url("https://other.example.test/dav/music/song.flac")
+                .is_err()
+        );
+        assert!(
+            config
+                .normalize_media_url("https://nas.example.test/dav/music-archive/song.flac")
+                .is_err()
+        );
+        assert!(
+            config
+                .normalize_media_url("https://user:secret@nas.example.test/dav/music/song.flac")
+                .is_err()
+        );
+        assert!(
+            config
+                .normalize_media_url("https://nas.example.test/dav/music/%2e%2e/secret.flac")
+                .is_err()
+        );
     }
 
     #[test]

@@ -2,11 +2,11 @@ use super::{invalid, ncm_id};
 
 use sumi_ncm_api::NcmQuery;
 
+use super::{AppError, RequestContext, types::*};
 use super::{
-    inject_active_ncm_cookie, ncm_error, read_cloud_tracks_page, read_likelist_ids,
     CloudDeleteRequest, CloudMatchRequest, CloudTracksRequest, LikelistRequest,
+    inject_active_ncm_cookie, ncm_error, read_cloud_tracks_page, read_likelist_ids,
 };
-use super::{types::*, AppError, RequestContext};
 pub(super) async fn list_ncm_likelist_ids(
     data: &RequestContext,
     body: LikelistRequest,
@@ -83,8 +83,8 @@ async fn match_with<F, Fut>(
 where
     F: FnOnce(NcmQuery) -> Fut,
     Fut: std::future::Future<
-        Output = Result<sumi_ncm_api::NcmApiResponse, sumi_ncm_api::NcmApiError>,
-    >,
+            Output = Result<sumi_ncm_api::NcmApiResponse, sumi_ncm_api::NcmApiError>,
+        >,
 {
     let request = body;
     if request.user_id <= 0 {

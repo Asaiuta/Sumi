@@ -30,31 +30,30 @@ pub(super) async fn resolve_downloaded_file(
             })?
             .result()
             .await?;
-        if let Some(downloaded) = downloaded {
-            if let Ok(local_path) =
+        if let Some(downloaded) = downloaded
+            && let Ok(local_path) =
                 crate::source_policy::validate_path(&downloaded.path.to_string_lossy())
-            {
-                return Ok(Some(ResolvedNcmTrack {
-                    song_id: request.song_id,
-                    stream_url: local_path,
-                    source_page_url: request.source_page_url.clone(),
-                    title: request.title.clone(),
-                    artist: request.artist.clone(),
-                    album: request.album.clone(),
-                    cover_url: request.artwork_url.clone(),
-                    duration_secs: request.duration_secs,
-                    actual_level: match downloaded.quality {
-                        crate::stream_quality::StreamQuality::Ncm(quality) => {
-                            Some(quality.code().into())
-                        }
-                        _ => {
-                            return Err(AppError::Failed(
-                                "Stored NCM download has a foreign quality".into(),
-                            ));
-                        }
-                    },
-                }));
-            }
+        {
+            return Ok(Some(ResolvedNcmTrack {
+                song_id: request.song_id,
+                stream_url: local_path,
+                source_page_url: request.source_page_url.clone(),
+                title: request.title.clone(),
+                artist: request.artist.clone(),
+                album: request.album.clone(),
+                cover_url: request.artwork_url.clone(),
+                duration_secs: request.duration_secs,
+                actual_level: match downloaded.quality {
+                    crate::stream_quality::StreamQuality::Ncm(quality) => {
+                        Some(quality.code().into())
+                    }
+                    _ => {
+                        return Err(AppError::Failed(
+                            "Stored NCM download has a foreign quality".into(),
+                        ));
+                    }
+                },
+            }));
         }
     }
 
@@ -79,12 +78,11 @@ pub(super) async fn resolve_cached_file(
         .spawn_blocking(move |cancel| {
             cancel.check()?;
             if bypass_cache {
-                if let Some(source) = failed_source {
-                    if let Err(error) =
+                if let Some(source) = failed_source
+                    && let Err(error) =
                         cache.discard_failed_source(song_id, &requested_level, &source)
-                    {
-                        log::warn!("Failed to discard NCM cache for song {song_id}: {error}");
-                    }
+                {
+                    log::warn!("Failed to discard NCM cache for song {song_id}: {error}");
                 }
                 Ok(None)
             } else {
@@ -94,36 +92,34 @@ pub(super) async fn resolve_cached_file(
         .result()
         .await?;
 
-    if !bypass_cache {
-        if let Some(cached) = cached {
-            match crate::source_policy::validate_path(&cached.path.to_string_lossy()) {
-                Ok(local_path) => {
-                    let detail = if needs_track_detail(request) {
-                        fetch_ncm_detail(data, ncm, cookie).await
-                    } else {
-                        NcmTrackDetail::default()
-                    };
-                    let track = ResolvedNcmTrack {
-                        song_id: request.song_id,
-                        stream_url: local_path,
-                        source_page_url: request.source_page_url.clone(),
-                        title: detail.title.or_else(|| request.title.clone()),
-                        artist: detail.artist.or_else(|| request.artist.clone()),
-                        album: detail.album.or_else(|| request.album.clone()),
-                        cover_url: detail.cover_url.or_else(|| request.artwork_url.clone()),
-                        duration_secs: request.duration_secs,
-                        actual_level: Some(cached.level),
-                    };
-                    log::info!("NCM resolve track {} -> CACHE HIT", track.song_id);
-                    return Ok(Some(track));
-                }
-                Err(err) => {
-                    log::warn!(
-                        "NCM cached path for song {} rejected ({}); resolving fresh",
-                        request.song_id,
-                        err
-                    );
-                }
+    if !bypass_cache && let Some(cached) = cached {
+        match crate::source_policy::validate_path(&cached.path.to_string_lossy()) {
+            Ok(local_path) => {
+                let detail = if needs_track_detail(request) {
+                    fetch_ncm_detail(data, ncm, cookie).await
+                } else {
+                    NcmTrackDetail::default()
+                };
+                let track = ResolvedNcmTrack {
+                    song_id: request.song_id,
+                    stream_url: local_path,
+                    source_page_url: request.source_page_url.clone(),
+                    title: detail.title.or_else(|| request.title.clone()),
+                    artist: detail.artist.or_else(|| request.artist.clone()),
+                    album: detail.album.or_else(|| request.album.clone()),
+                    cover_url: detail.cover_url.or_else(|| request.artwork_url.clone()),
+                    duration_secs: request.duration_secs,
+                    actual_level: Some(cached.level),
+                };
+                log::info!("NCM resolve track {} -> CACHE HIT", track.song_id);
+                return Ok(Some(track));
+            }
+            Err(err) => {
+                log::warn!(
+                    "NCM cached path for song {} rejected ({}); resolving fresh",
+                    request.song_id,
+                    err
+                );
             }
         }
     }

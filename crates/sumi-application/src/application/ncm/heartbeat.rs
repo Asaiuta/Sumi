@@ -1,6 +1,6 @@
 //! NetEase heartbeat recommendation fetch; queue application belongs to QueueService.
-use super::{browse, native_operations::checked, AppError, NcmQuery, RequestContext};
-use crate::{application::catalog::CatalogTrack, TrackId};
+use super::{AppError, NcmQuery, RequestContext, browse, native_operations::checked};
+use crate::{TrackId, application::catalog::CatalogTrack};
 
 pub(in crate::application) async fn fetch(
     context: &RequestContext,

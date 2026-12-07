@@ -295,7 +295,7 @@ impl OnlineView {
     }
     fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let Some(detail) = &self.detail else {
-            return self.status(cx);
+            return self.status(window, cx);
         };
         let albums = self.route.as_ref().is_some_and(CollectionRoute::albums);
         let album_column = self
@@ -317,8 +317,9 @@ impl OnlineView {
             self.visible.len()
         };
         if count == 0 {
-            return self.status(cx);
+            return self.status(window, cx);
         }
+        let opacity = crate::surface::ContentState::Results.opacity(window, cx);
         if albums {
             self.scroll.sync(count, columns, px(edge + 96.));
         } else {
@@ -343,6 +344,7 @@ impl OnlineView {
         div()
             .relative()
             .child(observer)
+            .opacity(opacity)
             .flex_1()
             .min_h_0()
             .flex()
@@ -456,11 +458,13 @@ impl OnlineView {
                 ),
             )
     }
-    fn status(&self, cx: &mut Context<Self>) -> Div {
+    fn status(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        use crate::surface::ContentState;
         let (message, failed) = match &self.error {
             Some(error) => (error.to_string(), true),
             None if self.loading => {
-                return crate::surface::loading(crate::tr!("account.loading"), cx);
+                let opacity = ContentState::Loading.opacity(window, cx);
+                return crate::surface::loading(crate::tr!("account.loading"), cx).opacity(opacity);
             }
             None => (crate::tr!("online.no_songs").to_owned(), false),
         };
@@ -473,7 +477,13 @@ impl OnlineView {
                         .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                 )
             });
-        crate::surface::state(Some(Icon::Globe), content, failed, cx)
+        let state = if failed {
+            ContentState::Error
+        } else {
+            ContentState::Empty
+        };
+        let opacity = state.opacity(window, cx);
+        crate::surface::state(Some(Icon::Globe), content, failed, cx).opacity(opacity)
     }
     fn description(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = crate::modal::Presentation::sample(

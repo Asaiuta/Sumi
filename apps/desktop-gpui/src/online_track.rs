@@ -54,7 +54,7 @@ pub fn presentation<T: EventEmitter<Navigate> + 'static>(
     current_song: Option<TrackId>,
     client: &Arc<Client>,
     options: PresentationOptions,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<T>,
 ) -> TrackRow {
     let PresentationOptions {

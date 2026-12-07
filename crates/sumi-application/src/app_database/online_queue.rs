@@ -1,4 +1,4 @@
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{OptionalExtension, params};
 
 use super::{AppDatabase, DbError, DbResult};
 
@@ -65,8 +65,10 @@ mod tests {
     use crate::app_database::{
         OnlineQueueTrack, QueueEntryInput, QueuePlacement, QueueSourceSelection,
     };
+    use crate::application::catalog::{
+        CollectionId, CollectionKind, CollectionReference, Provider, TrackDisplay,
+    };
     use crate::track_metadata::{KugouQuality, KugouQualityHash, ProviderTrackMetadata};
-    use crate::application::catalog::{CollectionId, CollectionKind, CollectionReference, Provider, TrackDisplay};
 
     fn online(id: u64, user: u64) -> QueueEntryInput {
         QueueEntryInput::online_pending(OnlineQueueTrack {
@@ -75,11 +77,15 @@ mod tests {
             provider_metadata: crate::track_metadata::ProviderTrackMetadata::Ncm,
             display: TrackDisplay {
                 artists: vec![CollectionReference {
-                    id: Some(CollectionId::new(Provider::Ncm, CollectionKind::Artist, "70").unwrap()),
+                    id: Some(
+                        CollectionId::new(Provider::Ncm, CollectionKind::Artist, "70").unwrap(),
+                    ),
                     name: "Artist".into(),
                 }],
                 album: Some(CollectionReference {
-                    id: Some(CollectionId::new(Provider::Ncm, CollectionKind::Album, "71").unwrap()),
+                    id: Some(
+                        CollectionId::new(Provider::Ncm, CollectionKind::Album, "71").unwrap(),
+                    ),
                     name: "Album".into(),
                 }),
                 alias: Some("Alternative title".into()),
@@ -110,7 +116,10 @@ mod tests {
         assert_eq!(rows[1].track_id(), Some(crate::TrackId::Ncm(11)));
         assert_eq!(rows[1].title.as_deref(), Some("Song 11"));
         assert_eq!(rows[1].duration_secs, Some(123.));
-        assert_eq!(rows[1].source.online().unwrap().display, online(11, 7).online_track().unwrap().display);
+        assert_eq!(
+            rows[1].source.online().unwrap().display,
+            online(11, 7).online_track().unwrap().display
+        );
         db.insert_or_move_queue_entries_next_with_sources(
             "active",
             &[online(11, 7), online(12, 7), online(13, 7)],
@@ -228,9 +237,10 @@ mod tests {
             assert_eq!(pending.source.online().unwrap().metadata, metadata);
 
             let stream = "https://provider.example.test/resolved-stream";
-            assert!(db
-                .refresh_queue_entry_source("active", pending.entry_id, None, stream)
-                .unwrap());
+            assert!(
+                db.refresh_queue_entry_source("active", pending.entry_id, None, stream)
+                    .unwrap()
+            );
             let resolved = db
                 .queue_entry_by_id("active", pending.entry_id)
                 .unwrap()
@@ -250,11 +260,12 @@ mod tests {
             .unwrap();
         assert_eq!(db.heartbeat_user().unwrap(), Some(7));
         assert!(!db.get_queue_snapshot().unwrap().unwrap().shuffle_enabled);
-        assert!(db
-            .list_queue_entries("active")
-            .unwrap()
-            .iter()
-            .all(|entry| entry.shuffle_index.is_none()));
+        assert!(
+            db.list_queue_entries("active")
+                .unwrap()
+                .iter()
+                .all(|entry| entry.shuffle_index.is_none())
+        );
         db.reconcile_online_queue_account(Some(7)).unwrap();
         assert_eq!(db.heartbeat_user().unwrap(), Some(7));
         db.set_heartbeat_user(None).unwrap();

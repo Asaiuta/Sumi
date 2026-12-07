@@ -1,9 +1,10 @@
-use crate::service_config::{Configuration, ServiceConfig};
+use crate::service_config::{Configuration, EditMode, ServiceConfig};
 use anyhow::Result;
 use sumi_application::application::{AppServices, online::OnlineSettings as DomainSettings};
 use sumi_application::stream_quality::QualityPreference;
 pub(super) type Values = DomainSettings;
 pub(super) type OnlineSettings = ServiceConfig<Values>;
+#[derive(Clone)]
 pub(crate) enum Change {
     Quality(&'static str),
     Trial(bool),
@@ -23,26 +24,36 @@ pub(super) fn labels() -> [&'static str; 5] {
 
 impl Configuration for Values {
     type Change = Change;
-    const TOPIC: u16 = crate::updates::PROVIDERS;
+    const TOPIC: u32 = crate::updates::PROVIDERS;
+    const EDIT_MODE: EditMode = EditMode::Draft;
     async fn load(app: &AppServices) -> Result<Self> {
         Ok(app.online().settings()?.result().await?)
     }
     async fn commit(&self, app: &AppServices, change: Change) -> Result<Self> {
         change.save(app).await
     }
+    fn apply(&mut self, change: &Change) {
+        change.apply(self);
+    }
+    fn same_field(left: &Change, right: &Change) -> bool {
+        std::mem::discriminant(left) == std::mem::discriminant(right)
+    }
 }
 
 impl Change {
+    fn apply(&self, values: &mut Values) {
+        match *self {
+            Self::Quality(value) => values.default_level = value.into(),
+            Self::Trial(value) => values.allow_trial_playback = value,
+            Self::Scrobble(value) => values.ncm_scrobble_enabled = value,
+            Self::Cache(value) => values.cache_enabled = value,
+            Self::CacheBudget(value) => values.cache_max_bytes = value,
+        }
+    }
     async fn save(self, app: &AppServices) -> Result<Values> {
         Ok(app
             .online()
-            .change_settings(move |latest| match self {
-                Change::Quality(v) => latest.default_level = v.into(),
-                Change::Trial(v) => latest.allow_trial_playback = v,
-                Change::Scrobble(v) => latest.ncm_scrobble_enabled = v,
-                Change::Cache(v) => latest.cache_enabled = v,
-                Change::CacheBudget(v) => latest.cache_max_bytes = v,
-            })?
+            .change_settings(move |latest| self.apply(latest))?
             .result()
             .await?)
     }

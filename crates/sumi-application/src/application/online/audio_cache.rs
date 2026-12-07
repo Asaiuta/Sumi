@@ -11,19 +11,19 @@
 //! directories can be deleted to reset the cache.
 
 use crate::{
-    application::{
-        jobs::{Cancellation, Jobs},
-        AppError,
-    },
     TrackId,
+    application::{
+        AppError,
+        jobs::{Cancellation, Jobs},
+    },
 };
 use parking_lot::{Condvar, Mutex};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use super::quality::cached_quality_ladder;

@@ -1,15 +1,15 @@
 //! NetEase account snapshot, SDK requests, and account-bound comment completion.
-use super::{native_operations::checked, resolution::search_ncm_song_for_metadata, RequestContext};
+use super::{RequestContext, native_operations::checked, resolution::search_ncm_song_for_metadata};
 use crate::{
+    TrackId,
     application::{
+        AppError, AppServices,
         changes::Domain,
         comments::{
             Comment, CommentKind, CommentLikeRequest, CommentPage, CommentReply, CommentsRequest,
             PageWindow,
         },
-        AppError, AppServices,
     },
-    TrackId,
 };
 use serde_json::Value;
 use std::time::Instant;
@@ -215,9 +215,9 @@ fn non_empty_string(value: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_page, CommentKind};
+    use super::{CommentKind, parse_page};
     use crate::application::ncm::resolution::pick_best_lyrics_match;
-    use crate::{application::ncm::types::NcmTrackSummary, TrackId};
+    use crate::{TrackId, application::ncm::types::NcmTrackSummary};
     use serde_json::json;
 
     fn candidate(song_id: u64, title: &str, artist: &str) -> NcmTrackSummary {
@@ -299,7 +299,7 @@ mod tests {
 
     #[tokio::test]
     async fn ncm_comment_completion_keeps_the_account_revision_barrier() {
-        use crate::application::{test_support::playback_test_state, AppError, AppServices};
+        use crate::application::{AppError, AppServices, test_support::playback_test_state};
         use std::{
             sync::atomic::Ordering,
             time::{Duration, Instant},

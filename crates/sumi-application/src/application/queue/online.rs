@@ -1,7 +1,8 @@
 //! Queue-owned admission, lazy provider resolution and ordered publication.
-use super::{queue_order, AppError, AppServices, QueueService, Ticket};
+use super::{AppError, AppServices, QueueService, Ticket, queue_order};
 use crate::track_metadata::ProviderTrackMetadata;
 use crate::{
+    TrackId,
     app_database::{OnlineQueueTrack, QueueEntryInput, QueueEntryRecord, QueuePlacement},
     application::{
         changes::Domain,
@@ -10,10 +11,9 @@ use crate::{
         playback::load,
         state::AppState,
     },
-    TrackId,
 };
 use std::{
-    sync::{atomic::Ordering, Arc},
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -134,12 +134,12 @@ impl QueueService {
         if matches!(action, QueueAction::PlayNow) && entries.len() != 1 {
             return Err(AppError::InvalidInput("Play now requires one track".into()));
         }
-        if let Some(index) = action.start() {
-            if index >= entries.len() {
-                return Err(AppError::InvalidInput(
-                    "Playback position is outside the list".into(),
-                ));
-            }
+        if let Some(index) = action.start()
+            && index >= entries.len()
+        {
+            return Err(AppError::InvalidInput(
+                "Playback position is outside the list".into(),
+            ));
         }
         let state = self.0.state()?;
         let owned = state.clone();

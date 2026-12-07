@@ -6,11 +6,11 @@ use std::{
 
 use rand::Rng;
 use reqwest::{
-    header::{HeaderMap, HeaderValue, CONTENT_TYPE, COOKIE, REFERER, USER_AGENT},
     StatusCode,
+    header::{CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, REFERER, USER_AGENT},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
@@ -28,6 +28,8 @@ const XEAPI_USER_AGENT: &str = "NeteaseMusic/9.5.61.260802021928(9005061);Dalvik
 const WEAPI_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0";
 const EAPI_USER_AGENT: &str = "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)";
 const SPECIAL_STATUS_CODES: [i64; 8] = [201, 302, 400, 502, 800, 801, 802, 803];
+const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_XEAPI_JSON_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NcmCrypto {
@@ -218,9 +220,9 @@ impl NcmApiClient {
         } else {
             None
         };
-        let bytes = response.bytes().await?;
+        let bytes = read_bounded_response(response, MAX_RESPONSE_BYTES).await?;
         let body = match options.crypto {
-            NcmCrypto::Xeapi => xeapi::decrypt_response(&bytes)?,
+            NcmCrypto::Xeapi => xeapi::decrypt_response(&bytes, MAX_XEAPI_JSON_BYTES)?,
             NcmCrypto::Eapi if options.e_r.unwrap_or(false) => {
                 crypto::decrypt_eapi_response(&bytes)?
             }
@@ -326,7 +328,7 @@ impl NcmApiClient {
             .get(CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        let bytes = response.bytes().await?;
+        let bytes = read_bounded_response(response, MAX_RESPONSE_BYTES).await?;
         let body = decode_json_response(
             "/api/bsr/sk/get",
             http_status.as_u16(),
@@ -456,6 +458,32 @@ fn prepare_cookies(
             .or_insert_with(|| random_hex(8));
     }
     cookies
+}
+
+async fn read_bounded_response(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, NcmApiError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err(NcmApiError::ResponseTooLarge { limit });
+    }
+
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        append_bounded_chunk(&mut body, &chunk, limit)?;
+    }
+    Ok(body)
+}
+
+fn append_bounded_chunk(body: &mut Vec<u8>, chunk: &[u8], limit: usize) -> Result<(), NcmApiError> {
+    if chunk.len() > limit.saturating_sub(body.len()) {
+        return Err(NcmApiError::ResponseTooLarge { limit });
+    }
+    body.extend_from_slice(chunk);
+    Ok(())
 }
 
 fn decode_json_response(
@@ -656,7 +684,7 @@ fn random_device_id() -> String {
 
 fn random_hex(length: usize) -> String {
     let mut rng = rand::thread_rng();
-    let bytes = (0..length).map(|_| rng.gen::<u8>()).collect::<Vec<_>>();
+    let bytes = (0..length).map(|_| rng.r#gen::<u8>()).collect::<Vec<_>>();
     hex::encode(bytes)
 }
 
@@ -709,6 +737,21 @@ fn host_configuration() -> (&'static str, &'static str, &'static str, &'static s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_response_accumulation_accepts_exact_budget_and_rejects_chunk_overrun() {
+        let mut body = Vec::new();
+        append_bounded_chunk(&mut body, b"1234", 4).unwrap();
+        assert!(matches!(
+            append_bounded_chunk(&mut body, b"5", 4),
+            Err(NcmApiError::ResponseTooLarge { limit: 4 })
+        ));
+        assert_eq!(body, b"1234");
+
+        let mut deceptive_header_body = Vec::new();
+        append_bounded_chunk(&mut deceptive_header_body, b"123", 4).unwrap();
+        assert!(append_bounded_chunk(&mut deceptive_header_body, b"456", 4).is_err());
+    }
 
     #[test]
     fn unknown_api_code_is_preserved_as_an_upstream_failure() {
@@ -781,15 +824,19 @@ mod tests {
 
         verify_xeapi_response_signature(&missing_timestamp, nonce).unwrap();
         verify_xeapi_response_signature(&null_timestamp, nonce).unwrap();
-        assert!(verify_xeapi_response_signature(
-            &serde_json::json!({ "timestamp": true, "signature": empty_timestamp_signature }),
-            nonce,
-        )
-        .is_err());
-        assert!(verify_xeapi_response_signature(
-            &serde_json::json!({ "timestamp": 1700000000000_u64, "signature": "wrong" }),
-            nonce,
-        )
-        .is_err());
+        assert!(
+            verify_xeapi_response_signature(
+                &serde_json::json!({ "timestamp": true, "signature": empty_timestamp_signature }),
+                nonce,
+            )
+            .is_err()
+        );
+        assert!(
+            verify_xeapi_response_signature(
+                &serde_json::json!({ "timestamp": 1700000000000_u64, "signature": "wrong" }),
+                nonce,
+            )
+            .is_err()
+        );
     }
 }

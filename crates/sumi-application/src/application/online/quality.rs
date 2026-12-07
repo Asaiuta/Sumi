@@ -73,10 +73,10 @@ pub(crate) fn cached_quality_ladder(requested: &str) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::{cached_quality_ladder, select_quality_batch};
-    use futures_util::{stream, StreamExt};
+    use futures_util::{StreamExt, stream};
     use std::sync::{
-        atomic::{AtomicBool, Ordering},
         Arc,
+        atomic::{AtomicBool, Ordering},
     };
 
     #[test]

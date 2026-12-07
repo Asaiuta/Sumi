@@ -1,7 +1,7 @@
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{OptionalExtension, params};
 
 use super::{
-    media_id_for_path, now_epoch_secs_i64, AppDatabase, DbError, DbResult, OnlineTrackSourceRecord,
+    AppDatabase, DbError, DbResult, OnlineTrackSourceRecord, media_id_for_path, now_epoch_secs_i64,
 };
 use crate::TrackId;
 
@@ -42,34 +42,6 @@ fn read_online_track_source_from_conn(
         online_track_source_from_row,
     )
     .optional()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scrobble_duration_validation_and_sqlite_sources_remain_typed() {
-        let database = AppDatabase::in_memory().unwrap();
-        assert!(matches!(
-            database.mark_online_track_scrobbled("https://example.test/track", u64::MAX),
-            Err(OnlineTrackSourceError::ScrobbleDurationOutOfRange)
-        ));
-
-        database
-            .conn
-            .lock()
-            .unwrap()
-            .execute_batch("DROP TABLE online_track_sources")
-            .unwrap();
-        assert!(matches!(
-            database.online_track_source_for_path("https://example.test/track"),
-            Err(DbError::Sqlite {
-                context: "read online track source",
-                ..
-            })
-        ));
-    }
 }
 
 impl AppDatabase {
@@ -139,5 +111,33 @@ impl AppDatabase {
         )
         .map_err(|source| DbError::sqlite("mark online track scrobbled", source))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrobble_duration_validation_and_sqlite_sources_remain_typed() {
+        let database = AppDatabase::in_memory().unwrap();
+        assert!(matches!(
+            database.mark_online_track_scrobbled("https://example.test/track", u64::MAX),
+            Err(OnlineTrackSourceError::ScrobbleDurationOutOfRange)
+        ));
+
+        database
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TABLE online_track_sources")
+            .unwrap();
+        assert!(matches!(
+            database.online_track_source_for_path("https://example.test/track"),
+            Err(DbError::Sqlite {
+                context: "read online track source",
+                ..
+            })
+        ));
     }
 }

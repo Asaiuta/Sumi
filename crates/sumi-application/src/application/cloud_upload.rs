@@ -5,13 +5,13 @@ use progress::Progress;
 pub use protocol::SUPPORTED_EXTENSIONS;
 
 use super::{
-    changes::Domain, jobs::Cancellation, jobs::Ticket, state::AppState, AppError, AppServices,
+    AppError, AppServices, changes::Domain, jobs::Cancellation, jobs::Ticket, state::AppState,
 };
 use parking_lot::Mutex;
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{atomic::Ordering, Arc},
+    sync::{Arc, atomic::Ordering},
 };
 use tokio::sync::watch;
 
@@ -344,10 +344,10 @@ impl CloudUpload {
                 let row = &data.rows[index].row;
                 match action {
                     Action::Cancel(_) if row.state.can_cancel() => {
-                        if !data.rows[index].row.state.cancel_queued() {
-                            if let Some(active) = &data.active {
-                                active.cancel.cancel();
-                            }
+                        if !data.rows[index].row.state.cancel_queued()
+                            && let Some(active) = &data.active
+                        {
+                            active.cancel.cancel();
                         }
                     }
                     Action::Retry(_) if row.state.can_retry() => {

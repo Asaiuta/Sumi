@@ -1,7 +1,7 @@
 use super::browse;
-use crate::application::catalog::CatalogTrack;
 use crate::application::AppError;
-use serde_json::{json, Value};
+use crate::application::catalog::CatalogTrack;
+use serde_json::{Value, json};
 type Result<T> = std::result::Result<T, AppError>;
 pub const LIMIT: usize = 200;
 #[derive(Clone, Debug)]

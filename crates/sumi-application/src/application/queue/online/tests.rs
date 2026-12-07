@@ -1,16 +1,16 @@
 use super::{QueueAction, QueueTrack};
 use crate::track_metadata::ProviderTrackMetadata;
 use crate::{
+    TrackId,
     app_database::QueueEntrySource,
     application::{
-        ncm::types::NcmAccountIdentity, state::AppState, test_support::playback_test_state,
-        AppError, AppServices,
+        AppError, AppServices, ncm::types::NcmAccountIdentity, state::AppState,
+        test_support::playback_test_state,
     },
-    TrackId,
 };
 use std::{
     path::PathBuf,
-    sync::{atomic::Ordering, mpsc, Arc},
+    sync::{Arc, atomic::Ordering, mpsc},
 };
 
 fn track(id: TrackId) -> QueueTrack {
@@ -153,14 +153,16 @@ async fn ncm_account_change_after_admission_blocks_the_final_queue_commit() {
     changed.result().await.unwrap();
 
     assert!(matches!(pending.result().await, Err(AppError::Conflict(_))));
-    assert!(services
-        .queue()
-        .entries()
-        .unwrap()
-        .result()
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(
+        services
+            .queue()
+            .entries()
+            .unwrap()
+            .result()
+            .await
+            .unwrap()
+            .is_empty()
+    );
     drop(services);
     finish(state, directory).await;
 }

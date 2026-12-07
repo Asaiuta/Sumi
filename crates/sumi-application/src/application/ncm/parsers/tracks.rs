@@ -286,20 +286,20 @@ fn read_wrapped_track_summary(value: &Value) -> Option<NcmTrackSummary> {
     let item = value.as_object()?;
     let song = item.get("song").and_then(Value::as_object).unwrap_or(item);
     let mut rebuilt = song.clone();
-    if !rebuilt.contains_key("id") {
-        if let Some(id) = item.get("id") {
-            rebuilt.insert("id".to_string(), id.clone());
-        }
+    if !rebuilt.contains_key("id")
+        && let Some(id) = item.get("id")
+    {
+        rebuilt.insert("id".to_string(), id.clone());
     }
-    if !rebuilt.contains_key("name") {
-        if let Some(name) = item.get("name") {
-            rebuilt.insert("name".to_string(), name.clone());
-        }
+    if !rebuilt.contains_key("name")
+        && let Some(name) = item.get("name")
+    {
+        rebuilt.insert("name".to_string(), name.clone());
     }
-    if !rebuilt.contains_key("picUrl") {
-        if let Some(pic_url) = item.get("picUrl") {
-            rebuilt.insert("picUrl".to_string(), pic_url.clone());
-        }
+    if !rebuilt.contains_key("picUrl")
+        && let Some(pic_url) = item.get("picUrl")
+    {
+        rebuilt.insert("picUrl".to_string(), pic_url.clone());
     }
     read_track_summary(&Value::Object(rebuilt))
 }

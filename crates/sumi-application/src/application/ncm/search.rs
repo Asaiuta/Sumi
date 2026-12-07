@@ -3,11 +3,11 @@ use super::invalid;
 use sumi_ncm_api::NcmQuery;
 
 use super::types::NcmTrackSummary;
+use super::{AppError, RequestContext, types::*};
 use super::{
-    inject_active_ncm_cookie, ncm_error, read_search_playlists, read_search_tracks,
-    read_song_detail_tracks, SearchTracksRequest,
+    SearchTracksRequest, inject_active_ncm_cookie, ncm_error, read_search_playlists,
+    read_search_tracks, read_song_detail_tracks,
 };
-use super::{types::*, AppError, RequestContext};
 
 pub(super) async fn search_ncm_tracks(
     data: &RequestContext,

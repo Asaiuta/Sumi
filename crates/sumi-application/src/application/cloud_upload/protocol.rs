@@ -1,10 +1,10 @@
-use super::super::{jobs::Cancellation, transfer_client, AppError};
+use super::super::{AppError, jobs::Cancellation, transfer_client};
 use super::Progress;
 use futures_util::TryStreamExt;
 use md5::{Digest, Md5};
-use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
-use reqwest::{header, Body, Url};
-use serde_json::{json, Value};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use reqwest::{Body, Url, header};
+use serde_json::{Value, json};
 use std::{
     future::Future,
     io::Read,
@@ -208,6 +208,8 @@ impl Api for Ncm<'_> {
 
 struct Endpoints {
     lbs: Url,
+    #[cfg(test)]
+    fixture: bool,
 }
 
 impl Endpoints {
@@ -215,7 +217,19 @@ impl Endpoints {
         let lbs = Url::parse("https://wanproxy.127.net/lbs?version=1.0&bucketname=jd-musicrep-privatecloud-audio-public")
             .map_err(|error| AppError::Failed(error.to_string()))?;
         transfer_client::validate_upload_lbs(&lbs).map_err(AppError::Upstream)?;
-        Ok(Self { lbs })
+        Ok(Self {
+            lbs,
+            #[cfg(test)]
+            fixture: false,
+        })
+    }
+
+    fn validate_body_host(&self, base: &Url) -> Result<(), AppError> {
+        #[cfg(test)]
+        if self.fixture {
+            return Ok(());
+        }
+        transfer_client::validate_upload_body(base).map_err(AppError::Upstream)
     }
 }
 
@@ -234,7 +248,6 @@ pub(super) async fn upload(
         cancel,
         progress,
         Endpoints::production()?,
-        true,
         set_stage,
     )
     .await
@@ -247,7 +260,6 @@ async fn execute(
     cancel: &Cancellation,
     progress: &Progress,
     endpoints: Endpoints,
-    validate_hosts: bool,
     set_stage: impl Fn(Step) -> Result<(), AppError>,
 ) -> Result<Outcome, AppError> {
     cancel.check()?;
@@ -356,9 +368,7 @@ async fn execute(
 
     set_stage(Step::Uploading)?;
     let base = fetch_upload_host(client, cancel, &endpoints.lbs).await?;
-    if validate_hosts {
-        transfer_client::validate_upload_body(&base).map_err(AppError::Upstream)?;
-    }
+    endpoints.validate_body_host(&base)?;
     let upload_url = upload_url(&base, object_key)?;
     send_file(
         client,
@@ -624,8 +634,7 @@ async fn upload_fixture(
         prepared,
         cancel,
         progress,
-        Endpoints { lbs },
-        false,
+        Endpoints { lbs, fixture: true },
         |step| phase.lock().advance(step),
     )
     .await;
@@ -811,12 +820,16 @@ mod tests {
         assert!(!result.instant);
         assert_eq!(result.size, b"fixture-audio-body".len() as u64);
         assert!(request_line.contains("/jd-musicrep-privatecloud-audio-public/folder%2Ftrack?"));
-        assert!(headers
-            .to_ascii_lowercase()
-            .contains("x-nos-token: fixture-token"));
-        assert!(headers
-            .to_ascii_lowercase()
-            .contains("content-type: audio/mpeg"));
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("x-nos-token: fixture-token")
+        );
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("content-type: audio/mpeg")
+        );
         assert_eq!(body, b"fixture-audio-body");
         let calls = api.calls.lock();
         assert_eq!(

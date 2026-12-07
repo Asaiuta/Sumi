@@ -1,8 +1,8 @@
 //! Account capture and stream resolution for NetEase queue sources.
-use super::{resolution, types::NcmAccountIdentity, AppError, RequestContext};
+use super::{AppError, RequestContext, resolution, types::NcmAccountIdentity};
 use crate::{app_database::OnlineQueueTrack, application::state::AppState};
 use std::{
-    sync::{atomic::Ordering, Arc},
+    sync::{Arc, atomic::Ordering},
     time::Instant,
 };
 

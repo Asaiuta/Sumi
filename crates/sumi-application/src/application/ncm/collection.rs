@@ -1,9 +1,9 @@
 use super::browse::{self, Kind};
+use crate::TrackId;
+use crate::application::AppError;
 use crate::application::catalog::{
     CatalogCollection, CatalogTrack, CollectionKind as CatalogCollectionKind, Provider,
 };
-use crate::application::AppError;
-use crate::TrackId;
 use serde_json::Value;
 use std::collections::HashSet;
 type Result<T> = std::result::Result<T, AppError>;
@@ -220,10 +220,12 @@ mod tests {
         assert_eq!(data.next_offset, 2);
         assert_eq!(data.tracks.len(), 1);
         assert!(data.more);
-        assert!(parse(
-            DetailRoute::new(CollectionKind::Album, 3),
-            &json!({"code":200})
-        )
-        .is_err());
+        assert!(
+            parse(
+                DetailRoute::new(CollectionKind::Album, 3),
+                &json!({"code":200})
+            )
+            .is_err()
+        );
     }
 }

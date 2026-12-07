@@ -32,7 +32,7 @@ impl CloudView {
                             .child(label(crate::tr!("assets.my_cloud"))),
                     )
                     .when(self.user.is_some() && self.count > 0, |el| {
-                        el.child(self.summary(cx))
+                        el.child(self.summary(window, cx))
                     }),
             )
             .child(
@@ -110,7 +110,7 @@ impl CloudView {
                     )),
             )
     }
-    fn summary(&self, cx: &App) -> Div {
+    fn summary(&self, window: &mut Window, cx: &mut App) -> Div {
         let colors = crate::theme::colors(cx);
         div()
             .mb(px(3.))
@@ -123,6 +123,13 @@ impl CloudView {
             .child(icon(Icon::Cloud, 14., colors.muted).opacity(0.5))
             .child(label(crate::tf!("cloud.tracks", a0 = self.count)))
             .when(self.capacity > 0, |el| {
+                let fraction = gpui_kit::base::motion::transition(
+                    "cloud-capacity",
+                    (self.used as f32 / self.capacity as f32).clamp(0., 1.),
+                    crate::controls::standard(300),
+                    window,
+                    cx,
+                );
                 el.child(
                     svg()
                         .path(Icon::HardDrive.path())
@@ -139,9 +146,7 @@ impl CloudView {
                         .bg(tint(colors.ink, 0.1))
                         .child(
                             div()
-                                .w(relative(
-                                    (self.used as f32 / self.capacity as f32).clamp(0., 1.),
-                                ))
+                                .w(relative(fraction))
                                 .h_full()
                                 .rounded_full()
                                 .bg(rgb(colors.accent)),
@@ -154,16 +159,19 @@ impl CloudView {
                 )))
             })
     }
-    fn empty(&self, cx: &mut Context<Self>) -> Div {
+    fn empty(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        use crate::surface::ContentState;
         if self.user.is_some()
             && !self.loading
             && self.error.is_none()
             && !self.input.read(cx).value().trim().is_empty()
         {
-            return crate::surface::no_matching_songs(cx);
+            let opacity = ContentState::Empty.opacity(window, cx);
+            return crate::surface::no_matching_songs(cx).opacity(opacity);
         }
         if self.user.is_some() && self.loading && self.error.is_none() {
-            return crate::surface::loading(crate::tr!("cloud.loading"), cx);
+            let opacity = ContentState::Loading.opacity(window, cx);
+            return crate::surface::loading(crate::tr!("cloud.loading"), cx).opacity(opacity);
         }
         let message = self.error.clone().unwrap_or_else(|| {
             if self.user.is_none() {
@@ -181,7 +189,13 @@ impl CloudView {
                     .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
             )
         });
-        crate::surface::state(Some(Icon::Cloud), content, failed, cx)
+        let state = if failed {
+            ContentState::Error
+        } else {
+            ContentState::Empty
+        };
+        let opacity = state.opacity(window, cx);
+        crate::surface::state(Some(Icon::Cloud), content, failed, cx).opacity(opacity)
     }
 }
 
@@ -314,13 +328,14 @@ impl Render for CloudView {
             .child(self.upload.clone())
             .child(self.match_dialog(window, cx));
         if self.visible.is_empty() {
-            return page.child(self.empty(cx));
+            return page.child(self.empty(window, cx));
         }
         let count = self.visible.len();
         let current_song = self.current_song;
         self.scroll
             .sync(count, 1, px(crate::track_row::row_height(cx)));
-        page.child(if self.selection.active {
+        let opacity = crate::surface::ContentState::Results.opacity(window, cx);
+        let heading = if self.selection.active {
             self.batch_toolbar(window, cx)
         } else {
             crate::track_row::heading_with(
@@ -329,19 +344,21 @@ impl Render for CloudView {
                 crate::track_sort::trigger("cloud", true, Self::filter, cx),
                 cx,
             )
-        })
-        .child(
-            self.scroll.scroll_surface(
-                "cloud-scrollbar",
-                self.scroll
-                    .render("cloud-list", cx, move |this, row, window, cx| {
-                        if row == count {
-                            return this.list_footer(cx);
-                        }
-                        this.track_row(row, current_song, window, cx)
-                    }),
-                cx,
-            ),
+        };
+        page.child(heading.opacity(opacity)).child(
+            self.scroll
+                .scroll_surface(
+                    "cloud-scrollbar",
+                    self.scroll
+                        .render("cloud-list", cx, move |this, row, window, cx| {
+                            if row == count {
+                                return this.list_footer(cx);
+                            }
+                            this.track_row(row, current_song, window, cx)
+                        }),
+                    cx,
+                )
+                .opacity(opacity),
         )
     }
 }

@@ -109,7 +109,6 @@ pub struct CloudView {
     identities: HashSet<sumi_application::TrackId>,
     visible: Arc<Vec<usize>>,
     current_song: Option<sumi_application::TrackId>,
-    cover_revision: u64,
     likes_revision: u64,
     index: Arc<crate::track_filter::SearchIndex>,
     filter: Entity<crate::track_filter::TrackFilter>,
@@ -170,7 +169,7 @@ impl CloudView {
         });
         let updates = client
             .updates
-            .subscribe(crate::updates::COVERS | crate::updates::TRACK | crate::updates::LIKES);
+            .subscribe(crate::updates::TRACK | crate::updates::LIKES);
         let update_task = crate::updates::observe(updates, cx, Self::sync_rows);
         let providers = client.updates.subscribe(crate::updates::PROVIDERS);
         let _ = providers.try_recv();
@@ -187,7 +186,6 @@ impl CloudView {
             row_actions: cx.new(|cx| crate::list_actions::ListActions::new(client.clone(), cx)),
             upload: cx.new(|cx| upload::UploadDialog::new(client.services.cloud_upload(), cx)),
             current_song: client.state.snapshot().playback.track_id,
-            cover_revision: client.covers.revision(),
             likes_revision: client.online_likes.snapshot().revision,
             client,
             account,
@@ -235,11 +233,9 @@ impl CloudView {
             self.visible.iter().map(|&index| self.tracks[index].id),
         );
         self.current_song = current;
-        let covers = self.client.covers.revision();
         let likes = self.client.online_likes.snapshot().revision;
-        let artwork_changed = std::mem::replace(&mut self.cover_revision, covers) != covers;
         let likes_changed = std::mem::replace(&mut self.likes_revision, likes) != likes;
-        if playback_changed || (!self.visible.is_empty() && (artwork_changed || likes_changed)) {
+        if playback_changed || (!self.visible.is_empty() && likes_changed) {
             cx.notify();
         }
     }

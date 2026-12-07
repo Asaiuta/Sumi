@@ -33,7 +33,7 @@ impl Default for OnlineSettings {
             motion_cover_cache_mib: super::cache::DEFAULT_MOTION_COVER_LIMIT_MIB,
             quality_fallback_enabled: true,
             allow_trial_playback: false,
-            ncm_scrobble_enabled: true,
+            ncm_scrobble_enabled: false,
             default_level: "exhigh".to_string(),
         }
     }
@@ -100,7 +100,7 @@ impl StreamQualities {
             })
     }
 }
-use super::{changes::Domain, jobs::Ticket, AppError, AppServices};
+use super::{AppError, AppServices, changes::Domain, jobs::Ticket};
 
 #[derive(Clone)]
 pub struct OnlineService(AppServices);
@@ -237,7 +237,7 @@ mod tests {
         let partial = serde_json::json!({ "allow_trial_playback": true }).to_string();
         let parsed: OnlineSettings = serde_json::from_str(&partial).unwrap();
         assert!(parsed.allow_trial_playback);
-        assert!(parsed.ncm_scrobble_enabled);
+        assert!(!parsed.ncm_scrobble_enabled);
         assert!(parsed.cache_enabled); // defaulted
         assert_eq!(parsed.default_level, "exhigh"); // defaulted
     }
@@ -288,15 +288,17 @@ mod tests {
             .open(&path)
             .unwrap();
         let mut applied = false;
-        assert!(manager
-            .update(
-                OnlineSettings {
-                    cache_enabled: false,
-                    ..before.clone()
-                },
-                |_| applied = true
-            )
-            .is_err());
+        assert!(
+            manager
+                .update(
+                    OnlineSettings {
+                        cache_enabled: false,
+                        ..before.clone()
+                    },
+                    |_| applied = true
+                )
+                .is_err()
+        );
         assert_eq!(manager.get(), before);
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         assert!(!applied);

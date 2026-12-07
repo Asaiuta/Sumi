@@ -1,4 +1,4 @@
-use super::{native_operations::checked, ncm_id, parsers::*, types::*, AppError, RequestContext};
+use super::{AppError, RequestContext, native_operations::checked, ncm_id, parsers::*, types::*};
 use crate::application::providers::metadata_match::MetadataMatch;
 use crate::application::{changes::Domain, lyrics};
 use sumi_ncm_api::{NcmApiError, NcmQuery};
@@ -218,8 +218,8 @@ pub(super) async fn resolve_ncm_track_lyrics(
     let start = std::time::Instant::now();
     match data.client.lyric_new(&lyrics_query).await {
         Ok(response) => {
-            let lyrics =
-                lyrics::read_lyric_lines_from_payload(&response.body).map_err(AppError::Failed)?;
+            let parsed = lyrics::read_lyric_payload(&response.body, &request.format_order)
+                .map_err(AppError::Failed)?;
             log::info!(
                 "NCM lyrics track {} -> OK ({:.1?})",
                 request.song_id,
@@ -227,7 +227,8 @@ pub(super) async fn resolve_ncm_track_lyrics(
             );
             Ok(ResolvedNcmTrackLyrics {
                 song_id: request.song_id,
-                lyrics,
+                lyrics: parsed.lines,
+                source_format: parsed.format,
             })
         }
         Err(err) => {
@@ -277,24 +278,38 @@ pub(super) async fn fetch_online_lyrics_for_metadata(
     data: &RequestContext,
     title: &str,
     artist: Option<&str>,
-) -> Result<Vec<crate::application::lyrics::LyricLine>, AppError> {
+    format_order: &[crate::application::lyrics::OnlineLyricFormat],
+) -> Result<crate::application::lyrics::ParsedLyricPayload, AppError> {
     let song_id = match search_ncm_song_for_metadata(data, title, artist, 10).await {
         Ok(Some(song_id)) => song_id,
-        Ok(None) => return Ok(Vec::new()),
+        Ok(None) => {
+            return Ok(crate::application::lyrics::ParsedLyricPayload {
+                lines: Vec::new(),
+                format: None,
+            });
+        }
         Err(error) => {
             log::warn!("Online lyric search for '{title}' -> ERROR: {error}");
-            return Ok(Vec::new());
+            return Ok(crate::application::lyrics::ParsedLyricPayload {
+                lines: Vec::new(),
+                format: None,
+            });
         }
     };
 
     let mut lyric_query = NcmQuery::new().param("id", &song_id.local());
     super::inject_active_ncm_cookie(data, &mut lyric_query);
     match data.client.lyric_new(&lyric_query).await {
-        Ok(response) => crate::application::lyrics::read_lyric_lines_from_payload(&response.body)
-            .map_err(AppError::Failed),
+        Ok(response) => {
+            crate::application::lyrics::read_lyric_payload(&response.body, format_order)
+                .map_err(AppError::Failed)
+        }
         Err(err) => {
             log::warn!("Online lyric fetch for song {song_id} -> ERROR: {err}");
-            Ok(Vec::new())
+            Ok(crate::application::lyrics::ParsedLyricPayload {
+                lines: Vec::new(),
+                format: None,
+            })
         }
     }
 }
@@ -321,7 +336,7 @@ pub(super) fn pick_best_lyrics_match(
 #[cfg(test)]
 mod tests {
     use super::{is_remote_url, needs_track_detail};
-    use crate::{application::ncm::types::ResolveNcmTrackRequest, TrackId};
+    use crate::{TrackId, application::ncm::types::ResolveNcmTrackRequest};
 
     #[test]
     fn is_remote_url_distinguishes_urls_from_local_paths() {

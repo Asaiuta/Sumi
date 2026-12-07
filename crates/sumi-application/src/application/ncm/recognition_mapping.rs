@@ -1,5 +1,5 @@
 //! Optional NetEase catalog mapping for an already recognized song.
-use super::{resolution, AppError, NcmService};
+use super::{AppError, NcmService, resolution};
 use crate::application::jobs::{Cancellation, Ticket};
 
 impl NcmService {

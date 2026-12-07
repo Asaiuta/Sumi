@@ -1,9 +1,9 @@
 //! Only the four sections displayed by the native home page are fetched here.
 use super::{
+    AppError, RequestContext,
     native_operations::{checked, require_user},
     parsers::*,
     types::*,
-    AppError, RequestContext,
 };
 use sumi_ncm_api::{NcmApiError, NcmApiResponse, NcmQuery, NcmRequestOptions};
 

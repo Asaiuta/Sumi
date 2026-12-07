@@ -1,8 +1,9 @@
 //! Account-bound typed provider operations. Upstream JSON stops at the parser.
-use super::{changes::Domain, jobs::Ticket, AppError, AppServices};
+use super::lyrics::{OnlineLyricFormat, ParsedLyricPayload};
+use super::{AppError, AppServices, changes::Domain, jobs::Ticket};
 use std::{
     future::Future,
-    sync::{atomic::Ordering, Arc},
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 use sumi_ncm_api::{NcmApiClient, NcmApiError, NcmQuery};
@@ -405,16 +406,22 @@ impl NcmCatalogService {
 }
 
 impl NcmService {
-    pub fn lyrics_for_metadata(
+    pub(crate) fn lyrics_for_metadata(
         &self,
         title: String,
         artist: Option<String>,
+        format_order: Vec<OnlineLyricFormat>,
         cancel: super::jobs::Cancellation,
-    ) -> Result<Ticket<Vec<crate::application::lyrics::LyricLine>>, AppError> {
+    ) -> Result<Ticket<ParsedLyricPayload>, AppError> {
         self.0
             .perform_cancellable(cancel, move |context| async move {
-                resolution::fetch_online_lyrics_for_metadata(&context, &title, artist.as_deref())
-                    .await
+                resolution::fetch_online_lyrics_for_metadata(
+                    &context,
+                    &title,
+                    artist.as_deref(),
+                    &format_order,
+                )
+                .await
             })
     }
 
@@ -540,11 +547,10 @@ where
             if commit.online.account_revision.load(Ordering::Acquire) != revision {
                 return Err(AppError::Conflict("NCM account changed while request was running".into()));
             }
-            if matches!(&result, Err(AppError::NcmSessionExpired)) {
-                if let Some((user_id, cookie)) = identity {
+            if matches!(&result, Err(AppError::NcmSessionExpired))
+                && let Some((user_id, cookie)) = identity {
                     super::accounts::expire_session(&commit, user_id, &cookie)?;
                 }
-            }
             let value = result?;
             if mutation { commit.changes.publish(&[Domain::Providers]); }
             Ok(value)
@@ -614,6 +620,7 @@ mod tests {
             .track_lyrics_with_cancellation(
                 ResolveNcmTrackLyricsRequest {
                     song_id: crate::TrackId::Ncm(42),
+                    format_order: OnlineLyricFormat::default_order(),
                 },
                 cancel,
             )

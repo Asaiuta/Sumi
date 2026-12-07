@@ -1,4 +1,4 @@
-use crate::application::accounts::{read_profile_snapshot, NcmProfileSnapshot};
+use crate::application::accounts::{NcmProfileSnapshot, read_profile_snapshot};
 use crate::application::ncm::parsers::{
     filter_playlist_summaries, read_artist_tracks, read_daily_song_tracks,
     read_discover_album_cards, read_discover_artist_cards, read_discover_playlist_cards,

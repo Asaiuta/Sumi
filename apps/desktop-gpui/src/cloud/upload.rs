@@ -317,12 +317,13 @@ impl UploadDialog {
                 uniform_list(
                     "cloud-upload-rows",
                     count,
-                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
                         range
                             .map(|index| {
                                 div().h(row_height).child(this.upload_row(
                                     &this.snapshot.rows[index],
                                     scale,
+                                    window,
                                     cx,
                                 ))
                             })
@@ -340,7 +341,8 @@ impl UploadDialog {
             .frame(crate::tr!("cloud.upload.title"), 440., false, window, cx)
             .child(body);
         let view = cx.entity().downgrade();
-        presentation.dialog(cx)
+        presentation
+            .dialog(cx)
             .focus_handle(self.focus.clone())
             .layer(3, true)
             .on_cancel(|_, _, _| true)
@@ -351,7 +353,13 @@ impl UploadDialog {
             .into_any_element()
     }
 
-    fn upload_row(&self, progress: &RowProgress, scale: f32, cx: &mut Context<Self>) -> Div {
+    fn upload_row(
+        &self,
+        progress: &RowProgress,
+        scale: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let row = &progress.row;
         let colors = crate::theme::colors(cx);
         let percent = if row.size == 0 {
@@ -426,6 +434,13 @@ impl UploadDialog {
                             .child(label(row.name.to_string())),
                     )
                     .child(if row.state == UploadState::Uploading {
+                        let fraction = gpui_kit::base::motion::transition(
+                            ElementId::from(("upload-progress", row.id)),
+                            percent as f32 / 100.,
+                            crate::controls::standard(200),
+                            window,
+                            cx,
+                        );
                         div()
                             .flex()
                             .items_center()
@@ -440,7 +455,7 @@ impl UploadDialog {
                                     .child(
                                         div()
                                             .h_full()
-                                            .w(relative(percent as f32 / 100.))
+                                            .w(relative(fraction))
                                             .rounded_full()
                                             .bg(rgb(colors.accent)),
                                     ),

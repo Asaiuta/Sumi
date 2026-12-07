@@ -1,21 +1,21 @@
 //! Named native provider operations; no transport routes cross this boundary.
 use super::{
+    NcmCatalogService, NcmCloudService, NcmPlaylistService, RequestContext,
     browse::{self, Kind},
     cloud_page,
     collection::{self, CollectionKind, DetailRoute, PageItems, PageRequest},
-    favorites_page, ncm_id, read_likelist_ids, NcmCatalogService, NcmCloudService,
-    NcmPlaylistService, RequestContext,
+    favorites_page, ncm_id, read_likelist_ids,
 };
 use crate::application::catalog::{
     CatalogEntry, CatalogError, CatalogKind, CatalogPage, CatalogPageRequest, CatalogTrack,
     ParsedCatalogPage, Provider,
 };
 use crate::{
-    application::{
-        jobs::{Cancellation, Ticket},
-        AppError,
-    },
     TrackId,
+    application::{
+        AppError,
+        jobs::{Cancellation, Ticket},
+    },
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -644,10 +644,10 @@ fn require_account_revision(context: &RequestContext, account: (u64, u64)) -> Re
 
 #[cfg(test)]
 mod playlist_account_tests {
-    use super::{edit_playlist_with, liked_playlist_id, read_liked_playlist_order, PlaylistEdit};
-    use crate::application::{AppError, AppOptions, AppRuntime, AppServices};
+    use super::{PlaylistEdit, edit_playlist_with, liked_playlist_id, read_liked_playlist_order};
     use crate::TrackId;
-    use serde_json::{json, Value};
+    use crate::application::{AppError, AppOptions, AppRuntime, AppServices};
+    use serde_json::{Value, json};
     use sumi_ncm_api::NcmApiResponse;
 
     #[test]

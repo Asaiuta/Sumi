@@ -6,13 +6,13 @@ use super::{
 
 use sumi_ncm_api::NcmQuery;
 
+use super::{AppError, RequestContext, types::*};
 use super::{
-    inject_active_ncm_cookie, ncm_error, read_artist_tracks, read_daily_dislike_replacement,
-    read_daily_song_tracks, read_heartbeat_tracks, read_page_has_more, read_personal_fm_tracks,
-    read_song_detail_tracks, DailySongDislikeRequest, EntityTracksRequest, HeartbeatTracksRequest,
-    PersonalFmTrashRequest, SongDetailTracksRequest,
+    DailySongDislikeRequest, EntityTracksRequest, HeartbeatTracksRequest, PersonalFmTrashRequest,
+    SongDetailTracksRequest, inject_active_ncm_cookie, ncm_error, read_artist_tracks,
+    read_daily_dislike_replacement, read_daily_song_tracks, read_heartbeat_tracks,
+    read_page_has_more, read_personal_fm_tracks, read_song_detail_tracks,
 };
-use super::{types::*, AppError, RequestContext};
 const ARTIST_TRACK_PAGE_SIZE: i64 = 50;
 const ARTIST_TRACK_PAGE_SIZE_MAX: i64 = 100;
 
@@ -190,8 +190,8 @@ async fn account_response<F, Fut>(
 where
     F: FnOnce(NcmQuery) -> Fut,
     Fut: std::future::Future<
-        Output = Result<sumi_ncm_api::NcmApiResponse, sumi_ncm_api::NcmApiError>,
-    >,
+            Output = Result<sumi_ncm_api::NcmApiResponse, sumi_ncm_api::NcmApiError>,
+        >,
 {
     require_user(data, user)?;
     data.commit(|_| Ok(())).await?;

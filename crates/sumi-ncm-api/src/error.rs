@@ -10,6 +10,8 @@ pub enum NcmApiError {
     InvalidHeader(#[from] reqwest::header::InvalidHeaderValue),
     #[error("NCM response decoding failed: {0}")]
     Decode(#[from] serde_json::Error),
+    #[error("NCM response exceeded its {limit}-byte budget")]
+    ResponseTooLarge { limit: usize },
     #[error(
         "NCM response decoding failed for {path} (HTTP {http_status}, content type {content_type:?}, {body_bytes} bytes): {source}"
     )]

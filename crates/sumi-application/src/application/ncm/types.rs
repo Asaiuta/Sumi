@@ -1,5 +1,5 @@
-use crate::application::lyrics::LyricLine;
 use crate::TrackId;
+use crate::application::lyrics::{LyricLine, OnlineLyricFormat};
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -149,6 +149,8 @@ pub struct ResolvedNcmTrackSupplement {
 pub struct ResolvedNcmTrackLyrics {
     pub song_id: TrackId,
     pub lyrics: Vec<LyricLine>,
+    #[serde(skip)]
+    pub source_format: Option<OnlineLyricFormat>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -339,6 +341,7 @@ pub struct ResolveNcmTrackSupplementRequest {
 #[derive(Clone)]
 pub struct ResolveNcmTrackLyricsRequest {
     pub song_id: TrackId,
+    pub format_order: Vec<OnlineLyricFormat>,
 }
 
 /// The account whose NetEase rows the caller selected, including guest mode.

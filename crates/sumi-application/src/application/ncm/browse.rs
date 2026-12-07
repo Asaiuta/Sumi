@@ -1,15 +1,15 @@
 //! Normalize provider payloads once, before they reach native view code.
 use super::song::SongFacts;
 use crate::application::{
+    AppError,
     catalog::{
         CatalogCollection, CatalogEntry, CatalogTrack, CollectionId, CollectionKind,
         CollectionReference, NcmTrackDetails, Provider,
     },
-    AppError,
 };
 type Result<T> = std::result::Result<T, AppError>;
-use crate::track_metadata::ProviderTrackMetadata;
 use crate::TrackId;
+use crate::track_metadata::ProviderTrackMetadata;
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -260,14 +260,16 @@ mod tests {
         assert!(page.more);
         assert!(!results(&value, Kind::Song, 2).unwrap().more);
         assert!(suggestions(&json!({"code":301})).is_err());
-        assert!(results(
-            &json!({"code":200,"result":{"songCount":30}}),
-            Kind::Song,
-            0
-        )
-        .unwrap()
-        .items
-        .is_empty());
+        assert!(
+            results(
+                &json!({"code":200,"result":{"songCount":30}}),
+                Kind::Song,
+                0
+            )
+            .unwrap()
+            .items
+            .is_empty()
+        );
     }
 
     #[test]

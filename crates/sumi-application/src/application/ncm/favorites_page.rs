@@ -1,9 +1,9 @@
-use super::browse::{collection, Kind};
-use crate::application::catalog::CatalogCollection;
+use super::browse::{Kind, collection};
 use crate::application::AppError;
+use crate::application::catalog::CatalogCollection;
+use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
-use serde_json::Value;
 type Result<T> = std::result::Result<T, AppError>;
 pub const PAGE_SIZE: usize = 100;
 // The desktop tab strip uses this domain-owned order directly.

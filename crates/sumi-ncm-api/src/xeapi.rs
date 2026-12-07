@@ -1,15 +1,15 @@
 use std::io::Read;
 
-use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyInit};
+use aes::cipher::{BlockDecryptMut, BlockEncryptMut, KeyInit, block_padding::Pkcs7};
 use aes::{Aes128, Aes192, Aes256};
-use aes_gcm::{aead::Aead, Aes128Gcm, Nonce};
+use aes_gcm::{Aes128Gcm, Nonce, aead::Aead};
 use base64::{
-    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine as _,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use flate2::read::GzDecoder;
 use hmac::{Hmac, Mac};
-use rand::{rngs::OsRng, RngCore};
+use rand::{RngCore, rngs::OsRng};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::Sha256;
@@ -76,19 +76,40 @@ pub(crate) fn encrypt_xeapi(
 
 /// Decrypts the server's AES-ECB-wrapped XEAPI public-key document.
 pub(crate) fn decrypt_public_key(encrypted_data: &str) -> Result<XeapiPublicKey, NcmApiError> {
+    const MAX_KEY_DOCUMENT_BYTES: usize = 1024 * 1024;
     let encrypted = STANDARD.decode(encrypted_data).map_err(crypto_error)?;
+    if encrypted.len() > MAX_KEY_DOCUMENT_BYTES {
+        return Err(NcmApiError::ResponseTooLarge {
+            limit: MAX_KEY_DOCUMENT_BYTES,
+        });
+    }
     let plain = decrypt_ecb(&XEAPI_STATIC_KEY, &encrypted)?;
+    if plain.len() > MAX_KEY_DOCUMENT_BYTES {
+        return Err(NcmApiError::ResponseTooLarge {
+            limit: MAX_KEY_DOCUMENT_BYTES,
+        });
+    }
     serde_json::from_slice(&plain).map_err(NcmApiError::from)
 }
 
 /// Decrypts an XEAPI response, accepting either plain JSON or gzip-compressed JSON.
-pub(crate) fn decrypt_response(bytes: &[u8]) -> Result<Value, NcmApiError> {
+pub(crate) fn decrypt_response(bytes: &[u8], output_limit: usize) -> Result<Value, NcmApiError> {
     // XEAPI response bytes use the EAPI AES key, with optional gzip inside.
     let plain = decrypt_ecb(EAPI_KEY, bytes)?;
+    if plain.len() > output_limit {
+        return Err(NcmApiError::ResponseTooLarge {
+            limit: output_limit,
+        });
+    }
     let json = if plain.starts_with(&[0x1f, 0x8b]) {
-        let mut decoder = GzDecoder::new(plain.as_slice());
+        let mut decoder = GzDecoder::new(plain.as_slice()).take(output_limit as u64 + 1);
         let mut decoded = Vec::new();
         decoder.read_to_end(&mut decoded).map_err(crypto_error)?;
+        if decoded.len() > output_limit {
+            return Err(NcmApiError::ResponseTooLarge {
+                limit: output_limit,
+            });
+        }
         decoded
     } else {
         plain
@@ -205,8 +226,7 @@ fn encrypt_session_envelope(
     let server_public_key = PublicKey::from(server_public_key);
 
     // Each request uses an ephemeral X25519 pair, so the shared envelope key is not reused.
-    let mut rng = OsRng;
-    let ephemeral_secret = StaticSecret::random_from_rng(&mut rng);
+    let ephemeral_secret = StaticSecret::random_from_rng(OsRng);
     let ephemeral_public_key = PublicKey::from(&ephemeral_secret);
     let shared_secret = ephemeral_secret.diffie_hellman(&server_public_key);
     let aes_key = derive_x25519_aes_key(shared_secret.as_bytes(), ephemeral_public_key.as_bytes())?;
@@ -300,20 +320,21 @@ fn crypto_error(error: impl std::fmt::Display) -> NcmApiError {
 #[cfg(test)]
 mod tests {
     use aes_gcm::{
-        aead::{Aead, KeyInit as AeadKeyInit},
         Aes128Gcm, Nonce,
+        aead::{Aead, KeyInit as AeadKeyInit},
     };
     use base64::{
-        engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
         Engine as _,
+        engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     };
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use x25519_dalek::{PublicKey, StaticSecret};
 
     use super::{
-        decrypt_ecb, decrypt_public_key, decrypt_response, derive_x25519_aes_key, encrypt_ecb,
-        encrypt_xeapi, sign, XeapiPublicKey, EAPI_KEY, XEAPI_STATIC_KEY,
+        EAPI_KEY, XEAPI_STATIC_KEY, XeapiPublicKey, decrypt_ecb, decrypt_public_key,
+        decrypt_response, derive_x25519_aes_key, encrypt_ecb, encrypt_xeapi, sign,
     };
+    use crate::NcmApiError;
 
     fn server_key() -> (StaticSecret, XeapiPublicKey) {
         let secret = StaticSecret::from([0x42; 32]);
@@ -389,9 +410,11 @@ mod tests {
         let mut field_names = fields.keys().map(String::as_str).collect::<Vec<_>>();
         field_names.sort_unstable();
         assert_eq!(field_names, ["C", "R", "S"]);
-        assert!(fields["C"]
-            .bytes()
-            .all(|byte| { byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-') }));
+        assert!(
+            fields["C"]
+                .bytes()
+                .all(|byte| { byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-') })
+        );
 
         let (payload, metadata, os, dynamic_key, sk) = unpack(&fields, &server_secret);
         assert_eq!(payload["queryString"], "source=player&e_r=true");
@@ -426,6 +449,20 @@ mod tests {
     }
 
     #[test]
+    fn response_decompression_rejects_output_over_budget() {
+        use std::io::Write;
+
+        let payload = vec![b'x'; 16 * 1024];
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&payload).unwrap();
+        let encrypted = encrypt_ecb(EAPI_KEY, &encoder.finish().unwrap()).unwrap();
+        assert!(matches!(
+            decrypt_response(&encrypted, 1024),
+            Err(NcmApiError::ResponseTooLarge { limit: 1024 })
+        ));
+    }
+
+    #[test]
     fn public_key_and_response_documents_decrypt_from_fixtures() {
         // These synthetic documents exercise the documented wire encoding.
         let key_json = json!({
@@ -443,7 +480,10 @@ mod tests {
         let response = json!({ "code": 200, "data": [{ "url": "fixture" }] });
         let encrypted_response =
             encrypt_ecb(EAPI_KEY, &serde_json::to_vec(&response).unwrap()).unwrap();
-        assert_eq!(decrypt_response(&encrypted_response).unwrap(), response);
+        assert_eq!(
+            decrypt_response(&encrypted_response, 1024).unwrap(),
+            response
+        );
     }
 
     #[test]
@@ -458,7 +498,7 @@ mod tests {
         let compressed = encoder.finish().unwrap();
         let encrypted = encrypt_ecb(EAPI_KEY, &compressed).unwrap();
 
-        assert_eq!(decrypt_response(&encrypted).unwrap(), response);
+        assert_eq!(decrypt_response(&encrypted, 1024).unwrap(), response);
     }
 
     #[test]
