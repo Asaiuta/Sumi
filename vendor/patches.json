@@ -6,7 +6,7 @@
       "archive_url": "https://static.crates.io/crates/gpui-base/gpui-base-0.9.1.crate",
       "archive_sha256": "f3e9ae5237737cfd110d0ff513fcd9c20f97d98ebabd0a73164068177f0aca4f",
       "source_manifest": "gpui-base-source.json",
-      "source_manifest_sha256": "9083bbabed452e9bf8357a70e1121163945cb77ed44c72cdd930eb62acc8b177",
+      "source_manifest_sha256": "bee33648b480b7c6bf2a18d3d3331762599f29f665d72edf49e080326d17fd39",
       "changes": {
         "modified": {
           "src/dialog.rs": "1d4fe434cc073baf4c9201151200f5c83c45d4e7117bc36b5b49acf8b7ce1ad1",
@@ -115,7 +115,7 @@
       "archive_url": "https://static.crates.io/crates/gpui-pre-apple/gpui-pre-apple-0.3.12.crate",
       "archive_sha256": "a460605ec4e8cbcc9b213462a84b1d6cc3efe4ed8f0e18669659f07b2d5c6aec",
       "source_manifest": "gpui-pre-apple/upstream-manifest.json",
-      "source_manifest_sha256": "11a5832b02e128fc0de3f96ba7aa37c5133c81816ab6630ff769396411b75eb3",
+      "source_manifest_sha256": "f746f7956fb98ccf6cafa43482204cc77889d7883011901fe08f8b779eb475b8",
       "changes": {
         "modified": {
           "build.rs": "fbad9db6242af95447638d48bb4079e0f64664ddef5b43da7db6d87861f2cca6",
@@ -140,7 +140,7 @@
       "archive_url": "https://static.crates.io/crates/gpui-pre-linux/gpui-pre-linux-0.3.12.crate",
       "archive_sha256": "54bab418d0b7c027af9495f278619b46887362b3bd6446e246c87c5b0fa167df",
       "source_manifest": "gpui-pre-linux/upstream-manifest.json",
-      "source_manifest_sha256": "dcf025211ea2679a1f5c6889bde37faacdc472738744d0b0f6857c97b08a246a",
+      "source_manifest_sha256": "a2fa3f309e86ea2d94815d29c6eed81cd330719e1554e236ef43ebf823db8b61",
       "changes": {
         "modified": {
           "src/linux/dispatcher.rs": "2906124827d5f426aadb1f83b7a865cc17266dce7ce5e2d326b8bfc15dcfe180",
