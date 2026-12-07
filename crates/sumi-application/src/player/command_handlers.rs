@@ -5,15 +5,15 @@
 //! drift between CPAL and WASAPI.
 
 use std::cell::Cell;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use cpal::traits::StreamTrait;
 
 use super::dsp::LockfreeDspContext;
 use super::output_stream::BuiltOutputStream;
 use super::state::{
-    AudioCommand, PlayerState, SharedState, EVENT_LOAD_ERROR, EVENT_PLAYBACK_STARTED,
+    AudioCommand, EVENT_LOAD_ERROR, EVENT_PLAYBACK_STARTED, PlayerState, SharedState,
 };
 use super::track_loudness::refresh_loaded_loudness;
 use crate::processor::AtomicLoudnessState;
@@ -315,6 +315,9 @@ pub(super) fn handle_audio_command<B: AudioCommandBackend>(
 }
 
 pub(super) fn mark_playback_started(shared_state: &SharedState) {
+    if shared_state.state.load() == PlayerState::Paused {
+        shared_state.fade.request_resume();
+    }
     shared_state.state.store(PlayerState::Playing);
     shared_state
         .events
@@ -646,11 +649,13 @@ mod tests {
             &fixture.context(),
         );
 
-        assert!(!fixture
-            .shared_state
-            .loading
-            .is_loading
-            .load(Ordering::Acquire));
+        assert!(
+            !fixture
+                .shared_state
+                .loading
+                .is_loading
+                .load(Ordering::Acquire)
+        );
         assert_eq!(
             fixture
                 .shared_state

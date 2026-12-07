@@ -10,8 +10,8 @@ use crate::processor::{
 };
 use std::sync::atomic::AtomicU64;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
     Arc,
+    atomic::{AtomicBool, Ordering},
 };
 
 pub(super) struct EqGate {

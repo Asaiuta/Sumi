@@ -18,7 +18,7 @@ fn callback_window_end_stops_when_source_ends_before_duration_estimate() {
     let mut chain = DspChain::new(44_100).expect("dsp chain");
     let loudness = Arc::new(AtomicLoudnessState::default());
     loudness.set_enabled(false);
-    let (tx, _rx) = crossbeam::channel::bounded(16);
+
     let mut scratch = CallbackScratch::new(2);
     let mut out = vec![1.0f32; 4];
 
@@ -29,7 +29,6 @@ fn callback_window_end_stops_when_source_ends_before_duration_estimate() {
             dsp_chain: &mut chain,
             final_noise_shaper: None,
             loudness_state: &loudness,
-            spectrum_tx: &tx,
             channels: 2,
             resampler: &mut None,
             scratch: &mut scratch,
@@ -43,7 +42,7 @@ fn callback_window_end_stops_when_source_ends_before_duration_estimate() {
 
 #[test]
 fn callback_source_renders_and_retires_displaced_generation() {
-    use crate::player::streaming::pcm_window::{geometry::PcmWindowGeometry, PcmWindow};
+    use crate::player::streaming::pcm_window::{PcmWindow, geometry::PcmWindowGeometry};
     use crate::player::streaming::rt_view::{
         ProducerSnapshot, StreamingDecodeState, WindowIdentitySnapshot,
     };
@@ -120,7 +119,7 @@ fn callback_source_renders_and_retires_displaced_generation() {
 
 #[test]
 fn full_retirement_queue_keeps_valid_reader_and_retries_stale_reader_after_drain() {
-    use crate::player::streaming::pcm_window::{geometry::PcmWindowGeometry, PcmWindow};
+    use crate::player::streaming::pcm_window::{PcmWindow, geometry::PcmWindowGeometry};
     use crate::player::streaming::rt_view::{
         ProducerSnapshot, StreamingDecodeState, WindowIdentitySnapshot,
     };
@@ -225,7 +224,7 @@ fn full_retirement_queue_keeps_valid_reader_and_retries_stale_reader_after_drain
 
 #[test]
 fn streaming_render_selects_window_and_advances_position() {
-    use crate::player::streaming::pcm_window::{geometry::PcmWindowGeometry, PcmWindow};
+    use crate::player::streaming::pcm_window::{PcmWindow, geometry::PcmWindowGeometry};
     use crate::player::streaming::rt_view::{
         ProducerSnapshot, StreamingDecodeState, WindowIdentitySnapshot,
     };
@@ -265,7 +264,6 @@ fn streaming_render_selects_window_and_advances_position() {
     let mut scratch = CallbackScratch::new(2);
     let mut chain = DspChain::with_capacity(0, 44_100).expect("dsp chain");
     let loudness = Arc::new(AtomicLoudnessState::default());
-    let (spectrum_tx, _spectrum_rx) = crossbeam::channel::bounded(4);
     shared
         .playback_clock
         .callback
@@ -280,7 +278,6 @@ fn streaming_render_selects_window_and_advances_position() {
             dsp_chain: &mut chain,
             final_noise_shaper: None,
             loudness_state: &loudness,
-            spectrum_tx: &spectrum_tx,
             channels: 2,
             resampler: &mut None,
             scratch: &mut scratch,
@@ -319,7 +316,6 @@ fn streaming_render_selects_window_and_advances_position() {
                 dsp_chain: &mut chain,
                 final_noise_shaper: None,
                 loudness_state: &loudness,
-                spectrum_tx: &spectrum_tx,
                 channels: 2,
                 resampler: &mut None,
                 scratch: &mut scratch,
@@ -342,9 +338,11 @@ fn streaming_render_selects_window_and_advances_position() {
         );
         // Consuming the same request again must not publish another seek.
         let mut current_pos = expected as usize;
-        assert!(!scratch
-            .source
-            .consume_window_seek(&shared, &rt, &mut current_pos,));
+        assert!(
+            !scratch
+                .source
+                .consume_window_seek(&shared, &rt, &mut current_pos,)
+        );
         assert_eq!(
             shared.diagnostics.seek_revision.load(Ordering::Acquire),
             revision_before + applied_count,
@@ -459,9 +457,11 @@ fn streaming_render_selects_window_and_advances_position() {
     );
 
     let stale_serial = rt.request_seek(102, 99, 1, WindowSeekKind::Backward);
-    assert!(!scratch
-        .source
-        .consume_window_seek(&shared, &rt, &mut current_pos,));
+    assert!(
+        !scratch
+            .source
+            .consume_window_seek(&shared, &rt, &mut current_pos,)
+    );
     assert_eq!(current_pos, 107);
     assert_eq!(
         rt.applied_seek(),
@@ -475,9 +475,11 @@ fn streaming_render_selects_window_and_advances_position() {
     );
 
     let epoch_stale_serial = rt.request_seek(102, 1, 99, WindowSeekKind::Backward);
-    assert!(!scratch
-        .source
-        .consume_window_seek(&shared, &rt, &mut current_pos,));
+    assert!(
+        !scratch
+            .source
+            .consume_window_seek(&shared, &rt, &mut current_pos,)
+    );
     assert_eq!(current_pos, 107);
     assert_eq!(
         rt.applied_seek(),
@@ -491,9 +493,11 @@ fn streaming_render_selects_window_and_advances_position() {
     );
 
     let before_retained_serial = rt.request_seek(99, 1, 1, WindowSeekKind::Backward);
-    assert!(!scratch
-        .source
-        .consume_window_seek(&shared, &rt, &mut current_pos,));
+    assert!(
+        !scratch
+            .source
+            .consume_window_seek(&shared, &rt, &mut current_pos,)
+    );
     assert_eq!(current_pos, 107);
     assert_eq!(
         rt.applied_seek(),
@@ -512,9 +516,11 @@ fn streaming_render_selects_window_and_advances_position() {
         1,
         WindowSeekKind::Forward,
     );
-    assert!(!scratch
-        .source
-        .consume_window_seek(&shared, &rt, &mut current_pos,));
+    assert!(
+        !scratch
+            .source
+            .consume_window_seek(&shared, &rt, &mut current_pos,)
+    );
     assert_eq!(current_pos, 107);
     assert_eq!(
         rt.applied_seek(),
@@ -549,9 +555,11 @@ fn streaming_render_selects_window_and_advances_position() {
             observed_epoch: 1,
         })
     );
-    assert!(scratch
-        .source
-        .consume_window_seek(&shared, &rt, &mut current_pos,));
+    assert!(
+        scratch
+            .source
+            .consume_window_seek(&shared, &rt, &mut current_pos,)
+    );
     assert_eq!(current_pos, 103);
     assert_eq!(
         rt.applied_seek(),

@@ -4,11 +4,11 @@
 
 use crate::config::ResampleQuality;
 use crate::processor::{AtomicVolumeParams, NoiseShaperCurve};
-use arc_swap::{ArcSwap, ArcSwapOption};
+use arc_swap::ArcSwapOption;
 use crossbeam::queue::ArrayQueue;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
@@ -484,6 +484,11 @@ pub(crate) enum RetiredAudioResource {
     },
     /// A session realtime view displaced from the shared publication slot.
     StreamingRtView(Arc<super::streaming::rt_view::StreamingRtView>),
+    /// The speculative successor reader and view are retired together.
+    Crossfade {
+        _view: Arc<super::streaming::rt_view::StreamingRtView>,
+        _window: Arc<super::streaming::pcm_window::PcmWindow>,
+    },
 }
 
 /// Commands sent to the audio thread
@@ -709,6 +714,8 @@ pub struct SharedState {
     pub(crate) realtime_metrics: RealtimePlaybackMetrics,
     pub exclusive_mode: AtomicBool,
     pub(crate) settings_runtime: super::settings_runtime::RuntimeSettingsState,
+    pub(crate) fade: super::fade::FadeControl,
+    pub(crate) crossfade_enabled: AtomicBool,
     pub prefer_default_output_config: AtomicBool,
     pub device_id: std::sync::atomic::AtomicI64,
     pub(super) volume_params: Arc<AtomicVolumeParams>,
@@ -759,11 +766,7 @@ impl SharedState {
             .any(|source| std::path::Path::new(source) == path);
         drop(pending);
         drop(identity);
-        if in_use {
-            None
-        } else {
-            Some(action())
-        }
+        if in_use { None } else { Some(action()) }
     }
 
     /// Control-side readback from the same publisher used by the DSP.

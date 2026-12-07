@@ -1,5 +1,5 @@
 use super::{
-    delivery::{DeliveryIdentity, Worker, BLOCK_FRAMES},
+    delivery::{BLOCK_FRAMES, DeliveryIdentity, Worker},
     stream::{Controls, Source, SourceRead, Stream},
 };
 use std::sync::Arc;

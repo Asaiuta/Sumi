@@ -1,10 +1,10 @@
 //! Control-side AB state and bounded PCM retention admission.
 
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::{Arc, atomic::Ordering};
 
 use serde::Serialize;
 
-use super::streaming::pcm_window::{geometry::PcmWindowGeometry, PcmWindow, PcmWindowParts};
+use super::streaming::pcm_window::{PcmWindow, PcmWindowParts, geometry::PcmWindowGeometry};
 use super::streaming::rt_view::{StreamingDecodeState, StreamingRtView};
 use super::{AudioCommand, AudioPlayer, SharedState};
 
@@ -88,22 +88,21 @@ impl AbLoopState {
                 && entry_id != self.snapshot.entry_id
                 && same_rt
                 && (self.snapshot.enabled || self.requested_geometry.is_some())
+                && let Some(rt) = rt.as_ref()
             {
-                if let Some(rt) = rt.as_ref() {
-                    let baseline = self.baseline.or_else(|| {
-                        rt.load_window_after_generation_change()
-                            .map(|window| window.geometry())
+                let baseline = self.baseline.or_else(|| {
+                    rt.load_window_after_generation_change()
+                        .map(|window| window.geometry())
+                });
+                if let Some(baseline) = baseline {
+                    self.pending_cleanup = Some(RetentionCleanup {
+                        load_generation,
+                        rt: Arc::clone(rt),
+                        baseline,
+                        target: (shared.current_time_secs()
+                            * shared.sample_rate.load(Ordering::Acquire) as f64)
+                            as u64,
                     });
-                    if let Some(baseline) = baseline {
-                        self.pending_cleanup = Some(RetentionCleanup {
-                            load_generation,
-                            rt: Arc::clone(rt),
-                            baseline,
-                            target: (shared.current_time_secs()
-                                * shared.sample_rate.load(Ordering::Acquire) as f64)
-                                as u64,
-                        });
-                    }
                 }
             }
             self.snapshot = AbLoopSnapshot {
@@ -463,10 +462,10 @@ fn validate_region(snapshot: &AbLoopSnapshot, duration: f64) -> Result<(), AbLoo
             }
         }
     }
-    if let (Some(a), Some(b)) = (snapshot.a, snapshot.b) {
-        if a >= b {
-            return Err(AbLoopError::InvalidInput("AB loop requires A < B".into()));
-        }
+    if let (Some(a), Some(b)) = (snapshot.a, snapshot.b)
+        && a >= b
+    {
+        return Err(AbLoopError::InvalidInput("AB loop requires A < B".into()));
     }
     if snapshot.enabled && (snapshot.a.is_none() || snapshot.b.is_none()) {
         return Err(AbLoopError::InvalidInput(
@@ -715,20 +714,24 @@ mod tests {
             .begin_preload("next.wav".into(), Some(12))
             .unwrap();
         let preload_generation = player.shared_state.preload_generation();
-        assert!(player
-            .shared_state
-            .publish_pending_preload_owner(preload_generation));
+        assert!(
+            player
+                .shared_state
+                .publish_pending_preload_owner(preload_generation)
+        );
         player
             .apply_ab_loop(generation, AbLoopAction::SetEnabled(true))
             .unwrap();
         assert!(!player.can_preload_next_track());
         assert!(player.shared_state.preload_cancelled(generation));
-        assert!(player
-            .shared_state
-            .preload
-            .pending_file_path
-            .read()
-            .is_none());
+        assert!(
+            player
+                .shared_state
+                .preload
+                .pending_file_path
+                .read()
+                .is_none()
+        );
         assert_eq!(player.ab_loop_snapshot().mode, AbLoopMode::Resident);
         player
             .apply_ab_loop(generation, AbLoopAction::SetEnabled(false))
@@ -746,9 +749,11 @@ mod tests {
             .shared_state
             .begin_preload("promoted.wav".into(), Some(13))
             .unwrap();
-        assert!(player
-            .shared_state
-            .publish_pending_preload_owner(preload_generation));
+        assert!(
+            player
+                .shared_state
+                .publish_pending_preload_owner(preload_generation)
+        );
         assert_eq!(
             player
                 .shared_state

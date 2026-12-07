@@ -2,7 +2,7 @@
 use super::source::SourceState;
 use crate::player::state::{RetiredAudioResource, SharedState};
 use crate::player::streaming::rt_view::StreamingRtView;
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::{Arc, atomic::Ordering};
 /// Consume the lock-free seek-request slot at the top of a callback.
 ///
 /// Requesters ([`SharedState::request_seek_to_frame`]) publish a paired target
@@ -98,6 +98,13 @@ pub(super) enum GaplessTransition {
     Obsolete,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Promotion {
+    Natural,
+    Manual(u64),
+    Crossfade(u64),
+}
+
 #[derive(Default)]
 pub(super) struct GaplessState {
     wait_frames: u64,
@@ -125,7 +132,7 @@ impl GaplessState {
         shared: &SharedState,
         source: &mut SourceState,
         current: &Arc<StreamingRtView>,
-        manual_token: Option<u64>,
+        promotion: Promotion,
     ) -> GaplessTransition {
         self.pending_abandon_generation = 0;
         let Some((pending_arc, identity)) = shared.pending_preload_snapshot() else {
@@ -137,14 +144,20 @@ impl GaplessState {
             };
         };
         self.pending_abandon_generation = identity.preload_generation;
-        if manual_token.is_some_and(|token| token != identity.preload_generation) {
-            return GaplessTransition::Unavailable;
+        match promotion {
+            Promotion::Manual(token) if token != identity.preload_generation => {
+                return GaplessTransition::Unavailable;
+            }
+            Promotion::Crossfade(token) if token != identity.preload_generation => {
+                return GaplessTransition::Waiting;
+            }
+            _ => {}
         }
         match shared.pending_preload_readiness(&pending_arc, identity) {
             crate::player::PendingPreloadReadiness::Waiting => return GaplessTransition::Waiting,
             crate::player::PendingPreloadReadiness::Renderable => {}
             crate::player::PendingPreloadReadiness::Unavailable => {
-                return GaplessTransition::Unavailable
+                return GaplessTransition::Unavailable;
             }
         }
         if !source.successor_ready(&pending_arc) {
@@ -174,8 +187,10 @@ impl GaplessState {
         else {
             return GaplessTransition::Unavailable;
         };
-        if manual_token.is_some() && !manual_claim {
-            shared.unclaim_preload(identity.preload_generation, false);
+        if matches!(promotion, Promotion::Manual(_)) && !manual_claim
+            || matches!(promotion, Promotion::Crossfade(_)) && manual_claim
+        {
+            shared.unclaim_preload(identity.preload_generation, manual_claim);
             return GaplessTransition::Waiting;
         }
         let pending = Arc::clone(&pending_arc);
@@ -237,7 +252,7 @@ impl GaplessState {
             return GaplessTransition::Unavailable;
         }
         let transition = current.map_or(GaplessTransition::Unavailable, |rt| {
-            self.activate(shared, source, rt, Some(token))
+            self.activate(shared, source, rt, Promotion::Manual(token))
         });
         match transition {
             GaplessTransition::Activated => {

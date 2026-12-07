@@ -86,17 +86,17 @@ fn output_exit_retires_startup_receipt_even_if_not_consumed() {
 
 #[test]
 fn wasapi_callback_keeps_window_reader_until_retirement_credit_returns() {
-    use crate::player::callback::{audio_callback_lockfree, CallbackScratch};
+    use crate::player::RetiredAudioResource;
+    use crate::player::callback::{CallbackScratch, audio_callback_lockfree};
     use crate::player::streaming::memory::DecodedMemoryOwner;
-    use crate::player::streaming::pcm_window::{geometry::PcmWindowGeometry, PcmWindow};
+    use crate::player::streaming::pcm_window::{PcmWindow, geometry::PcmWindowGeometry};
     use crate::player::streaming::rt_view::{
         ProducerSnapshot, StreamingDecodeState, StreamingRtView, WindowIdentitySnapshot,
     };
-    use crate::player::RetiredAudioResource;
     use crate::player::{PlayerState, SharedState};
     use crate::processor::{AtomicLoudnessState, DspChain};
-    use std::sync::atomic::AtomicU64;
     use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
 
     let geometry = PcmWindowGeometry::for_slot_count(2, 1).expect("geometry");
     let first = PcmWindow::create(geometry, 1, 100, DecodedMemoryOwner::ActiveWindow)
@@ -158,12 +158,14 @@ fn wasapi_callback_keeps_window_reader_until_retirement_credit_returns() {
     let mut scratch = CallbackScratch::new(2);
     let mut chain = DspChain::with_capacity(0, 44_100).expect("DSP chain");
     let loudness = Arc::new(AtomicLoudnessState::default());
-    let (spectrum_tx, _spectrum_rx) = bounded(4);
     let observed_source = Arc::new(AtomicU64::new(f64::NAN.to_bits()));
     let observed_cache = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let callback_source = Arc::clone(&observed_source);
     let callback_cache = Arc::clone(&observed_cache);
-    let mut callback: DspCallback = Box::new(move |output, channels| {
+    let mut callback: DspCallback = Box::new(move |event| {
+        let DspCallbackEvent::Render(output, channels) = event else {
+            return false;
+        };
         audio_callback_lockfree(
             output,
             crate::player::CallbackContext {
@@ -171,7 +173,6 @@ fn wasapi_callback_keeps_window_reader_until_retirement_credit_returns() {
                 dsp_chain: &mut chain,
                 final_noise_shaper: None,
                 loudness_state: &loudness,
-                spectrum_tx: &spectrum_tx,
                 channels,
                 resampler: &mut None,
                 scratch: &mut scratch,
@@ -186,7 +187,9 @@ fn wasapi_callback_keeps_window_reader_until_retirement_credit_returns() {
     });
 
     let mut output = [0.0; 8];
-    assert_no_alloc::assert_no_alloc(|| assert!(!callback(&mut output, 2)));
+    assert_no_alloc::assert_no_alloc(|| {
+        assert!(!callback(DspCallbackEvent::Render(&mut output, 2)))
+    });
     assert!((f64::from_bits(observed_source.load(Ordering::Relaxed)) - 0.25).abs() < 1e-3);
     assert!(observed_cache.load(Ordering::Relaxed));
 
@@ -204,7 +207,9 @@ fn wasapi_callback_keeps_window_reader_until_retirement_credit_returns() {
 
     // The actual WASAPI DspCallback wrapper still renders the valid cache
     // when credits are full; it does not detach the reader to make room.
-    assert_no_alloc::assert_no_alloc(|| assert!(!callback(&mut output, 2)));
+    assert_no_alloc::assert_no_alloc(|| {
+        assert!(!callback(DspCallbackEvent::Render(&mut output, 2)))
+    });
     assert!((f64::from_bits(observed_source.load(Ordering::Relaxed)) - 0.25).abs() < 1e-3);
 
     rt.install_window(Some(Arc::clone(&second.window)));
@@ -223,7 +228,9 @@ fn wasapi_callback_keeps_window_reader_until_retirement_credit_returns() {
         .callback
         .position_frames
         .store(200, Ordering::Release);
-    assert_no_alloc::assert_no_alloc(|| assert!(!callback(&mut output, 2)));
+    assert_no_alloc::assert_no_alloc(|| {
+        assert!(!callback(DspCallbackEvent::Render(&mut output, 2)))
+    });
     assert!(
         observed_source.load(Ordering::Relaxed) == f64::NAN.to_bits()
             || f64::from_bits(observed_source.load(Ordering::Relaxed)).is_nan()
@@ -231,7 +238,9 @@ fn wasapi_callback_keeps_window_reader_until_retirement_credit_returns() {
     assert!(observed_cache.load(Ordering::Relaxed));
 
     shared.drain_retired_audio_resources();
-    assert_no_alloc::assert_no_alloc(|| assert!(!callback(&mut output, 2)));
+    assert_no_alloc::assert_no_alloc(|| {
+        assert!(!callback(DspCallbackEvent::Render(&mut output, 2)))
+    });
     assert!((f64::from_bits(observed_source.load(Ordering::Relaxed)) - 0.75).abs() < 1e-3);
     let retired = shared
         .retired
@@ -246,14 +255,14 @@ fn wasapi_callback_keeps_window_reader_until_retirement_credit_returns() {
 
 #[test]
 fn output_seek_applies_real_window_seek_without_rendering_or_resuming_pause() {
-    use crate::player::callback::{audio_callback_lockfree, CallbackScratch};
+    use crate::player::callback::{CallbackScratch, audio_callback_lockfree};
     use crate::player::streaming::memory::DecodedMemoryOwner;
-    use crate::player::streaming::pcm_window::{geometry::PcmWindowGeometry, PcmWindow};
+    use crate::player::streaming::pcm_window::{PcmWindow, geometry::PcmWindowGeometry};
     use crate::player::streaming::rt_view::{
         ProducerSnapshot, StreamingDecodeState, StreamingRtView, WindowIdentitySnapshot,
         WindowSeekKind, WindowSeekResult,
     };
-    use crate::player::{PlayerState, SharedState, EVENT_PLAYBACK_SEEKED};
+    use crate::player::{EVENT_PLAYBACK_SEEKED, PlayerState, SharedState};
     use crate::processor::{AtomicLoudnessState, DspChain};
 
     let geometry = PcmWindowGeometry::for_slot_count(2, 1).expect("geometry");
@@ -292,8 +301,10 @@ fn output_seek_applies_real_window_seek_without_rendering_or_resuming_pause() {
     let mut scratch = CallbackScratch::new(2);
     let mut chain = DspChain::with_capacity(0, 44_100).expect("DSP chain");
     let loudness = Arc::new(AtomicLoudnessState::default());
-    let (spectrum_tx, _spectrum_rx) = bounded(4);
-    let mut callback: DspCallback = Box::new(move |output, channels| {
+    let mut callback: DspCallback = Box::new(move |event| {
+        let DspCallbackEvent::Render(output, channels) = event else {
+            return false;
+        };
         assert!(output.is_empty(), "seek control must never consume PCM");
         audio_callback_lockfree(
             output,
@@ -302,7 +313,6 @@ fn output_seek_applies_real_window_seek_without_rendering_or_resuming_pause() {
                 dsp_chain: &mut chain,
                 final_noise_shaper: None,
                 loudness_state: &loudness,
-                spectrum_tx: &spectrum_tx,
                 channels,
                 resampler: &mut None,
                 scratch: &mut scratch,
@@ -310,7 +320,7 @@ fn output_seek_applies_real_window_seek_without_rendering_or_resuming_pause() {
         );
         cb_shared.state.load() == PlayerState::Stopped
     });
-    callback(&mut [], 2);
+    callback(DspCallbackEvent::Render(&mut [], 2));
     let revision = shared.diagnostics.seek_revision.load(Ordering::Acquire);
     rt.request_seek(102, 1, 1, WindowSeekKind::Forward);
     let latest = rt.request_seek(104, 1, 1, WindowSeekKind::Forward);
@@ -319,16 +329,18 @@ fn output_seek_applies_real_window_seek_without_rendering_or_resuming_pause() {
         revision
     );
     let mut actions = Vec::new();
-    assert!(!apply_output_seek(
-        true,
-        |action| {
-            actions.push(action);
-            Ok(())
-        },
-        &mut callback,
-        2
-    )
-    .expect("paused seek"));
+    assert!(
+        !apply_output_seek(
+            true,
+            |action| {
+                actions.push(action);
+                Ok(())
+            },
+            &mut callback,
+            2
+        )
+        .expect("paused seek")
+    );
     assert_eq!(actions, [SeekStreamAction::Reopen, SeekStreamAction::Prime]);
     assert_eq!(shared.state.load(), PlayerState::Paused);
     assert_eq!(shared.position_frames(), 104);
@@ -404,7 +416,10 @@ fn output_seek_propagates_device_failures_without_later_steps() {
     ] {
         let called = Arc::new(AtomicU64::new(0));
         let callback_called = Arc::clone(&called);
-        let mut callback: DspCallback = Box::new(move |output, _| {
+        let mut callback: DspCallback = Box::new(move |event| {
+            let DspCallbackEvent::Render(output, _) = event else {
+                return false;
+            };
             assert!(output.is_empty());
             callback_called.fetch_add(1, Ordering::Relaxed);
             false
@@ -437,20 +452,331 @@ fn output_seek_propagates_device_failures_without_later_steps() {
 
 #[test]
 fn output_seek_does_not_restart_an_ended_callback() {
-    let mut callback: DspCallback = Box::new(|output, _| {
+    let mut callback: DspCallback = Box::new(|event| {
+        let DspCallbackEvent::Render(output, _) = event else {
+            return false;
+        };
         assert!(output.is_empty());
         true
     });
     let mut actions = Vec::new();
-    assert!(apply_output_seek(
-        false,
-        |action| {
-            actions.push(action);
-            Ok(())
-        },
-        &mut callback,
-        2
-    )
-    .expect("ended seek"));
+    assert!(
+        apply_output_seek(
+            false,
+            |action| {
+                actions.push(action);
+                Ok(())
+            },
+            &mut callback,
+            2
+        )
+        .expect("ended seek")
+    );
     assert_eq!(actions, [SeekStreamAction::Stop, SeekStreamAction::Reopen]);
+}
+
+fn fade_converter_callback(
+    control: Arc<crate::player::FadeControl>,
+    renders: Arc<std::sync::atomic::AtomicUsize>,
+) -> DspCallback {
+    let mut envelope = crate::player::FadeEnvelope::default();
+    envelope.observe_track(1, 0.0, &control);
+    Box::new(move |event| {
+        match event {
+            DspCallbackEvent::Render(output, _) => {
+                renders.fetch_add(1, Ordering::Relaxed);
+                output.fill(0.5);
+            }
+            DspCallbackEvent::Finalize(output, channels, rate, silence) => {
+                *silence = envelope.apply_output(&control, output, channels, rate);
+            }
+            DspCallbackEvent::Commit => envelope.publish_acknowledgement(&control),
+        }
+        false
+    })
+}
+
+fn fade_test_converter(source_rate: u32, output_rate: u32) -> conversion::OutputConverter {
+    let params = Arc::new(crate::processor::AtomicNoiseShaperParams::new());
+    params.set_enabled(false);
+    conversion::OutputConverter::new(
+        source_rate as usize,
+        conversion::OutputFormat {
+            sample_rate: output_rate,
+            channels: 2,
+            bytes_per_frame: 8,
+            encoding: encoding::SampleEncoding::Float32,
+        },
+        4096,
+        crate::config::ResampleQuality::High,
+        crate::config::PhaseResponse::Linear,
+        params,
+    )
+    .unwrap()
+}
+
+#[test]
+fn fade_converter_matrix_applies_final_device_frames_once_before_commit() {
+    for source_rate in [44_100, 48_000] {
+        for resample in [false, true] {
+            let output_rate = if resample {
+                if source_rate == 44_100 {
+                    48_000
+                } else {
+                    44_100
+                }
+            } else {
+                source_rate
+            };
+            for ms in [50, 250, 500] {
+                let control = Arc::new(crate::player::FadeControl::new());
+                let renders = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let mut callback = fade_converter_callback(Arc::clone(&control), renders);
+                let mut converter = fade_test_converter(source_rate, output_rate);
+                submit_output_block(
+                    converter.render(4096, &mut callback),
+                    |_| Ok(()),
+                    &mut callback,
+                )
+                .unwrap();
+                control.configure(true, ms);
+                control.request_fade_out().unwrap();
+                let n = (u64::from(ms) * u64::from(output_rate)).div_ceil(1000) as usize;
+                let mut delivered = 0;
+                while delivered < n - 1 {
+                    let frames = (n - 1 - delivered).min(511);
+                    let block = converter.render(frames, &mut callback);
+                    let conversion::OutputBlock::Audio(bytes) = block else {
+                        panic!("constant input cannot finish");
+                    };
+                    for (index, frame) in bytes.as_chunks::<8>().0.iter().enumerate() {
+                        let sample = f32::from_le_bytes(frame[..4].try_into().unwrap());
+                        let expected = 0.5 * (n - delivered - index - 1) as f32 / n as f32;
+                        assert!(
+                            (sample - expected).abs() < 3e-4,
+                            "{source_rate}/{output_rate}/{ms}: {sample} vs {expected}"
+                        );
+                    }
+                    submit_output_block(block, |_| Ok(()), &mut callback).unwrap();
+                    assert!(control.has_pending_fade_out());
+                    delivered += frames;
+                }
+                let block = converter.render(1, &mut callback);
+                assert!(
+                    control.has_pending_fade_out(),
+                    "Finalize must not acknowledge submission"
+                );
+                let conversion::OutputBlock::Audio(bytes) = block else {
+                    panic!("final fade frame");
+                };
+                assert!(bytes.iter().all(|byte| *byte == 0));
+                submit_output_block(block, |_| Ok(()), &mut callback).unwrap();
+                assert!(!control.has_pending_fade_out());
+                for frames in [1, 257, 512, 513] {
+                    let block = converter.render(frames, &mut callback);
+                    let conversion::OutputBlock::Audio(bytes) = block else {
+                        panic!("held output");
+                    };
+                    assert!(bytes.iter().all(|byte| *byte == 0));
+                    submit_output_block(block, |_| Ok(()), &mut callback).unwrap();
+                }
+                control.request_resume();
+                let conversion::OutputBlock::Audio(bytes) = converter.render(257, &mut callback)
+                else {
+                    panic!("resume output");
+                };
+                let (words, remainder) = bytes.as_chunks::<4>();
+                assert!(remainder.is_empty());
+                let samples = words
+                    .iter()
+                    .copied()
+                    .map(f32::from_le_bytes)
+                    .collect::<Vec<_>>();
+                assert_eq!(samples[0], 0.0);
+                assert!(samples[512] > samples[2]);
+            }
+        }
+    }
+}
+
+#[test]
+fn fade_converter_resume_covers_outer_cached_frames_without_render() {
+    let control = Arc::new(crate::player::FadeControl::new());
+    let renders = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut callback = fade_converter_callback(Arc::clone(&control), Arc::clone(&renders));
+    let mut converter = fade_test_converter(44_100, 48_000);
+    submit_output_block(
+        converter.render(4096, &mut callback),
+        |_| Ok(()),
+        &mut callback,
+    )
+    .unwrap();
+    // The production converter requests at least 256 source frames. Find a
+    // buffered delivery so this regression cannot pass through Render alone.
+    let mut cached = false;
+    for _ in 0..1024 {
+        let before = renders.load(Ordering::Relaxed);
+        submit_output_block(
+            converter.render(1, &mut callback),
+            |_| Ok(()),
+            &mut callback,
+        )
+        .unwrap();
+        if renders.load(Ordering::Relaxed) == before {
+            cached = true;
+            break;
+        }
+    }
+    assert!(cached);
+    control.configure(true, 50);
+    control.request_resume();
+    let before = renders.load(Ordering::Relaxed);
+    let conversion::OutputBlock::Audio(bytes) = converter.render(1, &mut callback) else {
+        panic!("cached resume");
+    };
+    assert_eq!(renders.load(Ordering::Relaxed), before);
+    assert!(bytes.iter().all(|byte| *byte == 0));
+    converter.reset().unwrap();
+    let conversion::OutputBlock::Audio(bytes) = converter.render(1, &mut callback) else {
+        panic!("reset resume");
+    };
+    let sample = f32::from_le_bytes(bytes[..4].try_into().unwrap());
+    assert!(
+        sample.abs() < 0.001,
+        "reset must not restore full-scale transport gain"
+    );
+}
+
+#[test]
+fn fade_submission_ack_requires_successful_write_and_excludes_finished() {
+    use std::sync::atomic::AtomicUsize;
+    let commits = Arc::new(AtomicUsize::new(0));
+    let writes = Arc::new(AtomicUsize::new(0));
+    let callback_commits = Arc::clone(&commits);
+    let callback_writes = Arc::clone(&writes);
+    let mut callback: DspCallback = Box::new(move |event| {
+        if matches!(event, DspCallbackEvent::Commit) {
+            assert_eq!(callback_writes.load(Ordering::Relaxed), 1);
+            callback_commits.fetch_add(1, Ordering::Relaxed);
+        }
+        false
+    });
+    assert!(
+        submit_output_block(
+            conversion::OutputBlock::Finished,
+            |_| panic!("Finished cannot write"),
+            &mut callback
+        )
+        .unwrap()
+    );
+    assert_eq!(commits.load(Ordering::Relaxed), 0);
+    assert!(
+        submit_output_block(
+            conversion::OutputBlock::Audio(&[0; 8]),
+            |_| Err("device write failed".into()),
+            &mut callback
+        )
+        .is_err()
+    );
+    assert_eq!(commits.load(Ordering::Relaxed), 0);
+    assert!(
+        !submit_output_block(
+            conversion::OutputBlock::Audio(&[0; 8]),
+            |_| {
+                writes.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            },
+            &mut callback
+        )
+        .unwrap()
+    );
+    assert_eq!(commits.load(Ordering::Relaxed), 1);
+
+    let control = Arc::new(crate::player::FadeControl::new());
+    let mut callback = fade_converter_callback(Arc::clone(&control), Arc::new(AtomicUsize::new(0)));
+    let mut converter = fade_test_converter(48_000, 48_000);
+    control.configure(true, 50);
+    control.request_fade_out().unwrap();
+    let terminal = converter.render(2400, &mut callback);
+    assert!(submit_output_block(terminal, |_| Err("write failed".into()), &mut callback).is_err());
+    assert!(control.has_pending_fade_out());
+    assert!(
+        submit_output_block(
+            conversion::OutputBlock::Finished,
+            |_| panic!("no write"),
+            &mut callback
+        )
+        .unwrap()
+    );
+    assert!(control.has_pending_fade_out());
+    submit_output_block(
+        converter.render(1, &mut callback),
+        |_| Ok(()),
+        &mut callback,
+    )
+    .unwrap();
+    assert!(!control.has_pending_fade_out());
+}
+
+#[test]
+fn fade_converter_integer_dither_cannot_revive_transport_silence() {
+    for encoding in [
+        encoding::SampleEncoding::Pcm16,
+        encoding::SampleEncoding::Pcm24,
+        encoding::SampleEncoding::Pcm32,
+    ] {
+        let params = Arc::new(crate::processor::AtomicNoiseShaperParams::new());
+        params.set_enabled(true);
+        params.set_curve(crate::processor::NoiseShaperCurve::TpdfOnly);
+        let control = Arc::new(crate::player::FadeControl::new());
+        let mut callback = fade_converter_callback(
+            Arc::clone(&control),
+            Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        );
+        let bytes_per_frame = usize::from(encoding.bits()) / 8 * 2;
+        let mut converter = conversion::OutputConverter::new(
+            48_000,
+            conversion::OutputFormat {
+                sample_rate: 48_000,
+                channels: 2,
+                bytes_per_frame,
+                encoding,
+            },
+            4096,
+            crate::config::ResampleQuality::High,
+            crate::config::PhaseResponse::Linear,
+            params,
+        )
+        .unwrap();
+        submit_output_block(
+            converter.render(4096, &mut callback),
+            |_| Ok(()),
+            &mut callback,
+        )
+        .unwrap();
+        control.configure(true, 50);
+        control.request_fade_out().unwrap();
+        let block = converter.render(2513, &mut callback);
+        let conversion::OutputBlock::Audio(bytes) = block else {
+            panic!("fade output");
+        };
+        assert!(
+            bytes[2399 * bytes_per_frame..]
+                .iter()
+                .all(|byte| *byte == 0),
+            "{encoding:?} dither revived terminal zero frames"
+        );
+        submit_output_block(block, |_| Ok(()), &mut callback).unwrap();
+        assert!(!control.has_pending_fade_out());
+        let conversion::OutputBlock::Audio(bytes) = converter.render(513, &mut callback) else {
+            panic!("hold output");
+        };
+        assert!(bytes.iter().all(|byte| *byte == 0));
+        control.request_resume();
+        let conversion::OutputBlock::Audio(bytes) = converter.render(257, &mut callback) else {
+            panic!("resume output");
+        };
+        assert!(bytes[..bytes_per_frame].iter().all(|byte| *byte == 0));
+        assert!(bytes[bytes_per_frame..].iter().any(|byte| *byte != 0));
+    }
 }

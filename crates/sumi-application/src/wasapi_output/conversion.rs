@@ -1,6 +1,6 @@
 //! Stateful output conversion. Owns resampling history, quantization and scratch;
 //! it never opens or queries an audio device.
-use super::{encoding::SampleEncoding, DspCallback};
+use super::{DspCallback, DspCallbackEvent, encoding::SampleEncoding};
 use crate::config::{PhaseResponse, ResampleQuality};
 use crate::processor::{AtomicNoiseShaperParams, StreamingProcessor, StreamingResampler};
 use std::sync::Arc;
@@ -119,6 +119,13 @@ impl OutputConverter {
             samples,
             callback,
         );
+        let mut silence = 0..0;
+        callback(DspCallbackEvent::Finalize(
+            &mut self.buffers.output_f32_buffer[..samples],
+            self.format.channels,
+            self.format.sample_rate,
+            &mut silence,
+        ));
         if ended
             && self.buffers.output_f32_buffer[..samples]
                 .iter()
@@ -134,6 +141,7 @@ impl OutputConverter {
                 &mut self.buffers.resample_scratch,
             );
         }
+        self.buffers.output_f32_buffer[silence].fill(0.0);
         let bytes = frames * self.format.bytes_per_frame;
         if self.buffers.byte_buffer.len() < bytes {
             self.buffers.byte_buffer.resize(bytes, 0);
@@ -189,7 +197,10 @@ impl Buffers {
             Some(resampler) => {
                 self.fill_resampled_output(resampler, channels, samples_to_write, dsp_callback)
             }
-            None => dsp_callback(&mut self.output_f32_buffer[..samples_to_write], channels),
+            None => dsp_callback(DspCallbackEvent::Render(
+                &mut self.output_f32_buffer[..samples_to_write],
+                channels,
+            )),
         }
     }
 
@@ -233,7 +244,10 @@ impl Buffers {
                 self.temp_f32_buffer.resize(temp_samples, 0.0);
             }
             self.temp_f32_buffer[..temp_samples].fill(0.0);
-            if dsp_callback(&mut self.temp_f32_buffer[..temp_samples], channels) {
+            if dsp_callback(DspCallbackEvent::Render(
+                &mut self.temp_f32_buffer[..temp_samples],
+                channels,
+            )) {
                 is_eof = true;
             }
 
@@ -333,7 +347,10 @@ mod tests {
     fn direct_callback_eof_silences_unwritten_output_tail() {
         let mut buffers = Buffers::allocate(4, 0, 2, 8);
         buffers.output_f32_buffer.fill(0.75);
-        let mut callback: DspCallback = Box::new(|output, _| {
+        let mut callback: DspCallback = Box::new(|event| {
+            let DspCallbackEvent::Render(output, _) = event else {
+                return false;
+            };
             output[..2].copy_from_slice(&[0.25, -0.25]);
             true
         });
@@ -358,7 +375,10 @@ mod tests {
             ResampleQuality::High,
         )
         .unwrap();
-        let mut callback: DspCallback = Box::new(|output, _| {
+        let mut callback: DspCallback = Box::new(|event| {
+            let DspCallbackEvent::Render(output, _) = event else {
+                return false;
+            };
             output.fill(1.0);
             false
         });
@@ -420,7 +440,10 @@ mod tests {
             params,
         )
         .unwrap();
-        let mut callback: DspCallback = Box::new(|output, channels| {
+        let mut callback: DspCallback = Box::new(|event| {
+            let DspCallbackEvent::Render(output, channels) = event else {
+                return false;
+            };
             assert_eq!(channels, 2);
             output.fill(0.25);
             false

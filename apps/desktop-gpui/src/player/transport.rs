@@ -116,14 +116,7 @@ impl Transport {
                 let (icon, glyph) = match action {
                     Action::Previous => (Icon::AmRewind, column.skip_icon),
                     Action::Next => (Icon::AmForward, column.skip_icon),
-                    Action::TogglePlay => (
-                        if self.state.playing {
-                            Icon::AmPause
-                        } else {
-                            Icon::AmPlay
-                        },
-                        column.play_icon,
-                    ),
+                    Action::TogglePlay => (icon, column.play_icon),
                     Action::Shuffle => (
                         if self.state.shuffle == ShuffleMode::On {
                             Icon::AmShuffleActive
@@ -151,6 +144,35 @@ impl Transport {
                 .ripple(!full)
                 .hover_fill(0.1)
                 .on_click(move |_, _, cx| actions::dispatch(actions::Action::Shortcut(action), cx))
+        };
+        let (play_icon, pause_icon) = if apple.is_some() {
+            (Icon::AmPlay, Icon::AmPause)
+        } else {
+            (Icon::Play, Icon::Pause)
+        };
+        let play = command(
+            "play",
+            if self.state.playing {
+                "assets.pause"
+            } else {
+                "assets.play"
+            },
+            play_icon,
+            play_edge,
+            Action::TogglePlay,
+        )
+        .swap_icons(play_icon, pause_icon, self.state.playing)
+        .mx(px(if full {
+            0.
+        } else if compact {
+            2.
+        } else {
+            4.
+        }));
+        let play = if apple.is_some() {
+            play
+        } else {
+            play.tonal(color)
         };
         div()
             .flex()
@@ -213,32 +235,7 @@ impl Transport {
                 )
                 .disabled(self.state.fm),
             )
-            .child(
-                command(
-                    "play",
-                    if self.state.playing {
-                        "assets.pause"
-                    } else {
-                        "assets.play"
-                    },
-                    if self.state.playing {
-                        Icon::Pause
-                    } else {
-                        Icon::Play
-                    },
-                    play_edge,
-                    Action::TogglePlay,
-                )
-                .mx(px(if full {
-                    0.
-                } else if compact {
-                    2.
-                } else {
-                    4.
-                }))
-                .fill(if apple.is_some() { 0. } else { 0.16 })
-                .hover_fill(if apple.is_some() { 0.1 } else { 0.22 }),
-            )
+            .child(play)
             .child(command(
                 "next",
                 "assets.next",

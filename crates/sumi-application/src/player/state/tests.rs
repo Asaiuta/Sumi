@@ -653,12 +653,22 @@ fn callback_position_repair_uses_the_latest_stable_seek_request() {
 #[test]
 fn gapless_epoch_keeps_a_later_control_seek_pending() {
     let shared = SharedState::new();
-    let boundary = shared.begin_gapless_track(|| shared.request_seek_to_frame(123));
+    let boundary = shared.begin_gapless_track(0, || shared.request_seek_to_frame(123));
 
     assert_eq!(shared.position_frames(), 123);
     let (user_seek, consumed) = shared.playback_clock.consume_pending_seek();
     assert!(consumed);
     assert!(user_seek > boundary);
+    assert_eq!(shared.position_frames(), 123);
+}
+
+#[test]
+fn gapless_offset_keeps_an_unconsumed_control_seek_pending() {
+    let shared = SharedState::new();
+    shared.request_seek_to_frame(123);
+    shared.begin_gapless_track(4_000, || {});
+    assert_eq!(shared.position_frames(), 123);
+    assert!(shared.playback_clock.consume_pending_seek().1);
     assert_eq!(shared.position_frames(), 123);
 }
 
@@ -750,10 +760,12 @@ fn accepted_shared_fallback_matches_its_request_without_hiding_actual_mode() {
         exclusive_mode: true,
     });
     assert!(shared.active_output_stream_matches_current());
-    assert!(!shared
-        .output_runtime
-        .active_stream_exclusive_mode
-        .load(Ordering::Acquire));
+    assert!(
+        !shared
+            .output_runtime
+            .active_stream_exclusive_mode
+            .load(Ordering::Acquire)
+    );
     assert_eq!(
         shared
             .output_runtime

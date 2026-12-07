@@ -5,7 +5,7 @@ use crate::processor::{
     ConvolverControl, ConvolverProcessor, CrossfeedProcessor, DspChain, DynamicLoudnessProcessor,
     IirEqProcessor, PeakLimiterProcessor, SaturationProcessor, VolumeProcessor,
 };
-use std::sync::{atomic::AtomicBool, Arc};
+use std::sync::{Arc, atomic::AtomicBool};
 
 impl LockfreeDspContext {
     /// Build a DSP chain plus the convolver registration that owns its kernel

@@ -1,17 +1,16 @@
 //! Render-loop coordination: read source frames, apply source-rate DSP, then
 //! deliver output-rate frames. Source, transport and output own their state.
 use super::output::{OutputPath, SourceSpan};
-use super::transport::{publish_callback_position, GaplessTransition};
-use super::{CallbackScratch, AUDIO_PROCESS_BUFFER_FRAMES, MIN_RESAMPLE_SOURCE_FRAMES};
+use super::transport::{GaplessTransition, Promotion, publish_callback_position};
+use super::{AUDIO_PROCESS_BUFFER_FRAMES, CallbackScratch, MIN_RESAMPLE_SOURCE_FRAMES};
 use crate::player::{
-    resample_stream,
+    PlaybackSpeed, resample_stream,
     state::{
-        PlayerState, SharedState, EVENT_NEEDS_PRELOAD_RESET, EVENT_TRACK_CHANGED, EVENT_TRACK_EOF,
+        EVENT_NEEDS_PRELOAD_RESET, EVENT_TRACK_CHANGED, EVENT_TRACK_EOF, PlayerState, SharedState,
     },
-    PlaybackSpeed,
 };
 use crate::processor::{AtomicLoudnessState, DspChain, StreamingProcessor, StreamingResampler};
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::{Arc, atomic::Ordering};
 
 pub(crate) struct RenderContext<'a> {
     pub(crate) shared: &'a SharedState,
@@ -29,15 +28,22 @@ pub(crate) struct RenderContext<'a> {
 #[inline]
 fn commit_gapless_transition(
     shared: &SharedState,
-    gapless: &mut super::transport::GaplessState,
+    scratch: &mut CallbackScratch,
+    start_frame: u64,
     current_pos: &mut usize,
     observed_seek_serial: &mut u64,
     swapped: &mut bool,
     refresh_windowed_rt: impl FnOnce(),
 ) {
-    *observed_seek_serial = shared.begin_gapless_track(|| {});
-    *current_pos = 0;
-    gapless.reset_wait();
+    *observed_seek_serial = shared.begin_gapless_track(start_frame, || {});
+    *current_pos = start_frame as usize;
+    scratch.gapless.reset_wait();
+    scratch.crossfade.reset(shared);
+    scratch.fade.begin_gapless_track(
+        shared.loading.load_generation.load(Ordering::Acquire),
+        start_frame,
+        &shared.fade,
+    );
     *swapped = true;
     refresh_windowed_rt();
     shared.events.event_flags.fetch_or(
@@ -65,6 +71,14 @@ pub(super) fn render_audio_output(data: &mut [f32], context: RenderContext<'_>) 
     let mut samples_written = 0;
     let mut natural_eof = false;
     let mut swapped = false;
+    scratch.fade.observe_track(
+        shared.loading.load_generation.load(Ordering::Acquire),
+        *current_pos as f64,
+        &shared.fade,
+    );
+    if !shared.manual_promotion_pending() {
+        scratch.fade.cancel_manual_transition(&shared.fade);
+    }
     let mut windowed_rt = shared
         .streaming
         .windowed_streaming_enabled
@@ -73,13 +87,14 @@ pub(super) fn render_audio_output(data: &mut [f32], context: RenderContext<'_>) 
     if let Some(rt) = windowed_rt.as_ref().and_then(|guard| guard.as_ref()) {
         scratch.refresh_generation(shared, resampler, rt.identity().generation);
         if scratch.source.consume_window_seek(shared, rt, current_pos) {
+            scratch.crossfade.reset(shared);
             if dsp_chain.reset().is_err() {
                 shared.mark_dsp_stage_error();
             }
-            if let Some(resampler) = resampler.as_mut() {
-                if resampler.reset().is_err() {
-                    shared.mark_dsp_stage_error();
-                }
+            if let Some(resampler) = resampler.as_mut()
+                && resampler.reset().is_err()
+            {
+                shared.mark_dsp_stage_error();
             }
             scratch.output.reset();
         }
@@ -98,7 +113,11 @@ pub(super) fn render_audio_output(data: &mut [f32], context: RenderContext<'_>) 
         // natural boundary performs below, including the window-reader
         // retirement and the track-boundary position reset; a second swap
         // protocol here would be a second chance to get those two wrong.
-        if streaming && !swapped && shared.manual_promotion_pending() {
+        if streaming
+            && !swapped
+            && shared.manual_promotion_pending()
+            && scratch.fade.manual_transition_ready(&shared.fade)
+        {
             let transition = scratch.gapless.manual_promote(
                 shared,
                 &mut scratch.source,
@@ -107,12 +126,17 @@ pub(super) fn render_audio_output(data: &mut [f32], context: RenderContext<'_>) 
             if transition == GaplessTransition::Activated {
                 commit_gapless_transition(
                     shared,
-                    &mut scratch.gapless,
+                    scratch,
+                    0,
                     current_pos,
                     &mut observed_seek_serial,
                     &mut swapped,
                     || windowed_rt = Some(shared.streaming.windowed_session_rt.load()),
                 );
+                if shared.playback_clock.pending_position().is_some() {
+                    natural_eof = true;
+                    break;
+                }
                 continue;
             }
             if transition == GaplessTransition::Obsolete {
@@ -141,34 +165,47 @@ pub(super) fn render_audio_output(data: &mut [f32], context: RenderContext<'_>) 
             channels,
         );
         let frames_read = scratch.source.process_buffer.len() / channels;
+        let active = windowed_rt.as_ref().and_then(|guard| guard.as_ref());
+        let decoded_end = (frames_read == 0
+            || shared.fade.enabled()
+            || shared.crossfade_enabled.load(Ordering::Acquire))
+        .then(|| active.and_then(|rt| scratch.source.decoded_end_frame(rt)))
+        .flatten();
         if frames_read == 0 {
             let at_eof = delivery.map_or(
-                streaming
-                    && scratch.source.at_eof(
-                        windowed_rt.as_ref().and_then(|rt| rt.as_ref()),
-                        *current_pos,
-                    ),
+                streaming && decoded_end.is_some_and(|end| *current_pos as u64 >= end),
                 |delivery| delivery.span.eof,
             );
             if at_eof {
-                let transition = if swapped {
-                    GaplessTransition::Unavailable
-                } else if streaming {
-                    windowed_rt.as_ref().and_then(|rt| rt.as_ref()).map_or(
-                        GaplessTransition::Unavailable,
-                        |rt| {
-                            scratch
-                                .gapless
-                                .activate(shared, &mut scratch.source, rt, None)
-                        },
-                    )
+                let waiting_for_fade = if shared.manual_promotion_pending() {
+                    !scratch.fade.manual_transition_ready(&shared.fade)
                 } else {
-                    GaplessTransition::Unavailable
+                    shared.fade.has_pending_fade_out()
                 };
+                let mut successor_start = 0;
+                let mut transition = GaplessTransition::Unavailable;
+                if streaming
+                    && !swapped
+                    && !waiting_for_fade
+                    && let Some(rt) = active
+                {
+                    let promotion = scratch
+                        .crossfade
+                        .successor_offset(shared, rt, *current_pos as u64)
+                        .map_or(Promotion::Natural, |(token, start)| {
+                            successor_start = start;
+                            Promotion::Crossfade(token)
+                        });
+                    transition =
+                        scratch
+                            .gapless
+                            .activate(shared, &mut scratch.source, rt, promotion);
+                }
                 if transition == GaplessTransition::Activated {
                     commit_gapless_transition(
                         shared,
-                        &mut scratch.gapless,
+                        scratch,
+                        successor_start,
                         current_pos,
                         &mut observed_seek_serial,
                         &mut swapped,
@@ -178,6 +215,10 @@ pub(super) fn render_audio_output(data: &mut [f32], context: RenderContext<'_>) 
                             }
                         },
                     );
+                    if shared.playback_clock.pending_position().is_some() {
+                        natural_eof = true;
+                        break;
+                    }
                     continue;
                 }
                 if transition == GaplessTransition::Obsolete {
@@ -207,6 +248,11 @@ pub(super) fn render_audio_output(data: &mut [f32], context: RenderContext<'_>) 
                     if !drained.finished {
                         break;
                     }
+                }
+                // Keep submitting output until the backend acknowledges the fade.
+                // Once stopped, neither backend can finish the pending ramp.
+                if waiting_for_fade {
+                    break;
                 }
                 scratch.gapless.reset_wait();
                 if shared.state.load() == PlayerState::Playing {
@@ -252,6 +298,39 @@ pub(super) fn render_audio_output(data: &mut [f32], context: RenderContext<'_>) 
         }
         let position_published =
             publish_callback_position(shared, *current_pos as u64, observed_seek_serial);
+
+        let samples = &mut scratch.source.process_buffer;
+        let plain_frames = if streaming && !swapped && delivery.is_none() && position_published {
+            active.and_then(|rt| {
+                scratch.crossfade.mix(
+                    shared,
+                    rt,
+                    rendered_start_frame,
+                    decoded_end,
+                    channels,
+                    samples,
+                )
+            })
+        } else {
+            scratch.crossfade.reset(shared);
+            None
+        }
+        .unwrap_or(frames_read);
+        if plain_frames > 0 {
+            let fade_end_frame =
+                decoded_end.unwrap_or_else(|| shared.total_frames.load(Ordering::Acquire));
+            let plain_end = rendered_start
+                + (rendered_end - rendered_start) * plain_frames as f64 / frames_read as f64;
+            scratch.fade.apply_source(
+                &mut samples[..plain_frames * channels],
+                channels,
+                rendered_start..plain_end,
+                fade_end_frame,
+                shared.sample_rate.load(Ordering::Acquire) as u32,
+                &shared.fade,
+            );
+        }
+        scratch.crossfade.restore_outgoing_gain(samples, channels);
 
         let linear_gain = loudness_state.process_gain(frames_read);
         for sample in scratch.source.process_buffer.iter_mut() {

@@ -1,8 +1,9 @@
 //! Bounded display-rate projection of the shared, demand-driven FFT frames.
 use super::*;
-use sumi_application::{application::playback::monitor::PlaybackMonitor, player::SpectrumFrame};
-
-const BINS: usize = 256;
+use sumi_application::{
+    application::playback::monitor::PlaybackMonitor,
+    player::{SPECTRUM_BINS as BINS, SpectrumFrame},
+};
 const HEIGHT: f32 = 80.;
 const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
@@ -184,12 +185,43 @@ impl Render for Spectrum {
     }
 }
 
-struct Signal {
-    frame: Option<Arc<SpectrumFrame>>,
+#[derive(Clone)]
+struct ChannelSignal {
     previous: [f32; BINS],
     current: [f32; BINS],
     display: [f32; BINS],
-    len: usize,
+}
+
+impl Default for ChannelSignal {
+    fn default() -> Self {
+        Self {
+            previous: [0.; BINS],
+            current: [0.; BINS],
+            display: [0.; BINS],
+        }
+    }
+}
+
+impl ChannelSignal {
+    fn receive(&mut self, bins: &[f32]) {
+        self.previous = self.current;
+        for (value, &source) in self.current.iter_mut().zip(bins) {
+            *value = level(source);
+        }
+    }
+
+    fn advance(&mut self, len: usize, mix: f32, dt: f32) {
+        for i in 0..len {
+            let target = self.previous[i] + (self.current[i] - self.previous[i]) * mix;
+            self.display[i] = smooth(self.display[i], target, dt);
+        }
+    }
+}
+
+struct Signal {
+    frame: Option<Arc<SpectrumFrame>>,
+    channels: [ChannelSignal; 2],
+    range: std::ops::Range<usize>,
     arrived: Option<Instant>,
     last_step: Option<Instant>,
     interval: f32,
@@ -198,10 +230,8 @@ impl Default for Signal {
     fn default() -> Self {
         Self {
             frame: None,
-            previous: [0.; BINS],
-            current: [0.; BINS],
-            display: [0.; BINS],
-            len: 0,
+            channels: Default::default(),
+            range: 0..0,
             arrived: None,
             last_step: None,
             interval: 0.05,
@@ -215,19 +245,13 @@ impl Signal {
             .as_ref()
             .is_none_or(|old| !Arc::ptr_eq(old, &frame))
         {
-            let range = frequency_range(frame.data.len(), frame.sample_rate);
-            let len = range.len().min(BINS);
-            let range = range.start..range.start + len;
-            if len != self.len {
-                self.previous.fill(0.);
-                self.current.fill(0.);
-                self.display.fill(0.);
-                self.len = len;
+            let range = frequency_range(BINS, frame.sample_rate);
+            if self.range != range {
+                self.channels = Default::default();
+                self.range = range.clone();
             }
-            self.previous.copy_from_slice(&self.current);
-            for (value, source) in self.current.iter_mut().zip(&frame.data[range]) {
-                *value = level(*source);
-            }
+            self.channels[0].receive(&frame.left[range.clone()]);
+            self.channels[1].receive(&frame.right[range]);
             if let Some(arrived) = self.arrived {
                 self.interval = now.duration_since(arrived).as_secs_f32().clamp(0.01, 0.1);
             }
@@ -241,31 +265,35 @@ impl Signal {
         let mix = self.arrived.map_or(1., |arrived| {
             (now.duration_since(arrived).as_secs_f32() / self.interval).min(1.)
         });
-        for i in 0..self.len {
-            let target = self.previous[i] + (self.current[i] - self.previous[i]) * mix;
-            self.display[i] = smooth(self.display[i], target, dt);
+        for channel in &mut self.channels {
+            channel.advance(self.range.len(), mix, dt);
         }
     }
 
     fn bar(&self, bar: usize, count: usize, reverse: bool) -> f32 {
-        if self.len == 0 || count == 0 {
+        let len = self.range.len();
+        if len == 0 || count == 0 {
             return 0.;
         }
-        let usable = self.len * 2;
-        let start_bin = bar * usable / count;
+        // Reverse the whole strip as in the reference, including channel order.
+        let bar = if reverse { count - 1 - bar } else { bar };
+        let split = count / 2;
+        let (channel, bar, count) = if bar < split {
+            (0, bar, split)
+        } else {
+            (1, bar - split, count - split)
+        };
+        // Smooth within each half so a silent output channel stays silent.
+        let start_bin = bar * len / count;
         let start = start_bin.saturating_sub(1);
-        let end = (((bar + 1) * usable / count).max(start_bin + 1) + 1).min(usable);
-        (start..end)
-            .map(|i| {
-                let index = if i < self.len {
-                    self.len - 1 - i
-                } else {
-                    i - self.len
-                };
-                self.display[if reverse { self.len - 1 - index } else { index }]
-            })
-            .sum::<f32>()
-            / (end - start) as f32
+        let end = (((bar + 1) * len / count).max(start_bin + 1) + 1).min(len);
+        let displayed = &self.channels[channel].display[..len];
+        let window = if channel == 0 {
+            &displayed[len - end..len - start]
+        } else {
+            &displayed[start..end]
+        };
+        window.iter().sum::<f32>() / window.len() as f32
     }
 }
 
@@ -284,10 +312,11 @@ fn log_bins(bins: usize, rate: u32, min: f32, max: f32) -> std::ops::Range<usize
 }
 
 fn bass_level(frame: &SpectrumFrame) -> f32 {
-    let range = log_bins(frame.data.len(), frame.sample_rate, 40., 160.);
-    frame.data[range]
+    let range = log_bins(BINS, frame.sample_rate, 40., 160.);
+    frame.left[range.clone()]
         .iter()
-        .map(|&value| level(value))
+        .zip(&frame.right[range])
+        .map(|(&left, &right)| level((left + right) * 0.5))
         .fold(0., f32::max)
 }
 fn level(value: f32) -> f32 {
@@ -396,7 +425,10 @@ impl Element for Bars {
 
 #[cfg(test)]
 mod tests {
-    use super::{BINS, Signal, bar_count, edge_alpha, frequency_range, level, smooth};
+    use super::{
+        Arc, BINS, ChannelSignal, Duration, Instant, Signal, SpectrumFrame, bar_count, edge_alpha,
+        frequency_range, level, smooth,
+    };
     #[test]
     fn reference_geometry_levels_and_frequency_window() {
         assert_eq!(bar_count(1280., 4.), 182);
@@ -419,30 +451,48 @@ mod tests {
     }
 
     #[test]
-    fn mirrored_bars_reverse_frequency_without_allocating() {
-        let signal = Signal {
-            len: 3,
-            display: std::array::from_fn(|i| i as f32 / 2.),
-            ..Signal::default()
+    fn stereo_frame_drives_only_its_half_and_reverse_flips_frequency() {
+        let mut signal = Signal::default();
+        let now = Instant::now();
+        let mut frame = SpectrumFrame {
+            sample_rate: 48_000,
+            left: [0.0; BINS],
+            right: [0.0; BINS],
         };
-        for bar in 0..6 {
-            assert_eq!(signal.bar(bar, 6, false), signal.bar(5 - bar, 6, false));
-            assert!((signal.bar(bar, 6, false) + signal.bar(bar, 6, true) - 1.).abs() < 1e-6);
+        let range = frequency_range(BINS, frame.sample_rate);
+        frame.left[range.start..range.start + range.len() / 2].fill(1.0);
+        let frame = Arc::new(frame);
+        signal.step(frame.clone(), now);
+        signal.step(frame, now + Duration::from_secs(1));
+        for count in [8, 9, 256] {
+            assert!(signal.bar(count / 2 - 1, count, false) > 0.9);
+            assert_eq!(signal.bar(0, count, false), 0.);
+            for bar in count / 2..count {
+                assert_eq!(signal.bar(bar, count, false), 0.);
+            }
+            for bar in 0..count {
+                assert_eq!(
+                    signal.bar(bar, count, true),
+                    signal.bar(count - 1 - bar, count, false)
+                );
+            }
         }
-        assert!(signal.bar(0, 6, false) > signal.bar(2, 6, false));
     }
     #[test]
     fn oversampled_bars_include_both_neighbors_like_the_reference() {
-        let signal = Signal {
-            len: 3,
+        let channel = ChannelSignal {
             display: std::array::from_fn(|i| i as f32 / 2.),
+            ..ChannelSignal::default()
+        };
+        let signal = Signal {
+            range: 0..3,
+            channels: [channel.clone(), channel],
             ..Signal::default()
         };
         assert_eq!(signal.bar(0, 12, false), 0.75);
         assert_eq!(signal.bar(2, 12, false), 0.5);
         for bar in 0..12 {
             assert_eq!(signal.bar(bar, 12, false), signal.bar(11 - bar, 12, false));
-            assert!((signal.bar(bar, 12, false) + signal.bar(bar, 12, true) - 1.).abs() < 1e-6);
         }
     }
 

@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use super::AudioPlayer;
-use crate::config::{EngineSettings, SettingField};
+use crate::config::{EngineSettings, SettingField, TransitionMode};
 
 impl AudioPlayer {
     pub fn get_target_sample_rate(&self) -> Option<u32> {
@@ -98,11 +98,15 @@ impl AudioPlayer {
         desired: &EngineSettings,
     ) -> Result<(), String> {
         let mut apply_eq = false;
+        let mut apply_fade = false;
+        let mut apply_crossfade = false;
         for field in fields {
             match field {
                 SettingField::Volume => self.set_volume(desired.volume as f64),
                 SettingField::DeviceId => self.select_device(desired.device_id)?,
                 SettingField::ExclusiveMode => self.set_exclusive_mode(desired.exclusive_mode),
+                SettingField::FadeEnabled | SettingField::FadeDurationMs => apply_fade = true,
+                SettingField::TransitionMode => apply_crossfade = true,
                 SettingField::EqType
                 | SettingField::EqBands
                 | SettingField::EqEnabled
@@ -151,12 +155,24 @@ impl AudioPlayer {
                     self.set_streaming_pcm_window_limit_mib(desired.streaming_pcm_window_limit_mib)
                 }
                 SettingField::UseNextPrefetch => {
-                    self.set_use_next_prefetch(desired.use_next_prefetch)
+                    self.set_use_next_prefetch(desired.use_next_prefetch);
+                    apply_crossfade = true;
                 }
             }
         }
         if apply_eq {
             self.apply_eq_runtime_configuration(desired)?;
+        }
+        if apply_fade {
+            self.shared_state
+                .fade
+                .configure(desired.fade_enabled, desired.fade_duration_ms);
+        }
+        if apply_crossfade {
+            self.shared_state.crossfade_enabled.store(
+                desired.use_next_prefetch && desired.transition_mode == TransitionMode::Crossfade,
+                Ordering::Release,
+            );
         }
         self.config = desired.clone();
         Ok(())
@@ -318,12 +334,14 @@ mod tests {
         assert_eq!(*player.shared_state.dsp.eq_type.read(), EqType::Fir);
         let fir_request_id = player.eq_request_id();
         player.wait_for_commands();
-        assert!(player
-            .shared_state
-            .settings_runtime
-            .eq_acknowledgement(fir_request_id)
-            .unwrap()
-            .is_ok());
+        assert!(
+            player
+                .shared_state
+                .settings_runtime
+                .eq_acknowledgement(fir_request_id)
+                .unwrap()
+                .is_ok()
+        );
 
         let mut iir_settings = fir_settings;
         iir_settings.eq_type = EqType::Iir;
@@ -345,12 +363,14 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "EQ receipt timed out");
             std::thread::yield_now();
         }
-        assert!(player
-            .shared_state
-            .settings_runtime
-            .eq_acknowledgement(request_id)
-            .unwrap()
-            .is_ok());
+        assert!(
+            player
+                .shared_state
+                .settings_runtime
+                .eq_acknowledgement(request_id)
+                .unwrap()
+                .is_ok()
+        );
         let eq = player.lockfree_eq_params.read();
         assert!(eq.enabled);
         assert!((eq.gains[5] - -2.0).abs() < f64::EPSILON);

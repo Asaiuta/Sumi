@@ -3,23 +3,21 @@
 //! Keeps device selection, output config negotiation, stream construction, and
 //! stream activation out of the audio command loop.
 
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, Host, Stream, StreamConfig};
-use crossbeam::channel::Sender;
 
 #[cfg(debug_assertions)]
 use assert_no_alloc::assert_no_alloc;
 
-use super::callback::{audio_callback_lockfree, CallbackScratch, AUDIO_PROCESS_BUFFER_FRAMES};
+use super::callback::{AUDIO_PROCESS_BUFFER_FRAMES, CallbackScratch, audio_callback_lockfree};
 #[cfg(test)]
 use super::dsp::DspContextParameters;
 use super::dsp::LockfreeDspContext;
 use super::settings_runtime::OutputSettingsRequest;
-use super::spectrum::SpectrumBatch;
-use super::state::{OutputInfo, PlayerState, SharedState, EVENT_PLAYBACK_STARTED};
+use super::state::{EVENT_PLAYBACK_STARTED, OutputInfo, PlayerState, SharedState};
 use crate::config::{PhaseResponse, ResampleQuality};
 use crate::player::resample_stream;
 use crate::processor::DspChain;
@@ -113,7 +111,6 @@ pub(super) struct OutputStreamContext<'a> {
     pub shared_state: &'a Arc<SharedState>,
     pub dsp_ctx: &'a Arc<LockfreeDspContext>,
     pub loudness_state: &'a Arc<AtomicLoudnessState>,
-    pub spectrum_tx: &'a Sender<SpectrumBatch>,
 }
 
 struct CallbackStreamPlan<'a> {
@@ -431,7 +428,6 @@ fn build_output_stream_with_callback(
 
     let cb_shared = Arc::clone(context.shared_state);
     let cb_loudness_state = Arc::clone(context.loudness_state);
-    let cb_spectrum_tx = context.spectrum_tx.clone();
     let mut scratch = CallbackScratch::new(channels);
     scratch.attach_stretch(context.shared_state, source_sample_rate, channels)?;
     if let Some(resampler) = resampler.as_ref() {
@@ -476,7 +472,6 @@ fn build_output_stream_with_callback(
                             dsp_chain: &mut dsp_chain,
                             final_noise_shaper: Some(&mut final_noise_shaper),
                             loudness_state: &cb_loudness_state,
-                            spectrum_tx: &cb_spectrum_tx,
                             channels,
                             resampler: &mut resampler,
                             scratch: &mut scratch,
@@ -492,7 +487,6 @@ fn build_output_stream_with_callback(
                         dsp_chain: &mut dsp_chain,
                         final_noise_shaper: Some(&mut final_noise_shaper),
                         loudness_state: &cb_loudness_state,
-                        spectrum_tx: &cb_spectrum_tx,
                         channels,
                         resampler: &mut resampler,
                         scratch: &mut scratch,
@@ -549,25 +543,23 @@ fn negotiate_output_config(
             channels: config.channels(),
         });
 
-    if !use_exclusive {
-        if let Some(reported) = defaults {
-            if reported.channels == channels && prefer_default_output_config {
-                log::info!(
-                    "Using device default output config for quick start: {} Hz, {} channels (source {} Hz)",
-                    reported.sample_rate,
-                    channels,
-                    requested_sample_rate
-                );
-                return (reported.sample_rate, cpal::BufferSize::Default);
-            }
-            if reported.sample_rate == requested_sample_rate && reported.channels == channels {
-                log::info!(
-                    "Using device default output config directly: {} Hz, {} channels",
-                    requested_sample_rate,
-                    channels
-                );
-                return (requested_sample_rate, cpal::BufferSize::Default);
-            }
+    if !use_exclusive && let Some(reported) = defaults {
+        if reported.channels == channels && prefer_default_output_config {
+            log::info!(
+                "Using device default output config for quick start: {} Hz, {} channels (source {} Hz)",
+                reported.sample_rate,
+                channels,
+                requested_sample_rate
+            );
+            return (reported.sample_rate, cpal::BufferSize::Default);
+        }
+        if reported.sample_rate == requested_sample_rate && reported.channels == channels {
+            log::info!(
+                "Using device default output config directly: {} Hz, {} channels",
+                requested_sample_rate,
+                channels
+            );
+            return (requested_sample_rate, cpal::BufferSize::Default);
         }
     }
 
@@ -646,19 +638,18 @@ fn enumerate_supported_output_config(
 
                 if best_rate.is_none() {
                     for multiplier in [2u32, 4u32] {
-                        if let Some(candidate) = requested_sample_rate.checked_mul(multiplier) {
-                            if candidate >= min_rate
-                                && candidate <= max_rate
-                                && candidate <= MAX_DAC_RATE
-                            {
-                                best_rate = Some(candidate);
-                                log::debug!(
-                                    "Found same-family rate: {} Hz ({}x requested)",
-                                    candidate,
-                                    multiplier
-                                );
-                                break;
-                            }
+                        if let Some(candidate) = requested_sample_rate.checked_mul(multiplier)
+                            && candidate >= min_rate
+                            && candidate <= max_rate
+                            && candidate <= MAX_DAC_RATE
+                        {
+                            best_rate = Some(candidate);
+                            log::debug!(
+                                "Found same-family rate: {} Hz ({}x requested)",
+                                candidate,
+                                multiplier
+                            );
+                            break;
                         }
                     }
                 }
@@ -1078,12 +1069,10 @@ mod tests {
                 }));
                 let shared = Arc::new(SharedState::new());
                 let loudness = Arc::new(AtomicLoudnessState::default());
-                let (spectrum_tx, _spectrum_rx) = crossbeam::channel::bounded(1);
                 let context = OutputStreamContext {
                     shared_state: &shared,
                     dsp_ctx: &dsp_ctx,
                     loudness_state: &loudness,
-                    spectrum_tx: &spectrum_tx,
                 };
                 // No chain exists yet, as at runtime startup. The first stream
                 // must adopt its control parameters and FIR EQ kernel.
@@ -1167,22 +1156,30 @@ mod tests {
         assert_eq!(cache.counts(), (1, 1));
 
         // Every field of the request is part of the identity.
-        assert!(cache
-            .get(&key(96_000, 2, false), Some(DEFAULTS_48K_STEREO))
-            .is_none());
-        assert!(cache
-            .get(&key(44_100, 1, false), Some(DEFAULTS_48K_STEREO))
-            .is_none());
-        assert!(cache
-            .get(&key(44_100, 2, true), Some(DEFAULTS_48K_STEREO))
-            .is_none());
+        assert!(
+            cache
+                .get(&key(96_000, 2, false), Some(DEFAULTS_48K_STEREO))
+                .is_none()
+        );
+        assert!(
+            cache
+                .get(&key(44_100, 1, false), Some(DEFAULTS_48K_STEREO))
+                .is_none()
+        );
+        assert!(
+            cache
+                .get(&key(44_100, 2, true), Some(DEFAULTS_48K_STEREO))
+                .is_none()
+        );
         let other_device = NegotiationKey {
             device: "Headphones (Test)".to_string(),
             ..request.clone()
         };
-        assert!(cache
-            .get(&other_device, Some(DEFAULTS_48K_STEREO))
-            .is_none());
+        assert!(
+            cache
+                .get(&other_device, Some(DEFAULTS_48K_STEREO))
+                .is_none()
+        );
     }
 
     #[test]
@@ -1240,12 +1237,16 @@ mod tests {
             assert!(cache.entry_count() <= OutputNegotiationCache::CAPACITY);
             if index >= OutputNegotiationCache::CAPACITY {
                 // The first entry is gone; the newest one is present.
-                assert!(cache
-                    .get(&key(rates[0], 2, false), Some(DEFAULTS_48K_STEREO))
-                    .is_none());
-                assert!(cache
-                    .get(&key(*rate, 2, false), Some(DEFAULTS_48K_STEREO))
-                    .is_some());
+                assert!(
+                    cache
+                        .get(&key(rates[0], 2, false), Some(DEFAULTS_48K_STEREO))
+                        .is_none()
+                );
+                assert!(
+                    cache
+                        .get(&key(*rate, 2, false), Some(DEFAULTS_48K_STEREO))
+                        .is_some()
+                );
             }
         }
     }

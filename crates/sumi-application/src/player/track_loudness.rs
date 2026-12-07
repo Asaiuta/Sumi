@@ -1,7 +1,7 @@
 //! Track loudness target gain calculation for loaded playback buffers.
 
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use super::state::{CachedLoudness, SharedState};
 use crate::processor::AtomicLoudnessState;
@@ -18,20 +18,20 @@ fn calc_safe_replay_gain_db(target_gain_db: f64, peak: Option<f64>, preamp_db: f
         return target_gain_db;
     }
 
-    if let Some(peak_val) = peak {
-        if peak_val > 0.0 {
-            let max_linear = AUDIO_HEADROOM / peak_val;
-            let max_total_gain_db = 20.0 * max_linear.log10();
-            if requested_total_gain > max_total_gain_db {
-                let limited_target_gain = max_total_gain_db - preamp_db;
-                log::info!(
-                    "Peak protection: peak={:.4}, requested total={:.2} dB, limited target to {:.2} dB",
-                    peak_val,
-                    requested_total_gain,
-                    limited_target_gain
-                );
-                return limited_target_gain;
-            }
+    if let Some(peak_val) = peak
+        && peak_val > 0.0
+    {
+        let max_linear = AUDIO_HEADROOM / peak_val;
+        let max_total_gain_db = 20.0 * max_linear.log10();
+        if requested_total_gain > max_total_gain_db {
+            let limited_target_gain = max_total_gain_db - preamp_db;
+            log::info!(
+                "Peak protection: peak={:.4}, requested total={:.2} dB, limited target to {:.2} dB",
+                peak_val,
+                requested_total_gain,
+                limited_target_gain
+            );
+            return limited_target_gain;
         }
     }
 

@@ -170,48 +170,39 @@ impl SharedState {
     /// Mark a gapless track boundary without publishing a control seek.
     ///
     /// The callback advances the shared seek epoch so delayed render spans from
-    /// the previous track are invalidated. It snapshots the latest stable
-    /// control request before the boundary. A request published after that
-    /// snapshot remains pending and takes precedence over the new track's zero
-    /// position.
-    pub(crate) fn begin_gapless_track(&self, after_request: impl FnOnce()) -> u64 {
-        let request_generation = self.playback_clock.seek_request_snapshot().map_or_else(
-            || {
-                self.playback_clock
-                    .callback
-                    .seek_slot_consumed_request_generation
-                    .load(Ordering::Acquire)
-            },
-            |(generation, _, _, _)| generation,
-        );
+    /// the previous track are invalidated. Any control request that the
+    /// callback has yet to consume can take precedence over the successor's
+    /// starting position.
+    pub(crate) fn begin_gapless_track(
+        &self,
+        start_frame: u64,
+        after_request: impl FnOnce(),
+    ) -> u64 {
+        let request_generation = self
+            .playback_clock
+            .callback
+            .seek_slot_consumed_request_generation
+            .load(Ordering::Acquire);
         let serial = self.playback_clock.advance_seek_epoch();
 
         after_request();
 
         self.playback_clock
             .callback
-            .seek_slot_consumed_request_generation
-            .store(request_generation, Ordering::Release);
-
-        self.playback_clock
-            .callback
             .seek_slot_consumed_serial
             .store(serial, Ordering::Release);
 
-        let latest_request_generation = self
-            .playback_clock
-            .seek_request_snapshot()
-            .map(|(generation, _, _, _)| generation);
-        if latest_request_generation != Some(request_generation) {
+        let latest_request = self.playback_clock.seek_request_snapshot();
+        if latest_request.is_none_or(|(generation, _, _, _)| generation != request_generation) {
             self.playback_clock.publish_latest_seek_position();
             return serial;
         }
 
         if self
             .playback_clock
-            .publish_callback_position_after_precheck(0, serial, || {})
+            .publish_callback_position_after_precheck(start_frame, serial, || {})
         {
-            self.reset_render_clock(0);
+            self.reset_render_clock(start_frame);
         }
 
         serial

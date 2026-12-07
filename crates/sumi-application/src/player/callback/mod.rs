@@ -1,13 +1,10 @@
 //! Realtime callback entry and off-thread construction of per-output storage.
 //! Control-side chain/kernel construction lives in player::dsp.
-use crate::player::{
-    spectrum::SpectrumBatch,
-    state::{PlayerState, SharedState},
-};
+use crate::player::state::{PlayerState, SharedState};
 use crate::processor::{AtomicLoudnessState, DspChain, StreamingProcessor, StreamingResampler};
-use crossbeam::channel::Sender;
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::{Arc, atomic::Ordering};
 
+mod crossfade;
 mod output;
 mod render;
 pub(super) mod source;
@@ -17,8 +14,8 @@ mod transport;
 
 pub use output::FinalNoiseShaper;
 use output::OutputPath;
-use render::render_audio_output;
 pub(crate) use render::RenderContext;
+use render::render_audio_output;
 use stages::reset_dsp_state_if_requested;
 use transport::{consume_pending_seek_slot, request_gapless_preload_if_needed};
 
@@ -31,6 +28,8 @@ pub struct CallbackScratch {
     output: output::OutputState,
     spectrum: spectrum::SpectrumPublisher,
     gapless: transport::GaplessState,
+    crossfade: crossfade::Crossfade,
+    pub(super) fade: super::fade::FadeEnvelope,
 }
 
 pub struct CallbackContext<'a> {
@@ -38,7 +37,6 @@ pub struct CallbackContext<'a> {
     pub dsp_chain: &'a mut DspChain,
     pub final_noise_shaper: Option<&'a mut FinalNoiseShaper>,
     pub loudness_state: &'a Arc<AtomicLoudnessState>,
-    pub spectrum_tx: &'a Sender<SpectrumBatch>,
     pub channels: usize,
     pub resampler: &'a mut Option<StreamingResampler>,
     pub scratch: &'a mut CallbackScratch,
@@ -51,6 +49,8 @@ impl CallbackScratch {
             output: output::OutputState::new(channels),
             spectrum: spectrum::SpectrumPublisher::new(),
             gapless: transport::GaplessState::default(),
+            crossfade: crossfade::Crossfade::new(channels),
+            fade: super::fade::FadeEnvelope::default(),
         }
     }
     pub(crate) fn attach_stretch(
@@ -87,10 +87,11 @@ impl CallbackScratch {
             return;
         }
         self.output.reset();
-        if let Some(rs) = resampler {
-            if rs.reset().is_err() {
-                shared.mark_dsp_stage_error();
-            }
+        self.crossfade.reset(shared);
+        if let Some(rs) = resampler
+            && rs.reset().is_err()
+        {
+            shared.mark_dsp_stage_error();
         }
         self.gapless.reset_wait();
     }
@@ -102,12 +103,19 @@ impl CallbackScratch {
 /// - `dsp_chain`: exclusively owned by this closure (&mut), no lock needed
 /// - Parameters: read atomically from shared AtomicXxxParams
 pub fn audio_callback_lockfree(data: &mut [f32], context: CallbackContext<'_>) {
+    audio_callback_impl(data, context, false);
+}
+
+pub(crate) fn audio_callback_lockfree_deferred(data: &mut [f32], context: CallbackContext<'_>) {
+    audio_callback_impl(data, context, true);
+}
+
+fn audio_callback_impl(data: &mut [f32], context: CallbackContext<'_>, defer_output_fade: bool) {
     let CallbackContext {
         shared,
         dsp_chain,
         mut final_noise_shaper,
         loudness_state,
-        spectrum_tx,
         channels,
         resampler,
         scratch,
@@ -116,6 +124,7 @@ pub fn audio_callback_lockfree(data: &mut [f32], context: CallbackContext<'_>) {
     // sets `dsp_reset_pending`, so the reset (including the resample-leftover
     // clear) is applied in this same invocation, ahead of any rendering.
     let observed_seek_serial = consume_pending_seek_slot(shared);
+    scratch.crossfade.observe_seek(shared, observed_seek_serial);
     // Shared output keeps delivering silent callbacks while paused. Resident
     // streaming seeks still need their normal identity/range validation and
     // acknowledgement; waiting for the rendering path leaves the clock frozen
@@ -135,6 +144,7 @@ pub fn audio_callback_lockfree(data: &mut [f32], context: CallbackContext<'_>) {
                 .source
                 .consume_window_seek(shared, rt, &mut position)
             {
+                scratch.crossfade.reset(shared);
                 shared.reset_render_clock(position as u64);
                 shared
                     .preload
@@ -162,7 +172,11 @@ pub fn audio_callback_lockfree(data: &mut [f32], context: CallbackContext<'_>) {
         .is_some_and(FinalNoiseShaper::is_enabled);
     let output_path = OutputPath::new(resampler.is_some(), shaper_enabled);
 
-    if shared.state.load() != PlayerState::Playing {
+    let state = shared.state.load();
+    if state != PlayerState::Playing {
+        if state == PlayerState::Stopped {
+            scratch.crossfade.reset(shared);
+        }
         shared.mark_output_callback_silenced_inactive();
         data.fill(0.0);
         return;
@@ -219,10 +233,31 @@ pub fn audio_callback_lockfree(data: &mut [f32], context: CallbackContext<'_>) {
         },
     );
 
-    scratch
-        .output
-        .finish(data, channels, output_path, final_noise_shaper, shared);
-
+    let transport = if defer_output_fade {
+        None
+    } else {
+        let output_rate = shared
+            .output_runtime
+            .active_stream_output_sample_rate
+            .load(Ordering::Acquire);
+        let output_rate = if output_rate == 0 {
+            shared.sample_rate.load(Ordering::Acquire)
+        } else {
+            output_rate
+        };
+        Some((&mut scratch.fade, output_rate as u32))
+    };
+    scratch.output.finish(
+        data,
+        channels,
+        output_path,
+        final_noise_shaper,
+        shared,
+        transport,
+    );
+    if !defer_output_fade {
+        scratch.fade.publish_acknowledgement(&shared.fade);
+    }
     let spectrum_rate = if resampler.is_some() {
         shared
             .output_runtime
@@ -233,7 +268,6 @@ pub fn audio_callback_lockfree(data: &mut [f32], context: CallbackContext<'_>) {
     };
     scratch.spectrum.publish(
         data,
-        spectrum_tx,
         channels,
         samples_written,
         shared,

@@ -2,7 +2,7 @@ use crate::{
     controls::{ActionButton, tint, toggle_scaled},
     modal::{FocusRestore, Presentation},
     service_adapter::Client,
-    service_config::{Configuration, ServiceConfig},
+    service_config::{Configuration, EditMode, ServiceConfig},
     typography::label,
     value_slider::{NumericSlider, NumericSliderEvent, SliderFill, SliderStyle},
 };
@@ -17,12 +17,19 @@ use sumi_application::application::{
 struct Data(SpeedSnapshot);
 impl Configuration for Data {
     type Change = PlaybackSpeed;
-    const TOPIC: u16 = crate::updates::OUTPUT;
+    const TOPIC: u32 = crate::updates::OUTPUT;
+    const EDIT_MODE: EditMode = EditMode::Draft;
     async fn load(app: &AppServices) -> anyhow::Result<Self> {
         Ok(Self(app.playback().snapshot()?.result().await?.speed))
     }
     async fn commit(&self, app: &AppServices, change: Self::Change) -> anyhow::Result<Self> {
         Ok(Self(app.playback().speed(change)?.result().await?.speed))
+    }
+    fn apply(&mut self, change: &PlaybackSpeed) {
+        self.0.desired = *change;
+    }
+    fn same_field(_: &PlaybackSpeed, _: &PlaybackSpeed) -> bool {
+        true
     }
 }
 
@@ -36,7 +43,6 @@ pub(super) struct SpeedDialog {
     sliders: [Entity<NumericSlider>; 2],
     draft: PlaybackSpeed,
     dragging: bool,
-    pending: Option<PlaybackSpeed>,
     _observation: Subscription,
     _events: Vec<Subscription>,
     _visibility: Vec<Subscription>,
@@ -79,13 +85,8 @@ impl SpeedDialog {
             })
             .collect();
         let observation = cx.observe(&service_config, |this: &mut Self, _, cx| {
-            if !this.service_config.read(cx).busy() {
-                if let Some(controls) = this.pending.take() {
-                    this.service_config
-                        .update(cx, |service_config, cx| service_config.change(controls, cx));
-                } else if !this.dragging {
-                    this.restore_draft(cx);
-                }
+            if !this.dragging {
+                this.restore_draft(cx);
             }
             if this.open && this.visible {
                 cx.notify();
@@ -110,26 +111,21 @@ impl SpeedDialog {
             sliders,
             draft: PlaybackSpeed::default(),
             dragging: false,
-            pending: None,
             _observation: observation,
             _events: events,
             _visibility: visibility,
         }
     }
     fn restore_draft(&mut self, cx: &mut Context<Self>) {
-        if let Some(value) = &self.service_config.read(cx).value {
+        if let Some(value) = self.service_config.read(cx).value() {
             self.draft = value.0.desired;
         }
     }
     fn commit(&mut self, cx: &mut Context<Self>) {
         if self.open && self.visible {
             let draft = self.draft;
-            if self.service_config.read(cx).busy() {
-                self.pending = Some(draft);
-            } else {
-                self.service_config
-                    .update(cx, |service_config, cx| service_config.change(draft, cx));
-            }
+            self.service_config
+                .update(cx, |service_config, cx| service_config.change(draft, cx));
         }
     }
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -144,7 +140,6 @@ impl SpeedDialog {
     }
     fn suspend(&mut self, cx: &mut Context<Self>) {
         self.dragging = false;
-        self.pending = None;
         self.service_config
             .update(cx, |service_config, _| service_config.suspend());
         for slider in &self.sliders {
@@ -173,8 +168,8 @@ impl SpeedDialog {
         let colors = crate::theme::colors(cx);
         let service_config = self.service_config.read(cx);
         let disabled = service_config.disabled();
-        let error = service_config.error.clone();
-        let value = service_config.value.clone();
+        let error = service_config.error().cloned();
+        let value = service_config.value().cloned();
         let mut body = div().px(p.unit(20.)).flex().flex_col().gap(p.unit(16.));
         if let Some(error) = error {
             body = body.child(label(error));

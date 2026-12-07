@@ -1,7 +1,7 @@
 //! Bounded input-to-output time mapping, including resampler lookahead/latency.
 use super::SourceSpan;
-use crate::player::state::SharedState;
 use crate::player::PlaybackSpeed;
+use crate::player::state::SharedState;
 use crate::processor::{StreamingProcessor, StreamingResampler};
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
@@ -107,21 +107,20 @@ impl ResampleClock {
         {
             self.intervals.pop_front();
         }
-        if let Some(span) = self.intervals.front() {
-            if end > span.output_start
-                && span.seek
-                    == shared
-                        .playback_clock
-                        .requested
-                        .seek_slot_serial
-                        .load(Ordering::Acquire)
-            {
-                shared.stretch.publish(span.controls, span.rate);
-                shared.mark_render_clock_span(
-                    span.position(start).round() as u64,
-                    span.position(end).round() as u64,
-                );
-            }
+        if let Some(span) = self.intervals.front()
+            && end > span.output_start
+            && span.seek
+                == shared
+                    .playback_clock
+                    .requested
+                    .seek_slot_serial
+                    .load(Ordering::Acquire)
+        {
+            shared.stretch.publish(span.controls, span.rate);
+            shared.mark_render_clock_span(
+                span.position(start).round() as u64,
+                span.position(end).round() as u64,
+            );
         }
     }
 }

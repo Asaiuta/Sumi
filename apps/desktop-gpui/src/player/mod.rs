@@ -534,7 +534,7 @@ impl PlayerView {
         let bar_slider = cx.new(|cx| {
             crate::value_slider::ValueSlider::new(
                 client.clone(),
-                crate::value_slider::SliderKind::Seek,
+                crate::value_slider::SliderKind::Seek { tooltip: true },
                 Some(seek.clone()),
                 cx,
             )
@@ -542,7 +542,7 @@ impl PlayerView {
         let full_slider = cx.new(|cx| {
             crate::value_slider::ValueSlider::new(
                 client.clone(),
-                crate::value_slider::SliderKind::Seek,
+                crate::value_slider::SliderKind::Seek { tooltip: false },
                 Some(seek.clone()),
                 cx,
             )
@@ -817,6 +817,12 @@ impl PlayerView {
     }
     pub fn covers_shell(&self) -> bool {
         self.shell_covered
+    }
+    fn has_track(&self) -> bool {
+        self.snapshot.playback.file_path.is_some()
+    }
+    pub(crate) fn shell_slot_height(&self) -> Pixels {
+        if self.has_track() { px(80.) } else { px(0.) }
     }
     fn set_queue(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.queue = open;
@@ -1156,7 +1162,7 @@ impl Render for PlayerView {
         let (presence, shared) = self.full_player_presence(window, cx);
         crate::render_probe::record_full_player_motion(presence, shared);
         let full_visible = presence.should_render();
-        let has_track = self.snapshot.playback.file_path.is_some();
+        let has_track = self.has_track();
         // UnoCSS utility curves, verified against the installed reference.
         let bar_presence = Presence::new("player-bar-presence", has_track)
             .transition(
@@ -1182,7 +1188,7 @@ impl Render for PlayerView {
         // Shell reservation follows track availability, like the reference's
         // bottom margin. The bar itself stays mounted until its slide finishes.
         let mut view = div()
-            .h(px(if has_track { 80. } else { 0. }))
+            .h(self.shell_slot_height())
             .w_full()
             .relative()
             .flex_shrink_0();
@@ -1232,7 +1238,11 @@ impl Render for PlayerView {
                 cx.stop_propagation();
             }
         }))
-        .child(self.queue_view.clone())
+        .child(
+            self.queue_view
+                .clone()
+                .independently_cached(StyleRefinement::default().absolute().size_full()),
+        )
         .child(self.copy_lyrics.clone())
         .children(self.toolbox.elements())
         .children(self.playlist_picker.clone())

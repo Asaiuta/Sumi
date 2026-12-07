@@ -4,20 +4,17 @@
 //! exclusive backend lifecycle and delegates shared command semantics to
 //! `command_handlers`.
 
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
-use crossbeam::channel::Sender;
-
-use super::callback::{audio_callback_lockfree, CallbackScratch};
-use super::command_handlers::{mark_playback_started, AudioCommandBackend, AudioCommandFlow};
+use super::callback::CallbackScratch;
+use super::command_handlers::{AudioCommandBackend, AudioCommandFlow, mark_playback_started};
 use super::dsp::LockfreeDspContext;
 use super::settings_runtime::OutputSettingsRequest;
-use super::spectrum::SpectrumBatch;
 use super::state::{PlayerState, SharedState};
 use crate::config::{PhaseResponse, ResampleQuality};
 use crate::processor::AtomicLoudnessState;
-use crate::wasapi_output::WasapiExclusivePlayer;
+use crate::wasapi_output::{DspCallbackEvent, WasapiExclusivePlayer};
 
 pub(super) enum WasapiPlaybackOutcome {
     Started(WasapiExclusivePlayer),
@@ -85,7 +82,6 @@ pub(super) fn handle_wasapi_exclusive(
     shared_state: &Arc<SharedState>,
     dsp_ctx: &Arc<LockfreeDspContext>,
     loudness_state: &Arc<AtomicLoudnessState>,
-    spectrum_tx: &Sender<SpectrumBatch>,
     resample_quality: ResampleQuality,
     phase_response: PhaseResponse,
     output_request: OutputSettingsRequest,
@@ -105,25 +101,19 @@ pub(super) fn handle_wasapi_exclusive(
         return WasapiPlaybackOutcome::Failed;
     }
 
-    let dsp_callback = match build_wasapi_callback(
-        shared_state,
-        dsp_ctx,
-        loudness_state,
-        spectrum_tx,
-        sample_rate,
-        channels,
-    ) {
-        Ok(callback) => callback,
-        Err(error) => {
-            shared_state
-                .settings_runtime
-                .acknowledge_output(output_request, Err(error.clone()));
-            log::error!("Failed to build WASAPI DSP callback: {error}");
-            *shared_state.loading.load_error.write() = Some(error);
-            shared_state.state.store(PlayerState::Stopped);
-            return WasapiPlaybackOutcome::Failed;
-        }
-    };
+    let dsp_callback =
+        match build_wasapi_callback(shared_state, dsp_ctx, loudness_state, sample_rate, channels) {
+            Ok(callback) => callback,
+            Err(error) => {
+                shared_state
+                    .settings_runtime
+                    .acknowledge_output(output_request, Err(error.clone()));
+                log::error!("Failed to build WASAPI DSP callback: {error}");
+                *shared_state.loading.load_error.write() = Some(error);
+                shared_state.state.store(PlayerState::Stopped);
+                return WasapiPlaybackOutcome::Failed;
+            }
+        };
     let wasapi_device_id = output_request.device_id;
 
     shared_state.mark_stream_build_started();
@@ -187,13 +177,11 @@ fn build_wasapi_callback(
     shared_state: &Arc<SharedState>,
     dsp_ctx: &Arc<LockfreeDspContext>,
     loudness_state: &Arc<AtomicLoudnessState>,
-    spectrum_tx: &Sender<SpectrumBatch>,
     sample_rate: u32,
     channels: usize,
 ) -> Result<crate::wasapi_output::DspCallback, String> {
     let cb_shared = Arc::clone(shared_state);
     let cb_loudness_state = Arc::clone(loudness_state);
-    let cb_spectrum_tx = spectrum_tx.clone();
 
     let mut callback_scratch = CallbackScratch::new(channels);
     callback_scratch.attach_stretch(shared_state, sample_rate, channels)?;
@@ -204,23 +192,34 @@ fn build_wasapi_callback(
 
     let mut unused_resampler = None;
 
-    Ok(Box::new(
-        move |data: &mut [f32], cb_channels: usize| -> bool {
-            audio_callback_lockfree(
+    Ok(Box::new(move |event| match event {
+        DspCallbackEvent::Render(data, cb_channels) => {
+            super::callback::audio_callback_lockfree_deferred(
                 data,
                 crate::player::CallbackContext {
                     shared: &cb_shared,
                     dsp_chain: &mut wasapi_dsp_chain,
                     final_noise_shaper: None,
                     loudness_state: &cb_loudness_state,
-                    spectrum_tx: &cb_spectrum_tx,
                     channels: cb_channels,
                     resampler: &mut unused_resampler,
                     scratch: &mut callback_scratch,
                 },
             );
-
             cb_shared.state.load() == PlayerState::Stopped
-        },
-    ))
+        }
+        DspCallbackEvent::Finalize(data, channels, sample_rate, silence) => {
+            *silence =
+                callback_scratch
+                    .fade
+                    .apply_output(&cb_shared.fade, data, channels, sample_rate);
+            false
+        }
+        DspCallbackEvent::Commit => {
+            callback_scratch
+                .fade
+                .publish_acknowledgement(&cb_shared.fade);
+            false
+        }
+    }))
 }

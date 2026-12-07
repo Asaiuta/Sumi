@@ -15,12 +15,18 @@ use sumi_application::application::{AppServices, playback::PlaybackSnapshot};
 struct OutputData(PlaybackSnapshot);
 impl Configuration for OutputData {
     type Change = Infallible;
-    const TOPIC: u16 = crate::updates::SETTINGS | crate::updates::OUTPUT;
+    const TOPIC: u32 = crate::updates::SETTINGS | crate::updates::OUTPUT;
     async fn load(app: &AppServices) -> Result<Self> {
         Ok(Self(app.playback().snapshot()?.result().await?))
     }
     async fn commit(&self, _: &AppServices, change: Infallible) -> Result<Self> {
         match change {}
+    }
+    fn apply(&mut self, change: &Infallible) {
+        match *change {}
+    }
+    fn same_field(left: &Infallible, _: &Infallible) -> bool {
+        match *left {}
     }
 }
 
@@ -75,8 +81,8 @@ impl OutputDialog {
     fn subscribe(&mut self, cx: &mut Context<Self>) {
         let service_config = cx.new(|_| ServiceConfig::<OutputData>::new(self.client.clone()));
         self.observation = Some(cx.observe(&service_config, |this, service_config, cx| {
-            this.value = service_config.read(cx).value.clone();
-            this.error = service_config.read(cx).error.clone();
+            this.value = service_config.read(cx).value().cloned();
+            this.error = service_config.read(cx).error().cloned();
             cx.notify();
         }));
         service_config.update(cx, |service_config, cx| service_config.refresh(cx));
@@ -359,7 +365,7 @@ impl Render for OutputDialog {
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(service_config) = &this.service_config {
                                 service_config
-                                    .update(cx, |service_config, cx| service_config.refresh(cx));
+                                    .update(cx, |service_config, cx| service_config.retry(cx));
                             }
                         })),
                 )

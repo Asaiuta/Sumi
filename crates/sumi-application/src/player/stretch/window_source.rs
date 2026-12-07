@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::stream::{Source, SourceRead};
 use crate::player::streaming::callback_window::render_window_frames;
-use crate::player::streaming::pcm_window::{reader::PcmWindowReader, PcmWindow};
+use crate::player::streaming::pcm_window::{PcmWindow, reader::PcmWindowReader};
 use crate::player::streaming::rt_view::{
     StreamingDecodeState, StreamingRtView, WindowIdentitySnapshot,
 };

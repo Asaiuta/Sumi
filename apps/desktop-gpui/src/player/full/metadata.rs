@@ -111,9 +111,9 @@ impl PlayerView {
         let local = local_track(&self.snapshot);
         let display = &playback.track_display;
         let supplemental = &self.full_metadata.display;
-        let artists = if display.artists.iter().any(|artist| artist.id.is_some()) {
-            &display.artists
-        } else if supplemental.artists.is_empty() {
+        let artists = if display.artists.iter().any(|artist| artist.id.is_some())
+            || supplemental.artists.is_empty()
+        {
             &display.artists
         } else {
             &supplemental.artists
@@ -266,7 +266,7 @@ impl InfoLink {
                     .tab_index(0)
                     .tab_stop(true)
                     .cursor_pointer()
-                    .text_color(tint(ink, 0.88))
+                    .text_color(tint(ink, 0.6))
                     .hover(|style| style.text_color(rgb(ink)).underline())
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
@@ -310,7 +310,8 @@ impl TrackMetadata {
                 .py(px(4.))
                 .rounded(px(6.))
                 .border_1()
-                .border_color(tint(ink, 0.32))
+                .border_color(tint(ink, 0.3))
+                .text_color(tint(ink, 0.6))
                 .text_size(px(font))
                 .line_height(px(font))
                 .child(label)
@@ -323,9 +324,7 @@ impl TrackMetadata {
             .flex()
             .items_center()
             .gap(px(6.))
-            .when_some(self.source, |el, source| {
-                el.child(badge(source).bg(tint(ink, 0.13)).text_color(tint(ink, 0.9)))
-            })
+            .when_some(self.source, |el, source| el.child(badge(source)))
             .child(
                 badge(quality)
                     .id("full-quality")
@@ -334,12 +333,13 @@ impl TrackMetadata {
                     .role(Role::Button)
                     .aria_label(crate::tr!("assets.output_information"))
                     .cursor_pointer()
-                    .bg(tint(ink, 0.19))
-                    .border_color(tint(ink, 0.55))
-                    .text_color(rgb(ink))
-                    .hover(|style| style.bg(tint(ink, 0.3)))
+                    .hover(|style| style.border_color(tint(ink, 0.6)))
                     .when(lossless, |el| {
-                        el.child(icon(Icon::Lossless, font * 1.35, ink).h(px(font)))
+                        el.child(
+                            icon(Icon::Lossless, font * 1.35, ink)
+                                .h(px(font))
+                                .opacity(0.6),
+                        )
                     })
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
@@ -350,8 +350,6 @@ impl TrackMetadata {
                         });
                     }),
             )
-            .when_some(self.lyric, |el, lyric| {
-                el.child(badge(lyric).text_color(tint(ink, 0.7)))
-            })
+            .when_some(self.lyric, |el, lyric| el.child(badge(lyric)))
     }
 }

@@ -1,28 +1,26 @@
 //! Owns output endpoints, negotiation, idle release, and recovery.
 
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use cpal::traits::StreamTrait;
-use crossbeam::channel::Sender;
 
 use super::output_watchdog::OutputWatchdog;
 use crate::config::PhaseResponse;
 use crate::player::command_handlers::{
-    handle_audio_command, AudioCommandFlow, CpalCommandBackend, SharedAudioCommandContext,
+    AudioCommandFlow, CpalCommandBackend, SharedAudioCommandContext, handle_audio_command,
 };
 use crate::player::dsp::LockfreeDspContext;
 use crate::player::output_stream::{
+    BuiltOutputStream, OutputNegotiationCache, OutputStreamContext, ResamplerConfig,
     activate_started_stream, build_fallback_output_stream, build_requested_output_stream,
-    detect_output_bits, prepare_playback_output, refresh_cpal_output, BuiltOutputStream,
-    OutputNegotiationCache, OutputStreamContext, ResamplerConfig,
+    detect_output_bits, prepare_playback_output, refresh_cpal_output,
 };
-use crate::player::spectrum::SpectrumBatch;
 use crate::player::state::{AudioCommand, PlayerState, SharedState};
 #[cfg(windows)]
 use crate::player::wasapi_loop::{
-    handle_wasapi_exclusive, WasapiCommandBackend, WasapiPlaybackOutcome,
+    WasapiCommandBackend, WasapiPlaybackOutcome, handle_wasapi_exclusive,
 };
 use crate::processor::AtomicLoudnessState;
 
@@ -36,7 +34,6 @@ pub(super) struct OutputController {
     shared_state: Arc<SharedState>,
     dsp_ctx: Arc<LockfreeDspContext>,
     loudness_state: Arc<AtomicLoudnessState>,
-    spectrum_tx: Sender<SpectrumBatch>,
     phase_response: PhaseResponse,
 }
 
@@ -45,7 +42,6 @@ impl OutputController {
         shared_state: Arc<SharedState>,
         dsp_ctx: Arc<LockfreeDspContext>,
         loudness_state: Arc<AtomicLoudnessState>,
-        spectrum_tx: Sender<SpectrumBatch>,
         phase_response: PhaseResponse,
     ) -> Self {
         Self {
@@ -58,7 +54,6 @@ impl OutputController {
             shared_state,
             dsp_ctx,
             loudness_state,
-            spectrum_tx,
             phase_response,
         }
     }
@@ -125,7 +120,6 @@ impl OutputController {
                 &self.shared_state,
                 &self.dsp_ctx,
                 &self.loudness_state,
-                &self.spectrum_tx,
                 self.shared_state.resample_quality(),
                 self.phase_response,
                 output_request,
@@ -163,7 +157,6 @@ impl OutputController {
             shared_state: &self.shared_state,
             dsp_ctx: &self.dsp_ctx,
             loudness_state: &self.loudness_state,
-            spectrum_tx: &self.spectrum_tx,
         };
         let actual_output = crate::player::settings_runtime::OutputSettingsRequest {
             device_id: if output_plan.requested_device_selected {

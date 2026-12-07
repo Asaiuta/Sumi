@@ -2,8 +2,8 @@ use super::encode_identity;
 use super::protocol::encode_stamp;
 use super::{READING_STATE, READY_STATE, VACANT_STAMP, WRITING_STATE};
 use loom::cell::UnsafeCell;
-use loom::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use loom::sync::Arc;
+use loom::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use loom::thread;
 use std::mem::MaybeUninit;
 

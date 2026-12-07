@@ -1197,9 +1197,11 @@ mod claim_tests {
             .streaming
             .windowed_session_rt
             .compare_and_swap(&expected, Some(Arc::clone(&pending)));
-        assert!(displaced
-            .as_ref()
-            .is_some_and(|rt| Arc::ptr_eq(rt, &active)));
+        assert!(
+            displaced
+                .as_ref()
+                .is_some_and(|rt| Arc::ptr_eq(rt, &active))
+        );
         drop(displaced);
 
         assert!(!shared.discard_gapless_swap());

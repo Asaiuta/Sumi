@@ -16,12 +16,18 @@ use sumi_application::{
 pub(super) struct Settings(pub AudioSettingsSnapshot);
 impl Configuration for Settings {
     type Change = Infallible;
-    const TOPIC: u16 = crate::updates::SETTINGS;
+    const TOPIC: u32 = crate::updates::SETTINGS;
     async fn load(app: &AppServices) -> Result<Self> {
         Ok(Self(app.settings().snapshot()?.result().await?))
     }
     async fn commit(&self, _: &AppServices, change: Infallible) -> Result<Self> {
         match change {}
+    }
+    fn apply(&mut self, change: &Infallible) {
+        match *change {}
+    }
+    fn same_field(left: &Infallible, _: &Infallible) -> bool {
+        match *left {}
     }
 }
 

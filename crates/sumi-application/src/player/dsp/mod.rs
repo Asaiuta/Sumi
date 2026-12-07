@@ -9,8 +9,8 @@ use crate::processor::{
     ProcessBuffers, ProcessError, ProcessProgress, StreamingProcessor,
 };
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
     Arc,
+    atomic::{AtomicBool, Ordering},
 };
 
 mod chain;
@@ -365,25 +365,24 @@ impl LockfreeDspContext {
                 transition.fast_poll_until =
                     Some(std::time::Instant::now() + std::time::Duration::from_millis(100));
             }
-            if let Err(error) = entry.advance_eq() {
-                if let Some(request) = transition.request_id.take() {
-                    runtime.acknowledge_eq(request, Err(error));
-                }
+            if let Err(error) = entry.advance_eq()
+                && let Some(request) = transition.request_id.take()
+            {
+                runtime.acknowledge_eq(request, Err(error));
             }
-            if let Some(PendingEq::Receipt { epoch }) = entry.pending_eq.as_ref() {
-                if entry.eq_gate.is_applied(*epoch) {
-                    entry.pending_eq = None;
-                }
+            if let Some(PendingEq::Receipt { epoch }) = entry.pending_eq.as_ref()
+                && entry.eq_gate.is_applied(*epoch)
+            {
+                entry.pending_eq = None;
             }
         }
-        if controls.is_empty()
+        if (controls.is_empty()
             || controls
                 .iter()
-                .any(|entry| entry.eq_gate.is_applied(transition.epoch))
+                .any(|entry| entry.eq_gate.is_applied(transition.epoch)))
+            && let Some(request) = transition.request_id.take()
         {
-            if let Some(request) = transition.request_id.take() {
-                runtime.acknowledge_eq(request, Ok(()));
-            }
+            runtime.acknowledge_eq(request, Ok(()));
         }
         // Paused/parked/finished chains may never reach another boundary. Keep
         // their pending state, but use the ordinary control-loop cadence once

@@ -10,14 +10,17 @@ use crate::decoder::StreamingDecoder;
 use crate::player::resample_stream;
 use crate::processor::{StreamingProcessor, StreamingResampler};
 
-use super::memory::{process_decoded_memory_ledger, DecodedMemoryOwner, DecodedMemoryReservation};
+use super::memory::{
+    DecodedMemoryLedger, DecodedMemoryOwner, DecodedMemoryReservation,
+    process_decoded_memory_ledger,
+};
 use super::pcm_window::{
-    geometry::PcmWindowGeometry, writer::PcmWindowWriter, PcmWindow, PcmWindowAccessError,
-    PcmWindowParts,
+    PcmWindow, PcmWindowAccessError, PcmWindowParts, geometry::PcmWindowGeometry,
+    writer::PcmWindowWriter,
 };
 use super::producer::{
-    PersistentProducerHandle, ProducerCommand, ProducerCommandKind, ProducerWorkerControl,
-    WindowPublishError, WindowSlotPublisher,
+    PersistentProducerHandle, ProducerCommand, ProducerCommandKind, ProducerSlot,
+    ProducerWorkerControl, WindowPublishError, WindowSlotPublisher,
 };
 use super::rt_view::{
     ProducerSnapshot, StreamingDecodeState, StreamingRtView, WindowIdentitySnapshot, WindowSeekKind,
@@ -105,28 +108,22 @@ impl PersistentStreamingSession {
         }
     }
 
-    pub(crate) fn start_local_with_capacity(
-        opened: OpenedSource,
-        capacity_bytes: usize,
-        config: LocalSessionConfig,
-    ) -> Result<Self, StreamingSessionError> {
-        Self::start_local_with_capacity_and_range(opened, capacity_bytes, config, None)
-    }
-
     pub(crate) fn start_local_with_capacity_and_range(
         opened: OpenedSource,
         capacity_bytes: usize,
         config: LocalSessionConfig,
         frame_range_ticks: Option<(u64, Option<u64>)>,
+        producer_slot: ProducerSlot,
     ) -> Result<Self, StreamingSessionError> {
         let OpenedSource {
             generation,
             source,
+            cancel,
             capabilities,
             identity,
             recovery,
         } = opened;
-        let mut builder = StreamingDecoder::probe_opened_source(source, None)
+        let mut builder = StreamingDecoder::probe_opened_source(source, Some(cancel.clone()))
             .map_err(|error| StreamingSessionError::Decoder(error.to_string()))?;
         if let Some((start_tick, end_tick)) = frame_range_ticks {
             let (start_frame, end_frame) = crate::cue_sheet::frame_range_for_audio(
@@ -157,7 +154,7 @@ impl PersistentStreamingSession {
         )
         .map_err(|error| StreamingSessionError::Reservation(error.to_string()))?;
         Self::start_local_from_builder(
-            generation,
+            (generation, producer_slot, cancel),
             capabilities,
             identity,
             recovery,
@@ -176,14 +173,19 @@ impl PersistentStreamingSession {
         let OpenedSource {
             generation,
             source,
+            cancel,
             capabilities,
             identity,
             recovery,
         } = opened;
-        let builder = StreamingDecoder::probe_opened_source(source, None)
+        let builder = StreamingDecoder::probe_opened_source(source, Some(cancel.clone()))
             .map_err(|error| StreamingSessionError::Decoder(error.to_string()))?;
         Self::start_local_from_builder(
-            generation,
+            (
+                generation,
+                super::producer::ProducerAdmission::default().try_acquire()?,
+                cancel,
+            ),
             capabilities,
             identity,
             recovery,
@@ -194,7 +196,7 @@ impl PersistentStreamingSession {
     }
 
     fn start_local_from_builder(
-        generation: u64,
+        (generation, producer_slot, cancel): (u64, ProducerSlot, crate::decoder::DecodeCancelToken),
         capabilities: StreamSourceCapabilities,
         identity: StreamSourceIdentity,
         recovery: StreamRecoveryPolicy,
@@ -236,7 +238,10 @@ impl PersistentStreamingSession {
                     .map_err(|error| StreamingSessionError::Decoder(error.to_string()))?,
             )
             .map_err(|error| StreamingSessionError::Reservation(error.to_string()))?;
-        let rt = Arc::new(StreamingRtView::new());
+        let rt = Arc::new(StreamingRtView::for_source(matches!(
+            identity,
+            StreamSourceIdentity::Local(_)
+        )));
         rt.install_window(Some(Arc::clone(&window)));
         rt.publish_identity(WindowIdentitySnapshot {
             generation,
@@ -250,42 +255,47 @@ impl PersistentStreamingSession {
         });
 
         let worker_rt = Arc::clone(&rt);
-        let producer = PersistentProducerHandle::spawn(generation, move |mut control| {
-            worker_rt.record_worker_spawned();
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                run_worker(
-                    crate::player::streaming::session::ProducerInput {
-                        builder,
-                        decoder_reservation,
-                        writer,
-                        config,
-                        output_sample_rate,
-                        startup_frames: capabilities.startup_frames,
-                    },
-                    &worker_rt,
-                    &mut control,
-                )
-            }));
-            let failed = match outcome {
-                Ok(Ok(())) => false,
-                Ok(Err(error)) => {
-                    log::error!("streaming producer {generation} failed: {error}");
-                    true
+        let producer = PersistentProducerHandle::spawn(
+            generation,
+            producer_slot,
+            cancel,
+            move |mut control| {
+                worker_rt.record_worker_spawned();
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_worker(
+                        crate::player::streaming::session::ProducerInput {
+                            builder,
+                            decoder_reservation,
+                            writer,
+                            config,
+                            output_sample_rate,
+                            startup_frames: capabilities.startup_frames,
+                        },
+                        &worker_rt,
+                        &mut control,
+                    )
+                }));
+                let failed = match outcome {
+                    Ok(Ok(())) => false,
+                    Ok(Err(error)) => {
+                        log::error!("streaming producer {generation} failed: {error}");
+                        true
+                    }
+                    Err(_) => {
+                        log::error!("streaming producer {generation} panicked");
+                        true
+                    }
+                };
+                if failed && !control.is_cancelled() {
+                    let previous = worker_rt.producer();
+                    worker_rt.publish_producer(ProducerSnapshot {
+                        decode_state: StreamingDecodeState::Failed,
+                        ..previous
+                    });
                 }
-                Err(_) => {
-                    log::error!("streaming producer {generation} panicked");
-                    true
-                }
-            };
-            if failed && !control.is_cancelled() {
-                let previous = worker_rt.producer();
-                worker_rt.publish_producer(ProducerSnapshot {
-                    decode_state: StreamingDecodeState::Failed,
-                    ..previous
-                });
-            }
-            worker_rt.record_worker_exited(control.is_cancelled(), failed);
-        })?;
+                worker_rt.record_worker_exited(control.is_cancelled(), failed);
+            },
+        )?;
 
         Ok(Self {
             rt,
@@ -335,6 +345,38 @@ fn session_window_geometry(
         .map_err(|error| StreamingSessionError::Reservation(error.to_string()))
 }
 
+#[derive(Default)]
+struct ResampleScratch {
+    samples: Box<[f64]>,
+    _reservation: Option<DecodedMemoryReservation>,
+}
+
+impl ResampleScratch {
+    fn ensure(
+        &mut self,
+        samples: usize,
+        ledger: &Arc<DecodedMemoryLedger>,
+    ) -> Result<(), WorkerError> {
+        if self.samples.len() >= samples {
+            return Ok(());
+        }
+        let bytes = samples
+            .checked_mul(std::mem::size_of::<f64>())
+            .ok_or_else(|| WorkerError::Reservation("Resample scratch size overflow".into()))?;
+        // No samples survive between calls. Release the old PCM arena before
+        // reserving the new one, so a resize needs only the new capacity.
+        *self = Self::default();
+        let reservation = ledger
+            .try_reserve(DecodedMemoryOwner::ProducerScratch, bytes)
+            .map_err(|error| WorkerError::Reservation(error.to_string()))?;
+        *self = Self {
+            samples: vec![0.0; samples].into_boxed_slice(),
+            _reservation: Some(reservation),
+        };
+        Ok(())
+    }
+}
+
 struct ProducerInput {
     builder: audio_engine_core::decoder::StreamingDecoderBuilder,
     decoder_reservation: DecodedMemoryReservation,
@@ -380,12 +422,13 @@ fn run_worker(
         (None, None)
     };
     let _reservations = (decoder_reservation, resampler_reservation);
-    // Producer-thread scratch for the streaming resampler contract. Allocated
-    // once here (never on the callback thread) and grown to the per-call output
-    // bound before each resample so steady-state publication does not allocate.
-    let mut resample_scratch: Vec<f64> = Vec::new();
+    let ledger = process_decoded_memory_ledger();
+    let mut resample_scratch = ResampleScratch::default();
     if resampler.is_some() {
-        resample_scratch.resize(RESAMPLE_SCRATCH_FRAMES * channels.max(1), 0.0);
+        let samples = RESAMPLE_SCRATCH_FRAMES
+            .checked_mul(channels)
+            .ok_or_else(|| WorkerError::Reservation("Resample scratch size overflow".into()))?;
+        resample_scratch.ensure(samples, ledger)?;
     }
     let mut epoch = config.epoch;
     let mut origin_frame = config.origin_frame;
@@ -401,46 +444,46 @@ fn run_worker(
             return Ok(());
         }
         let mut handled_command = false;
-        if let Some(command) = pending_command.take().or_else(|| control.take_latest()) {
-            if command.kind == ProducerCommandKind::SourceSeek {
-                if command.generation != rt.identity().generation {
-                    log::warn!(
-                        "windowed src-seek: drop gen {} vs identity {}",
-                        command.generation,
-                        rt.identity().generation
-                    );
-                } else {
-                    apply_source_seek(
-                        command,
-                        SourceSeekState {
-                            decoder: &mut decoder,
-                            resampler: resampler.as_mut(),
-                            publisher: &mut publisher,
-                            input_rate,
-                            output_rate: output_sample_rate,
-                            epoch: &mut epoch,
-                            origin_frame: &mut origin_frame,
-                            discard_output_frames: &mut discard_output_frames,
-                            activation_target: &mut activation_target,
-                            rt,
-                        },
-                        control,
-                    )?;
-                    if control.is_cancelled() {
-                        return Ok(());
-                    }
-                    log::debug!(
-                        "windowed src-seek: applied serial={} target={} epoch={}",
-                        command.serial,
-                        command.target_frame,
-                        epoch
-                    );
-                    control.publish_source_seek_applied(command.serial);
-                    rt.record_source_seek_applied();
-                    park = MIN_BACKPRESSURE_PARK;
-                    at_eof = false;
-                    handled_command = true;
+        if let Some(command) = pending_command.take().or_else(|| control.take_latest())
+            && command.kind == ProducerCommandKind::SourceSeek
+        {
+            if command.generation != rt.identity().generation {
+                log::warn!(
+                    "windowed src-seek: drop gen {} vs identity {}",
+                    command.generation,
+                    rt.identity().generation
+                );
+            } else {
+                apply_source_seek(
+                    command,
+                    SourceSeekState {
+                        decoder: &mut decoder,
+                        resampler: resampler.as_mut(),
+                        publisher: &mut publisher,
+                        input_rate,
+                        output_rate: output_sample_rate,
+                        epoch: &mut epoch,
+                        origin_frame: &mut origin_frame,
+                        discard_output_frames: &mut discard_output_frames,
+                        activation_target: &mut activation_target,
+                        rt,
+                    },
+                    control,
+                )?;
+                if control.is_cancelled() {
+                    return Ok(());
                 }
+                log::debug!(
+                    "windowed src-seek: applied serial={} target={} epoch={}",
+                    command.serial,
+                    command.target_frame,
+                    epoch
+                );
+                control.publish_source_seek_applied(command.serial);
+                rt.record_source_seek_applied();
+                park = MIN_BACKPRESSURE_PARK;
+                at_eof = false;
+                handled_command = true;
             }
         }
         if at_eof && !handled_command {
@@ -453,20 +496,31 @@ fn run_worker(
             .map_err(|error| WorkerError::Decoder(error.to_string()))?
         else {
             if let Some(resampler) = resampler.as_mut() {
-                let (drained, _finished) =
-                    resample_stream::drain_into(resampler, &mut resample_scratch, channels)
-                        .map_err(|error| WorkerError::Resampler(error.to_string()))?;
-                if let Some(command) = append_all(
-                    &mut publisher,
-                    &resample_scratch[..drained],
-                    rt,
-                    control,
-                    origin_frame,
-                    startup_frames,
-                    &mut park,
-                )? {
-                    pending_command = Some(command);
-                    continue 'worker;
+                loop {
+                    let (drained, finished) = resample_stream::drain_into(
+                        resampler,
+                        &mut resample_scratch.samples,
+                        channels,
+                    )
+                    .map_err(|error| WorkerError::Resampler(error.to_string()))?;
+                    if let Some(command) = append_all(
+                        &mut publisher,
+                        &resample_scratch.samples[..drained],
+                        rt,
+                        control,
+                        origin_frame,
+                        startup_frames,
+                        &mut park,
+                    )? {
+                        pending_command = Some(command);
+                        continue 'worker;
+                    }
+                    if control.is_cancelled() {
+                        return Ok(());
+                    }
+                    if finished {
+                        break;
+                    }
                 }
             }
             let progress = publisher.finish_partial().map_err(window_error)?;
@@ -507,17 +561,15 @@ fn run_worker(
             let required =
                 resample_stream::max_output_samples_for_input(resampler, input_frames, channels)
                     .map_err(WorkerError::Resampler)?;
-            if resample_scratch.len() < required {
-                resample_scratch.resize(required, 0.0);
-            }
+            resample_scratch.ensure(required, ledger)?;
             let produced = resample_stream::resample_into(
                 resampler,
                 decoded,
-                &mut resample_scratch[..required],
+                &mut resample_scratch.samples[..required],
                 channels,
             )
             .map_err(|error| WorkerError::Resampler(error.to_string()))?;
-            &resample_scratch[..produced]
+            &resample_scratch.samples[..produced]
         } else {
             decoded
         };
@@ -737,18 +789,16 @@ fn update_reclaim_boundary(
         let applied_serial = rt.applied_seek().map_or(0, |applied| applied.serial);
         if request.kind == super::rt_view::WindowSeekKind::Backward
             && request.serial > applied_serial
-        {
-            if let Ok(target_sequence) =
+            && let Ok(target_sequence) =
                 geometry.sequence_for_frame(origin_frame, request.target_frame)
-            {
-                reclaim_before = reclaim_before.min(target_sequence);
-            }
+        {
+            reclaim_before = reclaim_before.min(target_sequence);
         }
     }
-    if let Some(floor) = rt.retention_floor() {
-        if let Ok(sequence) = geometry.sequence_for_frame(origin_frame, floor) {
-            reclaim_before = reclaim_before.min(sequence);
-        }
+    if let Some(floor) = rt.retention_floor()
+        && let Ok(sequence) = geometry.sequence_for_frame(origin_frame, floor)
+    {
+        reclaim_before = reclaim_before.min(sequence);
     }
     publisher.set_reclaim_before_sequence(reclaim_before);
     let previous = rt.producer();
@@ -1059,15 +1109,22 @@ mod tests {
         let mut reader = parts.reader;
         let claim = reader.try_claim_frame(1, 0).unwrap();
         let (sent, received) = std::sync::mpsc::channel();
-        let producer = PersistentProducerHandle::spawn(1, move |control| {
-            sent.send(reset_window_after_readers(
-                &mut publisher,
-                2,
-                10_000,
-                &control,
-            ))
-            .unwrap();
-        })
+        let producer = PersistentProducerHandle::spawn(
+            1,
+            super::super::producer::ProducerAdmission::default()
+                .try_acquire()
+                .unwrap(),
+            DecodeCancelToken::new(),
+            move |control| {
+                sent.send(reset_window_after_readers(
+                    &mut publisher,
+                    2,
+                    10_000,
+                    &control,
+                ))
+                .unwrap();
+            },
+        )
         .unwrap();
         assert!(received.recv_timeout(Duration::from_millis(20)).is_err());
         claim.release();
@@ -1313,10 +1370,12 @@ mod tests {
                 &mut autoplay_pending,
             )
         );
-        assert!(shared
-            .loading
-            .is_loading
-            .load(std::sync::atomic::Ordering::Acquire));
+        assert!(
+            shared
+                .loading
+                .is_loading
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
 
         session.rt.publish_producer(ProducerSnapshot {
             retained_start_frame: 17,
@@ -1331,10 +1390,12 @@ mod tests {
                 &mut autoplay_pending,
             )
         );
-        assert!(!shared
-            .loading
-            .is_loading
-            .load(std::sync::atomic::Ordering::Acquire));
+        assert!(
+            !shared
+                .loading
+                .is_loading
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
         assert!(!autoplay_pending);
         assert!(
             !crate::player::audio_thread::sessions::apply_streaming_session_state(
@@ -1358,14 +1419,18 @@ mod tests {
                 &mut autoplay_pending,
             )
         );
-        assert!(shared
-            .streaming
-            .streaming_decode_finished
-            .load(std::sync::atomic::Ordering::Acquire));
-        assert!(shared
-            .streaming
-            .streaming_active
-            .load(std::sync::atomic::Ordering::Acquire));
+        assert!(
+            shared
+                .streaming
+                .streaming_decode_finished
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        assert!(
+            shared
+                .streaming
+                .streaming_active
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
 
         shared
             .loading
@@ -1388,10 +1453,12 @@ mod tests {
                 &mut autoplay_pending,
             )
         );
-        assert!(!shared
-            .loading
-            .is_loading
-            .load(std::sync::atomic::Ordering::Acquire));
+        assert!(
+            !shared
+                .loading
+                .is_loading
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
         assert_eq!(
             shared.state.load(),
             crate::player::state::PlayerState::Stopped
@@ -1440,6 +1507,27 @@ mod tests {
                 [DecodedMemoryOwner::ProducerScratch as usize],
             baseline
         );
+    }
+
+    #[test]
+    fn resample_scratch_replaces_reserved_capacity_and_rejects_over_budget_growth() {
+        let ledger = Arc::new(DecodedMemoryLedger::new(128));
+        let mut scratch = ResampleScratch::default();
+        scratch.ensure(8, &ledger).unwrap();
+        assert_eq!(ledger.snapshot().reserved_bytes, 64);
+        scratch.samples[0] = 0.25;
+        scratch.ensure(4, &ledger).unwrap();
+        assert_eq!(scratch.samples[0], 0.25);
+        scratch.ensure(16, &ledger).unwrap();
+        assert_eq!(ledger.snapshot().reserved_bytes, 128);
+        assert_eq!(scratch.samples.len(), 16);
+        assert!(scratch.ensure(17, &ledger).is_err());
+        assert!(scratch.samples.is_empty());
+        assert_eq!(ledger.snapshot().reserved_bytes, 0);
+        assert_eq!(ledger.snapshot().peak_reserved_bytes, 128);
+        scratch.ensure(8, &ledger).unwrap();
+        drop(scratch);
+        assert_eq!(ledger.snapshot().reserved_bytes, 0);
     }
 
     #[test]
@@ -1681,7 +1769,7 @@ mod tests {
     #[test]
     fn streaming_install_applies_cached_loudness_instead_of_flat_gain() {
         use crate::config::{EngineSettings, NormalizationMode};
-        use crate::player::{state::AudioCommand, state::CachedLoudness, AudioPlayer};
+        use crate::player::{AudioPlayer, state::AudioCommand, state::CachedLoudness};
         use std::sync::atomic::Ordering;
 
         let _guard = session_test_guard();
@@ -1750,7 +1838,7 @@ mod tests {
 
     #[test]
     fn streaming_install_cannot_publish_into_a_newer_load() {
-        use crate::player::{state::AudioCommand, state::PublishPoint, AudioPlayer};
+        use crate::player::{AudioPlayer, state::AudioCommand, state::PublishPoint};
         use std::sync::atomic::Ordering;
 
         let _guard = session_test_guard();
@@ -1819,7 +1907,7 @@ mod tests {
 
     #[test]
     fn failed_load_cannot_publish_its_error_into_a_newer_load() {
-        use crate::player::{state::PublishPoint, workers::Kind, AudioPlayer};
+        use crate::player::{AudioPlayer, state::PublishPoint, workers::Kind};
         use std::sync::atomic::Ordering;
 
         let _guard = session_test_guard();

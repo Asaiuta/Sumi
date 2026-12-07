@@ -1,4 +1,5 @@
 use super::*;
+use crate::player::streaming::rt_view::StreamingDecodeState;
 
 #[test]
 fn radio_preload_gate_stays_quiet_until_normal_queue_playback_resumes() {
@@ -44,7 +45,7 @@ fn failed_preload_suppresses_retries_only_for_its_load_generation() {
 
 #[test]
 fn v_gapless_swap_consumes_pending_rt_and_resets_position() {
-    use crate::player::streaming::pcm_window::{geometry::PcmWindowGeometry, PcmWindow};
+    use crate::player::streaming::pcm_window::{PcmWindow, geometry::PcmWindowGeometry};
     use crate::player::streaming::rt_view::{
         ProducerSnapshot, StreamingDecodeState, WindowIdentitySnapshot,
     };
@@ -165,10 +166,12 @@ fn v_gapless_swap_consumes_pending_rt_and_resets_position() {
     });
     assert_eq!(written, 8);
     assert!(swap_frame.iter().all(|s| (*s - 0.25).abs() < 0.000_1));
-    assert!(shared
-        .preload
-        .streaming_swap_requested
-        .load(Ordering::Acquire));
+    assert!(
+        shared
+            .preload
+            .streaming_swap_requested
+            .load(Ordering::Acquire)
+    );
     assert!(!shared.pending_preload_is_installed());
     assert!(shared.preload.windowed_pending_rt.load_full().is_none());
     assert!(
@@ -233,62 +236,43 @@ fn v_gapless_swap_consumes_pending_rt_and_resets_position() {
     assert!(shared.streaming.streaming_active.load(Ordering::Acquire));
 }
 
-#[test]
-fn manual_promote_swaps_mid_track_and_consumes_the_request() {
-    use crate::player::streaming::pcm_window::{geometry::PcmWindowGeometry, PcmWindow};
-    use crate::player::streaming::rt_view::{
-        ProducerSnapshot, StreamingDecodeState, WindowIdentitySnapshot,
-    };
+struct ManualPromotionFixture {
+    shared: SharedState,
+    pending: Arc<StreamingRtView>,
+    active_end: u64,
+}
+
+fn arm_manual_promotion(active_decode_state: StreamingDecodeState) -> ManualPromotionFixture {
+    use crate::player::streaming::pcm_window::{PcmWindow, geometry::PcmWindowGeometry};
+    use crate::player::streaming::rt_view::{ProducerSnapshot, WindowIdentitySnapshot};
 
     let geometry = PcmWindowGeometry::for_slot_count(2, 2).expect("geometry");
+    let active_end = geometry.slot_frames() as u64;
+    let ready_window = |sample, decode_state| {
+        let parts =
+            PcmWindow::create(geometry, 1, 0, DecodedMemoryOwner::ActiveWindow).expect("window");
+        let mut writer = parts.writer;
+        let mut slot = writer.try_claim_owned(1, 0, 0).expect("claim");
+        slot.append_interleaved(&vec![sample; geometry.slot_samples()])
+            .expect("append");
+        slot.publish().expect("publish");
+        let rt = Arc::new(StreamingRtView::new());
+        rt.install_window(Some(parts.window));
+        rt.publish_identity(WindowIdentitySnapshot {
+            generation: 1,
+            epoch: 1,
+            active: true,
+        });
+        rt.publish_producer(ProducerSnapshot {
+            retained_start_frame: 0,
+            produced_end_frame: active_end,
+            decode_state,
+        });
+        rt
+    };
 
-    // Active session is NOT at EOF: this is the case a manual next hits.
-    let active_parts =
-        PcmWindow::create(geometry, 1, 0, DecodedMemoryOwner::ActiveWindow).expect("active window");
-    let mut active_writer = active_parts.writer;
-    let mut active_slot = active_writer
-        .try_claim_owned(1, 0, 0)
-        .expect("active claim");
-    active_slot
-        .append_interleaved(&vec![0.5; geometry.slot_samples()])
-        .expect("append");
-    active_slot.publish().expect("publish");
-    let active_rt = Arc::new(StreamingRtView::new());
-    active_rt.install_window(Some(active_parts.window));
-    active_rt.publish_identity(WindowIdentitySnapshot {
-        generation: 1,
-        epoch: 1,
-        active: true,
-    });
-    active_rt.publish_producer(ProducerSnapshot {
-        retained_start_frame: 0,
-        produced_end_frame: geometry.slot_frames() as u64,
-        // Still decoding: no natural boundary is available.
-        decode_state: StreamingDecodeState::Ready,
-    });
-
-    let pending_parts = PcmWindow::create(geometry, 1, 0, DecodedMemoryOwner::ActiveWindow)
-        .expect("pending window");
-    let mut pending_writer = pending_parts.writer;
-    let mut pending_slot = pending_writer
-        .try_claim_owned(1, 0, 0)
-        .expect("pending claim");
-    pending_slot
-        .append_interleaved(&vec![0.25; geometry.slot_samples()])
-        .expect("pending append");
-    pending_slot.publish().expect("pending publish");
-    let pending_rt = Arc::new(StreamingRtView::new());
-    pending_rt.install_window(Some(pending_parts.window));
-    pending_rt.publish_identity(WindowIdentitySnapshot {
-        generation: 1,
-        epoch: 1,
-        active: true,
-    });
-    pending_rt.publish_producer(ProducerSnapshot {
-        retained_start_frame: 0,
-        produced_end_frame: geometry.slot_frames() as u64,
-        decode_state: StreamingDecodeState::Ready,
-    });
+    let active_rt = ready_window(0.5, active_decode_state);
+    let pending_rt = ready_window(0.25, StreamingDecodeState::Ready);
 
     let shared = SharedState::new();
     shared.loading.load_generation.store(1, Ordering::Release);
@@ -308,7 +292,7 @@ fn manual_promote_swaps_mid_track_and_consumes_the_request() {
         .streaming
         .windowed_streaming_enabled
         .store(true, Ordering::Release);
-    shared.publish_windowed_session_rt(Some(Arc::clone(&active_rt)));
+    shared.publish_windowed_session_rt(Some(active_rt));
     shared
         .preload
         .windowed_pending_rt
@@ -325,7 +309,18 @@ fn manual_promote_swaps_mid_track_and_consumes_the_request() {
     shared.total_frames.store(9_000, Ordering::Release);
     shared.state.store(PlayerState::Playing);
     assert!(shared.arm_manual_promote(preload_token));
+    ManualPromotionFixture {
+        shared,
+        pending: pending_rt,
+        active_end,
+    }
+}
 
+#[test]
+fn manual_promote_swaps_mid_track_and_consumes_the_request() {
+    let ManualPromotionFixture {
+        shared, pending, ..
+    } = arm_manual_promotion(StreamingDecodeState::Ready);
     let mut scratch = CallbackScratch::new(2);
     let mut chain = DspChain::with_capacity(0, 44_100).expect("dsp chain");
     let loudness = Arc::new(AtomicLoudnessState::default());
@@ -368,13 +363,15 @@ fn manual_promote_swaps_mid_track_and_consumes_the_request() {
             .load_full()
             .as_ref()
             .unwrap(),
-        &pending_rt
+        &pending
     ));
     assert_eq!(shared.total_frames.load(Ordering::Acquire), 4_000);
-    assert!(shared
-        .preload
-        .streaming_swap_requested
-        .load(Ordering::Acquire));
+    assert!(
+        shared
+            .preload
+            .streaming_swap_requested
+            .load(Ordering::Acquire)
+    );
 
     // A later callback must not swap a second time: there is nothing pending.
     shared
@@ -398,13 +395,71 @@ fn manual_promote_swaps_mid_track_and_consumes_the_request() {
             streaming: true,
         },
     );
-    assert!(next_frame
-        .iter()
-        .all(|sample| (*sample - 0.25).abs() < 0.000_1));
+    assert!(
+        next_frame
+            .iter()
+            .all(|sample| (*sample - 0.25).abs() < 0.000_1)
+    );
     assert_eq!(
         shared.preload_claim_snapshot().1,
         crate::player::PreloadClaimPhase::SwappedManual
     );
+}
+
+#[test]
+fn manual_promotion_at_eof_waits_for_the_output_fade() {
+    const SAMPLE_RATE: u32 = 44_100;
+    const FADE_MS: u32 = 50;
+    const CHANNELS: usize = 2;
+    const BLOCK_FRAMES: usize = 256;
+    let ManualPromotionFixture {
+        shared, active_end, ..
+    } = arm_manual_promotion(StreamingDecodeState::EndOfStream);
+    shared.total_frames.store(active_end, Ordering::Release);
+    shared
+        .sample_rate
+        .store(u64::from(SAMPLE_RATE), Ordering::Release);
+    shared.channels.store(CHANNELS as u64, Ordering::Release);
+    shared
+        .playback_clock
+        .callback
+        .position_frames
+        .store(active_end - 1, Ordering::Release);
+    shared.fade.configure(true, FADE_MS);
+
+    let mut scratch = CallbackScratch::new(CHANNELS);
+    let mut chain = DspChain::with_capacity(0, SAMPLE_RATE).unwrap();
+    let loudness = Arc::new(AtomicLoudnessState::default());
+    let mut output = [0.0; BLOCK_FRAMES * CHANNELS];
+    let mut render_block = || {
+        super::super::audio_callback_lockfree(
+            &mut output,
+            crate::player::CallbackContext {
+                shared: &shared,
+                dsp_chain: &mut chain,
+                final_noise_shaper: None,
+                loudness_state: &loudness,
+                channels: CHANNELS,
+                resampler: &mut None,
+                scratch: &mut scratch,
+            },
+        );
+    };
+    let fade_frames = (SAMPLE_RATE as usize * FADE_MS as usize).div_ceil(1000);
+    for _ in 0..fade_frames.div_ceil(BLOCK_FRAMES) {
+        assert_no_alloc::assert_no_alloc(&mut render_block);
+        assert_eq!(shared.state.load(), PlayerState::Playing);
+        assert!(shared.manual_promotion_pending());
+        assert_eq!(shared.events.playback_end_count.load(Ordering::Acquire), 0);
+    }
+    assert!(!shared.fade.has_pending_fade_out());
+    assert_no_alloc::assert_no_alloc(render_block);
+    assert_eq!(
+        shared.preload_claim_snapshot().1,
+        crate::player::PreloadClaimPhase::SwappedManual
+    );
+    assert_eq!(shared.state.load(), PlayerState::Playing);
+    assert_eq!(shared.events.playback_end_count.load(Ordering::Acquire), 0);
 }
 
 #[test]
@@ -455,7 +510,7 @@ fn manual_promote_without_a_pending_slot_reports_abandoned() {
 
 #[test]
 fn v_gapless_swap_ignores_stale_pending_generation() {
-    use crate::player::streaming::pcm_window::{geometry::PcmWindowGeometry, PcmWindow};
+    use crate::player::streaming::pcm_window::{PcmWindow, geometry::PcmWindowGeometry};
     use crate::player::streaming::rt_view::{
         ProducerSnapshot, StreamingDecodeState, WindowIdentitySnapshot,
     };
@@ -565,10 +620,12 @@ fn v_gapless_swap_ignores_stale_pending_generation() {
     assert_eq!(written, 0); // EOF path: no frames rendered
     assert_eq!(output, [0.0; 8]);
     // Stale pending stays owned until the control thread reaps it.
-    assert!(!shared
-        .preload
-        .streaming_swap_requested
-        .load(Ordering::Acquire));
+    assert!(
+        !shared
+            .preload
+            .streaming_swap_requested
+            .load(Ordering::Acquire)
+    );
     assert!(shared.preload.windowed_pending_rt.load_full().is_some());
     assert_eq!(
         shared
@@ -618,9 +675,10 @@ fn obsolete_gapless_promotion_preserves_new_active_track() {
     shared.state.store(PlayerState::Playing);
     shared.total_frames.store(9000, Ordering::Release);
     let mut scratch = CallbackScratch::new(2);
-    let transition = scratch
-        .gapless
-        .activate(&shared, &mut scratch.source, &old, None);
+    let transition =
+        scratch
+            .gapless
+            .activate(&shared, &mut scratch.source, &old, Promotion::Natural);
     assert_eq!(transition, GaplessTransition::Obsolete);
     assert!(Arc::ptr_eq(
         shared
@@ -638,10 +696,12 @@ fn obsolete_gapless_promotion_preserves_new_active_track() {
         shared.events.event_flags.load(Ordering::Acquire) & EVENT_TRACK_EOF,
         0
     );
-    assert!(!shared
-        .preload
-        .streaming_swap_requested
-        .load(Ordering::Acquire));
+    assert!(
+        !shared
+            .preload
+            .streaming_swap_requested
+            .load(Ordering::Acquire)
+    );
 }
 
 #[test]
@@ -679,7 +739,7 @@ fn stale_windowed_preload_failure_does_not_suppress_or_requeue_new_successor() {
         &shared,
         &mut scratch.source,
         &Arc::new(StreamingRtView::new()),
-        None,
+        Promotion::Natural,
     );
 
     assert_eq!(transition, GaplessTransition::Unavailable);
@@ -704,7 +764,7 @@ fn stale_windowed_preload_failure_does_not_suppress_or_requeue_new_successor() {
 #[test]
 fn gapless_boundary_preserves_a_later_user_seek() {
     let shared = SharedState::new();
-    let boundary = shared.begin_gapless_track(|| shared.request_seek_to_frame(123));
+    let boundary = shared.begin_gapless_track(0, || shared.request_seek_to_frame(123));
     assert!(!publish_callback_position(&shared, 4, boundary));
     assert_eq!(shared.position_frames(), 123);
     let (user, consumed) = shared.playback_clock.consume_pending_seek();
@@ -759,7 +819,7 @@ fn windowed_gapless_keeps_tail_and_head_in_same_shaped_callback() {
     params.set_enabled(true);
     params.set_bits(16);
     let mut shaper = FinalNoiseShaper::new(2, 44100, params).unwrap();
-    let (tx, _) = crossbeam::channel::bounded(4);
+
     let mut scratch = CallbackScratch::new(2);
     scratch.output.prepare(8, OutputPath::ShaperOnly);
     let mut output = [0.; 8];
@@ -771,7 +831,6 @@ fn windowed_gapless_keeps_tail_and_head_in_same_shaped_callback() {
                 dsp_chain: &mut chain,
                 final_noise_shaper: Some(&mut shaper),
                 loudness_state: &loudness,
-                spectrum_tx: &tx,
                 channels: 2,
                 resampler: &mut None,
                 scratch: &mut scratch,
@@ -779,9 +838,11 @@ fn windowed_gapless_keeps_tail_and_head_in_same_shaped_callback() {
         )
     });
     assert!(output[..4].iter().all(|value| (*value - 0.5).abs() < 0.001));
-    assert!(output[4..]
-        .iter()
-        .all(|value| (*value - 0.25).abs() < 0.001));
+    assert!(
+        output[4..]
+            .iter()
+            .all(|value| (*value - 0.25).abs() < 0.001)
+    );
     assert_eq!(shared.position_frames(), 2);
     assert!(!shared.preload.dsp_reset_pending.load(Ordering::Acquire));
 }

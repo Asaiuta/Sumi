@@ -92,6 +92,7 @@ impl PlayerView {
                     16.,
                     ink,
                 )
+                .ghost(ink)
                 .map_icon(|icon| {
                     if icon == Icon::HeartFilled {
                         Icon::AmStarFilled

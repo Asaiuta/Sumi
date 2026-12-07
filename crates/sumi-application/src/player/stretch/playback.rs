@@ -8,8 +8,8 @@ use crate::player::state::SharedState;
 use crossbeam::queue::ArrayQueue;
 use parking_lot::Mutex;
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Weak,
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 // Cold -12-semitone kernels can exceed 250 ms on this backend. Keep startup
@@ -231,21 +231,21 @@ impl RequestSource for Resolver {
         let shared = self.shared.upgrade()?;
         // AB retention already excludes queue preloading. Reuse the second lane
         // to warm A before the control-side loop submits its ordinary seek.
-        if let Some(rt) = shared.streaming.windowed_session_rt.load_full() {
-            if let Some(origin) = rt.retention_floor() {
-                let mut key = Key::capture(&shared);
-                key.window_seek = key.window_seek.wrapping_add(1);
-                self.retained_return = Some((key, origin));
-                let controls = shared.stretch.desired();
-                return Some(Request::Replace {
-                    epoch: self.resolved_epoch,
-                    identity: key.delivery(pack(controls)),
-                    controls,
-                    origin,
-                    source: Arc::new(WindowSource::capture(rt)?),
-                    fade_in: false,
-                });
-            }
+        if let Some(rt) = shared.streaming.windowed_session_rt.load_full()
+            && let Some(origin) = rt.retention_floor()
+        {
+            let mut key = Key::capture(&shared);
+            key.window_seek = key.window_seek.wrapping_add(1);
+            self.retained_return = Some((key, origin));
+            let controls = shared.stretch.desired();
+            return Some(Request::Replace {
+                epoch: self.resolved_epoch,
+                identity: key.delivery(pack(controls)),
+                controls,
+                origin,
+                source: Arc::new(WindowSource::capture(rt)?),
+                fade_in: false,
+            });
         }
         self.retained_return = None;
         let pending = shared.preload.windowed_pending_rt.load_full()?;
@@ -286,21 +286,21 @@ impl RequestSource for Resolver {
             return false;
         };
         let active = Key::capture(&shared);
-        if let Some((prepared, origin)) = self.retained_return {
-            if prepared.delivery(identity.parameter_revision) == identity {
-                return active.pointer == prepared.pointer
-                    && active.generation == prepared.generation
-                    && active.epoch == prepared.epoch
-                    && active.seek == prepared.seek
-                    && (active.window_seek == prepared.window_seek
-                        || active.window_seek.wrapping_add(1) == prepared.window_seek)
-                    && shared
-                        .streaming
-                        .windowed_session_rt
-                        .load()
-                        .as_ref()
-                        .is_some_and(|rt| rt.retention_floor() == Some(origin));
-            }
+        if let Some((prepared, origin)) = self.retained_return
+            && prepared.delivery(identity.parameter_revision) == identity
+        {
+            return active.pointer == prepared.pointer
+                && active.generation == prepared.generation
+                && active.epoch == prepared.epoch
+                && active.seek == prepared.seek
+                && (active.window_seek == prepared.window_seek
+                    || active.window_seek.wrapping_add(1) == prepared.window_seek)
+                && shared
+                    .streaming
+                    .windowed_session_rt
+                    .load()
+                    .as_ref()
+                    .is_some_and(|rt| rt.retention_floor() == Some(origin));
         }
         if active.pointer as u64 == identity.track_identity {
             return true;
@@ -522,16 +522,16 @@ impl Playback {
                 self.replace(boundary, true, false);
             }
         }
-        if let Some(boundary) = self.boundary {
-            if position >= boundary {
-                if self.port.ready(self.epoch) {
-                    self.active = true;
-                    self.boundary = None;
-                } else {
-                    let next = position + u64::from(self.rate) * ENTRY_PREROLL_MS / 1000;
-                    self.boundary = Some(next);
-                    self.replace(next, true, false);
-                }
+        if let Some(boundary) = self.boundary
+            && position >= boundary
+        {
+            if self.port.ready(self.epoch) {
+                self.active = true;
+                self.boundary = None;
+            } else {
+                let next = position + u64::from(self.rate) * ENTRY_PREROLL_MS / 1000;
+                self.boundary = Some(next);
+                self.replace(next, true, false);
             }
         }
         if self.port.failed(self.epoch) && !self.controls.bypass() {

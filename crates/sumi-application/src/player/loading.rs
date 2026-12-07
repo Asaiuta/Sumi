@@ -2,8 +2,8 @@
 
 use crate::loudness_db::LoudnessDatabase;
 
-use super::state::CachedLoudness;
 use super::MediaSourceAccess;
+use super::state::CachedLoudness;
 
 pub(super) fn cached_loudness_from_db(
     db: Option<&LoudnessDatabase>,

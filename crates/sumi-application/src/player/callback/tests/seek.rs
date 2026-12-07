@@ -166,7 +166,7 @@ fn callback_renders_from_seek_slot_target_after_request() {
     let mut chain = DspChain::new(TEST_SAMPLE_RATE).expect("dsp chain");
     let loudness = Arc::new(AtomicLoudnessState::default());
     loudness.set_enabled(false);
-    let (tx, _rx) = crossbeam::channel::bounded(16);
+
     let mut resampler: Option<StreamingResampler> = None;
     let mut scratch = CallbackScratch::new(TEST_CHANNELS);
     let out_frames = 256;
@@ -179,7 +179,6 @@ fn callback_renders_from_seek_slot_target_after_request() {
             dsp_chain: &mut chain,
             final_noise_shaper: None,
             loudness_state: &loudness,
-            spectrum_tx: &tx,
             channels: TEST_CHANNELS,
             resampler: &mut resampler,
             scratch: &mut scratch,
@@ -206,7 +205,6 @@ fn callback_renders_from_seek_slot_target_after_request() {
                     dsp_chain: &mut chain,
                     final_noise_shaper: None,
                     loudness_state: &loudness,
-                    spectrum_tx: &tx,
                     channels: TEST_CHANNELS,
                     resampler: &mut resampler,
                     scratch: &mut scratch,
@@ -295,7 +293,7 @@ fn seek_slot_stress_interleaved_requests_converge_to_last_target() {
 
 #[test]
 fn replacement_session_accepts_reused_seek_serial_on_warm_callback() {
-    use crate::player::streaming::pcm_window::{geometry::PcmWindowGeometry, PcmWindow};
+    use crate::player::streaming::pcm_window::{PcmWindow, geometry::PcmWindowGeometry};
     use crate::player::streaming::rt_view::{
         ProducerSnapshot, StreamingDecodeState, WindowIdentitySnapshot,
     };
@@ -312,7 +310,6 @@ fn replacement_session_accepts_reused_seek_serial_on_warm_callback() {
     let mut scratch = CallbackScratch::new(2);
     let mut chain = DspChain::with_capacity(0, 44_100).unwrap();
     let loudness = Arc::new(AtomicLoudnessState::default());
-    let (spectrum_tx, _spectrum_rx) = crossbeam::channel::bounded(4);
     // The same warm output callback survives both file reloads and ordinary
     // track changes. Each producer starts its seek serial at one.
     for (generation, state) in [(1, PlayerState::Playing), (2, PlayerState::Paused)] {
@@ -349,7 +346,6 @@ fn replacement_session_accepts_reused_seek_serial_on_warm_callback() {
                 dsp_chain: &mut chain,
                 final_noise_shaper: None,
                 loudness_state: &loudness,
-                spectrum_tx: &spectrum_tx,
                 channels: 2,
                 resampler: &mut None,
                 scratch: &mut scratch,
@@ -362,7 +358,7 @@ fn replacement_session_accepts_reused_seek_serial_on_warm_callback() {
 
 #[test]
 fn paused_window_seek_retries_reader_contention_and_applies_only_the_latest_request() {
-    use crate::player::streaming::pcm_window::{geometry::PcmWindowGeometry, PcmWindow};
+    use crate::player::streaming::pcm_window::{PcmWindow, geometry::PcmWindowGeometry};
     use crate::player::streaming::rt_view::{
         ProducerSnapshot, StreamingDecodeState, WindowIdentitySnapshot,
     };
@@ -405,7 +401,6 @@ fn paused_window_seek_retries_reader_contention_and_applies_only_the_latest_requ
     let mut scratch = CallbackScratch::new(2);
     let mut chain = DspChain::with_capacity(0, 44_100).unwrap();
     let loudness = Arc::new(AtomicLoudnessState::default());
-    let (spectrum_tx, _spectrum_rx) = crossbeam::channel::bounded(4);
     let mut resampler = None;
     let mut output = [1.0; 8];
 
@@ -420,7 +415,6 @@ fn paused_window_seek_retries_reader_contention_and_applies_only_the_latest_requ
                     dsp_chain: &mut chain,
                     final_noise_shaper: None,
                     loudness_state: &loudness,
-                    spectrum_tx: &spectrum_tx,
                     channels: 2,
                     resampler: &mut resampler,
                     scratch: &mut scratch,
@@ -448,7 +442,6 @@ fn paused_window_seek_retries_reader_contention_and_applies_only_the_latest_requ
             dsp_chain: &mut chain,
             final_noise_shaper: None,
             loudness_state: &loudness,
-            spectrum_tx: &spectrum_tx,
             channels: 2,
             resampler: &mut resampler,
             scratch: &mut scratch,

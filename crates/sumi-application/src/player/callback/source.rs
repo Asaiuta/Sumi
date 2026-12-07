@@ -1,16 +1,16 @@
 //! Callback-owned source state: window identity, resident seek acknowledgement,
 //! stretch delivery and bounded PCM reads. No output-rate buffering lives here.
 use super::AUDIO_PROCESS_BUFFER_FRAMES;
-use crate::player::state::{RetiredAudioResource, SharedState, EVENT_PLAYBACK_SEEKED};
+use crate::player::state::{EVENT_PLAYBACK_SEEKED, RetiredAudioResource, SharedState};
 use crate::player::streaming::callback_window::{
-    render_window_frames, CallbackWindowCache, WindowRenderProgress,
+    CallbackWindowCache, WindowRenderProgress, render_window_frames,
 };
 use crate::player::streaming::pcm_window::PcmWindowAccessError;
 use crate::player::streaming::rt_view::{
     AppliedWindowSeek, StreamingDecodeState, StreamingRtView, WindowSeekResult,
 };
 use crate::player::stretch::{delivery::Delivery, playback::Playback};
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::{Arc, atomic::Ordering};
 
 pub(in crate::player) struct SourceState {
     stretch: Option<Playback>,
@@ -127,16 +127,19 @@ impl SourceState {
         }
         None
     }
-    pub(super) fn at_eof(&self, rt: Option<&Arc<StreamingRtView>>, position: usize) -> bool {
-        rt.is_some_and(|rt| {
-            let producer = rt.producer();
-            rt.identity().active
-                && rt
-                    .seek_request()
-                    .is_none_or(|request| request.serial == self.window_seek_serial)
-                && producer.decode_state == StreamingDecodeState::EndOfStream
-                && position as u64 >= producer.produced_end_frame
-        })
+    pub(super) fn decoded_end_frame(&self, rt: &StreamingRtView) -> Option<u64> {
+        let identity = rt.identity();
+        if !identity.active {
+            return None;
+        }
+        let producer = rt.producer();
+        // A source seek can replace the producer snapshot for this window.
+        (producer.decode_state == StreamingDecodeState::EndOfStream
+            && rt
+                .seek_request()
+                .is_none_or(|request| request.serial == self.window_seek_serial)
+            && rt.identity() == identity)
+            .then_some(producer.produced_end_frame)
     }
     pub(in crate::player) fn consume_window_seek(
         &mut self,

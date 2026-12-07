@@ -1,5 +1,5 @@
 use super::*;
-use crate::player::state::{RetiredAudioResource, EVENT_PLAYBACK_SEEKED, EVENT_TRACK_EOF};
+use crate::player::state::{EVENT_PLAYBACK_SEEKED, EVENT_TRACK_EOF, RetiredAudioResource};
 use crate::player::streaming::rt_view::{
     AppliedWindowSeek, StreamingRtView, WindowSeekKind, WindowSeekResult,
 };
@@ -42,6 +42,7 @@ use super::{output::*, transport::*};
 use crate::player::streaming::memory::DecodedMemoryOwner;
 use crate::processor::*;
 
+mod crossfade;
 mod gapless;
 
 mod seek;

@@ -11,7 +11,7 @@ struct Fixture {
     scratch: CallbackScratch,
     chain: DspChain,
     loudness: Arc<AtomicLoudnessState>,
-    spectrum: Sender<SpectrumBatch>,
+
     resampler: Option<StreamingResampler>,
 }
 impl Fixture {
@@ -38,7 +38,7 @@ impl Fixture {
             scratch,
             chain: DspChain::with_capacity(0, 48_000).unwrap(),
             loudness,
-            spectrum: crossbeam::channel::bounded(1).0,
+
             resampler: None,
         }
     }
@@ -51,7 +51,6 @@ impl Fixture {
                     dsp_chain: &mut self.chain,
                     final_noise_shaper: None,
                     loudness_state: &self.loudness,
-                    spectrum_tx: &self.spectrum,
                     channels: 2,
                     resampler: &mut self.resampler,
                     scratch: &mut self.scratch,
@@ -339,7 +338,7 @@ fn paused_seek_discards_stale_transformed_output_and_resumes_at_source_target() 
 
 fn window(frames: usize, value: f64) -> Arc<StreamingRtView> {
     use crate::player::streaming::{
-        pcm_window::{geometry::PcmWindowGeometry, PcmWindow},
+        pcm_window::{PcmWindow, geometry::PcmWindowGeometry},
         rt_view::{ProducerSnapshot, StreamingDecodeState, WindowIdentitySnapshot},
     };
     let geometry = PcmWindowGeometry::for_slot_count(2, frames.div_ceil(4096)).unwrap();

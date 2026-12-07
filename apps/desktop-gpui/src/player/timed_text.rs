@@ -21,7 +21,8 @@ pub(super) struct TimedText {
     compact: bool,
     ink: u32,
     text: [String; 2],
-    highlighted_bytes: usize,
+    subtitle: Subtitle,
+    subtitle_motion: SubtitleMotion,
     wake: Option<(Instant, Task<()>)>,
     _updates: Task<()>,
     _visibility: Vec<Subscription>,
@@ -80,11 +81,13 @@ impl TimedText {
             compact: false,
             ink: 0,
             text: Default::default(),
-            highlighted_bytes: 0,
+            subtitle: Subtitle::default(),
+            subtitle_motion: SubtitleMotion::default(),
             wake: None,
             _updates: task,
             _visibility: crate::visibility::observe(window, cx, |this, visible, cx| {
                 this.visible = visible;
+                this.subtitle_motion = SubtitleMotion::default();
                 this.refresh(cx);
                 if visible && this.active {
                     cx.notify();
@@ -100,6 +103,9 @@ impl TimedText {
 
     pub fn configure(&mut self, active: bool, compact: bool, ink: u32, cx: &mut Context<Self>) {
         let changed = self.active != active || self.compact != compact || self.ink != ink;
+        if self.active != active {
+            self.subtitle_motion = SubtitleMotion::default();
+        }
         self.active = active;
         self.compact = compact;
         self.ink = ink;
@@ -135,24 +141,26 @@ impl TimedText {
         let now = Instant::now();
         let preferences = cx.global::<crate::preferences::Preferences>();
         let position = self.playback.at(now);
-        let mut highlighted_bytes = 0;
-        let (text, next) = if self.kind == Kind::Subtitle {
-            if self.playback.playing && preferences.bar_lyrics {
+        let next = if self.kind == Kind::Subtitle {
+            let (subtitle, next) = if self.playback.playing && preferences.bar_lyrics {
                 let offset = preferences.lyric_offsets.get(&self.playback);
                 let clock = crate::lyric_clock::LyricClock::new(&self.playback, offset);
                 let lyric_position = clock.at(now);
                 let index = active_line(&self.lyrics, lyric_position);
                 let mut next_word = None;
-                let text = index.and_then(|i| self.lyrics.get(i)).map_or_else(
-                    || self.playback.artist.clone(),
+                let subtitle = index.and_then(|i| self.lyrics.get(i)).map_or_else(
+                    || Subtitle::artist(self.playback.artist.clone()),
                     |line| {
                         let (text, highlight, deadline) =
                             subtitle(line, preferences.bar_lyric_mode, lyric_position);
-                        highlighted_bytes = highlight;
                         next_word = deadline
                             .filter(|t| *t < clock.end())
                             .and_then(|time| clock.deadline(time));
-                        text
+                        Subtitle {
+                            line_time: Some(line.time),
+                            text,
+                            highlighted_bytes: highlight,
+                        }
                     },
                 );
                 let next_line = self
@@ -160,27 +168,28 @@ impl TimedText {
                     .get(index.map_or(0, |i| i + 1))
                     .filter(|line| line.time < clock.end())
                     .and_then(|line| clock.deadline(line.time));
-                (
-                    [text, String::new()],
-                    next_line.into_iter().chain(next_word).min(),
-                )
+                (subtitle, next_line.into_iter().chain(next_word).min())
             } else {
-                ([self.playback.artist.clone(), String::new()], None)
+                (Subtitle::artist(self.playback.artist.clone()), None)
+            };
+            if self.subtitle != subtitle {
+                self.subtitle = subtitle;
+                if self.active && self.visible {
+                    cx.notify();
+                }
             }
+            next
         } else {
             let format = preferences.time_format;
-            (
-                format.display(position, self.playback.duration),
-                next_second(&self.playback, format, now),
-            )
-        };
-        if text != self.text || highlighted_bytes != self.highlighted_bytes {
-            self.highlighted_bytes = highlighted_bytes;
-            self.text = text;
-            if self.active && self.visible {
-                cx.notify();
+            let text = format.display(position, self.playback.duration);
+            if self.text != text {
+                self.text = text;
+                if self.active && self.visible {
+                    cx.notify();
+                }
             }
-        }
+            next_second(&self.playback, format, now)
+        };
         let next = next.filter(|_| self.active && self.visible && self.playback.playing);
         if self.wake.as_ref().map(|(deadline, _)| *deadline) == next {
             return;
@@ -199,6 +208,123 @@ impl TimedText {
                 }),
             )
         });
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Subtitle {
+    text: String,
+    line_time: Option<f64>,
+    highlighted_bytes: usize,
+}
+
+impl Subtitle {
+    fn artist(text: String) -> Self {
+        Self {
+            text,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SubtitlePose {
+    y: f32,
+    opacity: f32,
+}
+
+impl SubtitlePose {
+    const SETTLED: Self = Self { y: 0., opacity: 1. };
+}
+
+#[derive(Clone, Copy)]
+enum SubtitlePhase {
+    Leaving { start: Instant, from: SubtitlePose },
+    Entering { start: Instant },
+}
+
+#[derive(Default)]
+struct SubtitleMotion {
+    displayed: Subtitle,
+    phase: Option<SubtitlePhase>,
+}
+
+struct SubtitleFrame<'a> {
+    subtitle: &'a Subtitle,
+    y: f32,
+    opacity: f32,
+    animating: bool,
+}
+
+impl SubtitleMotion {
+    fn sample(&mut self, target: &Subtitle, now: Instant, settle: bool) -> SubtitleFrame<'_> {
+        const EXIT: Duration = Duration::from_millis(150);
+        const ENTRY: Duration = Duration::from_millis(250);
+        const DISTANCE: f32 = 4.;
+        const EASE: Easing = Easing::CubicBezier {
+            x1: 0.25,
+            y1: 0.1,
+            x2: 0.25,
+            y2: 1.,
+        };
+        const ENTRY_SLIDE: Easing = Easing::CubicBezier {
+            x1: 0.16,
+            y1: 1.,
+            x2: 0.3,
+            y2: 1.,
+        };
+
+        if settle || self.displayed.text.is_empty() {
+            self.displayed.clone_from(target);
+            self.phase = None;
+        }
+        if let Some(SubtitlePhase::Leaving { start, from }) = self.phase {
+            let elapsed = now.saturating_duration_since(start);
+            if elapsed < EXIT {
+                let progress = EASE.sample(elapsed.as_secs_f32() / EXIT.as_secs_f32());
+                return self.frame(SubtitlePose {
+                    y: from.y + (-DISTANCE - from.y) * progress,
+                    opacity: from.opacity * (1. - progress),
+                });
+            }
+            // A seek or another line boundary during the exit can replace the target.
+            self.displayed.clone_from(target);
+            self.phase = Some(SubtitlePhase::Entering {
+                start: start + EXIT,
+            });
+        }
+
+        let mut pose = SubtitlePose::SETTLED;
+        if let Some(SubtitlePhase::Entering { start }) = self.phase {
+            let elapsed = now.saturating_duration_since(start);
+            if elapsed < ENTRY {
+                let progress = elapsed.as_secs_f32() / ENTRY.as_secs_f32();
+                pose = SubtitlePose {
+                    y: DISTANCE * (1. - ENTRY_SLIDE.sample(progress)),
+                    opacity: EASE.sample(progress),
+                };
+            } else {
+                self.phase = None;
+            }
+        }
+        if self.displayed.line_time == target.line_time && self.displayed.text == target.text {
+            self.displayed.highlighted_bytes = target.highlighted_bytes;
+        } else {
+            self.phase = Some(SubtitlePhase::Leaving {
+                start: now,
+                from: pose,
+            });
+        }
+        self.frame(pose)
+    }
+
+    fn frame(&self, pose: SubtitlePose) -> SubtitleFrame<'_> {
+        SubtitleFrame {
+            subtitle: &self.displayed,
+            y: pose.y,
+            opacity: pose.opacity,
+            animating: self.phase.is_some(),
+        }
     }
 }
 
@@ -251,23 +377,46 @@ impl Render for TimedText {
                 .child(text)
         };
         match self.kind {
-            Kind::Subtitle => div()
-                .text_size(px(if self.compact { 12. } else { 14. }))
-                .line_height(px(if self.compact { 15. } else { 20. }))
-                .text_color(rgb(self.ink))
-                .truncate()
-                .child(StyledText::new(self.text[0].clone()).with_highlights(
-                    (self.highlighted_bytes > 0).then(|| {
-                        (
-                            0..self.highlighted_bytes,
-                            HighlightStyle {
-                                color: Some(rgb(crate::theme::colors(cx).accent).into()),
-                                ..Default::default()
-                            },
-                        )
-                    }),
-                ))
-                .into_any_element(),
+            Kind::Subtitle => {
+                let frame = self.subtitle_motion.sample(
+                    &self.subtitle,
+                    Instant::now(),
+                    !self.active || !self.visible || cx.reduce_motion(),
+                );
+                if frame.animating {
+                    window.request_animation_frame();
+                }
+                let line_height = px(if self.compact { 15. } else { 20. });
+                div()
+                    .h(line_height)
+                    .min_w_0()
+                    .child(
+                        div()
+                            .relative()
+                            .top(px(frame.y))
+                            .opacity(frame.opacity)
+                            .text_size(px(if self.compact { 12. } else { 14. }))
+                            .line_height(line_height)
+                            .text_color(rgb(self.ink))
+                            .truncate()
+                            .child(
+                                StyledText::new(frame.subtitle.text.clone()).with_highlights(
+                                    (frame.subtitle.highlighted_bytes > 0).then(|| {
+                                        (
+                                            0..frame.subtitle.highlighted_bytes,
+                                            HighlightStyle {
+                                                color: Some(
+                                                    rgb(crate::theme::colors(cx).accent).into(),
+                                                ),
+                                                ..Default::default()
+                                            },
+                                        )
+                                    }),
+                                ),
+                            ),
+                    )
+                    .into_any_element()
+            }
             Kind::BarTime => div()
                 .flex()
                 .flex_col()
@@ -401,10 +550,45 @@ fn next_second(
 
 #[cfg(test)]
 mod tests {
-    use super::next_second;
+    use super::{Subtitle, SubtitleMotion, next_second};
     use crate::preferences::TimeFormat;
     use crate::service_adapter::state::Playback;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn subtitle_transition_exits_then_enters_the_latest_line() {
+        let mut motion = SubtitleMotion::default();
+        let start = Instant::now();
+        let mut line = Subtitle {
+            text: "again".into(),
+            line_time: Some(1.),
+            highlighted_bytes: 0,
+        };
+        assert!(!motion.sample(&line, start, false).animating);
+        line.highlighted_bytes = 5;
+        let frame = motion.sample(&line, start, false);
+        assert_eq!(frame.subtitle.highlighted_bytes, 5);
+        assert!(!frame.animating);
+
+        line.line_time = Some(2.);
+        assert!(motion.sample(&line, start, false).animating);
+        let frame = motion.sample(&line, start + Duration::from_millis(75), false);
+        assert_eq!(frame.subtitle.line_time, Some(1.));
+        assert!(frame.y < 0. && (0. ..1.).contains(&frame.opacity));
+
+        line.line_time = Some(3.);
+        let frame = motion.sample(&line, start + Duration::from_millis(150), false);
+        assert_eq!(frame.subtitle.line_time, Some(3.));
+        assert_eq!((frame.y, frame.opacity), (4., 0.));
+        let frame = motion.sample(&line, start + Duration::from_millis(400), false);
+        assert_eq!((frame.y, frame.opacity), (0., 1.));
+        assert!(!frame.animating);
+
+        let artist = Subtitle::artist("Singer".into());
+        let frame = motion.sample(&artist, start + Duration::from_millis(401), true);
+        assert_eq!(frame.subtitle, &artist);
+        assert!(!frame.animating);
+    }
     #[test]
     fn subtitle_word_boundaries_use_utf8_offsets_and_translation_falls_back() {
         use crate::{

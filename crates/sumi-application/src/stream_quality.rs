@@ -1,5 +1,5 @@
 //! User quality choices and provider-qualified stream facts.
-use crate::{track_metadata::KugouQuality, TrackId};
+use crate::{TrackId, track_metadata::KugouQuality};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

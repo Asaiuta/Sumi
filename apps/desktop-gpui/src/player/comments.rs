@@ -431,7 +431,7 @@ impl CommentsDialog {
         comment: &Comment,
         can_like: bool,
         p: &Presentation,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let palette = colors(cx);
@@ -594,7 +594,7 @@ impl CommentsDialog {
             .child(content)
     }
 
-    fn body(&self, p: &Presentation, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn body(&self, p: &Presentation, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let palette = colors(cx);
         let can_like = self.source == CommentSource::Netease
             && self.client.online_likes.snapshot().user.is_some();

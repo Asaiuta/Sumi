@@ -299,15 +299,19 @@ mod tests {
             .unwrap();
 
         assert!(DecodedMemoryOwner::PendingPlayback.is_optional());
-        assert!(ledger
-            .try_reserve(DecodedMemoryOwner::PendingPlayback, 21)
-            .is_err());
+        assert!(
+            ledger
+                .try_reserve(DecodedMemoryOwner::PendingPlayback, 21)
+                .is_err()
+        );
         assert_eq!(ledger.snapshot().reserved_bytes, 80);
 
         drop(active);
-        assert!(ledger
-            .try_reserve(DecodedMemoryOwner::PendingPlayback, 100)
-            .is_ok());
+        assert!(
+            ledger
+                .try_reserve(DecodedMemoryOwner::PendingPlayback, 100)
+                .is_ok()
+        );
     }
 
     #[test]

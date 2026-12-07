@@ -2,7 +2,7 @@
 use super::{conversion::OutputFormat, encoding::SampleEncoding};
 use crate::player::OutputInfo;
 use wasapi::{
-    calculate_period_100ns, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat,
+    DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat, calculate_period_100ns,
 };
 
 pub(super) struct DeviceSession {

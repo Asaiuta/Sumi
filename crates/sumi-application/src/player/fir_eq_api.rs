@@ -185,9 +185,11 @@ mod tests {
             .shared_state
             .sample_rate
             .store(u64::from(u32::MAX) + 1, Ordering::Relaxed);
-        assert!(player
-            .apply_eq_settings(&EngineSettings::default())
-            .is_err());
+        assert!(
+            player
+                .apply_eq_settings(&EngineSettings::default())
+                .is_err()
+        );
         assert_eq!(player.eq_request_id(), request);
     }
 }

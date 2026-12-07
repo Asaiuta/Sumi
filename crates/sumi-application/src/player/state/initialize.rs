@@ -14,6 +14,8 @@ impl SharedState {
             total_frames: AtomicU64::new(0),
             exclusive_mode: AtomicBool::new(false),
             settings_runtime: super::super::settings_runtime::RuntimeSettingsState::default(),
+            fade: super::super::fade::FadeControl::new(),
+            crossfade_enabled: AtomicBool::new(false),
             prefer_default_output_config: AtomicBool::new(false),
             device_id: std::sync::atomic::AtomicI64::new(-1),
             volume_params: Arc::new(AtomicVolumeParams::new()),
@@ -43,12 +45,7 @@ impl SharedState {
 impl StreamingState {
     fn new() -> Self {
         Self {
-            spectrum_data: ArcSwap::new(Arc::new(super::super::spectrum::SpectrumFrame {
-                sample_rate: 0,
-                data: vec![0.0; super::super::spectrum::SPECTRUM_BINS],
-            })),
-            spectrum_wanted: AtomicBool::new(false),
-            spectrum_requested_at: AtomicU64::new(0),
+            spectrum: crate::player::spectrum::SpectrumHandoff::new(),
             windowed_session_rt: ArcSwapOption::empty(),
             windowed_streaming_enabled: AtomicBool::new(false),
             streaming_active: AtomicBool::new(false),

@@ -10,7 +10,7 @@ pub use super::callback::AUDIO_PROCESS_BUFFER_FRAMES;
 #[doc(hidden)]
 pub mod stretch {
     pub use super::super::stretch::{delivery, stream};
-    pub use delivery::{Consumer, DeliveryIdentity, Metrics, Worker, BLOCK_FRAMES, BUFFER_MS};
+    pub use delivery::{BLOCK_FRAMES, BUFFER_MS, Consumer, DeliveryIdentity, Metrics, Worker};
     pub use stream::{Controls, Rendered, Source, SourceRead, Stream, StreamError};
 
     /// Exercise the production owner and callback adapter in paced benchmarks.
@@ -66,13 +66,12 @@ pub fn benchmark_resident_window_seeks_for_bench(
 ) -> Vec<(&'static str, Vec<u64>)> {
     resident_window_seeks(iterations)
 }
-use super::spectrum::SpectrumBatch;
+use super::MediaSourceAccess;
 use super::streaming::memory::DecodedMemoryOwner;
 use super::streaming::session::{LocalSessionConfig, PersistentStreamingSession};
 use super::streaming::source::{
     LocalFileSourceFactory, OpenRequest, StreamFetchPolicy, StreamOpenIntent, StreamSourceFactory,
 };
-use super::MediaSourceAccess;
 use crate::config::{PhaseResponse, ResampleQuality};
 use crate::decoder::{DecodeCancelToken, StreamingDecoder};
 use std::io::Write;
@@ -106,7 +105,7 @@ pub fn open_source_seek_bench() -> SourceSeekBench {
             fetch_policy: StreamFetchPolicy::LocalOnly,
         })
         .expect("open source-seek benchmark source");
-    let session = PersistentStreamingSession::start_local_with_capacity(
+    let session = PersistentStreamingSession::start_local_with_capacity_and_range(
         opened,
         1 << 20,
         LocalSessionConfig {
@@ -117,6 +116,8 @@ pub fn open_source_seek_bench() -> SourceSeekBench {
             resample_quality: ResampleQuality::High,
             window_owner: DecodedMemoryOwner::ActiveWindow,
         },
+        None,
+        super::streaming::producer::ProducerAdmission::default().try_acquire().expect("reserve benchmark producer"),
     )
     .expect("start source-seek benchmark session");
     SourceSeekBench {
@@ -214,9 +215,9 @@ fn write_seek_bench_wav(path: &std::path::Path) {
 
 #[doc(hidden)]
 pub use super::streaming::pcm_window::{
+    PcmWindow, PcmWindowAccessError, PcmWindowError, PcmWindowParts, PublishedSlot, SlotState,
     geometry::PcmWindowGeometry, reader::PcmWindowReader, reader::ReadSlot,
-    writer::PcmWindowWriter, writer::WriteSlot, PcmWindow, PcmWindowAccessError, PcmWindowError,
-    PcmWindowParts, PublishedSlot, SlotState,
+    writer::PcmWindowWriter, writer::WriteSlot,
 };
 
 /// Construct an active playback window without exposing memory-ledger
@@ -245,20 +246,8 @@ pub fn read_pcm_window_for_bench(
         .rendered_frames
 }
 
-pub type SpectrumBenchSender = crossbeam::channel::Sender<SpectrumBatch>;
-pub type SpectrumBenchReceiver = crossbeam::channel::Receiver<SpectrumBatch>;
-
-pub fn spectrum_channel_for_bench(capacity: usize) -> (SpectrumBenchSender, SpectrumBenchReceiver) {
-    crossbeam::channel::bounded(capacity)
-}
-
 /// Publish through the production spectrum-frame store from an external benchmark.
-pub fn publish_spectrum_frame_for_bench(shared: &super::SharedState, frame: super::SpectrumFrame) {
-    shared
-        .streaming
-        .spectrum_data
-        .store(std::sync::Arc::new(frame));
-}
+pub use super::spectrum::{SpectrumQueue, SpectrumWindows};
 
 /// Install bounded benchmark PCM through the production windowed playback path.
 pub fn install_pcm_window_for_bench(
@@ -269,7 +258,7 @@ pub fn install_pcm_window_for_bench(
 ) {
     use super::streaming::{
         memory::DecodedMemoryOwner,
-        pcm_window::{geometry::PcmWindowGeometry, PcmWindow},
+        pcm_window::{PcmWindow, geometry::PcmWindowGeometry},
         rt_view::{
             ProducerSnapshot, StreamingDecodeState, StreamingRtView, WindowIdentitySnapshot,
         },
@@ -410,13 +399,13 @@ pub fn resample_flush_for_bench(
 }
 
 fn resident_window_seeks(iterations: usize) -> Vec<(&'static str, Vec<u64>)> {
+    use crate::player::SharedState;
     use crate::player::streaming::memory::DecodedMemoryOwner;
-    use crate::player::streaming::pcm_window::{geometry::PcmWindowGeometry, PcmWindow};
+    use crate::player::streaming::pcm_window::{PcmWindow, geometry::PcmWindowGeometry};
     use crate::player::streaming::rt_view::{
         ProducerSnapshot, StreamingDecodeState, WindowIdentitySnapshot,
     };
     use crate::player::streaming::rt_view::{StreamingRtView, WindowSeekKind, WindowSeekResult};
-    use crate::player::SharedState;
     use std::time::Instant;
 
     const SAMPLE_RATE: u64 = 48_000;

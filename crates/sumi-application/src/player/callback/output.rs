@@ -3,10 +3,10 @@ mod clock;
 use crate::audio_block::AudioBlockMut;
 use crate::player::{resample_stream, state::SharedState};
 use crate::processor::{
-    process_checked, AtomicNoiseShaperParams, NoiseShaperProcessor, ProcessBuffers,
-    ProcessProgress, StreamingProcessor, StreamingResampler,
+    AtomicNoiseShaperParams, NoiseShaperProcessor, ProcessBuffers, ProcessProgress,
+    StreamingProcessor, StreamingResampler, process_checked,
 };
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum OutputPath {
     Direct,
@@ -81,33 +81,10 @@ impl FinalNoiseShaper {
         process_checked(&mut self.processor, ProcessBuffers::in_place(block))
     }
 }
-/// Resample one processed source chunk into the preallocated leftover buffer.
-///
-/// The resampler requires caller-owned output storage, so the render
-/// loop reuses `OutputState::resample_leftover` as that storage: the loop always
-/// drains and clears it first, and its capacity is reserved off the realtime
-/// thread by [`super::CallbackScratch::reserve_resample_leftover`]. Growing back to the
-/// existing capacity and truncating afterwards therefore neither allocates nor
-/// frees inside the callback.
-///
-/// Returns the number of interleaved output samples now held in `leftover`.
-fn resample_chunk_into_leftover(
-    resampler: &mut StreamingResampler,
-    input: &[f64],
-    leftover: &mut Vec<f64>,
-    channels: usize,
-) -> Result<usize, crate::processor::ProcessError> {
-    let capacity = leftover.capacity();
-    leftover.clear();
-    leftover.resize(capacity, 0.0);
-    let produced = resample_stream::resample_into(resampler, input, leftover, channels)?;
-    leftover.truncate(produced);
-    Ok(produced)
-}
-
 pub(super) struct OutputState {
-    resample_leftover: Vec<f64>,
-    resample_leftover_pos: usize,
+    // Initialized on the output owner. Only the range written by Core is audible.
+    resample_buffer: Vec<f64>,
+    resample_leftover: Range<usize>,
     clock: clock::ResampleClock,
     final_output: Vec<f64>,
 }
@@ -115,24 +92,22 @@ impl OutputState {
     pub(super) fn new(channels: usize) -> Self {
         let capacity = super::AUDIO_RESAMPLE_BUFFER_FRAMES * channels;
         Self {
-            resample_leftover: Vec::with_capacity(capacity),
-            resample_leftover_pos: 0,
+            resample_buffer: vec![0.0; capacity],
+            resample_leftover: 0..0,
             clock: clock::ResampleClock::new(),
             final_output: Vec::with_capacity(capacity),
         }
     }
     pub(super) fn reserve_resample_leftover(&mut self, samples: usize) {
-        if samples > self.resample_leftover.capacity() {
-            self.resample_leftover
-                .reserve_exact(samples - self.resample_leftover.len());
+        if samples > self.resample_buffer.len() {
+            self.resample_buffer.resize(samples, 0.0);
         }
     }
     pub(super) fn clear_leftover(&mut self) {
-        self.resample_leftover.clear();
-        self.resample_leftover_pos = 0;
+        self.resample_leftover = 0..0;
     }
     pub(super) fn has_leftover(&self) -> bool {
-        self.resample_leftover_pos < self.resample_leftover.len()
+        !self.resample_leftover.is_empty()
     }
     pub(super) fn reset(&mut self) {
         self.clear_leftover();
@@ -168,10 +143,9 @@ impl OutputState {
         shared: &SharedState,
         channels: usize,
     ) -> usize {
-        let count =
-            (self.resample_leftover.len() - self.resample_leftover_pos).min(data.len() - offset);
-        let samples =
-            &self.resample_leftover[self.resample_leftover_pos..self.resample_leftover_pos + count];
+        let start = self.resample_leftover.start;
+        let count = self.resample_leftover.len().min(data.len() - offset);
+        let samples = &self.resample_buffer[start..start + count];
         if path.uses_final_buffer() {
             self.final_output[offset..offset + count].copy_from_slice(samples);
         } else {
@@ -179,11 +153,8 @@ impl OutputState {
                 *dst = *src as f32;
             }
         }
-        self.resample_leftover_pos += count;
+        self.resample_leftover.start += count;
         self.clock.consume(shared, count / channels);
-        if self.resample_leftover_pos == self.resample_leftover.len() {
-            self.clear_leftover();
-        }
         count
     }
     pub(super) fn silence(&mut self, data: &mut [f32], path: OutputPath, from: usize) {
@@ -200,25 +171,36 @@ impl OutputState {
         output_path: OutputPath,
         final_noise_shaper: Option<&mut FinalNoiseShaper>,
         shared: &SharedState,
+        transport: Option<(&mut crate::player::fade::FadeEnvelope, u32)>,
     ) {
         let output_len = data.len();
         if output_path.uses_final_buffer() && output_len > 0 {
+            let silence = transport.map_or(0..0, |(fade, rate)| {
+                fade.apply_output(
+                    &shared.fade,
+                    &mut self.final_output[..output_len],
+                    channels,
+                    rate,
+                )
+            });
             if output_path.uses_shaper() {
                 // `uses_shaper()` implies the shaper was present when `OutputPath` was
                 // computed, but the audio thread must never panic (error-handling.md):
                 // if it is somehow absent, skip shaping and emit the unshaped buffer.
-                if let Some(noise_shaper) = final_noise_shaper {
-                    if noise_shaper
+                if let Some(noise_shaper) = final_noise_shaper
+                    && noise_shaper
                         .process_in_place(&mut self.final_output[..output_len], channels)
                         .is_err()
-                    {
-                        shared.mark_dsp_stage_error();
-                    }
+                {
+                    shared.mark_dsp_stage_error();
                 }
             }
+            self.final_output[silence].fill(0.0);
             for (dst, src) in data.iter_mut().zip(self.final_output[..output_len].iter()) {
                 *dst = *src as f32;
             }
+        } else if let Some((fade, rate)) = transport {
+            fade.apply_output(&shared.fade, data, channels, rate);
         }
     }
 }
@@ -245,11 +227,16 @@ impl OutputState {
         if !self.clock.push(rs, input.len() / channels, span) {
             return false;
         }
-        if resample_chunk_into_leftover(rs, input, &mut self.resample_leftover, channels).is_err() {
-            self.clear_leftover();
-            return false;
+        match resample_stream::resample_into(rs, input, &mut self.resample_buffer, channels) {
+            Ok(produced) => {
+                self.resample_leftover = 0..produced;
+                true
+            }
+            Err(_) => {
+                self.clear_leftover();
+                false
+            }
         }
-        true
     }
 
     pub(super) fn drain(
@@ -267,11 +254,9 @@ impl OutputState {
                 finished: true,
             };
         }
-        self.resample_leftover
-            .resize(self.resample_leftover.capacity(), 0.);
-        match resample_stream::drain_into(rs, &mut self.resample_leftover, channels) {
+        match resample_stream::drain_into(rs, &mut self.resample_buffer, channels) {
             Ok((produced, finished)) => {
-                self.resample_leftover.truncate(produced);
+                self.resample_leftover = 0..produced;
                 self.clock.finished = finished;
                 let samples = self.emit_leftover(data, path, offset, shared, channels);
                 DrainProgress {

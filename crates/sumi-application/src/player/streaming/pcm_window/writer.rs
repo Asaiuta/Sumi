@@ -1,15 +1,15 @@
 use std::fmt;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use super::geometry::PcmWindowGeometry;
 use super::protocol::{
-    abort_write_slot, append_write_slot, claim_write_slot, decode_identity, decode_stamp,
-    encode_identity, encode_stamp, ensure_sequence, publish_write_slot, slot_transition_error,
-    IdentityResetGuard,
+    IdentityResetGuard, abort_write_slot, append_write_slot, claim_write_slot, decode_identity,
+    decode_stamp, encode_identity, encode_stamp, ensure_sequence, publish_write_slot,
+    slot_transition_error,
 };
 use super::{
-    PcmWindow, PcmWindowAccessError, PublishedSlot, SlotState, MAX_EPOCH, READY_STATE, VACANT_STAMP,
+    MAX_EPOCH, PcmWindow, PcmWindowAccessError, PublishedSlot, READY_STATE, SlotState, VACANT_STAMP,
 };
 
 pub struct PcmWindowWriter {

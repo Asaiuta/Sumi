@@ -5,6 +5,7 @@ pub(super) struct Heading {
     client: Arc<Client>,
     player: WeakEntity<PlayerView>,
     title: String,
+    displayed_title: String,
     identity: Option<crate::selection::TrackRef>,
     compact: bool,
     ink: u32,
@@ -32,6 +33,7 @@ impl Heading {
             client,
             player,
             title: String::new(),
+            displayed_title: String::new(),
             identity: None,
             compact: false,
             ink: 0,
@@ -70,7 +72,22 @@ impl Heading {
     }
 }
 impl Render for Heading {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.displayed_title.is_empty() || cx.reduce_motion() {
+            self.displayed_title.clone_from(&self.title);
+        }
+        let leaving = self.displayed_title != self.title;
+        let opacity = motion::transition(
+            "bar-title-opacity",
+            if leaving { 0. } else { 1. },
+            crate::controls::ease(if leaving { 100 } else { 200 }),
+            window,
+            cx,
+        );
+        if leaving && opacity == 0. {
+            self.displayed_title.clone_from(&self.title);
+            window.request_animation_frame();
+        }
         let compact = self.compact;
         let button = if compact { 24. } else { 28. };
         let glyph = if compact { 16. } else { 18. };
@@ -86,11 +103,14 @@ impl Render for Heading {
                 FontWeight::BOLD
             })
             .child(
-                div()
-                    .min_w_0()
-                    .mr(px(4.))
-                    .truncate()
-                    .child(crate::typography::label(self.title.clone())),
+                div().min_w_0().mr(px(4.)).overflow_hidden().child(
+                    div()
+                        .relative()
+                        .left(px(-5. * (1. - opacity)))
+                        .truncate()
+                        .opacity(opacity)
+                        .child(crate::typography::label(self.displayed_title.clone())),
+                ),
             )
             .child(
                 crate::likes::for_track(

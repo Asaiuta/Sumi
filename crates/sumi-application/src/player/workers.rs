@@ -1,10 +1,9 @@
 //! Owned non-realtime work. Reservations bound actual threads, including cancelled
 //! work that has not exited yet. No method is called from an audio callback.
 
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
+use std::sync::Arc;
+
+use crate::decoder::DecodeCancelToken;
 use std::thread::{self, JoinHandle};
 
 use parking_lot::{Mutex, MutexGuard};
@@ -15,9 +14,40 @@ pub(super) enum Kind {
     Preload,
 }
 
+/// Setup can cancel the source until it hands ownership to a producer.
+#[derive(Clone)]
+pub(super) struct SetupCancellation(Arc<Mutex<Option<DecodeCancelToken>>>);
+
+impl SetupCancellation {
+    pub fn new() -> Self {
+        Self(Arc::new(Mutex::new(Some(DecodeCancelToken::new()))))
+    }
+
+    pub fn token(&self) -> DecodeCancelToken {
+        self.0
+            .lock()
+            .as_ref()
+            .expect("source setup owns its token")
+            .clone()
+    }
+
+    pub fn cancel(&self) {
+        if let Some(token) = self.0.lock().as_ref() {
+            token.cancel();
+        }
+    }
+
+    pub fn hand_off(&self) -> bool {
+        self.0
+            .lock()
+            .take()
+            .is_some_and(|token| !token.is_cancelled())
+    }
+}
+
 struct Worker {
     kind: Kind,
-    cancel: Arc<AtomicBool>,
+    cancel: SetupCancellation,
     thread: JoinHandle<()>,
 }
 
@@ -34,7 +64,7 @@ pub(super) struct Workers(Mutex<State>);
 pub(super) struct Reservation<'a> {
     state: MutexGuard<'a, State>,
     kind: Kind,
-    cancel: Arc<AtomicBool>,
+    cancel: SetupCancellation,
 }
 
 impl Workers {
@@ -69,20 +99,20 @@ impl Workers {
         }
         for worker in &state.workers {
             if worker.kind == kind || kind == Kind::Decode {
-                worker.cancel.store(true, Ordering::Release);
+                worker.cancel.cancel();
             }
         }
         Ok(Reservation {
             state,
             kind,
-            cancel: Arc::new(AtomicBool::new(false)),
+            cancel: SetupCancellation::new(),
         })
     }
 
     pub fn cancel(&self, kind: Kind) {
         for worker in &self.0.lock().workers {
             if worker.kind == kind {
-                worker.cancel.store(true, Ordering::Release);
+                worker.cancel.cancel();
             }
         }
     }
@@ -103,7 +133,7 @@ impl Workers {
         let mut state = self.0.lock();
         state.closed = true;
         for worker in &state.workers {
-            worker.cancel.store(true, Ordering::Release);
+            worker.cancel.cancel();
         }
     }
 
@@ -124,8 +154,8 @@ impl Workers {
 }
 
 impl Reservation<'_> {
-    pub fn cancellation(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.cancel)
+    pub fn cancellation(&self) -> SetupCancellation {
+        self.cancel.clone()
     }
 
     pub fn spawn(mut self, operation: impl FnOnce() + Send + 'static) -> Result<(), String> {
@@ -160,7 +190,7 @@ mod tests {
     fn cancellation_does_not_release_capacity_until_threads_exit() {
         let workers = Workers::default();
         let first = workers.reserve(Kind::Decode).unwrap();
-        let cancelled = first.cancellation();
+        let cancelled = first.cancellation().token();
         let (release, wait) = mpsc::channel();
         first
             .spawn(move || {
@@ -168,7 +198,7 @@ mod tests {
             })
             .unwrap();
         let second = workers.reserve(Kind::Decode).unwrap();
-        assert!(cancelled.load(Ordering::Acquire));
+        assert!(cancelled.is_cancelled());
         let (release_second, wait_second) = mpsc::channel();
         second
             .spawn(move || {
@@ -184,10 +214,38 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_stays_with_setup_until_handoff() {
+        let setup = SetupCancellation::new();
+        let token = setup.token();
+        setup.cancel();
+        assert!(token.is_cancelled());
+        assert!(!setup.hand_off());
+
+        let workers = Workers::default();
+        let reservation = workers.reserve(Kind::Preload).unwrap();
+        let setup = reservation.cancellation();
+        let producer_token = setup.token();
+        let (handed_off, wait) = mpsc::channel();
+        let (release, running) = mpsc::channel();
+        reservation
+            .spawn(move || {
+                assert!(setup.hand_off());
+                handed_off.send(()).unwrap();
+                running.recv_timeout(Duration::from_secs(5)).unwrap();
+            })
+            .unwrap();
+        wait.recv_timeout(Duration::from_secs(1)).unwrap();
+        workers.cancel(Kind::Preload);
+        assert!(!producer_token.is_cancelled());
+        release.send(()).unwrap();
+        workers.join().unwrap();
+    }
+
+    #[test]
     fn join_waits_for_actual_exit_and_reports_panics() {
         let workers = Arc::new(Workers::default());
         let reservation = workers.reserve(Kind::Preload).unwrap();
-        let cancel = reservation.cancellation();
+        let cancel = reservation.cancellation().token();
         let (release, wait) = mpsc::channel();
         reservation
             .spawn(move || {
@@ -197,7 +255,7 @@ mod tests {
         let (done, complete) = mpsc::channel();
         let owner = Arc::clone(&workers);
         let joiner = thread::spawn(move || done.send(owner.join()).unwrap());
-        while !cancel.load(Ordering::Acquire) {
+        while !cancel.is_cancelled() {
             thread::yield_now();
         }
         assert!(complete.recv_timeout(Duration::from_millis(20)).is_err());

@@ -5,7 +5,7 @@ use crate::{
     modal::{FocusRestore, Presentation},
     preferences::{self, Preferences},
     service_adapter::Client,
-    service_config::{Configuration, ServiceConfig},
+    service_config::{CommitOutcome, Configuration, ServiceConfig},
     typography::label,
     value_slider::{NumericSlider, NumericSliderEvent, SliderFill, SliderStyle},
 };
@@ -42,7 +42,7 @@ enum Edit {
 }
 impl Configuration for TimerData {
     type Change = Edit;
-    const TOPIC: u16 = crate::updates::OUTPUT;
+    const TOPIC: u32 = crate::updates::OUTPUT;
     async fn load(app: &AppServices) -> Result<Self> {
         Ok(app.playback().snapshot()?.result().await?.into())
     }
@@ -60,6 +60,12 @@ impl Configuration for TimerData {
             .await?
             .into())
     }
+    fn apply(&mut self, _: &Edit) {
+        // Arming/cancelling a deadline is an explicit action, not a display draft.
+    }
+    fn same_field(_: &Edit, _: &Edit) -> bool {
+        true
+    }
 }
 
 pub(super) struct SleepTimerDialog {
@@ -75,6 +81,7 @@ pub(super) struct SleepTimerDialog {
     wait: bool,
     countdown: Option<Task<()>>,
     _observation: Subscription,
+    _commit: Subscription,
     _slider: Subscription,
     _visibility: Vec<Subscription>,
 }
@@ -96,25 +103,29 @@ impl SleepTimerDialog {
         let observation = cx.observe_in(
             &service_config,
             window,
-            |this, service_config, window, cx| {
+            |this, service_config, _window, cx| {
                 let service_config = service_config.read(cx);
-                if service_config
-                    .value
-                    .as_ref()
-                    .is_some_and(|value| value.ab_enabled)
-                {
+                if service_config.value().is_some_and(|value| value.ab_enabled) {
                     this.wait = false;
                 }
-                let completed = this.applying && !service_config.busy();
-                let success = completed && service_config.error.is_none();
-                if completed {
-                    this.applying = false;
-                }
-                if success && this.open {
-                    this.close(window, cx);
-                } else if this.open && this.visible {
+                if this.open && this.visible {
                     this.schedule(cx);
                     cx.notify();
+                }
+            },
+        );
+        let commit = cx.subscribe_in(
+            &service_config,
+            window,
+            |this, _, outcome: &CommitOutcome, window, cx| {
+                if this.applying {
+                    this.applying = false;
+                    if matches!(outcome, CommitOutcome::Succeeded) && this.open {
+                        this.close(window, cx);
+                    } else if this.open && this.visible {
+                        this.schedule(cx);
+                        cx.notify();
+                    }
                 }
             },
         );
@@ -141,6 +152,7 @@ impl SleepTimerDialog {
             wait: false,
             countdown: None,
             _observation: observation,
+            _commit: commit,
             _slider: slider_events,
             _visibility: visibility,
         }
@@ -192,8 +204,7 @@ impl SleepTimerDialog {
             && self
                 .service_config
                 .read(cx)
-                .value
-                .as_ref()
+                .value()
                 .is_some_and(|value| value.timer.deadline.is_some());
         if !active {
             self.countdown = None;
@@ -238,9 +249,9 @@ impl SleepTimerDialog {
     ) -> AnyElement {
         let colors = crate::theme::colors(cx);
         let service_config = self.service_config.read(cx);
-        let value = service_config.value.clone();
+        let value = service_config.value().cloned();
         let disabled = service_config.disabled() || self.applying;
-        let error = service_config.error.clone().or_else(|| {
+        let error = service_config.error().cloned().or_else(|| {
             value
                 .as_ref()
                 .and_then(|value| value.timer.error.as_ref().map(crate::i18n::error))
@@ -440,15 +451,13 @@ impl Render for SleepTimerDialog {
         }
         let service_config = self.service_config.read(cx);
         let enabled = service_config
-            .value
-            .as_ref()
+            .value()
             .is_some_and(|value| value.timer.enabled);
         let blocked = service_config
-            .value
-            .as_ref()
+            .value()
             .is_some_and(|value| value.ab_enabled && self.wait);
         let disabled = service_config.disabled() || self.applying;
-        let failed = service_config.error.is_some();
+        let failed = service_config.error().is_some();
         let body = self.body(&p, window, cx);
         let footer = p
             .footer()
@@ -458,7 +467,7 @@ impl Render for SleepTimerDialog {
                         .scaled(p.scale)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.service_config
-                                .update(cx, |service_config, cx| service_config.refresh(cx))
+                                .update(cx, |service_config, cx| service_config.retry(cx))
                         })),
                 )
             })

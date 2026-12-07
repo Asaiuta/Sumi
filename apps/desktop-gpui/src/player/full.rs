@@ -172,8 +172,6 @@ impl PlayerView {
             view.configure(
                 VisualFrame {
                     key: VisualKey {
-                        width,
-                        height,
                         artwork: presentation.cover,
                         layout_moving,
                         cover_hidden: self.full_cover.is_hidden(),
@@ -505,14 +503,17 @@ impl PlayerView {
                         )
                         .on_click(cx.listener(|this, _, window, cx| this.mode(false, window, cx))),
                     )
-                    .child(crate::likes::for_track(
-                        "full-like",
-                        &self.client,
-                        crate::likes::playback_id(&self.snapshot.playback),
-                        40.,
-                        20.,
-                        ink,
-                    ))
+                    .child(
+                        crate::likes::for_track(
+                            "full-like",
+                            &self.client,
+                            crate::likes::playback_id(&self.snapshot.playback),
+                            40.,
+                            20.,
+                            ink,
+                        )
+                        .ghost(ink),
+                    )
                     .child(
                         circle(
                             "full-comment",
@@ -768,8 +769,6 @@ impl TrackInfoStyle {
 
 #[derive(PartialEq)]
 struct VisualKey {
-    width: f32,
-    height: f32,
     artwork: Option<CoverPresentation>,
     layout_moving: bool,
     cover_hidden: bool,
@@ -838,17 +837,14 @@ impl VisualFrame {
                 spread_radius: px(spread),
             }]);
         }
-        let mut image = div()
-            .relative()
-            .size_full()
-            .rounded(radius)
-            .overflow_hidden();
+        let mut image = div().relative().size_full().overflow_hidden();
         if let Some(masked) = masked {
             image = image.child(
                 img(masked.clone())
                     .absolute()
                     .inset_0()
                     .size_full()
+                    .rounded(radius)
                     .object_fit(ObjectFit::Fill),
             );
         }
@@ -861,10 +857,12 @@ impl VisualFrame {
                 }
                 Some(raw) => img(raw.clone())
                     .size_full()
+                    .rounded(radius)
                     .object_fit(ObjectFit::Cover)
                     .into_any_element(),
                 None => img("song.jpg")
                     .size_full()
+                    .rounded(radius)
                     .object_fit(ObjectFit::Cover)
                     .into_any_element(),
             };
@@ -911,7 +909,7 @@ impl VisualFrame {
                         .h(style.metadata_line)
                         .text_size(px(size * 1.2))
                         .line_height(style.metadata_line)
-                        .text_color(tint(ink, 0.64))
+                        .text_color(tint(ink, 0.4))
                         .child(alias.clone()),
                 )
             })
@@ -946,8 +944,8 @@ impl VisualFrame {
             .gap(px(6.))
             .text_size(px(size))
             .line_height(style.metadata_line)
-            .text_color(tint(ink, 0.64))
-            .child(icon(glyph, size, ink).opacity(0.55).flex_shrink_0())
+            .text_color(tint(ink, 0.6))
+            .child(icon(glyph, size, ink).opacity(0.4).flex_shrink_0())
     }
 }
 #[derive(Default)]
@@ -973,45 +971,43 @@ impl Render for FullVisuals {
             return div();
         };
         let VisualKey {
-            width,
-            height,
             scene_alpha,
             controls_alpha,
             ..
         } = frame.key;
-        let mut view = div()
-            .size_full()
-            .absolute()
-            .inset_0()
-            .bg(frame.key.solid)
-            .child(div().absolute().inset_0().bg(tint(tokens::BLACK, 0.5)));
+        let mut view = div().size_full().absolute().inset_0().bg(frame.key.solid);
         if frame.key.background == crate::preferences::PlayerBackground::Fluid {
-            view = view.child(
-                frame
-                    .fluid_background
-                    .clone()
-                    .cached(StyleRefinement::default().absolute().inset_0().size_full()),
-            );
+            view = view
+                .child(div().absolute().inset_0().bg(tint(tokens::BLACK, 0.5)))
+                .child(
+                    frame
+                        .fluid_background
+                        .clone()
+                        .cached(StyleRefinement::default().absolute().inset_0().size_full()),
+                );
         }
         if frame.key.background == crate::preferences::PlayerBackground::Blur {
             if let Some(image) = frame.images[0].as_ref().filter(|_| scene_alpha < 1.) {
                 view = view.child(
-                    div()
+                    img(image.clone())
                         .absolute()
                         .inset_0()
-                        .opacity(1. - scene_alpha)
-                        .child(img(image.clone()).w(px(width)).h(px(height))),
+                        .size_full()
+                        .object_fit(ObjectFit::Fill),
                 );
             }
             if let Some(image) = &frame.images[1] {
                 view = view.child(
-                    div()
+                    img(image.clone())
                         .absolute()
                         .inset_0()
-                        .opacity(scene_alpha)
-                        .child(img(image.clone()).w(px(width)).h(px(height))),
+                        .size_full()
+                        .object_fit(ObjectFit::Fill)
+                        .opacity(scene_alpha),
                 );
             }
+        }
+        if frame.key.background != crate::preferences::PlayerBackground::Fluid {
             view = view.child(div().absolute().inset_0().bg(tint(tokens::BLACK, 0.5)));
         }
         if let Some(cover) = frame.key.artwork {

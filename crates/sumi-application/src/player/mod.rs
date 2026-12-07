@@ -11,6 +11,9 @@ pub(crate) mod callback;
 mod command_handlers;
 mod dsp;
 mod effects_api;
+mod fade;
+#[cfg(test)]
+pub(crate) use fade::{FadeControl, FadeEnvelope};
 mod fir_eq_api;
 mod gapless;
 mod loading;
@@ -33,36 +36,36 @@ mod workers;
 pub use ab_loop::{AbLoopAction, AbLoopError, AbLoopMode, AbLoopSnapshot};
 
 // Re-exports
-pub use callback::{audio_callback_lockfree, CallbackContext, CallbackScratch, FinalNoiseShaper};
+pub use callback::{CallbackContext, CallbackScratch, FinalNoiseShaper, audio_callback_lockfree};
 pub use dsp::{DspContextParameters, LockfreeDspContext};
 pub use gapless::GaplessManager;
 pub(crate) use preload::{
-    current_preload_readiness, pending_promotion_readiness, PendingPromotionReadiness,
+    PendingPromotionReadiness, current_preload_readiness, pending_promotion_readiness,
 };
 pub use source_access::MediaSourceAccess;
-pub use spectrum::{SpectrumBatch, SpectrumFrame};
+pub use spectrum::{SPECTRUM_BINS, SpectrumBatch, SpectrumFrame};
 pub(crate) use state::PreloadClaimPhase;
 pub(crate) use state::{GaplessTrackPublicationAttempt, PendingPreloadReadiness};
 
-#[cfg(test)]
-pub(crate) use state::RetiredAudioResource;
 pub(crate) use state::EVENT_OUTPUT_CHANGED;
 pub(crate) use state::EVENT_PRELOAD_FAILED;
+#[cfg(test)]
+pub(crate) use state::RetiredAudioResource;
 pub use state::{
-    AtomicPlayerState, AudioCommand, AudioDeviceInfo, CachedLoudness, OutputInfo, PlayerState,
-    RepeatMode, SharedState, ShuffleMode, EVENT_LOAD_COMPLETE, EVENT_LOAD_ERROR,
-    EVENT_NEEDS_PRELOAD, EVENT_NEEDS_PRELOAD_RESET, EVENT_PLAYBACK_ENDED,
+    AtomicPlayerState, AudioCommand, AudioDeviceInfo, CachedLoudness, EVENT_LOAD_COMPLETE,
+    EVENT_LOAD_ERROR, EVENT_NEEDS_PRELOAD, EVENT_NEEDS_PRELOAD_RESET, EVENT_PLAYBACK_ENDED,
     EVENT_PLAYBACK_HISTORY_UPDATED, EVENT_PLAYBACK_PAUSED, EVENT_PLAYBACK_SEEKED,
     EVENT_PLAYBACK_STARTED, EVENT_PLAYBACK_STOPPED, EVENT_QUEUE_UPDATED, EVENT_TRACK_CHANGED,
-    EVENT_TRACK_EOF, OUTCOME_ABANDONED, OUTCOME_ACTIVATED, OUTCOME_IDLE,
+    EVENT_TRACK_EOF, OUTCOME_ABANDONED, OUTCOME_ACTIVATED, OUTCOME_IDLE, OutputInfo, PlayerState,
+    RepeatMode, SharedState, ShuffleMode,
 };
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::thread::{self, JoinHandle};
 
 use cpal::traits::{DeviceTrait, HostTrait};
-use crossbeam::channel::{unbounded, Sender};
+use crossbeam::channel::{Sender, unbounded};
 use parking_lot::Mutex;
 
 use crate::config::EngineSettings;
@@ -79,8 +82,8 @@ use crate::processor::{
 };
 
 // Import internal modules
-use audio_thread::{audio_thread_main, AudioThreadStartup};
-use spectrum::{spectrum_thread_main, WindowSpectrum};
+use audio_thread::{AudioThreadStartup, audio_thread_main};
+use spectrum::{SpectrumWindows, spectrum_thread_main};
 
 /// The main audio player - thread-safe wrapper
 pub struct AudioPlayer {
@@ -89,6 +92,7 @@ pub struct AudioPlayer {
     audio_thread: Option<JoinHandle<()>>,
     spectrum_thread: Option<JoinHandle<()>>,
     workers: Arc<workers::Workers>,
+    producer_admission: streaming::producer::ProducerAdmission,
 
     // Loudness normalizer for main thread operations
     loudness_normalizer: Arc<Mutex<LoudnessNormalizer>>,
@@ -119,7 +123,7 @@ pub struct AudioPlayer {
 
     config: EngineSettings,
     settings_revision: u64,
-    current_load_cancel: Option<Arc<AtomicBool>>,
+    current_load_cancel: Option<workers::SetupCancellation>,
     loudness_db: Option<Arc<LoudnessDatabase>>,
     ab_loop: Mutex<ab_loop::AbLoopState>,
     pub(crate) stop_after_current: bool,
@@ -137,10 +141,10 @@ impl AudioPlayer {
         {
             return Err("Playback speed supports 44.1, 48 or 96 kHz mono/stereo sources".into());
         }
-        if !controls.bypass() {
-            if let Some(rt) = shared.streaming.windowed_session_rt.load().as_ref() {
-                stretch::playback::validate_window(rt, rate)?;
-            }
+        if !controls.bypass()
+            && let Some(rt) = shared.streaming.windowed_session_rt.load().as_ref()
+        {
+            stretch::playback::validate_window(rt, rate)?;
         }
         shared.stretch.set(controls)
     }
@@ -173,17 +177,16 @@ impl AudioPlayer {
         ));
         let loudness_state = loudness_normalizer.lock().atomic_state();
 
-        let (spectrum_tx, spectrum_rx) = crossbeam::channel::bounded::<SpectrumBatch>(16);
-
         let spec_state = Arc::clone(&shared_state);
-        let spec_analyzer = WindowSpectrum::new(48_000)
+        let spec_analyzer = SpectrumWindows::new(48_000)
             .map_err(|error| format!("Failed to initialize spectrum analyzer: {error}"))?;
         let streaming_reaper = streaming::producer::ProducerReaper::new()
             .map_err(|error| format!("Start streaming producer reaper: {error}"))?;
+        let producer_admission = streaming_reaper.admission();
         let spectrum_thread = thread::Builder::new()
             .name("sumi-spectrum".into())
             .spawn(move || {
-                spectrum_thread_main(spectrum_rx, spec_state, spec_analyzer);
+                spectrum_thread_main(spec_state, spec_analyzer);
             })
             .map_err(|error| format!("Start spectrum worker: {error}"))?;
 
@@ -234,19 +237,16 @@ impl AudioPlayer {
                     dynamic_loudness_params: lf_dl,
                     dynamic_loudness_telemetry: lf_dl_telemetry,
                     loudness_state: lf_loudness_state,
-                    spectrum_tx,
                     phase_response,
                     target_lufs,
                     replaygain_reference_lufs,
                 });
             })
-            .map_err(|error| {
-                // The failed closure has dropped its spectrum sender.
-                format!("Start audio worker: {error}")
-            });
+            .map_err(|error| format!("Start audio worker: {error}"));
         let audio_thread = match audio_thread {
             Ok(thread) => thread,
             Err(error) => {
+                shared_state.streaming.spectrum.stop();
                 let _ = spectrum_thread.join();
                 return Err(error);
             }
@@ -258,6 +258,7 @@ impl AudioPlayer {
             audio_thread: Some(audio_thread),
             spectrum_thread: Some(spectrum_thread),
             workers,
+            producer_admission,
             loudness_normalizer,
             // Lock-free parameters
             lockfree_eq_params,
@@ -388,18 +389,20 @@ impl AudioPlayer {
         // before this reset or finds the new generation and is dropped. Taken
         // before the worker reservation, the order the audio thread uses.
         let commit = shared.loading.load_publication.lock();
+        let producer_slot = self.producer_admission.try_acquire().map_err(|error| error.to_string())?;
         let reservation = workers.reserve(workers::Kind::Decode)?;
-        let load_cancel = reservation.cancellation();
+        let setup_cancel = reservation.cancellation();
+        let load_cancel = setup_cancel.token();
         let generation = {
             let _commit = commit;
             if !GaplessManager::discard_preload(&shared) {
                 return Err("Gapless transition was already claimed; retry the track load".into());
             }
             self.clear_ab_loop_for_load();
-            self.stop_for_track_load()?;
+            self.stop_for_track_load(true)?;
             self.retire_current_load();
 
-            self.current_load_cancel = Some(Arc::clone(&load_cancel));
+            self.current_load_cancel = Some(setup_cancel.clone());
             let generation = shared.next_load_generation();
             self.begin_loading_track(identity_path, autoplay);
             generation
@@ -423,9 +426,7 @@ impl AudioPlayer {
                     generation,
                     intent: crate::player::streaming::source::StreamOpenIntent::InitialPlayback,
                     path: std::path::Path::new(&path_owned),
-                    cancel: crate::decoder::DecodeCancelToken::from_flag(Arc::clone(
-                        &load_cancel,
-                    )),
+                    cancel: load_cancel.clone(),
                     source_access: &access_owned,
                     expected_identity: None,
                     fetch_policy: if is_remote_http_path(&path_owned) {
@@ -456,6 +457,7 @@ impl AudioPlayer {
                         window_owner: crate::player::streaming::memory::DecodedMemoryOwner::ActiveWindow,
                     },
                     frame_range_ticks,
+                    producer_slot,
                 )
                 .map_err(|error| error.to_string())?;
                 // Resolve loudness before publication. The windowed decoder
@@ -465,6 +467,9 @@ impl AudioPlayer {
                     &identity_path_owned,
                     &access_owned,
                 );
+                if !setup_cancel.hand_off() {
+                    return Ok(());
+                }
                 cmd_tx
                     .send(AudioCommand::InstallWindowedSession {
                         generation,
@@ -484,7 +489,7 @@ impl AudioPlayer {
             match result {
                 Ok(()) => {}
                 Err(e) => {
-                    if load_cancel.load(Ordering::Acquire) || !is_current {
+                    if load_cancel.is_cancelled() || !is_current {
                         log::info!(
                             "Async load cancelled for '{}' (generation {}): {}",
                             path_owned,
@@ -519,13 +524,6 @@ impl AudioPlayer {
         Ok(())
     }
 
-    #[cfg(test)]
-    fn create_load_cancel_token(&mut self) -> Arc<AtomicBool> {
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.current_load_cancel = Some(Arc::clone(&cancel));
-        cancel
-    }
-
     fn cancel_current_load(&mut self) {
         let shared = Arc::clone(&self.shared_state);
         let _commit = shared.loading.load_publication.lock();
@@ -540,7 +538,7 @@ impl AudioPlayer {
             .is_loading
             .swap(false, Ordering::AcqRel);
         if let Some(cancel) = self.current_load_cancel.take() {
-            cancel.store(true, Ordering::Release);
+            cancel.cancel();
         }
         self.shared_state.reset_streaming_state();
         if was_loading {
@@ -629,7 +627,19 @@ impl AudioPlayer {
             .map_err(|error| format!("Failed to send play command: {error}"))
     }
 
+    fn fade_out_before_transport(&self) {
+        if self.shared_state.state.load() != PlayerState::Playing {
+            return;
+        }
+        if let Some(request) = self.shared_state.fade.request_fade_out()
+            && !self.shared_state.fade.wait_blocking(request)
+        {
+            log::warn!("Playback fade-out timed out; continuing transport command");
+        }
+    }
+
     pub fn pause(&mut self) -> Result<(), String> {
+        self.fade_out_before_transport();
         self.shared_state.state.store(PlayerState::Paused);
         self.shared_state
             .events
@@ -644,6 +654,7 @@ impl AudioPlayer {
     }
 
     pub fn stop(&mut self) {
+        self.fade_out_before_transport();
         if let Err(error) =
             self.apply_ab_loop(self.ab_loop_snapshot().generation, AbLoopAction::Clear)
         {
@@ -679,12 +690,15 @@ impl AudioPlayer {
         *shared.loading.load_error.write() = None;
         // The audio owner removes its callback-visible slot after reserving
         // retirement capacity; never detach it from this control-side lock path.
-        if let Err(error) = self.stop_for_track_load() {
+        if let Err(error) = self.stop_for_track_load(false) {
             log::warn!("Could not queue stopped-track retirement: {error}");
         }
     }
 
-    fn stop_for_track_load(&self) -> Result<(), String> {
+    fn stop_for_track_load(&self, fade_out: bool) -> Result<(), String> {
+        if fade_out {
+            self.fade_out_before_transport();
+        }
         self.shared_state.reset_streaming_state();
         // Slot-published reset: also invalidates any unconsumed seek request.
         self.shared_state.request_seek_to_frame(0);
@@ -698,7 +712,7 @@ impl AudioPlayer {
     /// Reuse the normal load retirement path; the caller restores playback.
     pub(crate) fn release_stopped_file(&mut self) -> Result<(), String> {
         self.cancel_preload();
-        self.stop_for_track_load()
+        self.stop_for_track_load(false)
     }
 
     pub fn seek(&mut self, time_secs: f64) -> Result<(), String> {
@@ -841,18 +855,19 @@ impl AudioPlayer {
     pub(crate) fn shutdown(&mut self) -> Result<(), String> {
         self.request_shutdown();
         let mut failure = None;
-        if let Some(handle) = self.audio_thread.take() {
-            if handle.join().is_err() {
-                failure = Some("Audio command thread panicked".to_string());
-            }
+        if let Some(handle) = self.audio_thread.take()
+            && handle.join().is_err()
+        {
+            failure = Some("Audio command thread panicked".to_string());
         }
         if let Err(error) = self.workers.join() {
             failure.get_or_insert(error);
         }
-        if let Some(handle) = self.spectrum_thread.take() {
-            if handle.join().is_err() {
-                failure.get_or_insert_with(|| "Spectrum thread panicked".into());
-            }
+        self.shared_state.streaming.spectrum.stop();
+        if let Some(handle) = self.spectrum_thread.take()
+            && handle.join().is_err()
+        {
+            failure.get_or_insert_with(|| "Spectrum thread panicked".into());
         }
         failure.map_or(Ok(()), Err)
     }
@@ -902,7 +917,9 @@ mod tests {
     fn cancelling_current_load_clears_streaming_state_and_signals_decode_thread() {
         let mut player = build_streaming_policy_player();
         let shared = player.shared_state();
-        let cancel = player.create_load_cancel_token();
+        let setup = workers::SetupCancellation::new();
+        let cancel = setup.token();
+        player.current_load_cancel = Some(setup);
 
         shared.loading.is_loading.store(true, Ordering::Release);
         shared.loading.load_generation.store(7, Ordering::Release);
@@ -913,7 +930,7 @@ mod tests {
 
         player.cancel_current_load();
 
-        assert!(cancel.load(Ordering::Acquire));
+        assert!(cancel.is_cancelled());
         assert!(!shared.streaming.streaming_active.load(Ordering::Acquire));
         assert_eq!(shared.loading.load_generation.load(Ordering::Acquire), 8);
         assert_eq!(shared.loading.load_progress.load(Ordering::Relaxed), 0);
@@ -986,10 +1003,12 @@ mod tests {
         let (mut player, shared) = build_resume_player();
         shared.state.store(PlayerState::Playing);
         shared.events.event_flags.store(0, Ordering::Release);
-        assert!(shared
-            .output_runtime
-            .active_stream_running
-            .load(Ordering::Acquire));
+        assert!(
+            shared
+                .output_runtime
+                .active_stream_running
+                .load(Ordering::Acquire)
+        );
 
         player.pause().expect("pause should succeed");
 

@@ -22,15 +22,15 @@ pub(super) fn reset_dsp_state_if_requested(
     if dsp_chain.reset().is_err() {
         shared.mark_dsp_stage_error();
     }
-    if let Some(noise_shaper) = final_noise_shaper {
-        if noise_shaper.reset().is_err() {
-            shared.mark_dsp_stage_error();
-        }
+    if let Some(noise_shaper) = final_noise_shaper
+        && noise_shaper.reset().is_err()
+    {
+        shared.mark_dsp_stage_error();
     }
-    if let Some(ref mut rs) = resampler {
-        if rs.reset().is_err() {
-            shared.mark_dsp_stage_error();
-        }
+    if let Some(rs) = resampler
+        && rs.reset().is_err()
+    {
+        shared.mark_dsp_stage_error();
     }
     output.reset();
 }

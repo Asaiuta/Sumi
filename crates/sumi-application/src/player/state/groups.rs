@@ -1,11 +1,7 @@
 use super::*;
 
 pub(crate) struct StreamingState {
-    pub spectrum_data: ArcSwap<super::super::spectrum::SpectrumFrame>,
-
-    pub spectrum_wanted: AtomicBool,
-
-    pub spectrum_requested_at: AtomicU64,
+    pub(crate) spectrum: crate::player::spectrum::SpectrumHandoff,
 
     pub(crate) windowed_session_rt:
         ArcSwapOption<super::super::streaming::rt_view::StreamingRtView>,

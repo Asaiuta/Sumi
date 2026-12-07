@@ -276,7 +276,7 @@ impl Render for EqualizerDialog {
                             this.error = None;
                             if let Some(service_config) = &this.service_config {
                                 service_config
-                                    .update(cx, |service_config, cx| service_config.refresh(cx));
+                                    .update(cx, |service_config, cx| service_config.retry(cx));
                             }
                         })),
                 )

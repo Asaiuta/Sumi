@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 #[cfg(test)]
 use super::memory::DecodedMemoryOwner;
-use super::pcm_window::{reader::PcmWindowReader, PcmWindow};
+use super::pcm_window::{PcmWindow, reader::PcmWindowReader};
 use super::rt_view::{StreamingRtView, WindowIdentitySnapshot};
 
 #[derive(Default)]
@@ -128,7 +128,7 @@ mod tests {
 
     use super::*;
     use crate::player::state::{RetiredAudioResource, SharedState};
-    use crate::player::streaming::pcm_window::{geometry::PcmWindowGeometry, PcmWindow};
+    use crate::player::streaming::pcm_window::{PcmWindow, geometry::PcmWindowGeometry};
     use crate::player::streaming::rt_view::WindowIdentitySnapshot;
 
     fn refresh_cache(

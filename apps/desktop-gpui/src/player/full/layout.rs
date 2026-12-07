@@ -350,8 +350,10 @@ mod tests {
                     assert!(cover.bounds != a.bounds && cover.bounds != b.bounds);
                     assert_eq!(cover.opacity, 1.);
                     assert_eq!(cover.mask, (a.mask + b.mask) / 2.);
+                    assert_eq!(cover.radius, (a.radius + b.radius) / 2.);
                 } else {
                     assert_eq!(cover.opacity, 0.5);
+                    assert_eq!(cover.radius, source.cover.or(target.cover).unwrap().radius);
                 }
                 assert_eq!(mid.lyrics.x, (source.lyrics.x + target.lyrics.x) / 2.);
             }

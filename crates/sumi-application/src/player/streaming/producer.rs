@@ -1,20 +1,64 @@
 //! Persistent streaming producer lifecycle and latest-wins control.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::Duration;
 
-use crossbeam::channel::{bounded, Sender, TrySendError};
+use crate::decoder::DecodeCancelToken;
+use crossbeam::channel::{RecvTimeoutError, Sender, TrySendError, bounded};
 use parking_lot::Mutex;
 
 #[cfg(test)]
 use super::memory::DecodedMemoryOwner;
 use super::pcm_window::{
-    writer::OwnedWriteSlot, writer::PcmWindowWriter, PcmWindowAccessError, PublishedSlot,
+    PcmWindowAccessError, PublishedSlot, writer::OwnedWriteSlot, writer::PcmWindowWriter,
 };
 
-const REAPER_QUEUE_CAPACITY: usize = 8;
+const PRODUCER_LIMIT: usize = 8;
+
+#[derive(Clone, Default)]
+pub(crate) struct ProducerAdmission {
+    occupied: Arc<AtomicUsize>,
+}
+
+impl ProducerAdmission {
+    pub(crate) fn try_acquire(&self) -> std::io::Result<ProducerSlot> {
+        self.occupied
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < PRODUCER_LIMIT).then_some(count + 1)
+            })
+            .map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    "Streaming producer capacity exhausted",
+                )
+            })?;
+        Ok(ProducerSlot(self.clone()))
+    }
+}
+
+/// One slot covers setup, installed sessions and retirement until joined.
+pub(crate) struct ProducerSlot(ProducerAdmission);
+
+impl Drop for ProducerSlot {
+    fn drop(&mut self) {
+        self.0.occupied.fetch_sub(1, Ordering::Release);
+    }
+}
+
+struct ProducerJoin {
+    thread: JoinHandle<()>,
+    _slot: ProducerSlot,
+}
+
+impl ProducerJoin {
+    fn join(self) {
+        if self.thread.join().is_err() {
+            log::error!("Streaming producer panicked");
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct WindowPublishProgress {
@@ -218,7 +262,7 @@ struct ProducerCommandMailbox {
 struct ProducerControl {
     mailbox: ProducerCommandMailbox,
     applied_source_seek_serial: AtomicU64,
-    cancelled: AtomicBool,
+    cancel: DecodeCancelToken,
     worker_thread: std::sync::OnceLock<Thread>,
     /// Serialises the command owner and the worker over the RT view's identity
     /// and seek-request slots, so each has one writer at a time and an
@@ -234,7 +278,7 @@ struct ProducerControl {
 }
 
 impl ProducerControl {
-    fn new() -> Self {
+    fn new(cancel: DecodeCancelToken) -> Self {
         Self {
             mailbox: ProducerCommandMailbox {
                 generation: AtomicU64::new(0),
@@ -243,7 +287,7 @@ impl ProducerControl {
                 serial: AtomicU64::new(0),
             },
             applied_source_seek_serial: AtomicU64::new(0),
-            cancelled: AtomicBool::new(false),
+            cancel,
             worker_thread: std::sync::OnceLock::new(),
             seek_publication: Mutex::new(()),
             pending_window: Mutex::new(None),
@@ -289,12 +333,12 @@ impl ProducerControl {
     }
 
     fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
+        self.cancel.cancel();
         self.unpark();
     }
 
     fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
+        self.cancel.is_cancelled()
     }
 
     fn unpark(&self) {
@@ -367,15 +411,17 @@ impl ProducerWorkerControl {
 pub(crate) struct PersistentProducerHandle {
     generation: u64,
     control: Arc<ProducerControl>,
-    join: Option<JoinHandle<()>>,
+    join: Option<ProducerJoin>,
 }
 
 impl PersistentProducerHandle {
     pub(crate) fn spawn(
         generation: u64,
+        slot: ProducerSlot,
+        cancel: DecodeCancelToken,
         worker: impl FnOnce(ProducerWorkerControl) + Send + 'static,
     ) -> std::io::Result<Self> {
-        let control = Arc::new(ProducerControl::new());
+        let control = Arc::new(ProducerControl::new(cancel));
         let worker_control = Arc::clone(&control);
         let join = thread::Builder::new()
             .name(format!("sumi-stream-producer-{generation}"))
@@ -389,7 +435,10 @@ impl PersistentProducerHandle {
         Ok(Self {
             generation,
             control,
-            join: Some(join),
+            join: Some(ProducerJoin {
+                thread: join,
+                _slot: slot,
+            }),
         })
     }
 
@@ -458,16 +507,14 @@ impl Drop for PersistentProducerHandle {
         // Normal retirement uses the reaper; failed installation and shutdown
         // must also join instead of silently detaching a live producer.
         if let Some(join) = self.join.take() {
-            if join.join().is_err() {
-                log::error!("streaming producer {} panicked", self.generation);
-            }
+            join.join();
         }
     }
 }
 
 #[derive(Clone)]
 pub(crate) struct ProducerReaperHandle {
-    sender: Arc<Mutex<Option<Sender<JoinHandle<()>>>>>,
+    sender: Arc<Mutex<Option<Sender<ProducerJoin>>>>,
     #[cfg(test)]
     submitted: Arc<AtomicU64>,
     #[cfg(test)]
@@ -475,7 +522,7 @@ pub(crate) struct ProducerReaperHandle {
 }
 
 impl ProducerReaperHandle {
-    fn try_submit(&self, join: JoinHandle<()>) -> Result<(), JoinHandle<()>> {
+    fn try_submit(&self, join: ProducerJoin) -> Result<(), ProducerJoin> {
         let sender = self.sender.lock();
         let Some(sender) = sender.as_ref() else {
             return Err(join);
@@ -502,13 +549,14 @@ impl ProducerReaperHandle {
 }
 
 pub(crate) struct ProducerReaper {
+    admission: ProducerAdmission,
     handle: Option<ProducerReaperHandle>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl ProducerReaper {
     pub(crate) fn new() -> std::io::Result<Self> {
-        let (sender, receiver) = bounded::<JoinHandle<()>>(REAPER_QUEUE_CAPACITY);
+        let (sender, receiver) = bounded::<ProducerJoin>(PRODUCER_LIMIT);
         #[cfg(test)]
         let submitted = Arc::new(AtomicU64::new(0));
         #[cfg(test)]
@@ -518,15 +566,37 @@ impl ProducerReaper {
         let worker = thread::Builder::new()
             .name("sumi-stream-producer-reaper".to_string())
             .spawn(move || {
-                while let Ok(join) = receiver.recv() {
-                    if join.join().is_err() {
-                        log::error!("retired streaming producer panicked");
+                let mut retired: Vec<ProducerJoin> = Vec::with_capacity(PRODUCER_LIMIT);
+                loop {
+                    let result = if retired.is_empty() {
+                        receiver.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                    } else {
+                        receiver.recv_timeout(Duration::from_millis(10))
+                    };
+                    match result {
+                        Ok(join) => retired.push(join),
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => break,
                     }
+                    let mut index = 0;
+                    while index < retired.len() {
+                        if retired[index].thread.is_finished() {
+                            retired.swap_remove(index).join();
+                            #[cfg(test)]
+                            worker_reaped.fetch_add(1, Ordering::Release);
+                        } else {
+                            index += 1;
+                        }
+                    }
+                }
+                for join in retired {
+                    join.join();
                     #[cfg(test)]
                     worker_reaped.fetch_add(1, Ordering::Release);
                 }
             })?;
         Ok(Self {
+            admission: ProducerAdmission::default(),
             handle: Some(ProducerReaperHandle {
                 sender: Arc::new(Mutex::new(Some(sender))),
                 #[cfg(test)]
@@ -536,6 +606,10 @@ impl ProducerReaper {
             }),
             worker: Some(worker),
         })
+    }
+
+    pub(crate) fn admission(&self) -> ProducerAdmission {
+        self.admission.clone()
     }
 
     pub(crate) fn handle(&self) -> Option<ProducerReaperHandle> {
@@ -562,7 +636,19 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
-    use crate::player::streaming::pcm_window::{geometry::PcmWindowGeometry, PcmWindow};
+    use crate::player::streaming::pcm_window::{PcmWindow, geometry::PcmWindowGeometry};
+
+    fn spawn_producer(
+        generation: u64,
+        worker: impl FnOnce(ProducerWorkerControl) + Send + 'static,
+    ) -> std::io::Result<PersistentProducerHandle> {
+        PersistentProducerHandle::spawn(
+            generation,
+            ProducerAdmission::default().try_acquire()?,
+            DecodeCancelToken::new(),
+            worker,
+        )
+    }
 
     fn wait_until(timeout: Duration, predicate: impl Fn() -> bool) {
         let deadline = Instant::now() + timeout;
@@ -576,7 +662,7 @@ mod tests {
     fn producer_mailbox_is_latest_wins_without_worker_replacement() {
         let observed = Arc::new(std::sync::Mutex::new(None));
         let worker_observed = Arc::clone(&observed);
-        let producer = PersistentProducerHandle::spawn(9, move |mut control| {
+        let producer = spawn_producer(9, move |mut control| {
             while !control.is_cancelled() {
                 if let Some(command) = control.take_latest() {
                     *worker_observed.lock().expect("observed lock") = Some(command);
@@ -601,9 +687,9 @@ mod tests {
 
     #[test]
     fn producer_cancel_wakes_a_parked_worker() {
-        let exited = Arc::new(AtomicBool::new(false));
+        let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_exited = Arc::clone(&exited);
-        let producer = PersistentProducerHandle::spawn(1, move |control| {
+        let producer = spawn_producer(1, move |control| {
             while !control.is_cancelled() {
                 control.park_timeout(Duration::from_secs(30));
             }
@@ -621,7 +707,7 @@ mod tests {
         let reaper_handle = reaper.handle().expect("reaper handle");
         let exited = Arc::new(AtomicUsize::new(0));
         let worker_exited = Arc::clone(&exited);
-        let producer = PersistentProducerHandle::spawn(4, move |control| {
+        let producer = spawn_producer(4, move |control| {
             while !control.is_cancelled() {
                 control.park_timeout(Duration::from_secs(30));
             }
@@ -636,13 +722,67 @@ mod tests {
     }
 
     #[test]
+    fn stalled_retirement_holds_admission_without_blocking_finished_producer_joins() {
+        let reaper = ProducerReaper::new().unwrap();
+        let handle = reaper.handle().unwrap();
+        let admission = reaper.admission();
+        let cancel = DecodeCancelToken::new();
+        let source_cancel = cancel.clone();
+        let (started, running) = std::sync::mpsc::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let stalled = PersistentProducerHandle::spawn(
+            1,
+            admission.try_acquire().unwrap(),
+            cancel,
+            move |control| {
+                started.send(()).unwrap();
+                blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                assert!(control.is_cancelled());
+            },
+        )
+        .unwrap();
+        running.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(stalled.retire(&handle).is_ok());
+        assert!(source_cancel.is_cancelled());
+
+        let slots: Vec<_> = (1..PRODUCER_LIMIT)
+            .map(|_| admission.try_acquire().unwrap())
+            .collect();
+        assert_eq!(
+            admission.try_acquire().err().unwrap().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        for slot in slots {
+            let producer =
+                PersistentProducerHandle::spawn(2, slot, DecodeCancelToken::new(), |_| {}).unwrap();
+            assert!(producer.retire(&handle).is_ok());
+        }
+        wait_until(Duration::from_secs(2), || {
+            handle.reaped_count() == (PRODUCER_LIMIT - 1) as u64
+        });
+        let released: Vec<_> = (1..PRODUCER_LIMIT)
+            .map(|_| admission.try_acquire().unwrap())
+            .collect();
+        assert!(
+            admission.try_acquire().is_err(),
+            "blocked producer retains its slot"
+        );
+        release.send(()).unwrap();
+        wait_until(Duration::from_secs(2), || {
+            handle.reaped_count() == PRODUCER_LIMIT as u64
+        });
+        assert!(admission.try_acquire().is_ok());
+        drop(released);
+    }
+
+    #[test]
     fn producer_mailbox_and_cancel_are_cache_line_separated_from_handle_state() {
         assert_eq!(std::mem::align_of::<ProducerCommandMailbox>(), 64);
         assert_eq!(std::mem::size_of::<ProducerCommandMailbox>() % 64, 0);
-        let control = ProducerControl::new();
+        let control = ProducerControl::new(DecodeCancelToken::new());
         let base = &control as *const ProducerControl as usize;
         let mailbox = &control.mailbox as *const ProducerCommandMailbox as usize - base;
-        let cancelled = &control.cancelled as *const AtomicBool as usize - base;
+        let cancelled = &control.cancel as *const DecodeCancelToken as usize - base;
         assert_eq!(mailbox % 64, 0);
         assert!(cancelled >= mailbox + 64);
     }
@@ -653,7 +793,7 @@ mod tests {
         let external = reaper.handle().expect("reaper handle");
         drop(reaper);
 
-        let producer = PersistentProducerHandle::spawn(8, |_| {}).expect("spawn producer");
+        let producer = spawn_producer(8, |_| {}).expect("spawn producer");
         assert!(producer.retire(&external).is_err());
     }
 

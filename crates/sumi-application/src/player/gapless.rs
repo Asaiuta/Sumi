@@ -45,8 +45,8 @@ impl GaplessManager {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::Ordering;
     use std::sync::Arc;
+    use std::sync::atomic::Ordering;
 
     use super::GaplessManager;
     use crate::decoder::TrackMetadata;
@@ -66,9 +66,11 @@ mod tests {
             finished.send(()).unwrap();
         });
         start.recv().unwrap();
-        assert!(completion
-            .recv_timeout(std::time::Duration::from_millis(20))
-            .is_err());
+        assert!(
+            completion
+                .recv_timeout(std::time::Duration::from_millis(20))
+                .is_err()
+        );
         drop(publication);
         completion
             .recv_timeout(std::time::Duration::from_secs(2))

@@ -4,8 +4,8 @@ use super::transition::TransitionStream;
 use crossbeam::queue::ArrayQueue;
 use parking_lot::Mutex;
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -607,10 +607,10 @@ impl Engine {
         block.span.source_end = span.source_end;
         block.span.eof = span.eof;
         if span.eof || block.span.frames == BLOCK_FRAMES {
-            if let Some(block) = self.pending.take() {
-                if let Err(block) = shared.ready[self.lane].push(block) {
-                    self.pending = Some(block);
-                }
+            if let Some(block) = self.pending.take()
+                && let Err(block) = shared.ready[self.lane].push(block)
+            {
+                self.pending = Some(block);
             }
             self.ended = span.eof;
             if self.ended || shared.ready[self.lane].len() >= shared.ready[self.lane].capacity() / 2
@@ -717,10 +717,9 @@ fn run(
             } else if staged
                 .as_ref()
                 .is_some_and(|engine| !resolver.successor_current(engine.job.identity))
+                && let Some(mut previous) = staged.take()
             {
-                if let Some(mut previous) = staged.take() {
-                    previous.clear(&shared);
-                }
+                previous.clear(&shared);
             }
         }
         let Some(engine) = active.as_mut() else {
@@ -743,29 +742,27 @@ fn run(
                 shared.transition_pending.store(false, Ordering::Release);
                 slot.take()
             };
-            if let Some((epoch, controls, identity)) = request {
-                if epoch == engine.job.epoch
-                    && identity.track_identity == engine.job.identity.track_identity
-                    && identity.seek_serial == engine.job.identity.seek_serial
-                    && identity.window_seek_serial == engine.job.identity.window_seek_serial
-                {
-                    if engine.job.controls == controls {
-                        engine.job.identity = identity;
-                    } else if engine.stream.transition(controls).is_err() {
-                        shared.failed.store(epoch, Ordering::Release);
-                        engine.ended = true;
-                    } else {
-                        engine.job.identity = identity;
-                        engine.job.controls = controls;
-                    }
+            if let Some((epoch, controls, identity)) = request
+                && epoch == engine.job.epoch
+                && identity.track_identity == engine.job.identity.track_identity
+                && identity.seek_serial == engine.job.identity.seek_serial
+                && identity.window_seek_serial == engine.job.identity.window_seek_serial
+            {
+                if engine.job.controls == controls {
+                    engine.job.identity = identity;
+                } else if engine.stream.transition(controls).is_err() {
+                    shared.failed.store(epoch, Ordering::Release);
+                    engine.ended = true;
+                } else {
+                    engine.job.identity = identity;
+                    engine.job.controls = controls;
                 }
             }
         }
         if staged.is_none()
             && (engine.ended
                 || shared.ready[engine.lane].len() >= shared.ready[engine.lane].capacity() / 2)
-        {
-            if let Some(Request::Replace {
+            && let Some(Request::Replace {
                 epoch,
                 identity,
                 controls,
@@ -773,21 +770,19 @@ fn run(
                 source,
                 fade_in,
             }) = resolver.as_mut().and_then(|resolver| resolver.successor())
-            {
-                if epoch == requested {
-                    let job = Job {
-                        epoch,
-                        identity,
-                        controls,
-                        origin,
-                        source,
-                        fade_in,
-                    };
-                    if let Ok(next) = Engine::new(job, rate, channels, 1 - engine.lane) {
-                        shared.publish_lane(next.lane, &next.job);
-                        staged = Some(next);
-                    }
-                }
+            && epoch == requested
+        {
+            let job = Job {
+                epoch,
+                identity,
+                controls,
+                origin,
+                source,
+                fade_in,
+            };
+            if let Ok(next) = Engine::new(job, rate, channels, 1 - engine.lane) {
+                shared.publish_lane(next.lane, &next.job);
+                staged = Some(next);
             }
         }
         // Include current fade and staged successor in the simultaneous peak.

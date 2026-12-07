@@ -1,11 +1,11 @@
+use super::FrameLocation;
 use super::geometry::PcmWindowGeometry;
 use super::protocol::{encode_stamp, ensure_sequence, slot_transition_error};
-use super::FrameLocation;
 use super::{PcmWindow, PcmWindowAccessError, READING_STATE, READY_STATE};
 use std::fmt;
 use std::slice;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 pub struct PcmWindowReader {
     pub(super) window: Arc<PcmWindow>,

@@ -40,6 +40,7 @@ pub(crate) fn layout_motion(view: &PlayerView) -> Option<serde_json::Value> {
                 f32::from(cover.bounds.origin.x), f32::from(cover.bounds.origin.y),
                 f32::from(cover.bounds.size.width), f32::from(cover.bounds.size.height),
             ],
+            "radius": cover.radius,
             "opacity": cover.opacity,
             "mask": cover.mask,
         })),

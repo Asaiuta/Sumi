@@ -102,10 +102,10 @@ impl EqualizerDialog {
         let service_config = cx.new(|_| ServiceConfig::<Settings>::new(self.client.clone()));
         self.observation = Some(cx.observe(&service_config, |this, service_config, cx| {
             let service_config = service_config.read(cx);
-            if let Some(value) = &service_config.value {
+            if let Some(value) = service_config.value() {
                 this.accept(value.0.clone());
             }
-            if let Some(error) = &service_config.error {
+            if let Some(error) = service_config.error() {
                 this.error = Some(error.clone());
             }
             cx.notify();

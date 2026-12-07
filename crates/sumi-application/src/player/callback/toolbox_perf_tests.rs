@@ -68,7 +68,7 @@ fn toolbox_callback_matrix() {
                 let mut latest = change(scenario == "fir", scenario != "disabled", 0.5);
                 let loudness = Arc::new(AtomicLoudnessState::default());
                 loudness.set_enabled(false);
-                let spectrum = super::super::bench_support::spectrum_channel_for_bench(1).0;
+
                 let mut scratch = CallbackScratch::new(2);
                 let mut output = vec![0f32; frames * 2];
                 let mut resampler = None;
@@ -81,7 +81,6 @@ fn toolbox_callback_matrix() {
                             dsp_chain: &mut chain,
                             final_noise_shaper: None,
                             loudness_state: &loudness,
-                            spectrum_tx: &spectrum,
                             channels: 2,
                             resampler: &mut resampler,
                             scratch: &mut scratch,
@@ -118,7 +117,6 @@ fn toolbox_callback_matrix() {
                             dsp_chain: &mut chain,
                             final_noise_shaper: None,
                             loudness_state: &loudness,
-                            spectrum_tx: &spectrum,
                             channels: 2,
                             resampler: &mut resampler,
                             scratch: &mut scratch,

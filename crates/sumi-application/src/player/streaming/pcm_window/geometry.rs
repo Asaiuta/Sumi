@@ -1,7 +1,7 @@
 use super::protocol::{ensure_sequence, floor_power_of_two};
 use super::{
-    FrameLocation, PcmSlotMeta, PcmWindowAccessError, PcmWindowError, MAX_SLOT_FRAMES,
-    MIN_SLOT_FRAMES, PCM_ALIGNMENT, TARGET_SLOT_PAYLOAD_BYTES,
+    FrameLocation, MAX_SLOT_FRAMES, MIN_SLOT_FRAMES, PCM_ALIGNMENT, PcmSlotMeta,
+    PcmWindowAccessError, PcmWindowError, TARGET_SLOT_PAYLOAD_BYTES,
 };
 use std::mem::size_of;
 

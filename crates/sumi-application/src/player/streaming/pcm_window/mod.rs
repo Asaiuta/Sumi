@@ -5,16 +5,16 @@
 //! sample memory is never accessed unless the caller owns the corresponding
 //! `Writing` or `Reading` state.
 
-use std::alloc::{alloc, dealloc, Layout};
+use std::alloc::{Layout, alloc, dealloc};
 use std::cell::UnsafeCell;
 use std::fmt;
 use std::marker::PhantomData;
-use std::mem::{size_of, MaybeUninit};
+use std::mem::{MaybeUninit, size_of};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
-use super::memory::{process_decoded_memory_ledger, DecodedMemoryOwner, DecodedMemoryReservation};
+use super::memory::{DecodedMemoryOwner, DecodedMemoryReservation, process_decoded_memory_ledger};
 
 const PCM_ALIGNMENT: usize = 64;
 const TARGET_SLOT_PAYLOAD_BYTES: usize = 64 * 1024;
@@ -92,9 +92,7 @@ pub enum PcmWindowAccessError {
     },
     #[error("absolute frame {frame} is before PCM window origin {origin}")]
     BeforeWindowOrigin { frame: u64, origin: u64 },
-    #[error(
-        "frame offset {frame_offset} is outside the initialized span of {valid_frames} frames"
-    )]
+    #[error("frame offset {frame_offset} is outside the initialized span of {valid_frames} frames")]
     FrameUnavailable {
         frame_offset: usize,
         valid_frames: usize,

@@ -77,6 +77,7 @@ pub(crate) struct OpenRequest<'a> {
 pub(crate) struct OpenedSource {
     pub generation: u64,
     pub source: OpenedMediaSource,
+    pub cancel: DecodeCancelToken,
     pub capabilities: StreamSourceCapabilities,
     pub identity: StreamSourceIdentity,
     pub recovery: StreamRecoveryPolicy,
@@ -179,6 +180,7 @@ impl StreamSourceFactory for LocalFileSourceFactory {
         Ok(OpenedSource {
             generation: request.generation,
             source,
+            cancel: request.cancel,
             capabilities,
             identity,
             recovery: StreamRecoveryPolicy::ReopenWithExpectedIdentity,
@@ -230,6 +232,7 @@ impl StreamSourceFactory for RemoteHttpSourceFactory {
         Ok(OpenedSource {
             generation: request.generation,
             source,
+            cancel: request.cancel,
             capabilities: StreamSourceCapabilities {
                 seekable: true,
                 reopen_for_seek: false,
@@ -249,8 +252,8 @@ fn is_url_like(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use std::io::Write;
-    use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
 
     use crate::decoder::StreamingDecoder;
 

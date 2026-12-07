@@ -1,7 +1,7 @@
 //! Player-owned gapless preload setup, cancellation, and promotion readiness.
 
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use super::{AudioCommand, AudioPlayer, GaplessManager};
 use crate::player::state::{PlayerState, SharedState};
@@ -66,8 +66,10 @@ impl AudioPlayer {
                 "Gapless(windowed) preload is already ready for another request".to_string(),
             );
         }
+        let producer_slot = self.producer_admission.try_acquire().map_err(|error| error.to_string())?;
         let reservation = self.workers.reserve(super::workers::Kind::Preload)?;
-        let cancel = reservation.cancellation();
+        let setup_cancel = reservation.cancellation();
+        let cancel = setup_cancel.token();
         let path = path.to_string();
         let identity_path = identity_path.to_string();
         let generation = self
@@ -96,7 +98,7 @@ impl AudioPlayer {
                 generation,
                 intent: crate::player::streaming::source::StreamOpenIntent::GaplessPreload,
                 path: std::path::Path::new(&path),
-                cancel: crate::decoder::DecodeCancelToken::from_flag(Arc::clone(&cancel)),
+                cancel: cancel.clone(),
                 source_access: &source_access,
                 expected_identity: None,
                 fetch_policy: if super::is_remote_http_path(&path) {
@@ -139,7 +141,7 @@ impl AudioPlayer {
                 Ok(None) => {}
                 Err(error) => log::warn!("Gapless preload Lofty read failed for '{path}': {error}"),
             }
-            if cancel.load(Ordering::Acquire)
+            if cancel.is_cancelled()
                 || shared_state.preload_generation() != preload_generation
                 || shared_state.preload_cancelled(preload_generation)
             {
@@ -158,6 +160,7 @@ impl AudioPlayer {
                         window_owner: crate::player::streaming::memory::DecodedMemoryOwner::PendingPlayback,
                     },
                     frame_range_ticks,
+                    producer_slot,
                 )
             {
                 Ok(session) => session,
@@ -188,7 +191,7 @@ impl AudioPlayer {
                 );
                 return;
             }
-            if cancel.load(Ordering::Acquire)
+            if !setup_cancel.hand_off()
                 || shared_state.preload_generation() != preload_generation
                 || shared_state.preload_cancelled(preload_generation)
             {
@@ -412,7 +415,7 @@ mod tests {
         decode_state: crate::player::streaming::rt_view::StreamingDecodeState,
     ) -> Arc<SharedState> {
         use crate::player::streaming::memory::DecodedMemoryOwner;
-        use crate::player::streaming::pcm_window::{geometry::PcmWindowGeometry, PcmWindow};
+        use crate::player::streaming::pcm_window::{PcmWindow, geometry::PcmWindowGeometry};
         use crate::player::streaming::rt_view::{
             PendingPreloadIdentity, ProducerSnapshot, StreamingRtView, WindowIdentitySnapshot,
         };

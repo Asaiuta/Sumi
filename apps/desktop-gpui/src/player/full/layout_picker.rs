@@ -105,6 +105,7 @@ impl LayoutPicker {
             .when(open, |panel| {
                 panel
                     .role(Role::Dialog)
+                    .key_context("Dialog")
                     .track_focus(&self.focus)
                     .tab_group()
                     .occlude()

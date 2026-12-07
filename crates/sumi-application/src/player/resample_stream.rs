@@ -11,7 +11,7 @@
 
 use crate::audio_block::{AudioBlockMut, AudioBlockRef};
 use crate::processor::{
-    finish_checked, process_checked, ProcessBuffers, ProcessError, ProcessState, StreamingResampler,
+    ProcessBuffers, ProcessError, ProcessState, StreamingResampler, finish_checked, process_checked,
 };
 
 /// Conservative per-call output sample capacity for one input block.

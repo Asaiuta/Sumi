@@ -1,6 +1,6 @@
 use super::{
-    DecodedStamp, PcmWindow, PcmWindowAccessError, PublishedSlot, SlotState, MAX_SEQUENCE,
-    READING_STATE, READY_STATE, RESETTING_BIT, STAMP_STATE_MASK, VACANT_STAMP, WRITING_STATE,
+    DecodedStamp, MAX_SEQUENCE, PcmWindow, PcmWindowAccessError, PublishedSlot, READING_STATE,
+    READY_STATE, RESETTING_BIT, STAMP_STATE_MASK, SlotState, VACANT_STAMP, WRITING_STATE,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 

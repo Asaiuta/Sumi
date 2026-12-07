@@ -9,12 +9,12 @@ use crate::{
     player::OutputInfo,
     processor::AtomicNoiseShaperParams,
 };
-use crossbeam::channel::{bounded, Receiver, Sender, TryRecvError};
+use crossbeam::channel::{Receiver, Sender, TryRecvError, bounded};
 use parking_lot::RwLock;
 use std::{
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
 };
@@ -28,7 +28,15 @@ pub enum WasapiState {
     Paused,
 }
 
-pub type DspCallback = Box<dyn FnMut(&mut [f32], usize) -> bool + Send>;
+pub enum DspCallbackEvent<'a> {
+    Render(&'a mut [f32], usize),
+    // Finalize applies transport before quantization and returns this buffer's
+    // exact silent sample range; Commit remains a separate submission receipt.
+    Finalize(&'a mut [f32], usize, u32, &'a mut std::ops::Range<usize>),
+    Commit,
+}
+
+pub type DspCallback = Box<dyn for<'a> FnMut(DspCallbackEvent<'a>) -> bool + Send>;
 
 /// Commands for the WASAPI playback thread
 enum WasapiCommand {
@@ -206,10 +214,10 @@ impl Drop for WasapiExclusivePlayer {
         if let Err(error) = self.cmd_tx.send(WasapiCommand::Shutdown) {
             log::debug!("WASAPI playback thread has already closed its command channel: {error}");
         }
-        if let Some(handle) = self.thread_handle.take() {
-            if handle.join().is_err() {
-                log::error!("WASAPI playback thread panicked during shutdown");
-            }
+        if let Some(handle) = self.thread_handle.take()
+            && handle.join().is_err()
+        {
+            log::error!("WASAPI playback thread panicked during shutdown");
         }
     }
 }
@@ -314,7 +322,7 @@ fn apply_output_seek(
     control(SeekStreamAction::Reopen)?;
     // Zero frames apply the existing seek protocol without consuming PCM,
     // including if a concurrent Play has already changed the shared state.
-    let ended = dsp_callback(&mut [], channels);
+    let ended = dsp_callback(DspCallbackEvent::Render(&mut [], channels));
     if !ended {
         control(SeekStreamAction::Prime)?;
         if !paused {
@@ -420,6 +428,7 @@ impl ExclusivePlaybackSession {
             WasapiCommand::Pause => {
                 if !self.paused {
                     self.device.stop()?;
+                    self.converter.reset()?;
                     *shared_state.state.write() = WasapiState::Paused;
                     self.paused = true;
                     log::info!("WASAPI: Paused");
@@ -489,18 +498,35 @@ impl ExclusivePlaybackSession {
             }
             return Ok(false);
         }
-        match self.converter.render(frames, dsp_callback) {
-            conversion::OutputBlock::Finished => {
-                log::info!("WASAPI: Playback complete (EOF)");
-                self.device.stop()?;
-                return Ok(true);
-            }
-            conversion::OutputBlock::Audio(bytes) => self.device.write(frames, bytes)?,
+        let ended = submit_output_block(
+            self.converter.render(frames, dsp_callback),
+            |bytes| self.device.write(frames, bytes),
+            dsp_callback,
+        )?;
+        if ended {
+            log::info!("WASAPI: Playback complete (EOF)");
+            self.device.stop()?;
+            return Ok(true);
         }
         if self.device.wait_for_event(1000).is_err() {
             log::warn!("WASAPI: Event wait timeout after write");
         }
         Ok(false)
+    }
+}
+
+fn submit_output_block(
+    block: conversion::OutputBlock<'_>,
+    write: impl FnOnce(&[u8]) -> Result<(), String>,
+    callback: &mut DspCallback,
+) -> Result<bool, String> {
+    match block {
+        conversion::OutputBlock::Finished => Ok(true),
+        conversion::OutputBlock::Audio(bytes) => {
+            write(bytes)?;
+            callback(DspCallbackEvent::Commit);
+            Ok(false)
+        }
     }
 }
 

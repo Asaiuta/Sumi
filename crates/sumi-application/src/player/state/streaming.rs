@@ -35,12 +35,6 @@ impl SharedState {
     }
 
     pub(crate) fn request_spectrum(&self) {
-        self.streaming
-            .spectrum_requested_at
-            .store(playback_phase_time_ms(), Ordering::Release);
-
-        self.streaming
-            .spectrum_wanted
-            .store(true, Ordering::Release);
+        self.streaming.spectrum.request(playback_phase_time_ms());
     }
 }

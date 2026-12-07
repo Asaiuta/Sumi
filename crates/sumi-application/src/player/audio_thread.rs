@@ -4,21 +4,20 @@
 //! joins output callbacks, then unpublishes sessions and retires their producers.
 
 use std::cell::Cell;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 mod output;
 mod output_watchdog;
 pub(super) mod sessions;
 
-use crossbeam::channel::{Receiver, RecvTimeoutError, Sender};
+use crossbeam::channel::{Receiver, RecvTimeoutError};
 use output::OutputController;
 use sessions::{SessionCommand, StreamingSessions};
 
 use super::command_handlers::{AudioCommandFlow, SharedAudioCommandContext};
 use super::dsp::{DspContextParameters, LockfreeDspContext};
-use super::spectrum::SpectrumBatch;
 use super::state::{AudioCommand, SharedState};
 use super::streaming::producer::ProducerReaper;
 use crate::config::PhaseResponse;
@@ -45,7 +44,6 @@ pub(super) struct AudioThreadStartup {
     pub dynamic_loudness_params: Arc<AtomicDynamicLoudnessParams>,
     pub dynamic_loudness_telemetry: Arc<AtomicDynamicLoudnessTelemetry>,
     pub loudness_state: Arc<AtomicLoudnessState>,
-    pub spectrum_tx: Sender<SpectrumBatch>,
     pub phase_response: PhaseResponse,
     pub target_lufs: f64,
     pub replaygain_reference_lufs: f64,
@@ -190,7 +188,6 @@ pub fn audio_thread_main(startup: AudioThreadStartup) {
         dynamic_loudness_params,
         dynamic_loudness_telemetry,
         loudness_state,
-        spectrum_tx,
         phase_response,
         target_lufs,
         replaygain_reference_lufs,
@@ -229,7 +226,6 @@ pub fn audio_thread_main(startup: AudioThreadStartup) {
         Arc::clone(&shared_state),
         Arc::clone(&dsp_ctx),
         Arc::clone(&loudness_state),
-        spectrum_tx,
         phase_response,
     );
     let sessions = StreamingSessions::new(

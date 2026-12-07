@@ -1,70 +1,197 @@
-//! Spectrum analysis thread
-//!
-//! Receives audio samples via channel and performs FFT analysis
-//! for visualization purposes.
-
-use crossbeam::channel::Receiver;
-use std::sync::atomic::Ordering;
+//! Post-output PCM and demand-driven FFT frames for visualization.
 
 use super::state::SharedState;
 use crate::analysis::{SpectrumAnalyzer, SpectrumConfig};
-use std::sync::Arc;
+use arc_swap::ArcSwap;
+use crossbeam::utils::CachePadded;
+use std::{
+    cell::UnsafeCell,
+    mem::MaybeUninit,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    },
+    thread::{self, Thread},
+    time::Duration,
+};
 
-// Mono samples carried per callback batch. The audio callback copies an entire
-// `SpectrumBatch` by value into the channel each invocation, so this is sized to the
-// most one stereo callback produces (output is downmixed to mono) rather than to the
-// full output buffer — keeping that per-callback copy small. The spectrum thread
-// accumulates batches into its 2048-sample FFT window regardless of batch size.
+// Two f32 channels fit in the same payload as the previous mono f64 batch.
 pub const SPECTRUM_BATCH_CAPACITY: usize = 512;
 const WINDOW_SIZE: usize = 2048;
-pub(super) const SPECTRUM_BINS: usize = 256;
+pub const SPECTRUM_BINS: usize = 256;
 
-/// One analyzed window; bins and their post-resample sample rate publish together.
+const HANDOFF_CAPACITY: usize = 16;
+const DEMAND_MS: u64 = 1_000;
+const POLL_INTERVAL: Duration = Duration::from_millis(2);
+
+/// The output callbacks can overlap during a device switch. The queue accepts
+/// either producer without waking the consumer from the realtime thread.
+pub(crate) struct SpectrumHandoff {
+    queue: SpectrumQueue,
+    pub(crate) frame: ArcSwap<SpectrumFrame>,
+    deadline: AtomicU64,
+    stopped: AtomicBool,
+    worker: OnceLock<Thread>,
+}
+
+impl SpectrumHandoff {
+    pub(crate) fn new() -> Self {
+        Self {
+            queue: SpectrumQueue::new(),
+            frame: ArcSwap::from_pointee(SpectrumFrame {
+                sample_rate: 0,
+                left: [0.0; SPECTRUM_BINS],
+                right: [0.0; SPECTRUM_BINS],
+            }),
+            deadline: AtomicU64::new(0),
+            stopped: AtomicBool::new(false),
+            worker: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn request(&self, now: u64) {
+        if self
+            .deadline
+            .fetch_max(now.saturating_add(DEMAND_MS), Ordering::AcqRel)
+            == 0
+            && let Some(worker) = self.worker.get()
+        {
+            worker.unpark();
+        }
+    }
+
+    pub(crate) fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.get() {
+            worker.unpark();
+        }
+    }
+
+    pub(crate) fn wanted(&self) -> bool {
+        self.deadline.load(Ordering::Acquire) != 0
+    }
+
+    pub(super) fn push(&self, batch: SpectrumBatch) {
+        self.queue.push(batch);
+    }
+
+    pub(super) fn pop(&self) -> Option<SpectrumBatch> {
+        self.queue.pop()
+    }
+
+    fn active(&self, now: u64) -> bool {
+        let deadline = self.deadline.load(Ordering::Acquire);
+        if deadline == 0 {
+            return false;
+        }
+        now < deadline
+            || self
+                .deadline
+                .compare_exchange(deadline, 0, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+    }
+}
+
+// A slot's sequence is its ticket when writable, and ticket + 1 when
+// readable. Skipping a contended reservation keeps both sides bounded even
+// when a thread is suspended after reserving a slot.
+struct Slot {
+    sequence: AtomicUsize,
+    batch: UnsafeCell<MaybeUninit<SpectrumBatch>>,
+}
+
+// SAFETY: Only the CAS winner touches the payload. The release/acquire
+// sequence handoffs order the write, read, and reuse of each slot.
+unsafe impl Sync for Slot {}
+
+pub struct SpectrumQueue {
+    slots: Box<[Slot]>,
+    // Never reuse a ticket after wrap, even if a producer is suspended.
+    write: CachePadded<AtomicUsize>,
+    read: CachePadded<AtomicUsize>,
+}
+
+impl SpectrumQueue {
+    pub fn new() -> Self {
+        Self {
+            slots: (0..HANDOFF_CAPACITY)
+                .map(|sequence| Slot {
+                    sequence: AtomicUsize::new(sequence),
+                    batch: UnsafeCell::new(MaybeUninit::uninit()),
+                })
+                .collect(),
+            write: CachePadded::new(AtomicUsize::new(0)),
+            read: CachePadded::new(AtomicUsize::new(0)),
+        }
+    }
+
+    pub fn push(&self, batch: SpectrumBatch) {
+        let ticket = self.write.load(Ordering::Relaxed);
+        let slot = &self.slots[ticket % HANDOFF_CAPACITY];
+        let Some(next) = ticket.checked_add(1) else {
+            return;
+        };
+        if slot.sequence.load(Ordering::Acquire) != ticket
+            || self
+                .write
+                .compare_exchange(ticket, next, Ordering::Relaxed, Ordering::Relaxed)
+                .is_err()
+        {
+            return;
+        }
+        // SAFETY: The slot is free, and this producer owns its only reservation.
+        unsafe { (*slot.batch.get()).write(batch) };
+        slot.sequence.store(next, Ordering::Release);
+    }
+
+    pub fn pop(&self) -> Option<SpectrumBatch> {
+        let ticket = self.read.load(Ordering::Relaxed);
+        let slot = &self.slots[ticket % HANDOFF_CAPACITY];
+        let next = ticket.checked_add(1)?;
+        if slot.sequence.load(Ordering::Acquire) != next
+            || self
+                .read
+                .compare_exchange(ticket, next, Ordering::Relaxed, Ordering::Relaxed)
+                .is_err()
+        {
+            return None;
+        }
+        // SAFETY: The producer published the initialized value. This consumer
+        // owns the reservation and keeps the slot unavailable until the read.
+        let batch = unsafe { (*slot.batch.get()).assume_init_read() };
+        slot.sequence
+            .store(ticket.saturating_add(HANDOFF_CAPACITY), Ordering::Release);
+        Some(batch)
+    }
+}
+
+impl Default for SpectrumQueue {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// The payload contains only sample arrays and geometry. A queue can be
+// dropped with occupied slots without invoking payload destructors.
+const _: () = assert!(!std::mem::needs_drop::<SpectrumBatch>());
+
+/// Both channels and the post-resample rate describe the same output window.
 pub struct SpectrumFrame {
     /// Zero until the first complete analysis window is published.
     pub sample_rate: u32,
-    pub data: Vec<f32>,
-}
-
-/// Complete, non-overlapping windows preserve the original display contract.
-/// Rebuild bin geometry on rate changes; streaming defaults would add smoothing
-/// and overlap that the previous block analyzer did not use.
-pub(super) struct WindowSpectrum {
-    analyzer: SpectrumAnalyzer,
-    sample_rate: u32,
-}
-
-impl WindowSpectrum {
-    pub fn new(sample_rate: u32) -> Result<Self, crate::processor::ProcessError> {
-        Ok(Self {
-            analyzer: SpectrumAnalyzer::with_config(
-                SpectrumConfig::legacy(WINDOW_SIZE, SPECTRUM_BINS),
-                sample_rate,
-            )?,
-            sample_rate,
-        })
-    }
-
-    fn analyze(
-        &mut self,
-        samples: &[f64],
-        sample_rate: u32,
-    ) -> Result<Option<&[f32]>, crate::processor::ProcessError> {
-        debug_assert_eq!(samples.len(), WINDOW_SIZE);
-        if self.sample_rate != sample_rate {
-            *self = Self::new(sample_rate)?;
-        }
-        self.analyzer.push(samples);
-        Ok(self.analyzer.spectrum())
-    }
+    pub left: [f32; SPECTRUM_BINS],
+    pub right: [f32; SPECTRUM_BINS],
 }
 
 #[derive(Clone)]
 pub struct SpectrumBatch {
-    samples: [f64; SPECTRUM_BATCH_CAPACITY],
+    left: [f32; SPECTRUM_BATCH_CAPACITY],
+    right: [f32; SPECTRUM_BATCH_CAPACITY],
     len: usize,
-    pub(super) sample_rate: u32,
-    pub(super) sequence: u64,
+    channels: usize,
+    sample_rate: u32,
+    sequence: u64,
+    pub(super) stream: u64,
 }
 
 impl Default for SpectrumBatch {
@@ -76,98 +203,176 @@ impl Default for SpectrumBatch {
 impl SpectrumBatch {
     pub fn new() -> Self {
         Self {
-            samples: [0.0; SPECTRUM_BATCH_CAPACITY],
+            left: [0.0; SPECTRUM_BATCH_CAPACITY],
+            right: [0.0; SPECTRUM_BATCH_CAPACITY],
             len: 0,
+            channels: 0,
             sample_rate: 0,
             sequence: 0,
+            stream: 0,
         }
     }
 
-    pub fn clear(&mut self) {
+    /// Pack one bounded chunk of output PCM. Multichannel output uses the
+    /// first pair in output stream order.
+    pub fn pack(&mut self, data: &[f32], channels: usize, sample_rate: u32, sequence: u64) {
+        self.channels = channels;
+        self.sample_rate = sample_rate;
+        self.sequence = sequence;
         self.len = 0;
+        if channels == 0 {
+            return;
+        }
+        let frames = data.chunks_exact(channels);
+        self.len = frames.len().min(SPECTRUM_BATCH_CAPACITY);
+        if channels == 1 {
+            self.left[..self.len].copy_from_slice(&data[..self.len]);
+        } else {
+            for (i, frame) in frames.take(self.len).enumerate() {
+                self.left[i] = frame[0];
+                self.right[i] = frame[1];
+            }
+        }
     }
 
-    pub fn push(&mut self, sample: f64) -> bool {
-        if self.len >= SPECTRUM_BATCH_CAPACITY {
-            return false;
-        }
-
-        self.samples[self.len] = sample;
-        self.len += 1;
-        true
+    pub fn len(&self) -> usize {
+        self.len
     }
 
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
-    pub fn as_slice(&self) -> &[f64] {
-        &self.samples[..self.len]
+    pub(super) fn continuity_key(&self) -> (u32, usize, u64, u64) {
+        (self.sample_rate, self.channels, self.sequence, self.stream)
     }
 }
 
-/// Spectrum analysis thread entry point
-///
-/// Receives mono samples from the audio callback, buffers them,
-/// and performs FFT analysis at regular intervals. Results are
-/// stored in SharedState for application telemetry readers.
-pub(super) fn spectrum_thread_main(
-    rx: Receiver<SpectrumBatch>,
-    shared: Arc<SharedState>,
-    mut analyzer: WindowSpectrum,
-) {
-    let window_size = WINDOW_SIZE;
-    let mut buffer = Vec::with_capacity(window_size);
+/// One worker owns both analyzers and submits complete, non-overlapping windows
+/// to the Core. Legacy analysis preserves the existing bin geometry and levels.
+pub struct SpectrumWindows {
+    left: SpectrumAnalyzer,
+    right: SpectrumAnalyzer,
+    rate: u32,
+    left_pcm: Vec<f64>,
+    right_pcm: Vec<f64>,
+    next_batch: Option<(u32, usize, u64, u64)>,
+}
 
-    let mut next_sequence = None;
-    let mut sample_rate = 0;
-    while let Ok(batch) = rx.recv() {
-        let requested = shared
-            .streaming
-            .spectrum_requested_at
-            .load(Ordering::Acquire);
-        if super::state::playback_phase_time_ms().saturating_sub(requested) > 1_000 {
-            shared
-                .streaming
-                .spectrum_wanted
-                .store(false, Ordering::Release);
-            buffer.clear();
-            next_sequence = None;
-            continue;
+impl SpectrumWindows {
+    pub fn new(rate: u32) -> Result<Self, crate::processor::ProcessError> {
+        let [left, right] = Self::analyzers(rate)?;
+        Ok(Self {
+            left,
+            right,
+            rate,
+            left_pcm: Vec::with_capacity(WINDOW_SIZE),
+            right_pcm: Vec::with_capacity(WINDOW_SIZE),
+            next_batch: None,
+        })
+    }
+
+    fn analyzers(rate: u32) -> Result<[SpectrumAnalyzer; 2], crate::processor::ProcessError> {
+        let create = || {
+            SpectrumAnalyzer::with_config(SpectrumConfig::legacy(WINDOW_SIZE, SPECTRUM_BINS), rate)
+        };
+        Ok([create()?, create()?])
+    }
+
+    fn clear_window(&mut self) {
+        self.left_pcm.clear();
+        self.right_pcm.clear();
+    }
+
+    pub fn push(&mut self, batch: &SpectrumBatch, shared: &SharedState) {
+        if batch.is_empty() {
+            return;
         }
-        if sample_rate != batch.sample_rate || next_sequence != Some(batch.sequence) {
-            buffer.clear();
+        let rate = batch.sample_rate;
+        if self.next_batch != Some(batch.continuity_key()) {
+            self.clear_window();
         }
-        sample_rate = batch.sample_rate;
-        next_sequence = Some(batch.sequence + batch.len as u64);
-        let mut batch_samples = batch.as_slice();
-        while !batch_samples.is_empty() {
-            let needed = window_size - buffer.len();
-            let take = needed.min(batch_samples.len());
-            buffer.extend_from_slice(&batch_samples[..take]);
-            batch_samples = &batch_samples[take..];
-
-            if buffer.len() < window_size {
-                continue;
-            }
-
-            let sr = sample_rate.max(1);
-            match analyzer.analyze(&buffer, sr) {
-                Ok(Some(spectrum_data)) => {
-                    shared
-                        .streaming
-                        .spectrum_data
-                        .store(Arc::new(SpectrumFrame {
-                            sample_rate: sr,
-                            data: spectrum_data.to_vec(),
-                        }));
+        if rate != self.rate {
+            match Self::analyzers(rate) {
+                Ok([left, right]) => {
+                    self.left = left;
+                    self.right = right;
+                    self.rate = rate;
                 }
-                Ok(None) => {}
                 Err(error) => {
-                    log::warn!("Spectrum analysis failed at {sr} Hz: {error}");
+                    self.next_batch = None;
+                    log::warn!("Spectrum analysis failed at {rate} Hz: {error}");
+                    return;
                 }
             }
-            buffer.clear();
+        }
+        self.next_batch = Some((
+            rate,
+            batch.channels,
+            batch.sequence.wrapping_add(batch.len as u64),
+            batch.stream,
+        ));
+
+        let stereo = batch.channels > 1;
+        let mut offset = 0;
+        while offset < batch.len {
+            let take = (WINDOW_SIZE - self.left_pcm.len()).min(batch.len - offset);
+            let end = offset + take;
+            self.left_pcm
+                .extend(batch.left[offset..end].iter().copied().map(f64::from));
+            if stereo {
+                self.right_pcm
+                    .extend(batch.right[offset..end].iter().copied().map(f64::from));
+            }
+            offset = end;
+            if self.left_pcm.len() == WINDOW_SIZE {
+                if let Some(frame) = self.analyze(stereo) {
+                    shared.streaming.spectrum.frame.store(Arc::new(frame));
+                }
+                self.clear_window();
+            }
+        }
+    }
+
+    fn analyze(&mut self, stereo: bool) -> Option<SpectrumFrame> {
+        self.left.push(&self.left_pcm);
+        let left = self
+            .left
+            .spectrum()?
+            .try_into()
+            .expect("fixed spectrum bin count");
+        let right = if stereo {
+            self.right.push(&self.right_pcm);
+            self.right
+                .spectrum()?
+                .try_into()
+                .expect("fixed spectrum bin count")
+        } else {
+            left
+        };
+        Some(SpectrumFrame {
+            sample_rate: self.rate,
+            left,
+            right,
+        })
+    }
+}
+
+pub(super) fn spectrum_thread_main(shared: Arc<SharedState>, mut windows: SpectrumWindows) {
+    let handoff = &shared.streaming.spectrum;
+    let _ = handoff.worker.set(thread::current());
+    while !handoff.stopped.load(Ordering::Acquire) {
+        if !handoff.active(super::state::playback_phase_time_ms()) {
+            while !handoff.wanted() && handoff.pop().is_some() {}
+            windows.clear_window();
+            windows.next_batch = None;
+            if !handoff.wanted() && !handoff.stopped.load(Ordering::Acquire) {
+                thread::park();
+            }
+        } else if let Some(batch) = handoff.pop() {
+            windows.push(&batch, &shared);
+        } else {
+            thread::park_timeout(POLL_INTERVAL);
         }
     }
 }
@@ -177,81 +382,146 @@ mod tests {
     use super::*;
 
     #[test]
-    fn spectrum_batch_stops_at_fixed_capacity() {
-        let mut batch = SpectrumBatch::new();
-        for i in 0..SPECTRUM_BATCH_CAPACITY {
-            assert!(batch.push(i as f64));
+    fn publication_drops_if_the_consumer_holds_the_next_slot() {
+        let queue = SpectrumQueue::new();
+        for _ in 0..HANDOFF_CAPACITY {
+            queue.push(SpectrumBatch::new());
         }
+        // Simulate preemption between reserving the first read and freeing it.
+        queue.read.store(1, Ordering::Relaxed);
+        queue.push(SpectrumBatch::new());
+        assert_eq!(queue.write.load(Ordering::Relaxed), HANDOFF_CAPACITY);
+        queue.slots[0]
+            .sequence
+            .store(HANDOFF_CAPACITY, Ordering::Release);
+        queue.push(SpectrumBatch::new());
+        assert_eq!(queue.write.load(Ordering::Relaxed), HANDOFF_CAPACITY + 1);
+    }
 
-        assert!(!batch.push(99.0));
-        assert_eq!(batch.as_slice().len(), SPECTRUM_BATCH_CAPACITY);
-
-        batch.clear();
+    #[test]
+    fn spectrum_batch_packs_only_the_first_pair_and_stops_at_fixed_capacity() {
+        let mut batch = SpectrumBatch::new();
+        let data = [0.25, -0.5, 0.75, 1.0].repeat(SPECTRUM_BATCH_CAPACITY + 1);
+        batch.pack(&data, 4, 48_000, 0);
+        assert_eq!(batch.len(), SPECTRUM_BATCH_CAPACITY);
+        assert_eq!(batch.left, [0.25; SPECTRUM_BATCH_CAPACITY]);
+        assert_eq!(batch.right, [-0.5; SPECTRUM_BATCH_CAPACITY]);
+        batch.pack(&[], 4, 48_000, 0);
         assert!(batch.is_empty());
     }
 
     #[test]
-    fn spectrum_snapshot_starts_with_256_silent_bins() {
+    fn spectrum_snapshot_starts_silent_on_both_channels() {
         let shared = SharedState::new();
-        let spectrum = shared.streaming.spectrum_data.load_full();
+        let spectrum = shared.streaming.spectrum.frame.load_full();
         assert_eq!(spectrum.sample_rate, 0);
-        assert_eq!(spectrum.data.as_slice(), &[0.0; 256]);
+        assert_eq!(spectrum.left, [0.0; SPECTRUM_BINS]);
+        assert_eq!(spectrum.right, [0.0; SPECTRUM_BINS]);
     }
 
-    #[test]
-    fn spectrum_worker_publishes_256_bins_and_callback_rate_together() {
-        let shared = Arc::new(SharedState::new());
-        for sample_rate in [48_000, 96_000] {
-            shared.request_spectrum();
-            let previous = shared.streaming.spectrum_data.load_full();
-            let (tx, rx) = crossbeam::channel::bounded(16);
-            for offset in (0..WINDOW_SIZE).step_by(SPECTRUM_BATCH_CAPACITY) {
-                let mut batch = SpectrumBatch::new();
-                batch.sample_rate = sample_rate;
-                batch.sequence = offset as u64;
-                for i in offset..offset + SPECTRUM_BATCH_CAPACITY {
-                    assert!(batch.push(
-                        (std::f64::consts::TAU * 997.0 * i as f64 / sample_rate as f64).sin() * 0.2
-                    ));
-                }
-                tx.send(batch).unwrap();
-            }
-            drop(tx);
-            spectrum_thread_main(rx, shared.clone(), WindowSpectrum::new(48_000).unwrap());
-            let spectrum = shared.streaming.spectrum_data.load_full();
-            assert!(!Arc::ptr_eq(&previous, &spectrum));
-            assert_eq!(spectrum.sample_rate, sample_rate);
-            assert_ne!(
-                u64::from(spectrum.sample_rate),
-                shared.sample_rate.load(Ordering::Relaxed)
-            );
-            assert_eq!(spectrum.data.len(), 256);
-            assert!(spectrum
-                .data
-                .iter()
-                .all(|value| value.is_finite() && (0.0..=1.0).contains(value)));
-            assert!(spectrum.data.iter().any(|value| *value > 0.0));
-        }
+    fn tone(index: usize, rate: u32) -> f32 {
+        (std::f64::consts::TAU * 997.0 * index as f64 / f64::from(rate)).sin() as f32 * 0.2
     }
 
     #[test]
     #[allow(deprecated)]
-    fn window_spectrum_matches_legacy_across_signal_and_sample_rate_changes() {
+    fn spectrum_worker_publishes_aligned_independent_windows_and_mirrors_mono() {
+        let shared = Arc::new(SharedState::new());
         let mut reference = SpectrumAnalyzer::new(WINDOW_SIZE, SPECTRUM_BINS).unwrap();
-        let mut current = WindowSpectrum::new(48_000).unwrap();
-        for sample_rate in [44_100, 48_000, 96_000, 44_100] {
-            for frequency in [440.0, 997.0, 0.0] {
-                let samples: Vec<_> = (0..WINDOW_SIZE)
-                    .map(|i| {
-                        (std::f64::consts::TAU * frequency * i as f64 / sample_rate as f64).sin()
-                            * 0.2
-                    })
-                    .collect();
-                let expected = reference.analyze(&samples, sample_rate).unwrap();
-                let actual = current.analyze(&samples, sample_rate).unwrap().unwrap();
-                assert_eq!(actual.len(), 256);
-                assert_eq!(actual, expected, "{sample_rate} Hz, {frequency} Hz tone");
+        shared.request_spectrum();
+        let worker = {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                spectrum_thread_main(shared, SpectrumWindows::new(48_000).unwrap());
+            })
+        };
+        let mut sequence = 0;
+        for (rate, gains) in [
+            (48_000, &[1.0, 0.0][..]),
+            (96_000, &[0.0, 1.0][..]),
+            (96_000, &[1.0, -1.0][..]),
+            (96_000, &[1.0][..]),
+        ] {
+            let last = shared.streaming.spectrum.frame.load_full();
+            let data: Vec<_> = (0..WINDOW_SIZE)
+                .flat_map(|i| gains.iter().map(move |gain| tone(i, rate) * gain))
+                .collect();
+            let expected: Vec<_> = (0..WINDOW_SIZE).map(|i| f64::from(tone(i, rate))).collect();
+            let expected = reference.analyze(&expected, rate).unwrap();
+            for chunk in data.chunks(SPECTRUM_BATCH_CAPACITY * gains.len()) {
+                let mut batch = SpectrumBatch::new();
+                batch.pack(chunk, gains.len(), rate, sequence);
+                sequence += batch.len() as u64;
+                shared.streaming.spectrum.push(batch);
             }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            let frame = loop {
+                let frame = shared.streaming.spectrum.frame.load_full();
+                if !Arc::ptr_eq(&last, &frame) {
+                    break frame;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "FFT worker did not publish"
+                );
+                std::thread::yield_now();
+            };
+            assert_eq!(frame.sample_rate, rate);
+            assert_eq!(
+                frame.left.as_slice(),
+                if gains[0] == 0.0 {
+                    &[0.0; SPECTRUM_BINS]
+                } else {
+                    expected
+                }
+            );
+            assert_eq!(
+                frame.right.as_slice(),
+                if gains.get(1) == Some(&0.0) {
+                    &[0.0; SPECTRUM_BINS]
+                } else {
+                    expected
+                }
+            );
+        }
+        shared.streaming.spectrum.stop();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn discontinuity_discards_partial_windows_for_both_channels() {
+        for switch_stream in [false, true] {
+            check_discontinuity(switch_stream);
+        }
+    }
+
+    fn check_discontinuity(switch_stream: bool) {
+        let shared = SharedState::new();
+        let mut windows = SpectrumWindows::new(48_000).unwrap();
+        let mut batch = SpectrumBatch::new();
+        let tone = [0.2, -0.3].repeat(SPECTRUM_BATCH_CAPACITY);
+        batch.pack(&tone, 2, 48_000, 0);
+        windows.push(&batch, &shared);
+        let silent = [0.0; SPECTRUM_BATCH_CAPACITY * 2];
+        let frames = WINDOW_SIZE / SPECTRUM_BATCH_CAPACITY;
+        let start = if switch_stream {
+            batch.stream += 1;
+            1
+        } else {
+            2
+        };
+        for i in 0..frames {
+            batch.pack(
+                &silent,
+                2,
+                48_000,
+                ((i + start) * SPECTRUM_BATCH_CAPACITY) as u64,
+            );
+            windows.push(&batch, &shared);
+            let frame = shared.streaming.spectrum.frame.load_full();
+            assert_eq!(frame.sample_rate, if i + 1 == frames { 48_000 } else { 0 });
+            assert_eq!(frame.left, [0.0; SPECTRUM_BINS]);
+            assert_eq!(frame.right, [0.0; SPECTRUM_BINS]);
         }
     }
 }

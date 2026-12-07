@@ -1,7 +1,7 @@
 //! Cache-line-isolated realtime coordination for the streaming PCM window.
 
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
 
 use arc_swap::ArcSwapOption;
 
@@ -190,16 +190,22 @@ pub(crate) struct StreamingRtView {
     preload_load_generation: AtomicU64,
     preload_generation: AtomicU64,
     preload_queue_entry_id: AtomicI64,
+    pub(crate) is_local: bool,
 }
 
 impl StreamingRtView {
     pub(crate) fn new() -> Self {
+        Self::for_source(false)
+    }
+
+    pub(crate) fn for_source(is_local: bool) -> Self {
         Self {
             window: ArcSwapOption::empty(),
             retention_floor: AtomicU64::new(u64::MAX),
             preload_load_generation: AtomicU64::new(0),
             preload_generation: AtomicU64::new(0),
             preload_queue_entry_id: AtomicI64::new(NO_PENDING_QUEUE_ENTRY),
+            is_local,
             identity: WindowIdentity {
                 generation: AtomicU64::new(0),
                 epoch: AtomicU64::new(0),
@@ -564,11 +570,13 @@ mod tests {
     fn request_fields_are_visible_after_request_serial() {
         let view = Arc::new(StreamingRtView::new());
         let reader = Arc::clone(&view);
-        let join = thread::spawn(move || loop {
-            if let Some(request) = reader.seek_request() {
-                return request;
+        let join = thread::spawn(move || {
+            loop {
+                if let Some(request) = reader.seek_request() {
+                    return request;
+                }
+                thread::yield_now();
             }
-            thread::yield_now();
         });
 
         assert_eq!(view.request_seek(48_123, 9, 4, WindowSeekKind::Backward), 1);
@@ -588,11 +596,13 @@ mod tests {
     fn applied_fields_are_visible_after_applied_serial() {
         let view = Arc::new(StreamingRtView::new());
         let reader = Arc::clone(&view);
-        let join = thread::spawn(move || loop {
-            if let Some(applied) = reader.applied_seek() {
-                return applied;
+        let join = thread::spawn(move || {
+            loop {
+                if let Some(applied) = reader.applied_seek() {
+                    return applied;
+                }
+                thread::yield_now();
             }
-            thread::yield_now();
         });
         let applied = AppliedWindowSeek {
             serial: 7,

@@ -3,14 +3,18 @@
 //! The callback sees only RT views. Owning sessions stay here until their
 //! publication has been replaced or cleared; producer joins go to the reaper.
 
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use crate::player::state::{AudioCommand, CachedLoudness, PlayerState, SharedState};
-use crate::player::streaming::producer::{PersistentProducerHandle, ProducerReaper};
+use crate::player::streaming::producer::ProducerReaper;
 use crate::player::streaming::session::PersistentStreamingSession;
 use crate::processor::AtomicLoudnessState;
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Forwarding an existing command on the audio thread must not allocate"
+)]
 pub(super) enum SessionCommand {
     Handled,
     SeekOutput(u64),
@@ -44,7 +48,6 @@ pub(super) struct StreamingSessions {
     retry_active_clear: bool,
     retry_pending_clear: Option<bool>,
     reaper: ProducerReaper,
-    pending_retire: Vec<PersistentProducerHandle>,
     autoplay_pending: bool,
     ready_generation: u64,
     settings_revision: u64,
@@ -68,7 +71,6 @@ impl StreamingSessions {
             retry_active_clear: false,
             retry_pending_clear: None,
             reaper,
-            pending_retire: Vec::new(),
             autoplay_pending: false,
             ready_generation: 0,
             settings_revision: 0,
@@ -147,16 +149,16 @@ impl StreamingSessions {
             AudioCommand::SetAbLoopRegion(command) => {
                 self.sync_pending_swap();
                 let shared = Arc::clone(&self.shared_state);
-                if let Some(_publication) = shared.lock_load_publication(command.load_generation) {
-                    if let Some(session) = self.active.as_ref() {
-                        let active = shared.streaming.windowed_session_rt.load_full();
-                        if Arc::ptr_eq(&session.rt, &command.rt)
-                            && active
-                                .as_ref()
-                                .is_some_and(|rt| Arc::ptr_eq(rt, &command.rt))
-                        {
-                            apply_ab_retention_command(session, *command);
-                        }
+                if let Some(_publication) = shared.lock_load_publication(command.load_generation)
+                    && let Some(session) = self.active.as_ref()
+                {
+                    let active = shared.streaming.windowed_session_rt.load_full();
+                    if Arc::ptr_eq(&session.rt, &command.rt)
+                        && active
+                            .as_ref()
+                            .is_some_and(|rt| Arc::ptr_eq(rt, &command.rt))
+                    {
+                        apply_ab_retention_command(session, *command);
                     }
                 }
                 SessionCommand::Handled
@@ -197,7 +199,6 @@ impl StreamingSessions {
             self.retry_publications(target_lufs);
         }
         self.shared_state.publish_gapless_owner_receipt();
-        self.retry_streaming_retire();
     }
 
     fn has_pending_clear(&self) -> bool {
@@ -254,7 +255,7 @@ impl StreamingSessions {
                     metadata: &active.metadata,
                     cached_loudness: cached_loudness.as_ref(),
                     sample_rate: active.output_sample_rate,
-                    target_lufs: target_lufs,
+                    target_lufs,
                     replaygain_reference_lufs: self.replaygain_reference_lufs,
                 },
             );
@@ -514,7 +515,6 @@ impl StreamingSessions {
     }
 
     pub(super) fn maintain(&mut self, dispatch_paused_seek: impl FnOnce(u64)) -> bool {
-        self.retry_streaming_retire();
         #[cfg(not(windows))]
         let _ = dispatch_paused_seek;
         let Some(session) = self.active.as_ref() else {
@@ -525,19 +525,18 @@ impl StreamingSessions {
             return false;
         };
         #[cfg(windows)]
-        if self.shared_state.state.load() == PlayerState::Paused && session.rt.identity().active {
-            if let Some(request) = session.rt.seek_request() {
-                if session
-                    .rt
-                    .applied_seek()
-                    .is_none_or(|applied| applied.serial != request.serial)
-                {
-                    // Keep dispatch inside the load publication guard: a new
-                    // load must not invalidate this session between the check
-                    // and the paused output's cursor application.
-                    dispatch_paused_seek(request.target_frame);
-                }
-            }
+        if self.shared_state.state.load() == PlayerState::Paused
+            && session.rt.identity().active
+            && let Some(request) = session.rt.seek_request()
+            && session
+                .rt
+                .applied_seek()
+                .is_none_or(|applied| applied.serial != request.serial)
+        {
+            // Keep dispatch inside the load publication guard: a new
+            // load must not invalidate this session between the check
+            // and the paused output's cursor application.
+            dispatch_paused_seek(request.target_frame);
         }
         let start_playback = apply_streaming_session_state(
             &self.shared_state,
@@ -656,24 +655,14 @@ impl StreamingSessions {
             .reaper
             .handle()
             .expect("streaming reaper handle remains available");
+        // Each producer holds admission through its join. The reaper channel
+        // has room for every admitted producer, even if none have exited.
         if let Err(producer) = producer.retire(&handle) {
-            self.pending_retire.push(producer);
+            log::error!("Streaming producer reaper unexpectedly stopped accepting work");
+            drop(producer);
         }
     }
 
-    fn retry_streaming_retire(&mut self) {
-        let Some(handle) = self.reaper.handle() else {
-            return;
-        };
-        let index = 0;
-        while index < self.pending_retire.len() {
-            let producer = self.pending_retire.swap_remove(index);
-            if let Err(producer) = producer.retire(&handle) {
-                self.pending_retire.push(producer);
-                break;
-            }
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

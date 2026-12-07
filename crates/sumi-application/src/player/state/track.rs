@@ -112,7 +112,7 @@ impl crate::player::AudioPlayer {
 mod tests {
     use super::*;
     use std::{
-        sync::{mpsc, Arc},
+        sync::{Arc, mpsc},
         time::Duration,
     };
 
