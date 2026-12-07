@@ -33,7 +33,7 @@ pub struct HomeView {
     feed_task: Option<Task<()>>,
     scroll: ScrollHandle,
     shared_anchors: crate::shared_cover::AnchorSet,
-    _updates: Task<()>,
+    _catalog: Task<()>,
     _summary_updates: Task<()>,
     _accounts: Subscription,
 }
@@ -45,21 +45,19 @@ impl HomeView {
         account: Entity<crate::account::AccountView>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let covers = client.updates.subscribe(crate::updates::COVERS);
-        let task = crate::updates::observe(covers, cx, |this, cx| {
-            if this.active {
+        let catalog = client.updates.subscribe(crate::updates::CATALOG);
+        let catalog_task = crate::updates::observe(catalog, cx, |this, cx| {
+            if this.active && this.sync_library() {
                 cx.notify();
             }
         });
         let summary_updates = client
             .updates
-            .subscribe(crate::updates::CATALOG | crate::updates::HISTORY | crate::updates::LIKES);
+            .subscribe(crate::updates::LISTENING | crate::updates::LOCAL_LIKES);
         let summary_updates_task = crate::updates::observe(summary_updates, cx, |this, cx| {
             if this.active {
-                this.sync_library();
                 this.stats_lane.replace(());
                 this.load_stats(cx);
-                cx.notify();
             }
         });
         let accounts_task = cx.subscribe(&account, |this, _, _: &crate::account::Changed, cx| {
@@ -90,7 +88,7 @@ impl HomeView {
             feed_task: None,
             scroll: ScrollHandle::new(),
             shared_anchors: crate::shared_cover::AnchorSet::default(),
-            _updates: task,
+            _catalog: catalog_task,
             _summary_updates: summary_updates_task,
             _accounts: accounts_task,
         }
@@ -118,6 +116,7 @@ impl HomeView {
             self.hero.clear();
             self.online_hero = None;
             self.hero_lane.invalidate();
+            self.stats_lane.invalidate();
             self.feed.deactivate();
         }
     }
@@ -195,6 +194,7 @@ impl HomeView {
         let Some((generation, ())) = self.stats_lane.start() else {
             return;
         };
+        crate::render_probe::record(crate::render_probe::HOME_SUMMARY_READ);
         let app = self.client.services.clone();
         let work = cx.background_executor().spawn(async move {
             data::listening(&app)

@@ -190,6 +190,9 @@ impl Client {
         self.reads
             .set_lyric_filter(crate::lyric_content::Filter::new(config));
     }
+    pub fn configure_lyric_resolution(&self, options: &crate::preferences::LyricResolutionOptions) {
+        self.reads.lyric_resolution_changed(options.clone());
+    }
     pub fn refresh_lyrics(&self) {
         if let Err(error) = self.services.assets().refresh_local_lyrics() {
             log::warn!("Could not refresh local lyrics: {error}");
@@ -228,16 +231,13 @@ impl Client {
             feedback.clone(),
         )?;
         let thumbnail_app = services.clone();
-        let covers = Arc::new(crate::cover_cache::CoverCache::new(
-            move |id| {
-                if id.starts_with("http://") || id.starts_with("https://") {
-                    fetch_external_artwork(&thumbnail_app, id)
-                } else {
-                    fetch_artwork(&thumbnail_app, id)
-                }
-            },
-            updates.clone(),
-        )?);
+        let covers = Arc::new(crate::cover_cache::CoverCache::new(move |id| {
+            if id.starts_with("http://") || id.starts_with("https://") {
+                fetch_external_artwork(&thumbnail_app, id)
+            } else {
+                fetch_artwork(&thumbnail_app, id)
+            }
+        })?);
         let reads = reads::ReadService::start(
             app.clone(),
             &workers,
@@ -293,8 +293,12 @@ impl Client {
                         if next.metadata != revisions.metadata { event_reads.tags_changed(); }
                         if next.queue != revisions.queue { event_reads.queue_at_revision(next.queue); }
                         if next.transport != revisions.transport || next.settings != revisions.settings { event_reads.refresh(); }
-                        if next.likes != revisions.likes { event_likes.refresh(); }
-                        if next.history != revisions.history || next.listening != revisions.listening { event_updates.publish(crate::updates::HISTORY); }
+                        if next.likes != revisions.likes {
+                            event_likes.refresh();
+                            event_updates.publish(crate::updates::LOCAL_LIKES);
+                        }
+                        if next.history != revisions.history { event_updates.publish(crate::updates::HISTORY); }
+                        if next.listening != revisions.listening { event_updates.publish(crate::updates::LISTENING); }
                         if next.playlists != revisions.playlists { event_updates.publish(crate::updates::PLAYLISTS); }
                         if next.accounts != revisions.accounts { event_reads.account_changed(); event_updates.publish(crate::updates::ACCOUNTS); }
                         if next.providers != revisions.providers { event_online_likes.refresh(); event_updates.publish(crate::updates::PROVIDERS); }

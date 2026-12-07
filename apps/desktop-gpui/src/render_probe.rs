@@ -98,7 +98,7 @@ pub fn full_player_motion() -> Option<PresenceMotionSnapshot> {
 }
 
 #[cfg_attr(not(feature = "native-probe"), allow(dead_code))]
-pub const SURFACES: [&str; 24] = [
+pub const SURFACES: [&str; 32] = [
     "desktop",
     "shell",
     "header",
@@ -123,6 +123,14 @@ pub const SURFACES: [&str; 24] = [
     "download_progress",
     "liked",
     "cloud",
+    "home",
+    "home_summary_read",
+    "statistics",
+    "statistics_read",
+    "favorites",
+    "collections",
+    "media_sources",
+    "queue_open",
 ];
 
 pub const DESKTOP: usize = 0;
@@ -149,6 +157,14 @@ pub const DOWNLOADS: usize = 20;
 pub const DOWNLOAD_PROGRESS: usize = 21;
 pub const LIKED: usize = 22;
 pub const CLOUD: usize = 23;
+pub const HOME: usize = 24;
+pub const HOME_SUMMARY_READ: usize = 25;
+pub const STATISTICS: usize = 26;
+pub const STATISTICS_READ: usize = 27;
+pub const FAVORITES: usize = 28;
+pub const COLLECTIONS: usize = 29;
+pub const MEDIA_SOURCES: usize = 30;
+pub const QUEUE_OPEN: usize = 31;
 
 #[cfg(feature = "native-probe")]
 mod queue_frames {

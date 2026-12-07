@@ -1,9 +1,9 @@
 //! Bounded, off-thread thumbnails shared by virtual lists. UI misses never wait on I/O.
-use gpui_kit::{RenderImage, Window};
+use gpui_kit::{App, Context, ElementId, EntityId, RenderImage, Task, Window};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -39,27 +39,44 @@ struct Entry {
     edge: u32,
     load: Load,
 }
+
+struct Reader {
+    view: EntityId,
+    wake: async_channel::Sender<()>,
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        let _ = self.wake.try_send(());
+    }
+}
+
 #[derive(Default)]
 struct State {
     entries: HashMap<String, Entry>,
+    readers: HashMap<String, Vec<Weak<Reader>>>,
+    waiting_for_worker: HashSet<String>,
+    waiting_for_cache: HashSet<String>,
+    changed: HashSet<String>,
     clock: u64,
     revision: u64,
     retired: Vec<Arc<RenderImage>>,
-    released: u64,
 }
 
 impl State {
     fn expire_failures(&mut self, now: Instant) {
-        let count = self.entries.len();
-        self.entries.retain(|_, entry| {
+        let mut expired = false;
+        self.entries.retain(|id, entry| {
             if matches!(entry.load, Load::Retry(at) if at <= now) {
                 self.retired.extend(entry.image.take());
+                self.changed.insert(id.clone());
+                expired = true;
                 false
             } else {
                 true
             }
         });
-        if count != self.entries.len() {
+        if expired {
             self.revision += 1;
         }
     }
@@ -86,8 +103,48 @@ impl State {
                 }
                 Err(_) => Load::Retry(now + RETRY_DELAY),
             };
+            if !matches!(entry.load, Load::Retry(_)) {
+                self.changed.insert(id.to_owned());
+            }
             self.revision += 1;
         }
+    }
+
+    fn eviction_candidate(&self) -> Option<&str> {
+        self.entries
+            .iter()
+            .filter(|(id, _)| {
+                !self
+                    .readers
+                    .get(*id)
+                    .is_some_and(|readers| readers.iter().any(|reader| reader.strong_count() > 0))
+            })
+            .min_by_key(|(_, entry)| entry.touched)
+            .map(|(id, _)| id.as_str())
+    }
+
+    fn take_changes(&mut self) -> (HashSet<EntityId>, Vec<Arc<RenderImage>>) {
+        self.readers.retain(|_, readers| {
+            readers.retain(|reader| reader.strong_count() > 0);
+            !readers.is_empty()
+        });
+        self.waiting_for_cache
+            .retain(|id| self.readers.contains_key(id));
+        self.waiting_for_worker
+            .retain(|id| self.readers.contains_key(id));
+        if !self.waiting_for_cache.is_empty()
+            && (self.entries.len() < CAPACITY || self.eviction_candidate().is_some())
+        {
+            self.changed.extend(self.waiting_for_cache.drain());
+        }
+        let views = self
+            .changed
+            .drain()
+            .filter_map(|id| self.readers.get(&id))
+            .flatten()
+            .filter_map(|reader| reader.upgrade().map(|reader| reader.view))
+            .collect();
+        (views, std::mem::take(&mut self.retired))
     }
 }
 
@@ -95,20 +152,21 @@ pub struct CoverCache {
     state: Arc<Mutex<State>>,
     sender: mpsc::SyncSender<(String, u64, u32)>,
     stop: Arc<AtomicBool>,
-    updates: crate::updates::Updates,
+    wake: async_channel::Sender<()>,
+    notifications: async_channel::Receiver<()>,
     worker: Mutex<Option<thread::JoinHandle<()>>>,
 }
 impl CoverCache {
     pub fn new(
         load: impl Fn(&str) -> anyhow::Result<Option<Arc<[u8]>>> + Send + 'static,
-        updates: crate::updates::Updates,
     ) -> anyhow::Result<Self> {
         let state = Arc::new(Mutex::new(State::default()));
         let worker_state = state.clone();
         let (sender, receiver) = mpsc::sync_channel::<(String, u64, u32)>(PENDING);
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = stop.clone();
-        let notifications = updates.clone();
+        let (wake, notifications) = async_channel::bounded(1);
+        let worker_wake = wake.clone();
         let worker = thread::Builder::new()
             .name("native-thumbnails".into())
             .spawn(move || {
@@ -117,7 +175,7 @@ impl CoverCache {
                         let revision = state.revision;
                         state.expire_failures(Instant::now());
                         if state.revision != revision {
-                            notifications.publish(crate::updates::COVERS);
+                            let _ = worker_wake.try_send(());
                         }
                         state
                             .entries
@@ -142,11 +200,18 @@ impl CoverCache {
                             if let Ok(mut state) = worker_state.lock() {
                                 state.expire_failures(Instant::now());
                             }
-                            notifications.publish(crate::updates::COVERS);
+                            let _ = worker_wake.try_send(());
                             continue;
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     };
+                    if let Ok(mut state) = worker_state.lock()
+                        && !state.waiting_for_worker.is_empty()
+                    {
+                        let waiting = std::mem::take(&mut state.waiting_for_worker);
+                        state.changed.extend(waiting);
+                        let _ = worker_wake.try_send(());
+                    }
                     // Invalidation/eviction must skip queued work before network or decode.
                     if cancelled.load(Ordering::Acquire)
                         || !worker_state.lock().is_ok_and(|s| {
@@ -155,11 +220,6 @@ impl CoverCache {
                                 .is_some_and(|entry| entry.request == request)
                         })
                     {
-                        if let Ok(mut state) = worker_state.lock() {
-                            state.revision += 1;
-                        }
-                        // Space became available for visible misses that were not admitted.
-                        notifications.publish(crate::updates::COVERS);
                         continue;
                     }
                     let bytes = load(&id);
@@ -180,19 +240,21 @@ impl CoverCache {
                     if let Ok(mut state) = worker_state.lock() {
                         state.complete(&id, request, thumbnail, Instant::now());
                     }
-                    notifications.publish(crate::updates::COVERS);
+                    let _ = worker_wake.try_send(());
                 }
             })?;
         Ok(Self {
             state,
             sender,
             stop,
-            updates,
+            wake,
+            notifications,
             worker: Mutex::new(Some(worker)),
         })
     }
     pub fn request_shutdown(&self) {
         self.stop.store(true, Ordering::Release);
+        self.wake.close();
         let _ = self.sender.try_send((String::new(), 0, 0));
     }
     pub fn join(&self) -> anyhow::Result<()> {
@@ -204,76 +266,131 @@ impl CoverCache {
         }
         Ok(())
     }
-    pub fn revision(&self) -> u64 {
+    #[cfg(all(windows, feature = "native-probe"))]
+    pub(crate) fn revision(&self) -> u64 {
         self.state.lock().map(|state| state.revision).unwrap_or(0)
     }
-    /// Changes whenever thumbnails handed out earlier may have been dropped.
-    /// A cached view that still paints one must rebuild when this moves.
-    pub fn retirement(&self) -> (u64, bool) {
-        self.state
-            .lock()
-            .map(|state| (state.released, !state.retired.is_empty()))
-            .unwrap_or_default()
+    #[cfg(all(windows, feature = "native-probe"))]
+    pub(crate) fn is_ready(&self, id: &str) -> bool {
+        self.state.lock().is_ok_and(|state| {
+            state
+                .entries
+                .get(id)
+                .is_some_and(|entry| entry.image.is_some())
+        })
     }
     pub fn invalidate(&self) {
         if let Ok(mut state) = self.state.lock() {
             let entries = std::mem::take(&mut state.entries);
-            state
-                .retired
-                .extend(entries.into_values().filter_map(|entry| entry.image));
+            for (id, entry) in entries {
+                state.changed.insert(id);
+                state.retired.extend(entry.image);
+            }
             state.revision += 1;
         }
-        self.updates.publish(crate::updates::COVERS);
-    }
-    /// Called by the owning window before drawing its current thumbnail users.
-    pub fn release_retired(&self, window: &mut Window) {
-        let images = self
-            .state
-            .lock()
-            .map(|mut state| {
-                if !state.retired.is_empty() {
-                    state.released += 1;
-                }
-                std::mem::take(&mut state.retired)
-            })
-            .unwrap_or_default();
-        for image in images {
-            if let Err(error) = window.drop_image(image) {
-                log::error!("Cannot release cover texture: {error}");
-            }
-        }
-    }
-    pub fn get(&self, id: &str, logical_edge: f32, window: &Window) -> Option<Arc<RenderImage>> {
-        self.get_pixels(id, pixel_edge(logical_edge, window.scale_factor()))
+        let _ = self.wake.try_send(());
     }
 
-    fn get_pixels(&self, id: &str, edge: u32) -> Option<Arc<RenderImage>> {
+    pub fn observe<T: 'static>(self: &Arc<Self>, window: &Window, cx: &Context<T>) -> Task<()> {
+        let cache = self.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            while cache.notifications.recv().await.is_ok() {
+                if cx
+                    .update(|window, cx| cache.publish_changes(window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn publish_changes(&self, window: &Window, cx: &mut App) {
+        let (views, retired) = self
+            .state
+            .lock()
+            .map(|mut state| state.take_changes())
+            .unwrap_or_default();
+        for view in views {
+            cx.notify(view);
+        }
+        if !retired.is_empty() {
+            window.on_next_frame(move |window, _| {
+                for image in retired {
+                    if let Err(error) = window.drop_image(image) {
+                        log::error!("Cannot release cover texture: {error}");
+                    }
+                }
+            });
+        }
+    }
+
+    pub fn get(
+        &self,
+        id: &str,
+        logical_edge: f32,
+        window: &mut Window,
+    ) -> Option<Arc<RenderImage>> {
+        let view = window.current_view();
+        let edge = pixel_edge(logical_edge, window.scale_factor());
+        let key = ElementId::from((ElementId::from(("thumbnail", view)), id.to_owned()));
+        // Cached paint reuses this element state. A removed subtree releases its
+        // interests with the frame, even when its route entity is retained.
+        window.with_global_id(key, |key, window| {
+            window.with_element_state(key, |reader: Option<Arc<Reader>>, _| {
+                let reader = reader.unwrap_or_else(|| {
+                    let reader = Arc::new(Reader {
+                        view,
+                        wake: self.wake.clone(),
+                    });
+                    if let Ok(mut state) = self.state.lock() {
+                        state
+                            .readers
+                            .entry(id.to_owned())
+                            .or_default()
+                            .push(Arc::downgrade(&reader));
+                    }
+                    reader
+                });
+                (self.get_pixels(id, edge), reader)
+            })
+        })
+    }
+
+    pub(crate) fn get_pixels(&self, id: &str, edge: u32) -> Option<Arc<RenderImage>> {
         let mut state = self.state.lock().ok()?;
         state.clock += 1;
         let touched = state.clock;
         if let Some(entry) = state.entries.get_mut(id) {
             entry.touched = touched;
-            if edge > entry.edge
-                && matches!(entry.load, Load::Pending | Load::Ready)
-                && self.sender.try_send((id.to_owned(), touched, edge)).is_ok()
-            {
-                entry.edge = edge;
-                entry.request = touched;
-                entry.load = Load::Pending;
+            if edge > entry.edge && matches!(entry.load, Load::Pending | Load::Ready) {
+                if self.sender.try_send((id.to_owned(), touched, edge)).is_ok() {
+                    entry.edge = edge;
+                    entry.request = touched;
+                    entry.load = Load::Pending;
+                } else {
+                    state.waiting_for_worker.insert(id.to_owned());
+                }
             }
-            return entry.image.clone();
+            return state.entries[id].image.clone();
         }
-        // Reserve only after acceptance; a full channel retries on the next view update.
+        let evict = if state.entries.len() >= CAPACITY {
+            let Some(oldest) = state.eviction_candidate() else {
+                state.waiting_for_cache.insert(id.to_owned());
+                return None;
+            };
+            Some(oldest.to_owned())
+        } else {
+            None
+        };
+        // Keep displayed entries resident. Waiting readers retry when either
+        // the worker accepts another job or a rendered entry becomes unused.
         if self.sender.try_send((id.to_owned(), touched, edge)).is_ok() {
-            if state.entries.len() >= CAPACITY
-                && let Some(oldest) = state
-                    .entries
-                    .iter()
-                    .min_by_key(|(_, e)| e.touched)
-                    .map(|(id, _)| id.clone())
+            if let Some(oldest) = evict
                 && let Some(image) = state.entries.remove(&oldest).and_then(|entry| entry.image)
             {
                 state.retired.push(image);
+                let _ = self.wake.try_send(());
             }
             state.entries.insert(
                 id.to_owned(),
@@ -285,6 +402,8 @@ impl CoverCache {
                     load: Load::Pending,
                 },
             );
+        } else {
+            state.waiting_for_worker.insert(id.to_owned());
         }
         None
     }
@@ -308,14 +427,55 @@ fn decode_thumbnail(bytes: &[u8], edge: u32) -> anyhow::Result<Arc<RenderImage>>
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn cover_completion_only_notifies_live_readers_of_that_key() {
+        let (wake, _) = async_channel::bounded(1);
+        let reader = |id: u64| {
+            Arc::new(Reader {
+                view: id.into(),
+                wake: wake.clone(),
+            })
+        };
+        let first = reader(1);
+        let unrelated = reader(2);
+        let removed = reader(3);
+        let mut state = State::default();
+        state.readers.insert(
+            "cover".into(),
+            vec![Arc::downgrade(&first), Arc::downgrade(&removed)],
+        );
+        state
+            .readers
+            .insert("other".into(), vec![Arc::downgrade(&unrelated)]);
+        state.entries.insert(
+            "cover".into(),
+            Entry {
+                image: None,
+                touched: 1,
+                request: 1,
+                edge: 64,
+                load: Load::Pending,
+            },
+        );
+        drop(removed);
+        let image = crate::image_decode::render_image(image::RgbaImage::new(64, 64));
+        state.complete("cover", 1, Ok(Some(image)), Instant::now());
+        assert_eq!(state.take_changes().0, HashSet::from([first.view]));
+        assert_eq!(state.eviction_candidate(), None);
+        drop(first);
+        assert_eq!(state.eviction_candidate(), Some("cover"));
+    }
     #[test]
     fn missing_images_do_not_retry_or_upgrade_until_invalidated() {
         let (sender, jobs) = mpsc::sync_channel(1);
+        let (wake, notifications) = async_channel::bounded(1);
         let cache = CoverCache {
             state: Arc::new(Mutex::new(State::default())),
             sender,
             stop: Arc::new(AtomicBool::new(false)),
-            updates: Default::default(),
+            wake,
+            notifications,
             worker: Mutex::new(None),
         };
         cache.get_pixels("missing", 64);
@@ -345,11 +505,13 @@ mod tests {
     #[test]
     fn upgrades_keep_visible_pixels_and_reject_superseded_completions() {
         let (sender, jobs) = mpsc::sync_channel(1);
+        let (wake, notifications) = async_channel::bounded(1);
         let cache = CoverCache {
             state: Arc::new(Mutex::new(State::default())),
             sender,
             stop: Arc::new(AtomicBool::new(false)),
-            updates: Default::default(),
+            wake,
+            notifications,
             worker: Mutex::new(None),
         };
         assert!(cache.get_pixels("cover", 64).is_none());
@@ -418,21 +580,17 @@ mod tests {
     }
     #[test]
     fn invalidation_skips_queued_io_and_worker_retries_without_view_polling() {
-        let updates = crate::updates::Updates::default();
-        let events = updates.subscribe(crate::updates::COVERS);
         let (started, observed) = mpsc::channel();
         let (resume, blocked) = mpsc::channel();
-        let cache = CoverCache::new(
-            move |id| {
-                started.send(id.to_owned()).unwrap();
-                if id == "running" {
-                    blocked.recv_timeout(Duration::from_secs(3)).unwrap();
-                }
-                anyhow::bail!("fixture failure")
-            },
-            updates,
-        )
+        let cache = CoverCache::new(move |id| {
+            started.send(id.to_owned()).unwrap();
+            if id == "running" {
+                blocked.recv_timeout(Duration::from_secs(3)).unwrap();
+            }
+            anyhow::bail!("fixture failure")
+        })
         .unwrap();
+        let events = cache.notifications.clone();
         cache.get_pixels("running", 64);
         assert_eq!(
             observed.recv_timeout(Duration::from_secs(2)).unwrap(),

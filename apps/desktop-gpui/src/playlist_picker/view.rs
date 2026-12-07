@@ -335,7 +335,8 @@ impl Render for PlaylistPicker {
         let view = cx.entity().downgrade();
         let open = self.open;
         let busy = self.task.is_some();
-        let dialog = p.dialog(cx)
+        let dialog = p
+            .dialog(cx)
             .focus_handle(self.focus.clone())
             .layer(1, !creation.visible)
             .on_ok(|_, _, _| false)
@@ -354,7 +355,8 @@ impl Render for PlaylistPicker {
                 let view = cx.entity().downgrade();
                 let active = self.open && self.create;
                 el.child(
-                    creation.dialog(cx)
+                    creation
+                        .dialog(cx)
                         .focus_handle(self.create_focus.clone())
                         .layer(2, true)
                         .on_ok(move |_, _, _| active && !busy)

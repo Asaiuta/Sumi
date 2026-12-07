@@ -1,19 +1,19 @@
 //! MCP is only a typed-service adapter. It never receives paths or arbitrary URLs.
 use rmcp::{
+    ErrorData, RoleServer, ServerHandler,
     handler::server::tool::schema_for_input,
     model::*,
     schemars::{self, JsonSchema},
     service::RequestContext,
-    ErrorData, RoleServer, ServerHandler,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     any::Any,
     sync::{Arc, LazyLock, Mutex},
     time::Instant,
 };
-use sumi_application::application::{playback::PlaybackSnapshot, AppError, AppServices};
+use sumi_application::application::{AppError, AppServices, playback::PlaybackSnapshot};
 
 #[derive(Clone)]
 pub(super) struct Tools {
@@ -313,68 +313,6 @@ impl Tools {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tool_schemas_come_from_the_runtime_parameter_types() {
-        let definitions = definitions();
-        let search = definitions
-            .iter()
-            .find(|tool| tool.name == "search_library")
-            .unwrap();
-        let search_schema = &search.input_schema;
-        assert_eq!(search_schema["additionalProperties"], false);
-        assert_eq!(search_schema["required"], json!(["query"]));
-        assert_eq!(search_schema["properties"]["query"]["minLength"], 1);
-        assert_eq!(search_schema["properties"]["query"]["maxLength"], 200);
-        assert_eq!(search_schema["properties"]["limit"]["minimum"], 1);
-        assert_eq!(search_schema["properties"]["limit"]["maximum"], 100);
-        assert_eq!(search_schema["properties"]["limit"]["default"], 20);
-
-        let track = definitions
-            .iter()
-            .find(|tool| tool.name == "play_track")
-            .unwrap();
-        assert_eq!(track.input_schema["additionalProperties"], false);
-        assert_eq!(track.input_schema["required"], json!(["id"]));
-        assert_eq!(track.input_schema["properties"]["id"]["minLength"], 1);
-        assert_eq!(track.input_schema["properties"]["id"]["maxLength"], 128);
-
-        let seek = definitions.iter().find(|tool| tool.name == "seek").unwrap();
-        assert_eq!(seek.input_schema["required"], json!(["positionMs"]));
-        assert_eq!(
-            seek.input_schema["properties"]["positionMs"]["minimum"],
-            json!(0.0)
-        );
-    }
-
-    #[test]
-    fn parameter_types_reject_values_outside_the_published_schema() {
-        assert!(parameters::<Empty>(json!({ "extra": true })).is_err());
-        assert!(Search {
-            query: "".into(),
-            limit: 20,
-        }
-        .validate()
-        .is_err());
-        assert!(Search {
-            query: "valid".into(),
-            limit: 101,
-        }
-        .validate()
-        .is_err());
-        assert!(Track { id: String::new() }.validate().is_err());
-        assert!(Seek { position_ms: -1. }.validate().is_err());
-        assert!(Seek {
-            position_ms: f64::NAN,
-        }
-        .validate()
-        .is_err());
-    }
-}
-
 impl ServerHandler for Tools {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -462,5 +400,73 @@ impl ServerHandler for Tools {
             }
         };
         Ok(response.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_schemas_come_from_the_runtime_parameter_types() {
+        let definitions = definitions();
+        let search = definitions
+            .iter()
+            .find(|tool| tool.name == "search_library")
+            .unwrap();
+        let search_schema = &search.input_schema;
+        assert_eq!(search_schema["additionalProperties"], false);
+        assert_eq!(search_schema["required"], json!(["query"]));
+        assert_eq!(search_schema["properties"]["query"]["minLength"], 1);
+        assert_eq!(search_schema["properties"]["query"]["maxLength"], 200);
+        assert_eq!(search_schema["properties"]["limit"]["minimum"], 1);
+        assert_eq!(search_schema["properties"]["limit"]["maximum"], 100);
+        assert_eq!(search_schema["properties"]["limit"]["default"], 20);
+
+        let track = definitions
+            .iter()
+            .find(|tool| tool.name == "play_track")
+            .unwrap();
+        assert_eq!(track.input_schema["additionalProperties"], false);
+        assert_eq!(track.input_schema["required"], json!(["id"]));
+        assert_eq!(track.input_schema["properties"]["id"]["minLength"], 1);
+        assert_eq!(track.input_schema["properties"]["id"]["maxLength"], 128);
+
+        let seek = definitions.iter().find(|tool| tool.name == "seek").unwrap();
+        assert_eq!(seek.input_schema["required"], json!(["positionMs"]));
+        assert_eq!(
+            seek.input_schema["properties"]["positionMs"]["minimum"],
+            json!(0.0)
+        );
+    }
+
+    #[test]
+    fn parameter_types_reject_values_outside_the_published_schema() {
+        assert!(parameters::<Empty>(json!({ "extra": true })).is_err());
+        assert!(
+            Search {
+                query: "".into(),
+                limit: 20,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            Search {
+                query: "valid".into(),
+                limit: 101,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(Track { id: String::new() }.validate().is_err());
+        assert!(Seek { position_ms: -1. }.validate().is_err());
+        assert!(
+            Seek {
+                position_ms: f64::NAN,
+            }
+            .validate()
+            .is_err()
+        );
     }
 }

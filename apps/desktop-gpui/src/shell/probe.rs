@@ -1,6 +1,13 @@
 //! Native measurement adapter. Excluded from ordinary builds.
 use super::*;
 
+pub(crate) fn request_audit_thumbnail(view: &Shell, serial: u32) -> serde_json::Value {
+    let covers = &view.client.covers;
+    let revision = covers.revision();
+    let _ = covers.get_pixels(&format!("sumi-native-audit-local-miss-{serial}"), 64);
+    serde_json::json!({ "before": revision })
+}
+
 pub(crate) fn publish_playback(view: &Shell, track_id: Option<u64>) {
     crate::service_adapter::probe::publish_track_id(
         &view.client,
@@ -94,6 +101,7 @@ pub(crate) fn state(
     };
     serde_json::json!({
         "route": format!("{:?}", view.displayed_route),
+        "thumbnail_revision": view.client.covers.revision(),
         "motion_preferences": {
             "seamless_transition": cx.global::<Preferences>().seamless_transition,
             "route_transition": cx.global::<Preferences>().route_transition,

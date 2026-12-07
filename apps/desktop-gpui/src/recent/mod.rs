@@ -22,7 +22,6 @@ pub struct RecentView {
     _filter: Subscription,
     current_row: Option<usize>,
     playback: Arc<Playback>,
-    cover_revision: u64,
     likes_revision: u64,
     online_likes_revision: u64,
     pub(super) input: Entity<InputState>,
@@ -70,7 +69,7 @@ impl RecentView {
         });
         let visuals = client
             .updates
-            .subscribe(crate::updates::TRACK | crate::updates::COVERS | crate::updates::LIKES);
+            .subscribe(crate::updates::TRACK | crate::updates::LIKES);
         let visuals_task = crate::updates::observe(visuals, cx, Self::sync_rows);
         Self {
             row_actions: cx.new(|cx| crate::list_actions::ListActions::new(client.clone(), cx)),
@@ -83,7 +82,6 @@ impl RecentView {
             _filter: filter_sub,
             current_row: None,
             playback: client.state.snapshot().playback.clone(),
-            cover_revision: client.covers.revision(),
             likes_revision: client.likes.snapshot().revision,
             online_likes_revision: client.online_likes.snapshot().revision,
             input,
@@ -125,21 +123,18 @@ impl RecentView {
         if playback_changed {
             self.locate_current();
         }
-        let covers = self.client.covers.revision();
         let likes = self.client.likes.snapshot().revision;
         let online_likes = self.client.online_likes.snapshot().revision;
-        let artwork_changed = std::mem::replace(&mut self.cover_revision, covers) != covers;
         let likes_changed = std::mem::replace(&mut self.likes_revision, likes) != likes;
         let online_likes_changed =
             std::mem::replace(&mut self.online_likes_revision, online_likes) != online_likes;
         let rows_changed = self.visible.iter().any(|&index| {
             let track = &self.tracks[index];
-            (artwork_changed && track.artwork_key().is_some())
-                || if track.track_id.is_some() {
-                    online_likes_changed
-                } else {
-                    likes_changed && track.media_id.is_some()
-                }
+            if track.track_id.is_some() {
+                online_likes_changed
+            } else {
+                likes_changed && track.media_id.is_some()
+            }
         });
         if playback_changed || rows_changed {
             cx.notify();
@@ -233,8 +228,6 @@ impl RecentView {
                         this.filter(cx);
                         if clear {
                             this.scroll.reset();
-                            this.reload_pending = true;
-                            this.client.updates.publish(crate::updates::HISTORY);
                         }
                     }
                     Err(error) => {

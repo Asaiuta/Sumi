@@ -314,6 +314,7 @@ pub struct ActionButton {
     id: ElementId,
     base: Button,
     icon: Option<crate::assets::Icon>,
+    icon_swap: Option<(crate::assets::Icon, crate::assets::Icon, bool)>,
     label: Option<SharedString>,
     trailing_icon: Option<crate::assets::Icon>,
     edge: f32,
@@ -332,10 +333,12 @@ pub struct ActionButton {
     text_scale: f32,
 }
 
+#[derive(Clone, Copy)]
 enum ActionColor {
     Custom,
     Foreground,
     Primary,
+    PrimaryText,
 }
 
 fn button_padding(height: f32) -> f32 {
@@ -377,6 +380,7 @@ impl ActionButton {
                 .cursor_pointer(),
             id,
             icon,
+            icon_swap: None,
             label: None,
             trailing_icon: None,
             edge,
@@ -407,6 +411,16 @@ impl ActionButton {
         button.ripple = true;
         button.secondary()
     }
+    /// Use the surface's foreground with the standard circular hover feedback.
+    pub fn ghost(mut self, ink: u32) -> Self {
+        self.color = ActionColor::Custom;
+        self.ink = ink;
+        self.background = ink;
+        self.fill = 0.;
+        self.hover_fill = 0.08;
+        self.pressed_fill = None;
+        self
+    }
     pub fn secondary(mut self) -> Self {
         self.color = ActionColor::Foreground;
         self.fill = 0.12;
@@ -419,6 +433,14 @@ impl ActionButton {
         self.fill = 1.;
         self.hover_fill = 0.9;
         self.pressed_fill = Some(0.8);
+        self
+    }
+    /// Match a primary text action: no hover surface, only a color fade.
+    pub fn primary_text(mut self) -> Self {
+        self.color = ActionColor::PrimaryText;
+        self.fill = 0.;
+        self.hover_fill = 0.;
+        self.pressed_fill = Some(0.);
         self
     }
     pub fn solid(mut self, background: u32, foreground: u32) -> Self {
@@ -465,12 +487,23 @@ impl ActionButton {
     /// Select a state-dependent glyph without changing the accessible action.
     pub fn icon(mut self, icon: crate::assets::Icon) -> Self {
         self.icon = Some(icon);
+        self.icon_swap = None;
         self
     }
-    pub fn map_icon(
+    pub fn swap_icons(
         mut self,
-        map: impl FnOnce(crate::assets::Icon) -> crate::assets::Icon,
+        off: crate::assets::Icon,
+        on: crate::assets::Icon,
+        active: bool,
     ) -> Self {
+        self.icon = Some(if active { on } else { off });
+        self.icon_swap = Some((off, on, active));
+        self
+    }
+    pub fn map_icon(mut self, map: impl Fn(crate::assets::Icon) -> crate::assets::Icon) -> Self {
+        if let Some((off, on, active)) = self.icon_swap {
+            return self.swap_icons(map(off), map(on), active);
+        }
         self.icon = self.icon.map(map);
         self
     }
@@ -541,12 +574,34 @@ impl RenderOnce for ActionButton {
                 self.ink = colors.on_accent;
                 self.background = colors.accent;
             }
+            ActionColor::PrimaryText => {
+                self.ink = colors.accent;
+                self.background = colors.accent;
+            }
         }
         let state = window.use_keyed_state((self.id.clone(), "interaction"), cx, |_, _| {
             Interaction::default()
         });
         let hovered = (state.read(cx).hovered || self.selected) && !self.disabled;
         let pressed = state.read(cx).pressed && !self.disabled;
+        let content_opacity = if matches!(self.color, ActionColor::PrimaryText) {
+            motion::transition(
+                (self.id.clone(), "content-opacity"),
+                self.content_opacity
+                    * if pressed {
+                        0.5
+                    } else if hovered {
+                        0.7
+                    } else {
+                        1.
+                    },
+                standard(200),
+                window,
+                cx,
+            )
+        } else {
+            self.content_opacity
+        };
         let scale = motion::transition(
             (self.id.clone(), "press-scale"),
             if pressed { 0.96 } else { 1. },
@@ -582,6 +637,21 @@ impl RenderOnce for ActionButton {
         if ripple.is_some() {
             window.request_animation_frame();
         }
+        let swap = self.icon_swap.map(|(off, on, active)| {
+            let progress = motion::transition(
+                (self.id.clone(), "icon-swap"),
+                if active { 1. } else { 0. },
+                Transition::new(Duration::from_millis(300)).easing(Easing::CubicBezier {
+                    x1: 0.2,
+                    y1: 0.,
+                    x2: 0.,
+                    y2: 1.,
+                }),
+                window,
+                cx,
+            );
+            (off, on, progress)
+        });
         let content = |scale: f32| {
             div()
                 .flex()
@@ -601,9 +671,33 @@ impl RenderOnce for ActionButton {
                 } * scale
                     * self.text_scale))
                 .text_color(rgb(self.ink))
-                .opacity(self.content_opacity)
-                .when_some(self.icon, |el, icon_kind| {
+                .opacity(content_opacity)
+                .when_some(self.icon.filter(|_| swap.is_none()), |el, icon_kind| {
                     el.child(icon(icon_kind, self.glyph * scale, self.ink))
+                })
+                .when_some(swap, |el, (off, on, progress)| {
+                    let edge = self.glyph * scale;
+                    el.child(
+                        div().relative().size(px(edge)).children(
+                            [(off, 1. - progress), (on, progress)]
+                                .into_iter()
+                                .filter(|(_, opacity)| *opacity > 0.)
+                                .map(|(glyph, opacity)| {
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .opacity(opacity)
+                                        .child(icon(
+                                            glyph,
+                                            edge * (0.25 + 0.75 * opacity),
+                                            self.ink,
+                                        ))
+                                }),
+                        ),
+                    )
                 })
                 .when_some(self.label.clone(), |el, label| {
                     el.child(crate::typography::label(label))

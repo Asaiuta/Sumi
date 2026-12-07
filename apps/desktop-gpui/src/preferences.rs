@@ -24,6 +24,7 @@ mod lyric_offsets;
 mod lyrics;
 pub use lyric_offsets::LyricOffsets;
 pub use lyrics::{LyricAlignment, LyricExclusion, LyricStyle};
+pub use sumi_application::application::assets::LyricResolutionOptions;
 
 // Each persisted field declares its default and its consumer notification in one place.
 // Passive fields are observed globally or read when their action is invoked.
@@ -55,7 +56,7 @@ preferences! {
     global_tint: bool = false => Theme;
     follow_cover_color: bool = true => FollowCover;
     reduce_motion: bool = false => Motion;
-    route_transition: RouteTransition = RouteTransition::Fade => Shell;
+    route_transition: RouteTransition = RouteTransition::Fade => RouteMotion;
     seamless_transition: bool = false => SharedElements;
     collapsed_sidebar: bool = false => Shell;
     #[serde(flatten)]
@@ -63,7 +64,7 @@ preferences! {
     media_sources_enabled: bool = true => Shell;
     online_playlists: bool = false => Shell;
     sidebar_playlist_cover: bool = false => Shell;
-    compact_tracks: bool = false => Shell;
+    compact_tracks: bool = false => RouteContent;
     #[serde(default)]
     search_play_scope: PlayScope = PlayScope::Track => Passive;
     #[serde(default)]
@@ -82,7 +83,7 @@ preferences! {
     snap_to_lyric: bool = false => Player;
     time_format: TimeFormat = TimeFormat::default() => Player;
     auto_center_cover: bool = true => Player;
-    auto_immersive: bool = false => Player;
+    auto_immersive: bool = true => Player;
     spectrum_enabled: bool = false => Player;
     spectrum_bar_width: u8 = 4 => Player;
     spectrum_reverse: bool = false => Player;
@@ -97,6 +98,8 @@ preferences! {
     lyrics: LyricStyle = LyricStyle::default() => Player;
     #[serde(default)]
     lyric_exclusion: LyricExclusion = LyricExclusion::default() => LyricExclusion;
+    #[serde(default)]
+    lyric_resolution: LyricResolutionOptions = LyricResolutionOptions::default() => LyricResolution;
     local_lyrics: LocalLyricLibrary = LocalLyricLibrary::default() => LyricLibrary;
     lyric_offsets: LyricOffsets = LyricOffsets::default() => Lyrics;
     fonts: fonts::FontPreferences = fonts::FontPreferences::default() => Fonts;
@@ -429,6 +432,7 @@ mod motion_preference_tests {
     #[test]
     fn motion_preferences_use_reference_defaults_and_round_trip() {
         let defaults = Preferences::default();
+        assert!(defaults.auto_immersive);
         assert_eq!(defaults.route_transition, RouteTransition::Fade);
         assert!(!defaults.seamless_transition);
         assert!(!defaults.reduce_motion);

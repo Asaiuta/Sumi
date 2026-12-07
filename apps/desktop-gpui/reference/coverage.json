@@ -93,14 +93,15 @@
     {
       "route": "daily-songs",
       "implementation": "complete",
-      "visual": "complete",
+      "visual": "partial",
       "behavior": "complete",
       "evidence": ".trellis/research/11-12-daily-fm-heartbeat/research/completion-20261120.md",
-      "remaining": [],
+      "remaining": ["manual review of the updated song columns, scrollbar and daily header controls"],
       "acceptance_scope": "Installed SPlayer-Next 1.2.0 paired 1200x1040/96-DPI task controls; local fixtures only; broader responsive/motion/performance acceptance stays with its owning tasks.",
       "implemented_behaviors": [
         "06:00 rollover, per-account 14-day bounded archives, history and refresh",
         "shared online rows, menus, selection and batch actions with lazy queue playback",
+        "shared song-table geometry and draggable scrollbar, secondary date and more actions, and current-track location",
         "daily song menu includes provider-aware same-name search, comments and quality-specific download actions",
         "distinct login, loading, empty and failure states; old-account rejection"
       ]
@@ -199,6 +200,7 @@
       "implemented_behaviors": [
         "complete paginated cloud catalogue and local search",
         "capacity summary, shared song rows and play-all preparation",
+        "200ms upload progress and 300ms capacity fill transitions; the content state fades in over 150ms",
         "native batch selection, playlist picker and confirmed deletion",
         "isolated fixture deletion cancel, failure and success verified",
         "account-bound cloud reads and deletion",
@@ -378,6 +380,7 @@
         "bar-style tabs share controls::BarTabs across comments, favorites, downloads, artist detail and search categories; comments source selection remains a 112px SelectField; small SCard geometry, source abbreviations and thumbs-up styling were corrected against the installed reference",
         "paired installed SPlayer-Next comments initial page and NCM/QM/KG source menu at 1280x800/96 DPI",
         "300ms/80px player-bar presence uses installed 1.2.0 entry cubic-bezier(0,0,0.2,1) and exit cubic-bezier(0.4,0,1,1); shared Presence reuses transition timing/reversal and does not mount initially absent surfaces",
+        "300ms play/pause and favorite glyph swaps, plus a 100ms exit and 200ms entry for the track title; 2026-12-07 offline 1280x800/96 DPI captures cover intermediate frames and reduced-motion transport in .tmp/component-motion-20261207",
         "release 20261204-03 ordinary/reduced-motion local playback, retained stopped track, full-player return and desktop-lyric lifecycle checks passed 5/5 each at 1280x800/96DPI/light; exit/reentry/rapid reversal separately captured using an offline probe-only presentation fixture: .trellis/research/11-12-splayer-next-parity-closure/research/player-presence-20261204/README.md"
       ],
       "remaining": [
@@ -439,8 +442,13 @@
       "visual": "partial",
       "behavior": "partial",
       "implemented_behaviors": [
-        "persistent Classic, Full Cover, Full Lyrics and Apple modes in Appearance and the full-player toolbar, with legacy fullscreen_cover migration",
+        "persistent Classic, Fullscreen Cover, Fullscreen Lyrics and AM Style modes, selected through preview cards in the full-player toolbar",
+        "layout picker uses anchored popup presence with 200 ms entrance and 150 ms exit, with card activation disabled after dismissal",
+        "all four layouts share a 500 ms in-player transition for cover geometry and lyrics when shared elements are enabled and reduced motion is off",
+        "2026-12-07 isolated 1280x800/96 DPI captures cover all 12 layout directions and a reduced-motion switch. For Classic and Fullscreen Cover, contrasting artwork verifies the painted corner grows and shrinks in both directions while the cover moves",
+        "shared cover and page crossfade use the same clock for Classic and AM Style full-player entry and exit, verified through native playback-bar cover clicks",
         "Full Lyrics centers the shared track header above timed lyrics. Apple mode uses the SPlayer-Next 1.2.1 artwork column, transport glyphs, inline volume, and paired lyric and queue toggles. Both modes retain playback controls with the queue open",
+        "all four layouts share artist and album navigation, source and quality badges, the source visibility preference, and access to output information from the quality badge",
         "opt-in GPUI spectrum consumes sample-rate-coherent 256-bin monitor frames only while visible and playing; fixed buffers, 60Hz timer, paused freeze and reduced-motion gate",
         "SPlayer-Next geometry and processing: 80-2000Hz mirrored/reversed bands, variable bar width, time-based smoothing, edge fade and 0.15/0.65 opacity transition",
         "music-spectrum Beta settings with persisted enable, bar-width and reverse preferences; five focused numeric/geometry tests including oversampled bilateral neighborhoods",
@@ -450,7 +458,8 @@
         "song recognition captures Windows loopback or microphone PCM, generates a MIT Shazam signature and keeps PCM bounded to eight seconds; source, capture, matching, result, error and cancel states are implemented in Rust/GPUI"
       ],
       "remaining": [
-        "complete metadata/control geometry",
+        "paired metadata geometry and live provider navigation across layouts",
+        "post-fix native normal/hover/pressed captures for Classic and AM Style song-like buttons",
         "hover tools",
         "AMLL and motion",
         "settings and mode matrix",
@@ -473,6 +482,8 @@
       "evidence": "tmp/gpui-rewrite/continuation-qa",
       "implemented_behaviors": [
         "timed native primary lines and spring positioning",
+        "playback-bar line replacement uses the SPlayer-Next 1.2.0 slide and fade, with immediate replacement under reduced motion",
+        "the main playback bar owns the progress tooltip and optional lyric text across wide and compact layouts",
         "independent translation and line romanization shared by measurement and paint",
         "actual romanization toggle, layout adaptation and restoration verified",
         "current-track HTTP and cached-audio lyrics use persisted NCM identity; deterministic exact-ID/cache/precedence regressions added",
@@ -492,6 +503,7 @@
       "evidence": ".trellis/research/11-12-desktop-system-integration/research/full-player-background-delay-20261128.md",
       "implemented_behaviors": [
         "artwork-derived blur",
+        "2026-12-07 installed-reference blur comparison at 1280x800/96 DPI: same two embedded covers, mean absolute RGB errors 1.44 to 0.25 and 1.73 to 0.57 in the sampled background region; the incoming artwork fades over the opaque outgoing artwork with a single scrim (.tmp/component-motion-20261207/background-comparison.json)",
         "Windows bounded D3D11 crop, separable blur, composition and cubic alpha mask on the existing device without CPU readback; non-Windows CPU SVG fallback retained",
         "ready Windows pixels create scene descriptors synchronously; blur and mask share one source upload, a current kernel and bounded reusable working textures; hiding clears both output and working resources",
         "coalesced resize and artwork updates",
@@ -528,7 +540,7 @@
         "layout-derived unlock hit target after resize",
         "coalesced window placement, no-drift close/reopen and screen confinement",
         "font-dependent fixed height and normal auxiliary-window lifecycle",
-        "installed SPlayer-Next 1.2.0 root reports background-color 0.2s, animation none, opacity 1 and transform none; no custom whole-window enter/exit effect was established, and physical DWM effects remain unverified; release 20261204-03 creates/destroys one owned lyric window in ordinary and reduced-motion modes: .trellis/research/11-12-splayer-next-parity-closure/research/player-presence-20261204/README.md"
+        "2026-12-04 correction: installed Next 1.2.0 desktop lyric child lines enter on open/reopen with 400ms transform/opacity cubic-bezier(0.55,0,0.1,1), despite an untransformed root; loaded configuration defaults are played FE7971 and unplayed FFFFFF; first/reopened Sumi content now uses its existing Stage line transition, honoring reduced/disabled animation and saved colors; physical DWM and whole-window exit remain unverified: .trellis/research/11-12-splayer-next-parity-closure/research/shortcut-lyrics-20261204/README.md"
       ]
     },
     {
@@ -568,25 +580,36 @@
       "evidence": "tmp/gpui-rewrite/continuation-qa, tmp/settings-controls-20261202/131005/result.json",
       "remaining": [
         "provider integrations, AI model management, unimplemented player and lyrics modes, plugins and other categories",
-        "complete settings modes and physical shortcut/IME matrix",
-        "expanded motion and DPI acceptance"
+        "custom window backgrounds and additional main-window layouts",
+        "navigation to the track's playback source and the physical shortcut/IME matrix",
+        "paired SPlayer-Next visual comparison, physical input and multi-DPI acceptance for route zoom and shared-cover transitions"
       ],
       "implemented_behaviors": [
-        "confirmed audio and online snapshots with busy disabling and failure retention",
+        "shared confirmed settings and display drafts for audio, online and downloads; loaded controls remain usable during background reads and ordered field commits, with failure rollback and retained errors",
+        "output-device discovery runs independently on settings entry/retry; settings invalidations do not enumerate devices",
         "single-field audio revision commits and exclusive-mode confirmation",
         "ordered single-field online preference changes for playback quality, trial playback, listening reports and cache",
-        "grouped read-only settings remain searchable by availability; sidebar customization opens the shared settings-owned native editor",
+        "grouped read-only settings remain searchable by availability; the sidebar context menu opens the independently mounted sidebar editor",
         "separate persisted playback scope for search-result double-click and song-row play buttons; list scope starts at the selected track in the loaded ordering",
-        "Beta controls for playback bar lyric mode, NetEase preferred quality, full-player source label and estimated lyric highlights, Windows display request during playback, NetEase scrobbling, in-page filter shortcut and WebDAV connection tests before saving",
+        "startup autoplay and clean-exit position recovery are independently configurable for the saved current queue entry",
+        "opt-in native render-rate and process working-set overlay in the visible main window",
+        "Beta controls for playback bar lyric mode, NetEase preferred quality, full-player source label and estimated lyric highlights, Windows display request during playback, NetEase scrobbling, in-page filter shortcut and WebDAV connection tests before saving. NetEase scrobbling defaults off and carries its Beta badge at the section heading",
         "actual output devices, normalization and preload apply status",
+        "default-off fixed 500 ms crossfade for eligible preloaded local tracks at original speed and pitch",
         "250ms settings navigation color transitions",
         "typed remappable application shortcuts and conflict rejection",
         "portable v2 settings backup including earlier v2 online preferences, restart-time restore/reset and double-confirmed profile clear",
         "separate persisted normal/maximized window geometry",
         "real cache enable/capacity with failure retention",
+        "Apple Music animated-cover cache budget, byte accounting and confirmed clear, coordinated with cache publication",
         "on-demand cache usage for provider audio, online lyrics and resampled audio, with confirmed per-category and full clear (tmp/cache-maintenance)",
         "cache directory selection, open and restore default, with ownership validation and a real resample write after restart",
-        "media source settings and native about page",
+        "media source settings and native About page, with shared settings card styling and a responsive link grid",
+        "page transition selector supports none, fade, slide and zoom with the shared route lifecycle and reduced-motion behavior",
+        "Appearance follows the SPlayer-Next 1.2.1 field order for supported controls. Playback-bar lyric suboptions collapse with their parent switch. Fluid background expands its renderer and motion settings, with beat pulse available for Mesh Gradient",
+        "initial loading states share an animated spinner across library tracks, search, online collections, daily recommendations, liked songs and cloud library",
+        "route Zoom and shared-cover intermediate frames verified in the 12-scenario native matrix for two route directions, Classic/Apple full-player entry/exit, delayed targets, reduced motion and disabled transitions (.tmp/shared-cover-transition-20261205-09/manifest.json)",
+        "lyric exclusion supports built-in credit detection and editable keyword/regular-expression rules, with live re-projection of the current lyrics",
         "default-off bounded loopback MCP, opaque local search/play, typed playback controls, encrypted independent key and confirmed client configuration"
       ]
     },
@@ -630,9 +653,15 @@
       "evidence": ".trellis/research/11-12-splayer-next-parity-closure/research/modal-motion-20261204/README.md",
       "implemented_behaviors": [
         "login and nested Cookie input use shared Presentation surface, scale and exit lifetime; separate fade/direct-mount implementations removed",
-        "ordinary release 523012d23f14 captured offline login and Cookie open/close/reopen at 1280x800, 96 DPI, light; application exited naturally with code 0"
+        "ordinary release 523012d23f14 captured offline login and Cookie open/close/reopen at 1280x800, 96 DPI, light; application exited naturally with code 0",
+        "NetEase QR renewal, manual Cookie and optional Windows WebView2 sign-in share the account service",
+        "account service revalidates sessions, persists renewal and revokes the matching local credential on confirmed expiration or logout",
+        "account menu displays NetEase level and VIP and counts albums from the Favorites subscription pages",
+        "online liked tracks use the liked playlist source order with account revision guards"
       ],
       "remaining": [
+        "real NetEase QR, manual and web sign-in with restart, renewal, expiration and logout",
+        "QQ Music and Kugou account sign-in",
         "complete form/overlay motion and input matrix",
         "paired responsive final acceptance"
       ]

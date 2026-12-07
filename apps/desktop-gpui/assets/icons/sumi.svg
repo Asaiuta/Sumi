@@ -2,7 +2,7 @@
   <g fill="currentColor">
     <rect x="254" y="472" width="68" height="260" rx="34" opacity="0.28" />
     <rect x="366" y="292" width="68" height="340" rx="34" opacity="0.65" />
-    <rect x="478" y="232" width="68" height="560" rx="34" />
+    <rect x="478" y="232" width="68" height="560" rx="34" opacity="0.65" />
     <rect x="590" y="392" width="68" height="340" rx="34" opacity="0.65" />
     <rect x="702" y="292" width="68" height="260" rx="34" opacity="0.28" />
   </g>

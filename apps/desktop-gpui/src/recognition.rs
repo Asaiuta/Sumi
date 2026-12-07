@@ -314,11 +314,14 @@ impl RecognitionDialog {
                 .size(p.unit(80.))
                 .rounded_full()
                 .bg(tint(palette.accent, 0.12))
-                .text_color(rgb(palette.accent))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(svg().path(Icon::AudioLines.path()).size(p.unit(36.)))
+                .child(crate::assets::icon(
+                    Icon::AudioLines,
+                    f32::from(p.unit(36.)),
+                    palette.accent,
+                ))
         };
 
         div()
@@ -358,7 +361,7 @@ impl RecognitionDialog {
         &self,
         result: &RecognitionResult,
         p: &Presentation,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let palette = colors(cx);

@@ -1,14 +1,17 @@
 use super::*;
 use audio::Change;
+use sumi_application::config::{CROSSFADE_DURATION_MS, TransitionMode};
 
 impl SettingsView {
     pub(super) fn playback(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Section> {
         let audio = self.audio.read(cx);
-        let busy = audio.busy();
+        let device_list = self.devices.read(cx);
+        let busy = audio.busy() || device_list.busy();
         let disabled = audio.disabled();
-        let value = audio.value.clone();
+        let device_disabled = disabled || device_list.disabled();
+        let value = audio.value().cloned();
         let snapshot = value.as_ref().map(|v| &v.snapshot);
-        let devices = value.as_ref().map_or(&[][..], |v| v.devices.as_slice());
+        let devices = device_list.value().map_or(&[][..], |v| v.0.as_slice());
         let values = snapshot.map(|s| &s.desired);
         let mut options = vec![devices.iter().find(|d| d.is_default).map_or_else(
             || crate::tr!("settings.system_default").to_owned(),
@@ -31,10 +34,16 @@ impl SettingsView {
             });
         let exclusive = values.is_some_and(|v| v.exclusive_mode);
         let normalization = values.is_some_and(|v| v.loudness.enabled);
+        let fade_enabled = values.is_some_and(|v| v.fade_enabled);
+        let fade_duration_ms = values
+            .map_or(sumi_application::config::DEFAULT_FADE_DURATION_MS, |v| {
+                v.fade_duration_ms
+            });
         let prefetch = values.is_some_and(|v| v.use_next_prefetch);
         let mut sections = Vec::new();
         if settings::SETTINGS_COULD_NOT_BE_UPDATED.is_available(self, cx) {
             let model = self.audio.clone();
+            let devices = self.devices.clone();
             sections.push(self.section(
                 "settings.audio_settings",
                 [self.row(
@@ -47,7 +56,10 @@ impl SettingsView {
                         )
                         .disabled(busy)
                         .scaled(self.scale)
-                        .on_click(move |_, _, cx| model.update(cx, |m, cx| m.refresh(cx)))
+                        .on_click(move |_, _, cx| {
+                            model.update(cx, |m, cx| m.retry(cx));
+                            devices.update(cx, |m, cx| m.retry(cx));
+                        })
                     },
                     cx,
                     window,
@@ -84,8 +96,58 @@ impl SettingsView {
                     window,
                     cx,
                 ),
-                unavailable::row("settings.option_fade_enabled", self, cx),
-                unavailable::row("settings.option_fade_duration", self, cx),
+                self.row(
+                    settings::FADE_ENABLED,
+                    |window, cx| {
+                        toggle(
+                            "audio-fade-enabled",
+                            crate::i18n::text(settings::FADE_ENABLED.key),
+                            fade_enabled,
+                            Change::FadeEnabled,
+                            window,
+                            cx,
+                        )
+                    },
+                    cx,
+                    window,
+                ),
+                self.row(
+                    settings::FADE_DURATION,
+                    |_window, _cx| {
+                        let mut durations = vec![50_u32, 100, 150, 200, 250, 300, 400, 500];
+                        if !durations.contains(&fade_duration_ms) {
+                            durations.push(fade_duration_ms);
+                            durations.sort_unstable();
+                        }
+                        let options: Vec<_> = durations
+                            .iter()
+                            .map(|duration| format!("{duration} ms"))
+                            .collect();
+                        let selected = durations
+                            .iter()
+                            .position(|duration| *duration == fade_duration_ms)
+                            .unwrap_or(0);
+                        let changed_durations = durations.clone();
+                        let model = self.audio.clone();
+                        crate::select_field::SelectField::new(
+                            "audio-fade-duration",
+                            crate::i18n::text(settings::FADE_DURATION.key),
+                            &options,
+                            selected,
+                        )
+                        .scaled(self.scale)
+                        .disabled(disabled || !fade_enabled)
+                        .on_change(move |index, _, cx| {
+                            if let Some(duration) = changed_durations.get(index).copied() {
+                                model.update(cx, |model, cx| {
+                                    model.change(Change::FadeDurationMs(duration), cx)
+                                });
+                            }
+                        })
+                    },
+                    cx,
+                    window,
+                ),
                 self.row(
                     settings::LOUDNESS_NORMALIZATION,
                     |window, cx| {
@@ -192,62 +254,105 @@ impl SettingsView {
                     )
                     .scaled(self.scale)
                     .disabled(online_busy)
-                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.refresh(cx)))
+                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.retry(cx)))
                 },
                 cx,
                 window,
             ));
         }
         sections.push(self.section("settings.audio_source", sources, cx));
-        sections.push(unavailable::section("settings.group_mix", self, cx));
-        let mut scrobble = self.section(
-            "settings.scrobble",
+        sections.push(self.section(
+            "settings.group_mix",
             [
-                self.scrobble_row(window, cx),
-                unavailable::row("settings.option_netease_scrobble_mode", self, cx),
-            ],
-            cx,
-        );
-        scrobble.beta = true;
-        sections.push(scrobble);
-        let width = cx.global::<Preferences>().spectrum_bar_width as f32;
-        slider::sync(&self.spectrum_width.state, width, window, cx);
-        let mut spectrum = self.section(
-            "settings.music_spectrum",
-            [
-                self.toggle(
-                    "spectrum-enabled",
-                    settings::ENABLE_SPECTRUM,
-                    |p| p.spectrum_enabled,
-                    |p, value| p.spectrum_enabled = value,
-                    window,
-                    cx,
-                ),
                 self.row(
-                    settings::BAR_WIDTH,
-                    |_window, _cx| {
-                        super::slider::SettingSlider::new(
-                            &self.spectrum_width.state,
-                            crate::i18n::text(settings::BAR_WIDTH.key),
-                            &[1., 4., 8., 12.],
+                    settings::TRANSITION_MODE,
+                    |_, _| {
+                        let modes = [TransitionMode::Off, TransitionMode::Crossfade];
+                        let selected = usize::from(
+                            values.is_some_and(|v| v.transition_mode == TransitionMode::Crossfade),
+                        );
+                        let options = [
+                            crate::tr!("settings.transition_off").to_owned(),
+                            crate::tf!(
+                                "settings.transition_crossfade",
+                                duration = CROSSFADE_DURATION_MS
+                            ),
+                        ];
+                        let model = self.audio.clone();
+                        crate::select_field::SelectField::new(
+                            "audio-transition-mode",
+                            crate::i18n::text(settings::TRANSITION_MODE.key),
+                            &options,
+                            selected,
                         )
                         .scaled(self.scale)
+                        .disabled(disabled)
+                        .on_change(move |index, _, cx| {
+                            if let Some(mode) = modes.get(index).copied() {
+                                model
+                                    .update(cx, |m, cx| m.change(Change::TransitionMode(mode), cx));
+                            }
+                        })
                     },
                     cx,
                     window,
                 ),
-                self.toggle(
-                    "spectrum-reverse",
-                    settings::REVERSE_SPECTRUM,
-                    |p| p.spectrum_reverse,
-                    |p, value| p.spectrum_reverse = value,
-                    window,
-                    cx,
-                ),
+                unavailable::row("settings.option_automix_components"),
+                unavailable::row("settings.option_automix_crossfade_fallback"),
+                unavailable::row("settings.option_transition_preference"),
             ],
             cx,
-        );
-        spectrum.beta = true;
+        ));
+        let scrobble = self
+            .section(
+                "settings.scrobble",
+                [
+                    self.scrobble_row(window, cx),
+                    unavailable::row("settings.option_netease_scrobble_mode"),
+                ],
+                cx,
+            )
+            .with_status(settings::NCM_SCROBBLE.status);
+        sections.push(scrobble);
+        let width = cx.global::<Preferences>().spectrum_bar_width as f32;
+        slider::sync(&self.spectrum_width.state, width, window, cx);
+        let spectrum = self
+            .section(
+                "settings.music_spectrum",
+                [
+                    self.toggle(
+                        "spectrum-enabled",
+                        settings::ENABLE_SPECTRUM,
+                        |p| p.spectrum_enabled,
+                        |p, value| p.spectrum_enabled = value,
+                        window,
+                        cx,
+                    ),
+                    self.row(
+                        settings::BAR_WIDTH,
+                        |_window, _cx| {
+                            super::slider::SettingSlider::new(
+                                &self.spectrum_width.state,
+                                crate::i18n::text(settings::BAR_WIDTH.key),
+                                &[1., 4., 8., 12.],
+                            )
+                            .scaled(self.scale)
+                        },
+                        cx,
+                        window,
+                    ),
+                    self.toggle(
+                        "spectrum-reverse",
+                        settings::REVERSE_SPECTRUM,
+                        |p| p.spectrum_reverse,
+                        |p, value| p.spectrum_reverse = value,
+                        window,
+                        cx,
+                    ),
+                ],
+                cx,
+            )
+            .with_status(Status::Beta);
         sections.push(spectrum);
         let model = self.audio.clone();
         let owner = cx.entity().downgrade();
@@ -264,7 +369,7 @@ impl SettingsView {
                             selected,
                         )
                         .scaled(self.scale)
-                        .disabled(disabled)
+                        .disabled(device_disabled)
                         .on_change(move |index, _, cx| {
                             model.update(cx, |m, cx| m.change(Change::Device(ids[index]), cx))
                         })
@@ -272,7 +377,7 @@ impl SettingsView {
                     cx,
                     window,
                 ),
-                unavailable::row("settings.option_remember_device_volume", self, cx),
+                unavailable::row("settings.option_remember_device_volume"),
                 self.row(
                     settings::AUDIO_OUTPUT_MODE,
                     move |_window, _cx| {
@@ -307,7 +412,7 @@ impl SettingsView {
                     cx,
                     window,
                 ),
-                unavailable::row("settings.option_pause_on_device_switch", self, cx),
+                unavailable::row("settings.option_pause_on_device_switch"),
             ],
             cx,
         ));
@@ -317,10 +422,7 @@ impl SettingsView {
     fn scrobble_row(&self, window: &mut Window, cx: &mut Context<Self>) -> SettingRow {
         let online = self.online.read(cx);
         let disabled = online.disabled();
-        let enabled = online
-            .value
-            .as_ref()
-            .is_some_and(|v| v.ncm_scrobble_enabled);
+        let enabled = online.value().is_some_and(|v| v.ncm_scrobble_enabled);
         let model = self.online.clone();
         self.row(
             settings::NCM_SCROBBLE,
@@ -347,7 +449,7 @@ impl SettingsView {
     fn online_rows(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<SettingRow> {
         let online = self.online.read(cx);
         let disabled = online.disabled();
-        let value = online.value.clone();
+        let value = online.value().cloned();
         let current = value.as_ref();
         let level = current.map(|v| v.default_level.as_str());
         let mut labels: Vec<String> = online::labels().iter().map(|v| (*v).to_owned()).collect();
@@ -447,7 +549,7 @@ describe_settings! {
     REMEMBER_PROGRESS = Setting::text(Category::Player, "settings.option_remember_last_track", "settings.remember_playback_progress_help");
     SEARCH_PLAY_BEHAVIOR = Setting::text(Category::Player, "settings.option_search_play_behavior", "settings.search_play_behavior_help");
     SONG_LIST_PLAY_BEHAVIOR = Setting::text(Category::Player, "settings.option_song_list_play_behavior", "settings.song_list_play_behavior_help");
-    NCM_SCROBBLE = Setting::text(Category::Player, "settings.ncm_scrobble", "settings.ncm_scrobble_help").with_status(Status::Beta);
+    NCM_SCROBBLE = Setting::text(Category::Player, "settings.ncm_scrobble", "settings.ncm_scrobble_help").with_status(Status::Beta).in_group("settings.scrobble");
 
     SETTINGS_COULD_NOT_BE_UPDATED = Setting::text(
         Category::Player,
@@ -459,6 +561,21 @@ describe_settings! {
         "settings.loudness_normalization",
         normalization_description,
     );
+    FADE_ENABLED = Setting::text(
+        Category::Player,
+        "settings.option_fade_enabled",
+        "settings.fade_enabled_help",
+    );
+    FADE_DURATION = Setting::text(
+        Category::Player,
+        "settings.option_fade_duration",
+        "settings.fade_duration_help",
+    );
+    TRANSITION_MODE = Setting::text(
+        Category::Player,
+        "settings.option_transition_mode",
+        "settings.transition_mode_help",
+    ).with_status(Status::Beta).in_group("settings.group_mix");
     ONLINE_AUDIO_QUALITY = Setting::text(
         Category::Player,
         "settings.online_audio_quality",
@@ -507,10 +624,10 @@ describe_settings! {
 }
 
 fn audio_failed(view: &SettingsView, cx: &App) -> bool {
-    view.audio.read(cx).error.is_some()
+    view.audio.read(cx).error().is_some() || view.devices.read(cx).error().is_some()
 }
 fn online_failed(view: &SettingsView, cx: &App) -> bool {
-    view.online.read(cx).error.is_some()
+    view.online.read(cx).error().is_some()
 }
 fn applied_description(
     view: &SettingsView,
@@ -521,8 +638,7 @@ fn applied_description(
     let text = crate::i18n::text(key);
     view.audio
         .read(cx)
-        .value
-        .as_ref()
+        .value()
         .map_or_else(
             || text.to_owned(),
             |audio| audio::description(&audio.snapshot, field, text),

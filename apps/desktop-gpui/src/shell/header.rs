@@ -26,11 +26,22 @@ impl WindowHeader {
 impl Render for WindowHeader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::render_probe::record(crate::render_probe::HEADER);
+        let shell_entity = self.shell.clone();
         self.shell
             .update(cx, |shell, cx| {
                 let expanded = shell
                     .sidebar
                     .update(cx, |sidebar, cx| sidebar.expansion(window, cx));
+                let brand_hover = window.use_keyed_state("shell-brand-hover", cx, |_, _| false);
+                let brand_scale = motion::transition(
+                    "shell-brand-hover-scale",
+                    if *brand_hover.read(cx) { 1.05 } else { 1. },
+                    standard(300),
+                    window,
+                    cx,
+                );
+                let brand_hover_state = brand_hover.clone();
+                let brand_shell = shell_entity.clone();
                 div()
                     .w_full()
                     .h(px(64.))
@@ -47,25 +58,52 @@ impl Render for WindowHeader {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .gap(px(8. * expanded))
-                            .child(
-                                svg()
-                                    .path(Icon::Sumi.path())
-                                    .size(px(30.))
-                                    .text_color(rgb(crate::theme::colors(cx).accent)),
-                            )
                             .child(
                                 div()
-                                    .w(px(90. * expanded))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .opacity(expanded)
-                                    .mt(px(2.))
-                                    .font_family("Poppins")
-                                    .text_size(px(22.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(crate::theme::colors(cx).accent))
-                                    .child("Sumi"),
+                                    .id("shell-brand-link")
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8. * expanded * brand_scale))
+                                    .cursor_pointer()
+                                    .occlude()
+                                    .role(Role::Link)
+                                    .tab_index(0)
+                                    .tab_stop(true)
+                                    .aria_label("Sumi")
+                                    .child(
+                                        svg()
+                                            .path(Icon::Sumi.path())
+                                            .size(px(30. * brand_scale))
+                                            .text_color(rgb(crate::theme::colors(cx).accent)),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(90. * expanded * brand_scale))
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .opacity(expanded)
+                                            .mt(px(2. * brand_scale))
+                                            .font_family("Poppins")
+                                            .text_size(px(22. * brand_scale))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(crate::theme::colors(cx).accent))
+                                            .child("Sumi"),
+                                    )
+                                    .on_hover(move |hovered, _, cx| {
+                                        brand_hover_state.update(cx, |state, cx| {
+                                            *state = *hovered;
+                                            cx.notify();
+                                        })
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        let _ = brand_shell.update(cx, |shell, cx| {
+                                            shell.navigate(
+                                                crate::navigation::Route::Home,
+                                                window,
+                                                cx,
+                                            )
+                                        });
+                                    }),
                             ),
                     )
                     .child(shell.header_controls(window.viewport_size().width.into(), window, cx))
@@ -197,11 +235,6 @@ impl Shell {
                                 .on_click(move |_, window, cx| {
                                     let _ = reload.update(cx, |this, cx| this.reload(window, cx));
                                 }),
-                        )
-                        .item(
-                            MenuItem::new(crate::tr!("shell.developer_tools"))
-                                .icon(Icon::Terminal)
-                                .on_click(|_, window, cx| window.toggle_inspector(cx)),
                         )
                         .item(
                             MenuItem::new(crate::tr!("shell.global_settings"))

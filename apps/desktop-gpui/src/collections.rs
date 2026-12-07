@@ -42,7 +42,6 @@ pub struct CollectionsView {
         crate::latest_request::LatestRequest<(Arc<crate::local_catalog::Collections>, Route, Sort)>,
     work: Option<Task<()>>,
     scroll: crate::paged_list::PagedList,
-    cover_revision: u64,
     width: Pixels,
     shared_anchors: crate::shared_cover::AnchorSet,
     _updates: Task<()>,
@@ -51,9 +50,7 @@ impl EventEmitter<Navigate> for CollectionsView {}
 
 impl CollectionsView {
     pub fn new(client: Arc<Client>, cx: &mut Context<Self>) -> Self {
-        let updates = client
-            .updates
-            .subscribe(crate::updates::CATALOG | crate::updates::COVERS);
+        let updates = client.updates.subscribe(crate::updates::CATALOG);
         let (collections, status) = {
             let catalog = client.state.snapshot().catalog.clone();
             (catalog.collections.clone(), catalog.status.clone())
@@ -74,7 +71,6 @@ impl CollectionsView {
             requests: Default::default(),
             work: None,
             scroll: crate::paged_list::PagedList::default(),
-            cover_revision: 0,
             width: px(0.),
             shared_anchors: crate::shared_cover::AnchorSet::default(),
             _updates: updates_task,
@@ -96,9 +92,7 @@ impl CollectionsView {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let catalog = self.client.state.snapshot().catalog.clone();
         let next = (catalog.collections.clone(), catalog.status.clone());
-        let revision = self.client.covers.revision();
-        let mut changed = revision != self.cover_revision;
-        self.cover_revision = revision;
+        let mut changed = false;
         {
             let (collections, status) = next;
             if !Arc::ptr_eq(&collections, &self.collections) {
@@ -314,6 +308,7 @@ impl CollectionsView {
 }
 impl Render for CollectionsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::render_probe::record(crate::render_probe::COLLECTIONS);
         let embedded = matches!(self.route, Route::Artist(_) | Route::ArtistAlbums(_));
         let width = (f32::from(self.width) - 6. - 40.).max(120.);
         let columns = ((width + 20.) / (if self.artists() { 120. } else { 140. } + 20.))

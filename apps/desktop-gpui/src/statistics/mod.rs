@@ -54,27 +54,23 @@ pub struct StatisticsView {
     scroll: ScrollHandle,
     requests: LatestRequest<()>,
     task: Option<Task<()>>,
-    _updates: Task<()>,
+    _catalog: Task<()>,
     _data_updates: Task<()>,
 }
 impl EventEmitter<Navigate> for StatisticsView {}
 impl StatisticsView {
     pub fn new(client: Arc<Client>, cx: &mut Context<Self>) -> Self {
-        let covers = client.updates.subscribe(crate::updates::COVERS);
-        let task = crate::updates::observe(covers, cx, |this, cx| {
-            if this.active {
-                cx.notify();
-            }
-        });
-        let data_updates = client
-            .updates
-            .subscribe(crate::updates::CATALOG | crate::updates::HISTORY);
-        let data_task = crate::updates::observe(data_updates, cx, |this, cx| {
+        let catalog = client.updates.subscribe(crate::updates::CATALOG);
+        let catalog_task = crate::updates::observe(catalog, cx, |this, cx| {
             if this.active {
                 this.sync_library(cx);
+            }
+        });
+        let data_updates = client.updates.subscribe(crate::updates::LISTENING);
+        let data_task = crate::updates::observe(data_updates, cx, |this, cx| {
+            if this.active {
                 this.requests.replace(());
                 this.load(cx);
-                cx.notify();
             }
         });
         Self {
@@ -89,7 +85,7 @@ impl StatisticsView {
             scroll: ScrollHandle::new(),
             requests: LatestRequest::default(),
             task: None,
-            _updates: task,
+            _catalog: catalog_task,
             _data_updates: data_task,
         }
     }
@@ -132,6 +128,7 @@ impl StatisticsView {
             self.load(cx);
         } else {
             self.derivations.invalidate();
+            self.requests.invalidate();
             self.library = Arc::new(crate::local_catalog::empty_library());
             self.summary = Default::default();
         }
@@ -140,6 +137,7 @@ impl StatisticsView {
         let Some((generation, ())) = self.requests.start() else {
             return;
         };
+        crate::render_probe::record(crate::render_probe::STATISTICS_READ);
         let app = self.client.services.clone();
         let work = cx
             .background_executor()

@@ -341,7 +341,7 @@ impl SettingsView {
                         window,
                         cx,
                     ),
-                    unavailable::row("settings.option_orpheus_protocol", self, cx),
+                    unavailable::row("settings.option_orpheus_protocol"),
                     self.row(
                         settings::CLOSE_BUTTON_ACTION,
                         |_window, cx| {

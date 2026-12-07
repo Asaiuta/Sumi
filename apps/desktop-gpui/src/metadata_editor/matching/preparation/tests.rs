@@ -33,6 +33,7 @@ fn candidate_assets_are_atomic_and_reject_late_cancel_or_account_change() {
     let assets = || ResolvedNcmTrackLyrics {
         song_id: TrackId::Ncm(1),
         lyrics: vec![],
+        source_format: None,
     };
     let patch = block_on(prepare_with(
         &app,

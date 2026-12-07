@@ -34,7 +34,7 @@ pub(crate) enum VolumeSliderEvent {
 
 #[derive(Clone, Copy)]
 pub enum SliderKind {
-    Seek,
+    Seek { tooltip: bool },
     Volume,
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -82,7 +82,7 @@ impl ValueSlider {
     ) -> Self {
         let source = client.clone();
         let seek_state = seek.clone();
-        let playback = matches!(kind, SliderKind::Seek).then(|| {
+        let playback = matches!(kind, SliderKind::Seek { .. }).then(|| {
             let updates = source.updates.subscribe(crate::updates::PLAYBACK);
             cx.spawn(async move |this, cx| {
                 while updates.recv().await.is_ok() {
@@ -125,7 +125,7 @@ impl ValueSlider {
             })
         });
         let step = match kind {
-            SliderKind::Seek => 0.001,
+            SliderKind::Seek { .. } => 0.001,
             SliderKind::Volume => 0.01,
         };
         let state = cx.new(|_| SliderState::new().min(0.).max(1.).step(step));
@@ -142,7 +142,7 @@ impl ValueSlider {
                     this.dragging = false;
                     let value = value.end() as f64;
                     match kind {
-                        SliderKind::Seek => {
+                        SliderKind::Seek { .. } => {
                             let position = value * this.duration;
                             let position = if cx
                                 .global::<crate::preferences::Preferences>()
@@ -378,21 +378,20 @@ impl Render for ValueSlider {
         if style.thumb == 0. && !style.vertical {
             style.rail += (style.height - style.rail) * alpha;
         }
-        let seek = matches!(self.kind, SliderKind::Seek);
+        let seek = matches!(self.kind, SliderKind::Seek { .. });
         let thumb = style.thumb * if style.vertical { 1. } else { alpha };
         let preferences = cx.global::<crate::preferences::Preferences>();
-        let show = seek
-            && preferences.progress_tooltip
-            && (self.thumb_hovered || self.dragging || (style.thumb == 0. && self.hovered));
-        let tooltip_text = crate::progress::tooltip(
-            &self.lyrics,
-            ratio as f64 * self.duration,
-            self.lyric_offset,
-            preferences.progress_lyrics,
-        );
-        let presence = Presence::new("seek-tooltip", show)
-            .transition(crate::controls::ease_out(200))
-            .sample(window, cx);
+        let progress_tooltip = preferences.progress_tooltip;
+        let progress_lyrics = preferences.progress_lyrics;
+        let tooltip = matches!(self.kind, SliderKind::Seek { tooltip: true })
+            .then(|| {
+                let show = progress_tooltip
+                    && (self.thumb_hovered || self.dragging || (style.thumb == 0. && self.hovered));
+                Presence::new("seek-tooltip", show)
+                    .transition(crate::controls::ease_out(200))
+                    .sample(window, cx)
+            })
+            .filter(|sample| sample.should_render());
         let bounds = self.bounds;
         let measure = cx.entity().downgrade();
         div()
@@ -463,7 +462,13 @@ impl Render for ValueSlider {
                         .child(format!("{}%", (ratio * 100.).round() as u32)),
                 )
             })
-            .when(presence.should_render(), |el| {
+            .when_some(tooltip, |el, presence| {
+                let tooltip_text = crate::progress::tooltip(
+                    &self.lyrics,
+                    ratio as f64 * self.duration,
+                    self.lyric_offset,
+                    progress_lyrics,
+                );
                 let width = f32::from(bounds.size.width);
                 let anchor = Bounds::new(
                     point(

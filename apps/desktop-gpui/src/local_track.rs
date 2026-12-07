@@ -23,7 +23,7 @@ pub fn presentation(
     options: Options,
     artist: AnyElement,
     album: Option<AnyElement>,
-    window: &Window,
+    window: &mut Window,
     cx: &App,
 ) -> TrackRow {
     let colors = crate::theme::colors(cx);

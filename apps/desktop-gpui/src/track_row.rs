@@ -14,7 +14,8 @@ pub(crate) fn current_changed<T: PartialEq>(
     next: Option<T>,
     mut visible_ids: impl Iterator<Item = T>,
 ) -> bool {
-    previous != next && visible_ids.any(|id| Some(&id) == previous.as_ref() || Some(&id) == next.as_ref())
+    previous != next
+        && visible_ids.any(|id| Some(&id) == previous.as_ref() || Some(&id) == next.as_ref())
 }
 
 fn is_compact(cx: &App) -> bool {
@@ -235,15 +236,34 @@ impl TrackRow {
                 }),
             )
         } else {
+            let reveal = motion::transition(
+                (id.clone(), "play-icon"),
+                if hovered { 1. } else { 0. },
+                standard(300),
+                window,
+                cx,
+            );
             index
-                .when(hovered || active, |el| {
-                    el.child(icon(
-                        if hovered { Icon::Play } else { Icon::Music },
-                        20.,
-                        ink,
-                    ))
+                .relative()
+                .items_center()
+                .child(
+                    div()
+                        .opacity(1. - reveal)
+                        .when(active, |el| el.child(icon(Icon::Music, 20., ink)))
+                        .when(!active, |el| el.child(self.number.to_string())),
+                )
+                .when(reveal > 0., |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .opacity(reveal)
+                            .child(icon(Icon::Play, 20. * (0.8 + 0.2 * reveal), ink)),
+                    )
                 })
-                .when(!hovered && !active, |el| el.child(self.number.to_string()))
                 .on_click(move |event, window, cx| {
                     activate(event, window, cx);
                     cx.stop_propagation();

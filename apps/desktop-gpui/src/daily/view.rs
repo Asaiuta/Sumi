@@ -374,6 +374,8 @@ impl DailyView {
 }
 impl Render for DailyView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::surface::ContentState;
+
         crate::render_probe::record(crate::render_probe::DAILY);
         let count = self.data.as_ref().map_or(0, |d| d.tracks.len());
         let current_song = self
@@ -407,19 +409,26 @@ impl Render for DailyView {
             } else if self.identity.user_id.is_none() {
                 crate::tr!("daily.sign_in_to_see_daily_recommendations").into()
             } else if self.loading {
-                return page.child(crate::surface::loading(crate::tr!("daily.loading"), cx));
+                let opacity = ContentState::Loading.opacity(window, cx);
+                return page.child(
+                    crate::surface::loading(crate::tr!("daily.loading"), cx).opacity(opacity),
+                );
             } else {
                 crate::tr!("daily.no_daily_recommendations_available").into()
             };
             let content = div()
                 .child(label(message))
                 .when(failed, |el| el.child(retry(cx)));
-            return page.child(crate::surface::state(
-                Some(Icon::CalendarDays),
-                content,
-                failed,
-                cx,
-            ));
+            let state = if failed {
+                ContentState::Error
+            } else {
+                ContentState::Empty
+            };
+            let opacity = state.opacity(window, cx);
+            return page.child(
+                crate::surface::state(Some(Icon::CalendarDays), content, failed, cx)
+                    .opacity(opacity),
+            );
         }
         if let Some(error) = &self.error {
             page = page.child(
@@ -432,7 +441,8 @@ impl Render for DailyView {
                     .child(retry(cx)),
             );
         }
-        page.child(if self.selection.active {
+        let opacity = ContentState::Results.opacity(window, cx);
+        let heading = if self.selection.active {
             let mut actions = crate::batch_toolbar::TRACK_ACTIONS.to_vec();
             if crate::downloads::enabled(cx) {
                 actions.push(crate::batch_toolbar::DOWNLOAD);
@@ -446,8 +456,8 @@ impl Render for DailyView {
             .render(window, cx, Self::batch_action)
         } else {
             crate::track_row::heading(true, false, cx)
-        })
-        .child(
+        };
+        page.child(heading.opacity(opacity)).child(
             self.scroll
                 .scroll_surface(
                     "daily-scrollbar",
@@ -536,7 +546,8 @@ impl Render for DailyView {
                             cx,
                         ))
                     })
-                }),
+                })
+                .opacity(opacity),
         )
     }
 }

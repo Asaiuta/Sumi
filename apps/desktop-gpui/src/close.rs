@@ -103,7 +103,8 @@ impl Render for CloseDialog {
         }
         let remember = cx.entity().downgrade();
         let colors = crate::theme::colors(cx);
-        presentation.dialog(cx)
+        presentation
+            .dialog(cx)
             .focus_handle(self.focus.clone())
             .layer(1, true)
             .on_ok(move |_, _, _| open)

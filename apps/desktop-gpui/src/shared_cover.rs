@@ -64,12 +64,13 @@ impl AnchorSet {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         let instance = instance.or_else(|| state.selected_instances.get(key).copied());
         let identity = (key.to_owned(), instance);
-        if !state.anchors.contains_key(&identity) && state.anchors.len() >= ANCHOR_CAPACITY {
-            if let Some(oldest) = state.order.pop_front() {
-                state.anchors.remove(&oldest);
-                if state.selected_instances.get(&oldest.0).copied() == oldest.1 {
-                    state.selected_instances.remove(&oldest.0);
-                }
+        if !state.anchors.contains_key(&identity)
+            && state.anchors.len() >= ANCHOR_CAPACITY
+            && let Some(oldest) = state.order.pop_front()
+        {
+            state.anchors.remove(&oldest);
+            if state.selected_instances.get(&oldest.0).copied() == oldest.1 {
+                state.selected_instances.remove(&oldest.0);
             }
         }
         state.order.retain(|existing| existing != &identity);

@@ -11,10 +11,7 @@ use crate::{
     modal::Presentation,
     typography::label,
 };
-use gpui_kit::{
-    base::Placement,
-    *,
-};
+use gpui_kit::{base::Placement, *};
 use sumi_application::app_database::{LibraryRootScanStatus, LibraryRootSourceKind};
 use sumi_application::application::analysis::library::LibraryScanMode;
 use sumi_application::application::analysis::tasks::TaskStatus;

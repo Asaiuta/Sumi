@@ -51,26 +51,6 @@ impl Target {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{Target, TrackRef};
-    use sumi_application::TrackId;
-
-    #[test]
-    fn playlist_targets_reject_online_providers_without_playlist_support() {
-        assert!(matches!(
-            Target::from_selection(vec![TrackRef::Local("local-id".into())], None),
-            Ok(Target::Local(_))
-        ));
-        assert!(matches!(
-            Target::from_selection(vec![TrackRef::Online(TrackId::Ncm(42))], Some(7)),
-            Ok(Target::Online { user: 7, .. })
-        ));
-        for id in [TrackId::Qq(*b"001qvvgF38HVc4"), TrackId::Kugou([0; 16])] {
-            assert!(Target::from_selection(vec![TrackRef::Online(id)], Some(7)).is_err());
-        }
-    }
-}
 pub enum Job {
     Load,
     Create {
@@ -147,6 +127,27 @@ pub async fn run(app: &AppServices, target: &Target, job: Job) -> Result<Outcome
                 }
             }
             Ok(Outcome::Added)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Target, TrackRef};
+    use sumi_application::TrackId;
+
+    #[test]
+    fn playlist_targets_reject_online_providers_without_playlist_support() {
+        assert!(matches!(
+            Target::from_selection(vec![TrackRef::Local("local-id".into())], None),
+            Ok(Target::Local(_))
+        ));
+        assert!(matches!(
+            Target::from_selection(vec![TrackRef::Online(TrackId::Ncm(42))], Some(7)),
+            Ok(Target::Online { user: 7, .. })
+        ));
+        for id in [TrackId::Qq(*b"001qvvgF38HVc4"), TrackId::Kugou([0; 16])] {
+            assert!(Target::from_selection(vec![TrackRef::Online(id)], Some(7)).is_err());
         }
     }
 }

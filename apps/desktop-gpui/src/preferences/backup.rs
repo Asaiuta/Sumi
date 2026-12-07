@@ -161,7 +161,7 @@ mod tests {
         let restored = decode(&serde_json::to_vec(&backup).unwrap()).unwrap();
         let settings: OnlineSettings =
             serde_json::from_value(restored.domains["online"].clone()).unwrap();
-        assert!(settings.ncm_scrobble_enabled);
+        assert!(!settings.ncm_scrobble_enabled);
         backup.domains["online"]
             .as_object_mut()
             .unwrap()

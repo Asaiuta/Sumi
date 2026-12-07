@@ -1,6 +1,8 @@
 use super::*;
 use crate::{local_catalog::Library, lyric_content::Word};
-use sumi_application::application::assets::{CurrentLyricsRequest, LyricsRequestControl};
+use sumi_application::application::assets::{
+    CurrentLyricsRequest, LyricResolutionOptions, LyricsRequestControl,
+};
 pub(super) fn fetch_artwork(app: &AppServices, id: &str) -> Result<Option<Arc<[u8]>>> {
     match app.assets().cover(id.into())?.blocking_result() {
         Ok(cover) => Ok(Some(cover.bytes)),
@@ -37,18 +39,42 @@ pub(super) fn fetch_playback_artwork(
 pub(super) fn fetch_lyrics(
     app: &AppServices,
     lyric_dirs: Vec<String>,
+    options: LyricResolutionOptions,
     control: LyricsRequestControl,
+    mut publish: impl FnMut(Lyrics),
 ) -> Result<Lyrics> {
-    let value = app
-        .assets()
-        .current_lyrics(
-            CurrentLyricsRequest {
-                song_id: None,
-                lyric_dirs,
-            },
-            control,
-        )?
-        .blocking_result()?;
+    let ticket = app.assets().current_lyrics(
+        CurrentLyricsRequest {
+            song_id: None,
+            lyric_dirs,
+            options,
+        },
+        control.clone(),
+    )?;
+    let mut version = 0;
+    loop {
+        let update = control.wait_update(version);
+        if update.version > version {
+            version = update.version;
+            if let Some(value) = update.value {
+                match project_lyrics(value) {
+                    Ok(value) => publish(value),
+                    Err(error) => {
+                        control.cancel();
+                        let _ = ticket.blocking_result();
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        if update.finished || control.is_cancelled() {
+            break;
+        }
+    }
+    project_lyrics(ticket.blocking_result()?)
+}
+
+fn project_lyrics(value: sumi_application::application::assets::CurrentLyrics) -> Result<Lyrics> {
     let format = if value.lyrics.is_empty() {
         None
     } else {

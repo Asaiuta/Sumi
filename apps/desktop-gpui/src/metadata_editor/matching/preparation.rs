@@ -2,7 +2,9 @@
 use super::candidate::Candidate;
 use std::sync::Arc;
 use sumi_application::{
-    application::{jobs::Cancellation, ncm::types::ResolveNcmTrackLyricsRequest},
+    application::{
+        jobs::Cancellation, lyrics::OnlineLyricFormat, ncm::types::ResolveNcmTrackLyricsRequest,
+    },
     metadata::editor::{CoverChange, Field, Patch},
 };
 
@@ -22,7 +24,10 @@ pub(super) async fn prepare(
             let lyrics = app
                 .ncm()
                 .track_lyrics_with_cancellation(
-                    ResolveNcmTrackLyricsRequest { song_id },
+                    ResolveNcmTrackLyricsRequest {
+                        song_id,
+                        format_order: OnlineLyricFormat::default_order(),
+                    },
                     request_cancel.clone(),
                 )?
                 .result()

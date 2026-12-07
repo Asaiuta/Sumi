@@ -350,24 +350,26 @@ mod tests {
 
     #[test]
     fn normalization_keeps_each_navigation_item_once_and_keeps_home_visible() {
-        let mut sidebar = SidebarPreferences::default();
-        sidebar.nav_groups = vec![
-            NavigationGroup {
-                name: "  Main  ".into(),
-                show_name: true,
-                keys: vec![
-                    "/".into(),
-                    "/library".into(),
-                    "/library".into(),
-                    "/missing".into(),
-                ],
-            },
-            NavigationGroup {
-                name: String::new(),
-                show_name: false,
-                keys: Vec::new(),
-            },
-        ];
+        let mut sidebar = SidebarPreferences {
+            nav_groups: vec![
+                NavigationGroup {
+                    name: "  Main  ".into(),
+                    show_name: true,
+                    keys: vec![
+                        "/".into(),
+                        "/library".into(),
+                        "/library".into(),
+                        "/missing".into(),
+                    ],
+                },
+                NavigationGroup {
+                    name: String::new(),
+                    show_name: false,
+                    keys: Vec::new(),
+                },
+            ],
+            ..SidebarPreferences::default()
+        };
         sidebar.hidden_keys.extend(["/".into(), "/missing".into()]);
         sidebar.normalize();
 
@@ -385,30 +387,32 @@ mod tests {
 
     #[test]
     fn section_rules_keep_empty_groups_and_place_named_group_dividers() {
-        let mut sidebar = SidebarPreferences::default();
-        sidebar.nav_groups = vec![
-            NavigationGroup {
-                name: String::new(),
-                show_name: false,
-                keys: vec!["/".into()],
-            },
-            NavigationGroup {
-                name: "Collections".into(),
-                show_name: true,
-                keys: vec!["/library".into()],
-            },
-            NavigationGroup {
-                name: "Empty".into(),
-                show_name: true,
-                keys: Vec::new(),
-            },
-            NavigationGroup {
-                name: String::new(),
-                show_name: false,
-                keys: vec!["/liked".into()],
-            },
-        ];
-        sidebar.keep_empty_divider = true;
+        let mut sidebar = SidebarPreferences {
+            nav_groups: vec![
+                NavigationGroup {
+                    name: String::new(),
+                    show_name: false,
+                    keys: vec!["/".into()],
+                },
+                NavigationGroup {
+                    name: "Collections".into(),
+                    show_name: true,
+                    keys: vec!["/library".into()],
+                },
+                NavigationGroup {
+                    name: "Empty".into(),
+                    show_name: true,
+                    keys: Vec::new(),
+                },
+                NavigationGroup {
+                    name: String::new(),
+                    show_name: false,
+                    keys: vec!["/liked".into()],
+                },
+            ],
+            keep_empty_divider: true,
+            ..SidebarPreferences::default()
+        };
         let sections = sidebar.navigation_sections(true, true);
         assert_eq!(sections.len(), 4);
         assert!(!sections[1].divider_before);
@@ -421,19 +425,21 @@ mod tests {
 
     #[test]
     fn normalization_keeps_the_first_group_when_removing_duplicate_keys() {
-        let mut sidebar = SidebarPreferences::default();
-        sidebar.nav_groups = vec![
-            NavigationGroup {
-                name: "First".into(),
-                show_name: true,
-                keys: vec!["/".into(), "/liked".into()],
-            },
-            NavigationGroup {
-                name: "Duplicate".into(),
-                show_name: true,
-                keys: vec!["/liked".into()],
-            },
-        ];
+        let mut sidebar = SidebarPreferences {
+            nav_groups: vec![
+                NavigationGroup {
+                    name: "First".into(),
+                    show_name: true,
+                    keys: vec!["/".into(), "/liked".into()],
+                },
+                NavigationGroup {
+                    name: "Duplicate".into(),
+                    show_name: true,
+                    keys: vec!["/liked".into()],
+                },
+            ],
+            ..SidebarPreferences::default()
+        };
         sidebar.normalize();
 
         assert!(sidebar.nav_groups[0].keys.contains(&"/favorites".into()));

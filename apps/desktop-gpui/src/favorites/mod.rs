@@ -28,7 +28,6 @@ pub struct FavoritesView {
     kind_transition: Option<Task<()>>,
     _account: Subscription,
     _providers: Task<()>,
-    _covers: Task<()>,
 }
 impl EventEmitter<Navigate> for FavoritesView {}
 
@@ -36,12 +35,6 @@ impl FavoritesView {
     pub fn new(client: Arc<Client>, account: Entity<AccountView>, cx: &mut Context<Self>) -> Self {
         let account_sub = cx.subscribe(&account, |this, _, _: &crate::account::Changed, cx| {
             this.sync_account(cx);
-        });
-        let updates = client.updates.subscribe(crate::updates::COVERS);
-        let covers = crate::updates::observe(updates, cx, |this, cx| {
-            if this.active {
-                cx.notify();
-            }
         });
         let providers = client.updates.subscribe(crate::updates::PROVIDERS);
         let _ = providers.try_recv();
@@ -72,7 +65,6 @@ impl FavoritesView {
             kind_transition: None,
             _account: account_sub,
             _providers: providers_task,
-            _covers: covers,
         }
     }
     pub fn activate(&mut self, active: bool, cx: &mut Context<Self>) {

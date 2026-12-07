@@ -68,7 +68,6 @@ pub struct QueueView {
     open: bool,
     full: bool,
     ink: u32,
-    cover_revision: u64,
     _updates: Task<()>,
 }
 impl EventEmitter<Closed> for QueueView {}
@@ -79,22 +78,15 @@ impl Focusable for QueueView {
 }
 impl QueueView {
     pub fn new(client: Arc<Client>, cx: &mut Context<Self>) -> Self {
-        let updates = client
-            .updates
-            .subscribe(crate::updates::QUEUE | crate::updates::TRACK | crate::updates::COVERS);
+        let updates = client.updates.subscribe(crate::updates::QUEUE);
         let updates_task = crate::updates::observe(updates, cx, |this, cx| {
             if !this.open {
                 return;
             }
             let snapshot = this.client.state.snapshot();
-            let revision = this.client.covers.revision();
-            let mut changed = revision != this.cover_revision;
-            this.cover_revision = revision;
-            changed |= !Arc::ptr_eq(&snapshot.catalog.queue, &this.snapshot.catalog.queue);
-            changed |=
-                !crate::player::same_presentation(&this.snapshot.playback, &snapshot.playback);
-            changed |= this.snapshot.playback.current_queue_entry_id
-                != snapshot.playback.current_queue_entry_id;
+            let changed = !Arc::ptr_eq(&snapshot.catalog.queue, &this.snapshot.catalog.queue)
+                || this.snapshot.playback.current_queue_entry_id
+                    != snapshot.playback.current_queue_entry_id;
             this.snapshot = snapshot;
             if changed {
                 cx.notify();
@@ -113,7 +105,6 @@ impl QueueView {
             open: false,
             full: false,
             ink: tokens::player::QUEUE_INK,
-            cover_revision: 0,
             _updates: updates_task,
         }
     }
@@ -124,7 +115,6 @@ impl QueueView {
             }
             if open && !self.open {
                 self.snapshot = self.client.state.snapshot();
-                self.cover_revision = self.client.covers.revision();
                 let current = self
                     .snapshot
                     .catalog

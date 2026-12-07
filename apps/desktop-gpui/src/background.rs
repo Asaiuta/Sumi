@@ -5,6 +5,10 @@ use gpui_kit::SvgSize;
 use gpui_kit::{App, DevicePixels, Image, RenderImage, SvgRenderer, size};
 use std::sync::Arc;
 
+const COVER_SCALE: f32 = 1.5;
+const BLUR_RADIUS: f32 = 45.;
+const SATURATION: f32 = 1.2;
+
 pub struct ArtworkScene {
     pub background: Arc<RenderImage>,
     pub fullscreen_cover: Option<Arc<RenderImage>>,
@@ -54,10 +58,9 @@ pub fn prepare_scene(
             gpui_kit::BlurredImage {
                 source: pixels.clone(),
                 size: output_size(width, height, 640.),
-                sigma: 67.5 * scale,
-                source_scale: 1.5,
-                // usvg clamps the legacy declared saturation 1.2 to 1.0.
-                saturation: 1.,
+                sigma: BLUR_RADIUS * COVER_SCALE * scale,
+                source_scale: COVER_SCALE,
+                saturation: SATURATION,
                 background: [
                     ((rgb >> 16) & 255) as f32 / 255.,
                     ((rgb >> 8) & 255) as f32 / 255.,
@@ -151,15 +154,20 @@ fn render_fullscreen_cover(
 /// The SVG renderer applies the reference blur and saturation in sRGB.
 #[cfg(any(not(windows), test))]
 fn blurred_artwork(uri: &str, width: u32, height: u32) -> String {
-    let image_width = width as f32 * 1.5;
-    let image_height = height as f32 * 1.5;
+    let image_width = width as f32 * COVER_SCALE;
+    let image_height = height as f32 * COVER_SCALE;
     let x = (width as f32 - image_width) * 0.5;
     let y = (height as f32 - image_height) * 0.5;
     // Next scales the object-fit cover and blur(45px) together by 1.5.
-    let sigma = 67.5;
+    let sigma = BLUR_RADIUS * COVER_SCALE;
+    // usvg clamps saturate filters to 1. Use the equivalent sRGB matrix.
+    let [r, g, b] = [0.213, 0.715, 0.072].map(|luminance| luminance * (1. - SATURATION));
+    let red = r + SATURATION;
+    let green = g + SATURATION;
+    let blue = b + SATURATION;
     let svg = format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}" viewBox="0 0 {width} {height}">
-<defs><filter id="blur" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="{sigma}"/><feColorMatrix type="saturate" values="1.2"/></filter></defs>
+<defs><filter id="blur" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="{sigma}"/><feColorMatrix type="matrix" values="{red} {g} {b} 0 0 {r} {green} {b} 0 0 {r} {g} {blue} 0 0 0 0 0 1 0"/></filter></defs>
 <rect width="100%" height="100%" fill="#14141c"/><image x="{x}" y="{y}" width="{image_width}" height="{image_height}" preserveAspectRatio="xMidYMid slice" filter="url(#blur)" xlink:href="{uri}"/></svg>"##
     );
     svg
@@ -226,6 +234,24 @@ mod tests {
         );
         let range = pixels.as_chunks::<4>().0.iter().map(|pixel| pixel[0]);
         assert!(range.clone().max().unwrap() - range.min().unwrap() > 8);
+    }
+
+    #[test]
+    fn svg_background_applies_reference_saturation_above_one() {
+        let pixels = image::RgbaImage::from_pixel(16, 16, image::Rgba([60, 120, 180, 255]));
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        pixels
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .unwrap();
+        let source = Arc::new(Image::from_bytes(ImageFormat::Png, encoded.into_inner()));
+        let renderer = SvgRenderer::new(Arc::new(crate::assets::Assets));
+        let background = render_background(Some(source), 640, 400, renderer).unwrap();
+        let center = (200 * 640 + 320) * 4;
+        let pixel = &background.as_bytes(0).unwrap()[center..center + 4];
+        // CSS saturate(1.2) applied to the source in sRGB, stored as BGRA.
+        for (&actual, expected) in pixel.iter().zip([194u8, 122, 50, 255]) {
+            assert!(actual.abs_diff(expected) <= 2, "center pixel: {pixel:?}");
+        }
     }
 
     #[test]

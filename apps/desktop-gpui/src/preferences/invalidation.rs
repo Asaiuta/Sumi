@@ -9,16 +9,22 @@ pub enum Scope {
     Shortcuts,
     LyricLibrary,
     LyricExclusion,
+    LyricResolution,
+    RouteMotion,
+    RouteContent,
 }
 
 impl Scope {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 9] = [
         Self::Shell,
         Self::Player,
         Self::DesktopLyrics,
         Self::Shortcuts,
         Self::LyricLibrary,
         Self::LyricExclusion,
+        Self::LyricResolution,
+        Self::RouteMotion,
+        Self::RouteContent,
     ];
 }
 
@@ -48,6 +54,9 @@ pub(super) enum Impact {
     Shortcuts,
     LyricLibrary,
     LyricExclusion,
+    LyricResolution,
+    RouteMotion,
+    RouteContent,
 }
 
 impl Changes {
@@ -86,10 +95,17 @@ impl Changes {
             }
             Impact::Motion => {
                 self.refresh = true;
-                &[Scope::Shell, Scope::Player, Scope::DesktopLyrics]
+                &[
+                    Scope::Shell,
+                    Scope::Player,
+                    Scope::DesktopLyrics,
+                    Scope::RouteMotion,
+                ]
             }
-            Impact::SharedElements => &[Scope::Shell, Scope::Player],
+            Impact::SharedElements => &[Scope::RouteMotion, Scope::Player],
             Impact::Shell => &[Scope::Shell],
+            Impact::RouteMotion => &[Scope::RouteMotion],
+            Impact::RouteContent => &[Scope::RouteContent],
             Impact::Player => &[Scope::Player],
             Impact::Lyrics => &[Scope::Player, Scope::DesktopLyrics],
             Impact::DesktopLyrics => {
@@ -101,6 +117,7 @@ impl Changes {
             Impact::Shortcuts => &[Scope::Shortcuts],
             Impact::LyricLibrary => &[Scope::LyricLibrary],
             Impact::LyricExclusion => &[Scope::LyricExclusion],
+            Impact::LyricResolution => &[Scope::LyricResolution],
         };
         for scope in scopes {
             self.scopes[*scope as usize] = true;
@@ -162,7 +179,10 @@ mod tests {
             ..before.clone()
         };
         let changes = Changes::between(&before, &after);
-        assert_eq!(changes.scopes, [true, true, true, true, false, false]);
+        assert_eq!(
+            changes.scopes,
+            [true, true, true, true, false, false, false, false, false]
+        );
         assert!(changes.refresh);
         assert!(!changes.theme);
         let unchanged = Changes::between(&after, &after);
@@ -176,13 +196,28 @@ mod tests {
         let mut next = original.clone();
         next.local_lyrics.enabled = true;
         let changes = Changes::between(&original, &next);
-        assert_eq!(changes.scopes, [false, false, false, false, true, false]);
+        assert_eq!(
+            changes.scopes,
+            [false, false, false, false, true, false, false, false, false]
+        );
         assert!(!changes.theme && !changes.refresh);
 
         let mut next = original.clone();
         next.lyric_exclusion.enabled = false;
         let changes = Changes::between(&original, &next);
-        assert_eq!(changes.scopes, [false, false, false, false, false, true]);
+        assert_eq!(
+            changes.scopes,
+            [false, false, false, false, false, true, false, false, false]
+        );
+        assert!(!changes.theme && !changes.refresh);
+
+        let mut next = original.clone();
+        next.lyric_resolution.prefer_online = !original.lyric_resolution.prefer_online;
+        let changes = Changes::between(&original, &next);
+        assert_eq!(
+            changes.scopes,
+            [false, false, false, false, false, false, true, false, false]
+        );
         assert!(!changes.theme && !changes.refresh);
     }
 
@@ -193,17 +228,23 @@ mod tests {
         next.cover_ratio = 0.6;
         let changes = Changes::between(&original, &next);
         assert!(!changes.refresh);
-        assert_eq!(changes.scopes, [false, true, false, false, false, false]);
+        assert_eq!(
+            changes.scopes,
+            [false, true, false, false, false, false, false, false, false]
+        );
         next = original.clone();
         next.desktop_lyric.weight = 900.;
         let changes = Changes::between(&original, &next);
         assert!(!changes.refresh);
-        assert_eq!(changes.scopes, [false, false, true, false, false, false]);
+        assert_eq!(
+            changes.scopes,
+            [false, false, true, false, false, false, false, false, false]
+        );
         next = original.clone();
         next.compact_tracks = !next.compact_tracks;
         assert_eq!(
             Changes::between(&original, &next).scopes,
-            [true, false, false, false, false, false]
+            [false, false, false, false, false, false, false, false, true]
         );
         next = original.clone();
         next.follow_cover_color = !next.follow_cover_color;
@@ -218,29 +259,41 @@ mod tests {
         let mut next = original.clone();
         next.sidebar.hidden_keys.insert("/history".into());
         let changes = Changes::between(&original, &next);
-        assert_eq!(changes.scopes, [true, false, false, false, false, false]);
+        assert_eq!(
+            changes.scopes,
+            [true, false, false, false, false, false, false, false, false]
+        );
         assert!(!changes.refresh && !changes.theme);
     }
 
     #[test]
-    fn motion_preferences_wake_each_animation_owner() {
+    fn motion_preferences_wake_only_their_declared_consumers() {
         let original = Preferences::default();
         let mut next = original.clone();
         next.route_transition = super::RouteTransition::Zoom;
         let changes = Changes::between(&original, &next);
-        assert_eq!(changes.scopes, [true, false, false, false, false, false]);
+        assert_eq!(
+            changes.scopes,
+            [false, false, false, false, false, false, false, true, false]
+        );
         assert!(!changes.refresh && !changes.theme);
 
         next = original.clone();
         next.seamless_transition = true;
         let changes = Changes::between(&original, &next);
-        assert_eq!(changes.scopes, [true, true, false, false, false, false]);
+        assert_eq!(
+            changes.scopes,
+            [false, true, false, false, false, false, false, true, false]
+        );
         assert!(!changes.refresh && !changes.theme);
 
         next = original.clone();
         next.reduce_motion = true;
         let changes = Changes::between(&original, &next);
-        assert_eq!(changes.scopes, [true, true, true, false, false, false]);
+        assert_eq!(
+            changes.scopes,
+            [true, true, true, false, false, false, false, true, false]
+        );
         assert!(changes.refresh);
         assert!(!changes.theme);
     }

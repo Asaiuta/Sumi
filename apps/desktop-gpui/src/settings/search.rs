@@ -14,10 +14,9 @@ pub(super) struct SearchRow {
 
 impl SearchRow {
     fn from_description(setting: Setting, description: SharedString, locale: Locale) -> Self {
-        let group = match setting.status {
-            Status::Unavailable { group } => Some(crate::i18n::text_in(group, locale)),
-            _ => None,
-        };
+        let group = setting
+            .group
+            .map(|group| crate::i18n::text_in(group, locale));
         let normalized = format!(
             "{} {} {description} {}",
             group.unwrap_or_default(),
@@ -81,7 +80,12 @@ pub(super) struct Locate {
 
 impl Locate {
     pub(super) fn new(id: &'static str) -> Self {
-        Self { id, entered: Instant::now(), scroll: None, finished: false }
+        Self {
+            id,
+            entered: Instant::now(),
+            scroll: None,
+            finished: false,
+        }
     }
 }
 
@@ -253,6 +257,7 @@ impl SettingsView {
         let visibility_state = VisibilityState::from_preferences(cx.global::<Preferences>());
         let mut target = None;
         for (section_index, section) in sections.into_iter().enumerate() {
+            let heading_status = section.heading_status();
             let heading = div()
                 .px(self.unit(4.))
                 .mb(self.unit(12.))
@@ -274,21 +279,8 @@ impl SettingsView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(crate::typography::label(crate::i18n::text(section.title))),
                 )
-                .when(section.beta, |el| {
-                    el.children(Status::Beta.badge(self.scale, cx))
-                });
+                .children(heading_status.badge(self.scale, cx));
             content.push(self.animate(heading, cx).flex_shrink_0());
-            if let Some(note) = section.note {
-                content.push(
-                    div()
-                        .flex_shrink_0()
-                        .px(self.unit(4.))
-                        .mb(self.unit(10.))
-                        .text_size(self.unit(13.))
-                        .text_color(rgb(colors.muted))
-                        .child(crate::typography::label(crate::i18n::text(note))),
-                );
-            }
             for (row_index, row) in section
                 .rows
                 .into_iter()
@@ -308,15 +300,17 @@ impl SettingsView {
                 let ring = selected
                     .map(|target| pulse(target.entered.elapsed().as_secs_f32()))
                     .unwrap_or(0.);
-                let row = row.content.when(ring > 0., |row| {
-                    row.shadow(vec![BoxShadow {
-                        inset: false,
-                        color: tint(colors.accent, ring),
-                        offset: point(px(0.), px(0.)),
-                        blur_radius: px(0.),
-                        spread_radius: self.unit(3.),
-                    }])
-                });
+                let row = self
+                    .render_row(row, heading_status, cx)
+                    .when(ring > 0., |row| {
+                        row.shadow(vec![BoxShadow {
+                            inset: false,
+                            color: tint(colors.accent, ring),
+                            offset: point(px(0.), px(0.)),
+                            blur_radius: px(0.),
+                            spread_radius: self.unit(3.),
+                        }])
+                    });
                 content.push(
                     self.animate(row, cx)
                         .flex_shrink_0()
@@ -410,9 +404,8 @@ mod tests {
     fn motion_search_locates_available_controls_in_both_languages() {
         use crate::settings::{Status, appearance::settings};
 
-        let visibility = VisibilityState::from_preferences(
-            &crate::preferences::Preferences::default(),
-        );
+        let visibility =
+            VisibilityState::from_preferences(&crate::preferences::Preferences::default());
         for (locale, labels) in [
             (Locale::Chinese, ["滑动", "缩放", "共享元素"]),
             (Locale::English, ["slide", "zoom", "shared element"]),
@@ -432,8 +425,14 @@ mod tests {
                 assert_eq!(row.target_id(visibility), setting.anchor);
             }
         }
-        assert_eq!(settings::SLIDE_TRANSITION.anchor, settings::PAGE_TRANSITION.key);
-        assert_eq!(settings::ZOOM_TRANSITION.anchor, settings::PAGE_TRANSITION.key);
+        assert_eq!(
+            settings::SLIDE_TRANSITION.anchor,
+            settings::PAGE_TRANSITION.key
+        );
+        assert_eq!(
+            settings::ZOOM_TRANSITION.anchor,
+            settings::PAGE_TRANSITION.key
+        );
         assert_eq!(
             settings::SEAMLESS_TRANSITION.anchor,
             settings::SEAMLESS_TRANSITION.key

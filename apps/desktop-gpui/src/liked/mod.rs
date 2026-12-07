@@ -24,7 +24,6 @@ pub struct LikedView {
     snapshot: Arc<Snapshot>,
     likes: Arc<crate::likes::Snapshot>,
     online_likes: Arc<crate::online_likes::Snapshot>,
-    cover_revision: u64,
     local: Vec<usize>,
     remote: Arc<Vec<Arc<sumi_application::application::catalog::CatalogTrack>>>,
     visible: Arc<Vec<usize>>,
@@ -85,12 +84,9 @@ impl LikedView {
         let account_sub = cx.subscribe(&account, |this, _, _: &crate::account::Changed, cx| {
             this.account_changed(cx)
         });
-        let updates = client.updates.subscribe(
-            crate::updates::LIKES
-                | crate::updates::CATALOG
-                | crate::updates::TRACK
-                | crate::updates::COVERS,
-        );
+        let updates = client
+            .updates
+            .subscribe(crate::updates::LIKES | crate::updates::CATALOG | crate::updates::TRACK);
         let updates_task = crate::updates::observe(updates, cx, Self::sync_rows);
         cx.on_release(|this, _| {
             this.generation.fetch_add(1, Ordering::AcqRel);
@@ -98,7 +94,8 @@ impl LikedView {
         .detach();
         Self {
             _downloads: cx.observe(&crate::downloads::owner(cx), |this, _, cx| {
-                if this.active && this.online && (this.selection.active || !this.visible.is_empty()) {
+                if this.active && this.online && (this.selection.active || !this.visible.is_empty())
+                {
                     cx.notify();
                 }
             }),
@@ -108,7 +105,6 @@ impl LikedView {
             active: false,
             online: false,
             snapshot: client.state.snapshot(),
-            cover_revision: client.covers.revision(),
             likes: Arc::default(),
             online_likes: Arc::default(),
             local: vec![],
@@ -149,15 +145,12 @@ impl LikedView {
         let next = self.client.state.snapshot();
         let likes = self.client.likes.snapshot();
         let online_likes = self.client.online_likes.snapshot();
-        let catalog_changed =
-            !Arc::ptr_eq(&self.snapshot.catalog.library, &next.catalog.library);
+        let catalog_changed = !Arc::ptr_eq(&self.snapshot.catalog.library, &next.catalog.library);
         let local_changed = catalog_changed || self.likes.revision != likes.revision;
         let online_changed = self.online_likes.user != online_likes.user
             || self.online_likes.ready != online_likes.ready
             || self.online_likes.revision != online_likes.revision
             || self.online_likes.account_revision != online_likes.account_revision;
-        let covers = self.client.covers.revision();
-        let artwork_changed = std::mem::replace(&mut self.cover_revision, covers) != covers;
         let playback_changed = if self.online {
             crate::track_row::current_changed(
                 self.snapshot.playback.track_id,
@@ -165,13 +158,16 @@ impl LikedView {
                 self.visible.iter().map(|&index| self.remote[index].id),
             )
         } else {
-            !local_changed && crate::track_row::current_changed(
-                self.snapshot.playback.media_id.as_deref(),
-                next.playback.media_id.as_deref(),
-                self.visible.iter().map(|&index| {
-                    self.snapshot.catalog.library.tracks[index].media_id.as_str()
-                }),
-            )
+            !local_changed
+                && crate::track_row::current_changed(
+                    self.snapshot.playback.media_id.as_deref(),
+                    next.playback.media_id.as_deref(),
+                    self.visible.iter().map(|&index| {
+                        self.snapshot.catalog.library.tracks[index]
+                            .media_id
+                            .as_str()
+                    }),
+                )
         };
         if catalog_changed && !self.online {
             reconcile_local_selection(&mut self.selection, &self.snapshot.catalog, &next.catalog);
@@ -185,8 +181,12 @@ impl LikedView {
         if self.online && online_changed {
             self.sync_online(false, cx);
         }
-        let collection_changed = if self.online { online_changed } else { local_changed };
-        if collection_changed || playback_changed || (artwork_changed && !self.visible.is_empty()) {
+        let collection_changed = if self.online {
+            online_changed
+        } else {
+            local_changed
+        };
+        if collection_changed || playback_changed {
             cx.notify();
         }
     }
@@ -200,7 +200,6 @@ impl LikedView {
             self.account_changed(cx);
             self.likes = self.client.likes.snapshot();
             self.online_likes = self.client.online_likes.snapshot();
-            self.cover_revision = self.client.covers.revision();
             let snapshot = self.client.state.snapshot();
             if !self.online
                 && !Arc::ptr_eq(&self.snapshot.catalog.library, &snapshot.catalog.library)

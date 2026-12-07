@@ -2,6 +2,49 @@
 use crate::controls::{standard, tint};
 use crate::theme::tokens;
 use gpui_kit::{base::motion, prelude::FluentBuilder, *};
+use std::{cell::Cell, time::Duration};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ContentState {
+    Loading,
+    Empty,
+    Error,
+    Results,
+}
+
+impl ContentState {
+    pub fn opacity(self, window: &mut Window, cx: &mut App) -> f32 {
+        const DURATION: Duration = Duration::from_millis(150);
+        let clock = cx.background_executor().now();
+        let state = window.use_keyed_state("page-content-fade", cx, |_, _| Cell::new((self, None)));
+        let state = state.read(cx);
+        if cx.reduce_motion() {
+            state.set((self, None));
+            return 1.;
+        }
+        let (previous, mut started) = state.get();
+        if previous != self {
+            started = Some(clock);
+            state.set((self, started));
+        }
+        let Some(started) = started else {
+            return 1.;
+        };
+        let elapsed = clock.saturating_duration_since(started);
+        if elapsed >= DURATION {
+            state.set((self, None));
+            return 1.;
+        }
+        window.request_animation_frame();
+        motion::Easing::CubicBezier {
+            x1: 0.25,
+            y1: 0.1,
+            x2: 0.25,
+            y2: 1.,
+        }
+        .sample(elapsed.as_secs_f32() / DURATION.as_secs_f32())
+    }
+}
 
 /// Shared page-state frame. Route views own state selection and content.
 pub fn state(icon: Option<crate::assets::Icon>, content: Div, failed: bool, cx: &App) -> Div {

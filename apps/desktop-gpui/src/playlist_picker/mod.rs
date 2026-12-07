@@ -30,7 +30,7 @@ pub struct PlaylistPicker {
     task: Option<Task<()>>,
     error: Option<crate::i18n::Message>,
     _input: Subscription,
-    _covers: Option<Task<()>>,
+    _likes: Option<Task<()>>,
 }
 impl EventEmitter<crate::navigation::Navigate> for PlaylistPicker {}
 impl PlaylistPicker {
@@ -69,16 +69,13 @@ impl PlaylistPicker {
             task: None,
             error: None,
             _input: input,
-            _covers: None,
+            _likes: None,
         }
     }
     fn observe_open(&mut self, cx: &mut Context<Self>) {
-        if self._covers.is_none() {
-            let updates = self
-                .client
-                .updates
-                .subscribe(crate::updates::COVERS | crate::updates::LIKES);
-            self._covers = Some(crate::updates::observe(updates, cx, |this, cx| {
+        if self._likes.is_none() {
+            let updates = self.client.updates.subscribe(crate::updates::LIKES);
+            self._likes = Some(crate::updates::observe(updates, cx, |this, cx| {
                 this.sync_account(cx);
                 cx.notify();
             }));
@@ -140,7 +137,7 @@ impl PlaylistPicker {
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
-        self._covers = None;
+        self._likes = None;
         self.create = false;
         self.pending = None;
         self.generation += 1;
@@ -155,7 +152,7 @@ impl PlaylistPicker {
         }
         if (!self.standalone && self.target.online()) || (self.create && self.create_online) {
             self.open = false;
-            self._covers = None;
+            self._likes = None;
             self.create = false;
             self.generation += 1;
             self.pending = None;
@@ -239,7 +236,7 @@ impl PlaylistPicker {
                             this.client.updates.publish(crate::updates::PLAYLISTS);
                             if this.standalone {
                                 this.open = false;
-                                this._covers = None;
+                                this._likes = None;
                                 this.restore_focus.defer();
                                 let route = if user.is_some() {
                                     crate::navigation::Route::Online(
@@ -260,7 +257,7 @@ impl PlaylistPicker {
                         Ok(Outcome::Added) => {
                             this.client.updates.publish(crate::updates::PLAYLISTS);
                             this.open = false;
-                            this._covers = None;
+                            this._likes = None;
                             this.restore_focus.defer();
                             crate::feedback::show(
                                 crate::tm!("playlist_picker.added_to_playlist"),

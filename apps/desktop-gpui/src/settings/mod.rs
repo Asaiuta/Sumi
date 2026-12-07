@@ -46,26 +46,67 @@ mod slider;
 
 struct SettingRow {
     setting: Setting,
-    content: Div,
+    content: RowContent,
+    dimmed: bool,
+}
+
+enum RowContent {
+    Standard {
+        detail: AnyElement,
+        control: AnyElement,
+    },
+    Block(Box<Div>),
 }
 
 impl SettingRow {
+    fn standard(setting: Setting, detail: impl IntoElement, control: impl IntoElement) -> Self {
+        Self {
+            setting,
+            content: RowContent::Standard {
+                detail: detail.into_any_element(),
+                control: control.into_any_element(),
+            },
+            dimmed: false,
+        }
+    }
+
     fn block(setting: Setting, content: Div) -> Self {
-        Self { setting, content }
+        Self {
+            setting,
+            content: RowContent::Block(Box::new(content)),
+            dimmed: false,
+        }
     }
     fn dimmed(mut self, dimmed: bool) -> Self {
-        if dimmed {
-            self.content = self.content.opacity(0.5);
-        }
+        self.dimmed = dimmed;
         self
     }
 }
 
 struct Section {
     title: &'static str,
-    beta: bool,
-    note: Option<&'static str>,
+    status: Status,
     rows: Vec<SettingRow>,
+}
+
+impl Section {
+    fn with_status(mut self, status: Status) -> Self {
+        self.status = status;
+        self
+    }
+
+    fn heading_status(&self) -> Status {
+        if self.status != Status::Available {
+            return self.status;
+        }
+        self.rows
+            .first()
+            .map(|row| row.setting.status)
+            .filter(|status| {
+                status.is_read_only() && self.rows.iter().all(|row| row.setting.status == *status)
+            })
+            .unwrap_or(Status::Available)
+    }
 }
 
 fn setting_card(scale: f32, cx: &App) -> Div {
@@ -195,6 +236,7 @@ pub struct SettingsView {
     lyric_ranges: lyrics::Ranges,
     external_fields: external_lyrics::Fields,
     audio: Entity<audio::AudioSettings>,
+    devices: Entity<audio::DeviceList>,
     online: Entity<online::OnlineSettings>,
     download: Entity<download::Download>,
     download_picker: Option<Task<()>>,
@@ -243,6 +285,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Self {
         let audio = cx.new(|_| audio::AudioSettings::new(client.clone()));
+        let devices = cx.new(|_| audio::DeviceList::new(client.clone()));
         let ai = cx.new(|cx| ai::Ai::new(client.mcp.clone(), window, cx));
         let source_editor = cx
             .new(|cx| crate::media_sources::editor::SourceEditor::new(sources.clone(), window, cx));
@@ -309,6 +352,7 @@ impl SettingsView {
             cx.observe(&data_settings, |_, _, cx| cx.notify()),
             cx.observe(&sources, |_, _, cx| cx.notify()),
             cx.observe(&audio, |_, _, cx| cx.notify()),
+            cx.observe(&devices, |_, _, cx| cx.notify()),
             cx.observe(&download, |_, _, cx| cx.notify()),
             cx.observe(&online, |_, _, cx| cx.notify()),
             cx.observe(&ai, |_, _, cx| cx.notify()),
@@ -363,6 +407,7 @@ impl SettingsView {
             lyric_ranges: lyrics::Ranges::new(cx),
             external_fields: external_lyrics::Fields::new(window, cx),
             audio,
+            devices,
             online,
             download,
             download_picker: None,
@@ -371,13 +416,20 @@ impl SettingsView {
             audio_restore_focus: crate::modal::FocusRestore::default(),
             _subscriptions: subscriptions,
             _errors: errors,
-            _preferences: cx.observe_global::<Preferences>(|_, cx| cx.notify()),
+            // The dialog reads current preferences when opened. While closed,
+            // notifying here would invalidate the Desktop and its visible siblings.
+            _preferences: cx.observe_global::<Preferences>(|this, cx| {
+                if this.open {
+                    cx.notify();
+                }
+            }),
         }
     }
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ai.update(cx, |model, cx| model.refresh(cx));
         self.sources.update(cx, |model, cx| model.refresh(cx));
         self.audio.update(cx, |model, cx| model.refresh(cx));
+        self.devices.update(cx, |model, cx| model.refresh(cx));
         self.online.update(cx, |model, cx| model.refresh(cx));
         self.download.update(cx, |model, cx| model.refresh(cx));
         self.restore_focus.capture(window, cx);
@@ -457,7 +509,7 @@ impl SettingsView {
     {
         let detail = detail(setting.description(self, cx));
         let control = control(window, cx);
-        self.render_row(setting, detail, control, cx)
+        SettingRow::standard(setting, detail, control)
     }
     fn block<F>(&self, setting: Setting, content: F) -> SettingRow
     where
@@ -465,14 +517,17 @@ impl SettingsView {
     {
         SettingRow::block(setting, content())
     }
-    fn render_row(
-        &self,
-        setting: Setting,
-        detail: impl IntoElement,
-        control: impl IntoElement,
-        cx: &App,
-    ) -> SettingRow {
-        let row = setting_card(self.scale, cx)
+    fn render_row(&self, row: SettingRow, heading_status: Status, cx: &App) -> Div {
+        let SettingRow {
+            setting,
+            content,
+            dimmed,
+        } = row;
+        let (detail, control) = match content {
+            RowContent::Standard { detail, control } => (detail, control),
+            RowContent::Block(content) => return (*content).when(dimmed, |row| row.opacity(0.5)),
+        };
+        setting_card(self.scale, cx)
             .w_full()
             .flex()
             .items_center()
@@ -495,36 +550,29 @@ impl SettingsView {
                             .items_center()
                             .gap(self.unit(8.))
                             .child(crate::typography::label(crate::i18n::text(setting.key)))
-                            .children(setting.status.badge(self.scale, cx)),
+                            .when(setting.status != heading_status, |row| {
+                                row.children(setting.status.badge(self.scale, cx))
+                            }),
                     )
-                    .when(
-                        !matches!(setting.status, Status::Unavailable { .. }),
-                        |row| {
-                            row.child(
-                                div()
-                                    .text_size(self.unit(14.))
-                                    .line_height(self.unit(20.))
-                                    .text_color(tint(crate::theme::colors(cx).muted, 0.7))
-                                    .child(detail),
-                            )
-                        },
-                    ),
+                    .when(!setting.status.is_read_only(), |row| {
+                        row.child(
+                            div()
+                                .text_size(self.unit(14.))
+                                .line_height(self.unit(20.))
+                                .text_color(tint(crate::theme::colors(cx).muted, 0.7))
+                                .child(detail),
+                        )
+                    }),
             )
             .child(
                 div()
-                    .when(
-                        !matches!(setting.status, Status::Unavailable { .. }),
-                        |el| el.w(self.unit(200.)),
-                    )
+                    .when(!setting.status.is_read_only(), |el| el.w(self.unit(200.)))
                     .flex_shrink_0()
                     .flex()
                     .justify_end()
                     .child(control),
-            );
-        SettingRow {
-            setting,
-            content: row,
-        }
+            )
+            .when(dimmed, |row| row.opacity(0.5))
     }
 
     fn toggle(
@@ -561,8 +609,7 @@ impl SettingsView {
     ) -> Section {
         Section {
             title,
-            beta: false,
-            note: None,
+            status: Status::Available,
             rows: rows.into_iter().collect(),
         }
     }
@@ -801,7 +848,7 @@ impl Render for SettingsView {
 
 #[cfg(test)]
 mod category_mapping_tests {
-    use super::categories;
+    use super::{Category, Section, Setting, SettingRow, Status, categories};
 
     #[test]
     fn visible_category_indices_round_trip_and_reject_the_end() {
@@ -814,6 +861,33 @@ mod category_mapping_tests {
             assert_eq!(category.index(), index);
         }
         assert_eq!(categories().nth(visible.len()), None);
+    }
+
+    #[test]
+    fn heading_status_covers_uniform_read_only_rows_and_explicit_beta_groups() {
+        let group = |statuses: &[Status]| Section {
+            title: "Section",
+            status: Status::Available,
+            rows: statuses
+                .iter()
+                .map(|&status| {
+                    SettingRow::block(
+                        Setting::text(Category::Player, "Option", "").with_status(status),
+                        gpui_kit::div(),
+                    )
+                })
+                .collect(),
+        };
+        use Status::{Available, Beta, InDevelopment, Unavailable};
+        assert!(group(&[Unavailable, Unavailable]).heading_status() == Unavailable);
+        assert!(group(&[InDevelopment, InDevelopment]).heading_status() == InDevelopment);
+        assert!(group(&[Available, Unavailable]).heading_status() == Available);
+        assert!(
+            group(&[Beta, Unavailable])
+                .with_status(Beta)
+                .heading_status()
+                == Beta
+        );
     }
 }
 

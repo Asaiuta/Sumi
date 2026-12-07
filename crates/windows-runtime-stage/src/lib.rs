@@ -298,8 +298,8 @@ fn resolve_import(import: &str, importer: &Path, search_dirs: &[PathBuf]) -> Opt
         if lower.is_file() {
             return Some(lower);
         }
-        if let Ok(entries) = fs::read_dir(&directory) {
-            if let Some(path) = entries
+        if let Ok(entries) = fs::read_dir(&directory)
+            && let Some(path) = entries
                 .filter_map(Result::ok)
                 .map(|entry| entry.path())
                 .find(|path| {
@@ -307,9 +307,8 @@ fn resolve_import(import: &str, importer: &Path, search_dirs: &[PathBuf]) -> Opt
                         .and_then(|name| name.to_str())
                         .is_some_and(|name| name.eq_ignore_ascii_case(import))
                 })
-            {
-                return Some(path);
-            }
+        {
+            return Some(path);
         }
     }
 
@@ -456,10 +455,10 @@ fn pe_import_dll_names(path: &Path) -> Result<Vec<String>, StageError> {
         if original_first_thunk == 0 && name_rva == 0 && first_thunk == 0 {
             break;
         }
-        if let Some(name_offset) = rva_to_offset(name_rva, &sections) {
-            if let Some(name) = read_cstring(&data, name_offset) {
-                imports.push(name);
-            }
+        if let Some(name_offset) = rva_to_offset(name_rva, &sections)
+            && let Some(name) = read_cstring(&data, name_offset)
+        {
+            imports.push(name);
         }
         offset += 20;
     }

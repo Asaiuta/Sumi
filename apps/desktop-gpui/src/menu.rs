@@ -14,7 +14,7 @@ pub(crate) mod probe;
 
 type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type Builder = Rc<dyn Fn(Menu, &mut Window, &mut App) -> Menu>;
-type HeaderArtwork = Rc<dyn Fn(&Window) -> Option<std::sync::Arc<RenderImage>>>;
+type HeaderArtwork = (std::sync::Arc<crate::cover_cache::CoverCache>, String);
 #[derive(Clone)]
 pub struct MenuItem {
     label: SharedString,
@@ -60,7 +60,7 @@ enum Entry {
     Header {
         title: SharedString,
         subtitle: SharedString,
-        artwork: HeaderArtwork,
+        artwork: Option<HeaderArtwork>,
     },
     Separator,
 }
@@ -93,14 +93,14 @@ impl Menu {
         mut self,
         title: impl Into<SharedString>,
         subtitle: impl Into<SharedString>,
-        artwork: impl Fn(&Window) -> Option<std::sync::Arc<RenderImage>> + 'static,
+        artwork: Option<HeaderArtwork>,
     ) -> Self {
         self.entries.insert(
             0,
             Entry::Header {
                 title: title.into(),
                 subtitle: subtitle.into(),
-                artwork: Rc::new(artwork),
+                artwork,
             },
         );
         self
@@ -523,7 +523,9 @@ impl MenuSurface<'_> {
                     .items_center()
                     .gap(px(6.))
                     .child(crate::cover_image::zoomed(
-                        artwork(window),
+                        artwork
+                            .as_ref()
+                            .and_then(|(cache, key)| cache.get(key, 36., window)),
                         false,
                         36.,
                         6.,
@@ -761,7 +763,7 @@ mod tests {
     #[test]
     fn song_header_and_empty_groups_do_not_capture_keyboard_selection() {
         let menu = super::Menu::default()
-            .header("Song", "Artist", |_| None)
+            .header("Song", "Artist", None)
             .group(super::Menu::default())
             .group(super::Menu::default().item(super::MenuItem::new("Play")))
             .group(super::Menu::default())

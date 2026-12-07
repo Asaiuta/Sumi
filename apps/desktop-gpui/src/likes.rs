@@ -156,15 +156,13 @@ pub fn button(
     crate::theme::circle(
         id,
         if liked { "assets.liked" } else { "assets.like" },
-        if liked {
-            Icon::HeartFilled
-        } else {
-            Icon::Heart
-        },
+        Icon::Heart,
         edge,
         ink,
     )
+    .swap_icons(Icon::Heart, Icon::HeartFilled, liked)
     .glyph(glyph)
+    .primary_text()
     .disabled(media_id.is_none() || !snapshot.ready)
     .on_click(move |_, _, cx| {
         cx.stop_propagation();

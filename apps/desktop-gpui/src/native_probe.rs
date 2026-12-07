@@ -329,6 +329,9 @@ enum VisualAction {
     PlaybackTrackFixture {
         track_id: Option<u64>,
     },
+    LocalThumbnailFixture {
+        serial: u32,
+    },
     SearchResultsFixture {
         artwork_cache_keys: std::collections::HashMap<String, String>,
     },
@@ -395,8 +398,11 @@ fn visual(
     let shell = shell.upgrade().context("Shell is closed")?;
     let settings = settings.upgrade().context("Settings are closed")?;
     let player = player.upgrade().context("Player is closed")?;
-    // Inspection must preserve the very surfaces being measured.
-    if !matches!(&action, VisualAction::Inspect { .. }) {
+    // Inspection and preference-only actions must not create a Player refresh.
+    if !matches!(
+        &action,
+        VisualAction::Inspect { .. } | VisualAction::MotionSettings { .. }
+    ) {
         player.update(cx, |view, cx| view.dismiss_toolbox(window, cx));
     }
     let crate::shell::probe::ProbeViews {
@@ -447,7 +453,9 @@ fn visual(
                     }),
                 "daily" => daily
                     .context("daily page has not been opened")?
-                    .update(cx, |view, cx| crate::daily::probe::seed(view, artwork_key, cx)),
+                    .update(cx, |view, cx| {
+                        crate::daily::probe::seed(view, artwork_key, cx)
+                    }),
                 _ => bail!("Unsupported row fixture route"),
             }
         }
@@ -457,6 +465,12 @@ fn visual(
                 "playback track fixture requires offline proxy"
             );
             crate::shell::probe::publish_playback(shell.read(cx), track_id);
+        }
+        VisualAction::LocalThumbnailFixture { serial } => {
+            return Ok(crate::shell::probe::request_audit_thumbnail(
+                shell.read(cx),
+                serial,
+            ));
         }
         VisualAction::SearchResultsFixture { artwork_cache_keys } => search
             .context("search page has not been opened")?
@@ -484,6 +498,7 @@ fn visual(
                 crate::player::probe::volume(player.read(cx), cx);
             state["settings_category"] = crate::settings::probe::category(settings.read(cx)).into();
             state["settings_cache"] = crate::settings::probe::cache(settings.read(cx), cx);
+            state["settings_audio"] = crate::settings::probe::audio(settings.read(cx), cx);
             state["menu"] = crate::menu::probe::snapshot(window, cx);
             state["scale_factor"] = window.scale_factor().into();
             state["image_effects"] = window.image_effect_stats().map(|s| json!({

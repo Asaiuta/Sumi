@@ -265,6 +265,9 @@ impl QueueView {
 
 impl Render for QueueView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.open {
+            crate::render_probe::record(crate::render_probe::QUEUE_OPEN);
+        }
         let dragging = cx.has_active_drag();
         crate::render_probe::observe_queue_frame(dragging, window);
         if !dragging {

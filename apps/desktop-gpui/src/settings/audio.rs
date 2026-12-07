@@ -1,9 +1,9 @@
-use crate::service_config::{Configuration, ServiceConfig};
+use crate::service_config::{Configuration, EditMode, ServiceConfig};
 use anyhow::Result;
 use sumi_application::{
     application::AppServices,
     audio_settings::{AudioSettingsApplyState, AudioSettingsSnapshot},
-    config::EngineSettingsUpdate,
+    config::{EngineSettingsUpdate, TransitionMode},
     player::AudioDeviceInfo,
 };
 
@@ -40,6 +40,9 @@ pub(super) enum Change {
     Prefetch(bool),
     Device(Option<usize>),
     Exclusive(bool),
+    FadeEnabled(bool),
+    FadeDurationMs(u32),
+    TransitionMode(TransitionMode),
 }
 impl Change {
     fn patch(self) -> EngineSettingsUpdate {
@@ -49,6 +52,9 @@ impl Change {
             Self::Prefetch(v) => patch.use_next_prefetch = Some(v),
             Self::Device(v) => patch.device_id = Some(v),
             Self::Exclusive(v) => patch.exclusive_mode = Some(v),
+            Self::FadeEnabled(v) => patch.fade_enabled = Some(v),
+            Self::FadeDurationMs(v) => patch.fade_duration_ms = Some(v),
+            Self::TransitionMode(v) => patch.transition_mode = Some(v),
         }
         patch
     }
@@ -57,15 +63,14 @@ pub(super) type AudioSettings = ServiceConfig<Audio>;
 #[derive(Clone)]
 pub(super) struct Audio {
     pub snapshot: Snapshot,
-    pub devices: Vec<Device>,
 }
 impl Configuration for Audio {
     type Change = Change;
-    const TOPIC: u16 = crate::updates::SETTINGS;
+    const TOPIC: u32 = crate::updates::SETTINGS;
+    const EDIT_MODE: EditMode = EditMode::Draft;
     async fn load(app: &AppServices) -> Result<Self> {
         let snapshot = app.settings().snapshot()?.result().await?;
-        let devices = app.playback().devices()?.result().await?;
-        Ok(Self { snapshot, devices })
+        Ok(Self { snapshot })
     }
     async fn commit(&self, app: &AppServices, change: Change) -> Result<Self> {
         let snapshot = app
@@ -74,21 +79,95 @@ impl Configuration for Audio {
             .result()
             .await?
             .map_err(|e| anyhow::anyhow!(crate::i18n::error(&e)))?;
-        Ok(Self {
-            snapshot,
-            devices: self.devices.clone(),
-        })
+        Ok(Self { snapshot })
+    }
+    fn apply(&mut self, change: &Change) {
+        let desired = &mut self.snapshot.desired;
+        match *change {
+            Change::Loudness(value) => desired.loudness.enabled = value,
+            Change::Prefetch(value) => desired.use_next_prefetch = value,
+            Change::Device(value) => desired.device_id = value,
+            Change::Exclusive(value) => desired.exclusive_mode = value,
+            Change::FadeEnabled(value) => desired.fade_enabled = value,
+            Change::FadeDurationMs(value) => desired.fade_duration_ms = value,
+            Change::TransitionMode(value) => desired.transition_mode = value,
+        }
+    }
+    fn same_field(left: &Change, right: &Change) -> bool {
+        std::mem::discriminant(left) == std::mem::discriminant(right)
+    }
+}
+
+/// Device discovery has its own request lane; settings invalidations never enumerate outputs.
+#[derive(Clone)]
+pub(super) struct Devices(pub Vec<Device>);
+pub(super) type DeviceList = ServiceConfig<Devices>;
+impl Configuration for Devices {
+    type Change = std::convert::Infallible;
+    const TOPIC: u32 = 0;
+    const EDIT_MODE: EditMode = EditMode::Draft;
+    async fn load(app: &AppServices) -> Result<Self> {
+        Ok(Self(app.playback().devices()?.result().await?))
+    }
+    async fn commit(&self, _: &AppServices, change: Self::Change) -> Result<Self> {
+        match change {}
+    }
+    fn apply(&mut self, change: &Self::Change) {
+        match *change {}
+    }
+    fn same_field(left: &Self::Change, _: &Self::Change) -> bool {
+        match *left {}
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn draft_assignments_match_engine_patches_without_claiming_runtime_application() {
+        let defaults = sumi_application::config::EngineSettings::default();
+        let initial = Audio {
+            snapshot: Snapshot {
+                revision: 7,
+                state_revision: 19,
+                desired: defaults.clone(),
+                effective: defaults,
+                apply_status: Default::default(),
+                active_preview: None,
+            },
+        };
+        for change in [
+            Change::Loudness(true),
+            Change::Prefetch(false),
+            Change::Device(Some(2)),
+            Change::Device(None),
+            Change::Exclusive(true),
+            Change::FadeEnabled(true),
+            Change::FadeDurationMs(500),
+            Change::TransitionMode(TransitionMode::Crossfade),
+        ] {
+            let mut expected = initial.clone();
+            expected
+                .snapshot
+                .desired
+                .apply_update(change.patch())
+                .unwrap();
+            let mut draft = initial.clone();
+            draft.apply(&change);
+            assert_eq!(
+                serde_json::to_value(&draft.snapshot).unwrap(),
+                serde_json::to_value(&expected.snapshot).unwrap(),
+            );
+        }
+    }
+
+    #[test]
     fn explicit_device_clear_preserves_other_fields() {
         let patch = Change::Device(None).patch();
         assert_eq!(patch.device_id, Some(None));
         assert_eq!(patch.loudness_enabled, None);
         assert_eq!(patch.exclusive_mode, None);
+        assert_eq!(patch.fade_enabled, None);
+        assert_eq!(patch.fade_duration_ms, None);
         assert_eq!(
             Change::Loudness(false).patch().loudness_enabled,
             Some(false)

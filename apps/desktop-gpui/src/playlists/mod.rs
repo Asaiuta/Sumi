@@ -20,13 +20,8 @@ pub struct PlaylistSidebar {
     lane: LatestRequest<Option<u64>>,
     task: Option<Task<()>>,
     error: Option<crate::i18n::Message>,
-    /// Set while a rendered row is still waiting for its thumbnail, so cover
-    /// completions for other pages do not rebuild the sidebar.
-    awaiting_cover: std::cell::Cell<bool>,
-    cover_releases: u64,
     _subscriptions: Vec<Subscription>,
     _updates: Task<()>,
-    _covers: Task<()>,
 }
 impl EventEmitter<Navigate> for PlaylistSidebar {}
 impl PlaylistSidebar {
@@ -50,16 +45,6 @@ impl PlaylistSidebar {
         )];
         let updates = client.updates.subscribe(crate::updates::PLAYLISTS);
         let updates_task = crate::updates::observe(updates, cx, Self::refresh);
-        let covers = client.updates.subscribe(crate::updates::COVERS);
-        let cover_task = crate::updates::observe(covers, cx, |this, cx| {
-            if cx
-                .global::<crate::preferences::Preferences>()
-                .sidebar_playlist_cover
-                && this.cover_refresh_due()
-            {
-                cx.notify();
-            }
-        });
         Self {
             client,
             account,
@@ -67,24 +52,13 @@ impl PlaylistSidebar {
             online,
             user,
             groups: data::Groups::default(),
-            awaiting_cover: std::cell::Cell::new(false),
-            cover_releases: 0,
             layout: layout::Layout::default(),
             lane: LatestRequest::default(),
             task: None,
             error: None,
             _subscriptions: subscriptions,
             _updates: updates_task,
-            _covers: cover_task,
         }
-    }
-    /// A cover update matters here only when a row is still waiting for its
-    /// thumbnail, or when thumbnails already painted may have been retired.
-    fn cover_refresh_due(&mut self) -> bool {
-        let (releases, pending) = self.client.covers.retirement();
-        let retired = pending || releases != self.cover_releases;
-        self.cover_releases = releases;
-        self.awaiting_cover.replace(false) || retired
     }
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.layout.invalidate();

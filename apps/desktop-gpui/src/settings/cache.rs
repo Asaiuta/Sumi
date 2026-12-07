@@ -352,11 +352,10 @@ impl SettingsView {
     pub(super) fn cache(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Section> {
         let model = self.online.read(cx);
         let disabled = model.disabled();
-        let enabled = model.value.as_ref().is_some_and(|v| v.cache_enabled);
-        let bytes = model.value.as_ref().map_or(4 * GIB, |v| v.cache_max_bytes);
+        let enabled = model.value().is_some_and(|v| v.cache_enabled);
+        let bytes = model.value().map_or(4 * GIB, |v| v.cache_max_bytes);
         let limit = model
-            .value
-            .as_ref()
+            .value()
             .map(|settings| settings.motion_cover_cache_mib);
         if !self.cache_dragging && !model.busy() {
             let value = ((bytes as f64 / GIB as f64) as f32).clamp(1., 50.);
@@ -385,7 +384,7 @@ impl SettingsView {
                     cx,
                     window,
                 ),
-                unavailable::row("settings.option_cache_streaming", self, cx),
+                unavailable::row("settings.option_cache_streaming"),
                 self.row(
                     settings::SIZE_LIMIT,
                     |_window, _cx| {
@@ -535,8 +534,8 @@ impl SettingsView {
                 cx,
                 window,
             ),
-            unavailable::row("settings.option_clear_artist", self, cx),
-            unavailable::row("settings.option_clear_background", self, cx),
+            unavailable::row("settings.option_clear_artist"),
+            unavailable::row("settings.option_clear_background"),
             self.row(
                 settings::CLEAR_FILE_CACHES,
                 move |_window, _cx| {
@@ -565,7 +564,7 @@ impl SettingsView {
                         32.,
                     )
                     .scaled(self.scale)
-                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.refresh(cx)))
+                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.retry(cx)))
                 },
                 cx,
                 window,
@@ -576,7 +575,6 @@ impl SettingsView {
             self.section("settings.cache_management", management, cx),
             unavailable::section_with_keys(
                 "settings.database_management",
-                "settings.requires_server_cache",
                 &["settings.option_clear_ttml", "settings.option_clear_match"],
                 self,
                 cx,
@@ -621,7 +619,7 @@ describe_settings! {
 }
 
 fn online_failed(view: &SettingsView, cx: &App) -> bool {
-    view.online.read(cx).error.is_some()
+    view.online.read(cx).error().is_some()
 }
 fn cache_directory(view: &SettingsView, cx: &App) -> SharedString {
     view.usage
@@ -633,8 +631,7 @@ fn cache_limit(view: &SettingsView, cx: &App) -> SharedString {
     let bytes = view
         .online
         .read(cx)
-        .value
-        .as_ref()
+        .value()
         .map_or(4 * GIB, |v| v.cache_max_bytes);
     crate::tf!(
         "settings.current_gib_older_cached_tracks_are_removed_when_the_limit_is",

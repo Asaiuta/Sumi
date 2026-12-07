@@ -61,10 +61,15 @@ impl SettingVisibility {
 pub(super) enum Status {
     Available,
     Beta,
-    Unavailable { group: &'static str },
+    Unavailable,
+    InDevelopment,
 }
 
 impl Status {
+    pub(super) fn is_read_only(self) -> bool {
+        matches!(self, Self::Unavailable | Self::InDevelopment)
+    }
+
     pub(super) fn badge(self, scale: f32, cx: &App) -> Option<gpui_kit::Div> {
         use gpui_kit::*;
         let label = self.label(crate::i18n::Locale::current())?;
@@ -91,10 +96,11 @@ impl Status {
         match self {
             Self::Available => None,
             Self::Beta => Some("Beta"),
-            Self::Unavailable { .. } => Some(crate::i18n::text_in(
+            Self::Unavailable => Some(crate::i18n::text_in(
                 "settings.temporarily_unavailable",
                 locale,
             )),
+            Self::InDevelopment => Some(crate::i18n::text_in("settings.in_development", locale)),
         }
     }
 }
@@ -112,6 +118,7 @@ pub(super) struct Setting {
     pub anchor: &'static str,
     description: Description,
     pub status: Status,
+    pub group: Option<&'static str>,
     pub parent: Option<&'static str>,
     pub visibility: SettingVisibility,
     available: Option<fn(&SettingsView, &App) -> bool>,
@@ -125,6 +132,7 @@ impl Setting {
             anchor: key,
             description,
             status: Status::Available,
+            group: None,
             parent: None,
             visibility: SettingVisibility::Always,
             available: None,
@@ -150,6 +158,10 @@ impl Setting {
     }
     pub(super) const fn with_status(mut self, status: Status) -> Self {
         self.status = status;
+        self
+    }
+    pub(super) const fn in_group(mut self, group: &'static str) -> Self {
+        self.group = Some(group);
         self
     }
     pub(super) const fn child_of(mut self, parent: Setting, visibility: SettingVisibility) -> Self {

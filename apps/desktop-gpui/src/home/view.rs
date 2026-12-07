@@ -34,7 +34,7 @@ fn heading(title: &str, subtitle: Option<&str>, cx: &App) -> Div {
 }
 
 impl HomeView {
-    fn artwork(&self, key: Option<&str>, edge: f32, window: &Window) -> AnyElement {
+    fn artwork(&self, key: Option<&str>, edge: f32, window: &mut Window) -> AnyElement {
         key.and_then(|key| self.client.covers.get(key, edge, window))
             .map(|image| img(image).size(px(edge)).rounded(px(8.)).into_any_element())
             .unwrap_or_else(|| cover(edge, 8.).into_any_element())
@@ -643,6 +643,7 @@ impl HomeView {
 
 impl Render for HomeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::render_probe::record(crate::render_probe::HOME);
         let width = f32::from(window.viewport_size().width);
         let sidebar = crate::theme::sidebar_width(
             width,

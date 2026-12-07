@@ -1,10 +1,7 @@
 //! Controlled confirmation with retained exit content and native focus semantics.
 use crate::theme::tokens;
 use crate::{controls::ActionButton, modal::Presentation};
-use gpui_kit::{
-    base::actions::Confirm,
-    *,
-};
+use gpui_kit::{base::actions::Confirm, *};
 
 type Decision = Box<dyn Fn(bool, &mut Window, &mut App)>;
 
@@ -83,7 +80,8 @@ impl RenderOnce for Confirmation {
         let colors = crate::theme::colors(cx);
         let open = self.open;
         let busy = self.busy;
-        presentation.dialog(cx)
+        presentation
+            .dialog(cx)
             .focus_handle(self.focus)
             .layer(self.layer, self.topmost)
             .on_ok(move |_, _, _| open && !busy)

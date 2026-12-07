@@ -1,7 +1,7 @@
 [package]
 name = "sumi-mcp"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 publish = false
 rust-version = "1.99"
 description = "Streamable HTTP MCP adapter for Sumi application services"

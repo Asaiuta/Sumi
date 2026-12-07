@@ -258,7 +258,8 @@ impl LikedView {
         })
         .into_any_element()
     }
-    fn empty(&self, cx: &App) -> Div {
+    fn empty(&self, window: &mut Window, cx: &mut App) -> Div {
+        use crate::surface::ContentState;
         if !self.input.read(cx).value().trim().is_empty()
             && !self.loading
             && self.error.is_none()
@@ -268,7 +269,8 @@ impl LikedView {
                 self.likes.ready && self.likes.error.is_none()
             }
         {
-            return crate::surface::no_matching_songs(cx);
+            let opacity = ContentState::Empty.opacity(window, cx);
+            return crate::surface::no_matching_songs(cx).opacity(opacity);
         }
         let error_text = self
             .error
@@ -280,7 +282,8 @@ impl LikedView {
         } else if self.online && self.user.is_none() {
             crate::tr!("liked.sign_in_to_view_your_online_liked_songs")
         } else if self.loading || (!self.online && !self.likes.ready) {
-            return crate::surface::loading(crate::tr!("cloud.loading"), cx);
+            let opacity = ContentState::Loading.opacity(window, cx);
+            return crate::surface::loading(crate::tr!("cloud.loading"), cx).opacity(opacity);
         } else if self.online {
             crate::tr!("liked.no_liked_online_tracks_yet")
         } else {
@@ -288,7 +291,13 @@ impl LikedView {
         };
         let failed = error_text.is_some();
         let content = div().child(label(message.to_owned()));
-        crate::surface::state(Some(Icon::Heart), content, failed, cx)
+        let state = if failed {
+            ContentState::Error
+        } else {
+            ContentState::Empty
+        };
+        let opacity = state.opacity(window, cx);
+        crate::surface::state(Some(Icon::Heart), content, failed, cx).opacity(opacity)
     }
 
     fn list_row(
@@ -379,9 +388,10 @@ impl Render for LikedView {
             .child(self.row_actions.clone())
             .child(self.deletion_dialog(cx));
         if count == 0 || (self.online && self.user.is_none()) {
-            return page.child(self.empty(cx));
+            return page.child(self.empty(window, cx));
         }
-        page.child(if self.selection.active {
+        let opacity = crate::surface::ContentState::Results.opacity(window, cx);
+        let heading = if self.selection.active {
             self.batch_toolbar(window, cx)
         } else {
             crate::track_row::heading_with(
@@ -390,16 +400,18 @@ impl Render for LikedView {
                 crate::track_sort::trigger(self.sort_scope(), self.online, Self::filter, cx),
                 cx,
             )
-        })
-        .child(
-            self.scroll.scroll_surface(
-                "liked-scrollbar",
-                self.scroll
-                    .render("liked-list", cx, move |this, row, window, cx| {
-                        this.list_row(row, count, current_song, window, cx)
-                    }),
-                cx,
-            ),
+        };
+        page.child(heading.opacity(opacity)).child(
+            self.scroll
+                .scroll_surface(
+                    "liked-scrollbar",
+                    self.scroll
+                        .render("liked-list", cx, move |this, row, window, cx| {
+                            this.list_row(row, count, current_song, window, cx)
+                        }),
+                    cx,
+                )
+                .opacity(opacity),
         )
     }
 }

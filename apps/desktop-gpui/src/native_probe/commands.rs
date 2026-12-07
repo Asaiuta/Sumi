@@ -213,8 +213,8 @@ fn dpi_event(hwnd: usize, scale: f32) -> Result<Value> {
     anyhow::ensure!([1., 1.25, 1.5].contains(&scale), "Unsupported probe DPI");
     let hwnd = hwnd as windows_sys::Win32::Foundation::HWND;
     let mut owner = 0;
-    let mut outer: RECT = unsafe { std::mem::zeroed() };
-    let mut client: RECT = unsafe { std::mem::zeroed() };
+    let mut outer = RECT::default();
+    let mut client = RECT::default();
     // Run on the probe worker, outside GPUI borrows. This same-process
     // event keeps RECT alive through synchronous delivery to the UI thread.
     unsafe {

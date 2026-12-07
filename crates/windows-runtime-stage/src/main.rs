@@ -2,7 +2,7 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use windows_runtime_stage::{profile_stage_plan, stage_binary_runtime, StageReport};
+use windows_runtime_stage::{StageReport, profile_stage_plan, stage_binary_runtime};
 
 struct Cli {
     target_dir: PathBuf,

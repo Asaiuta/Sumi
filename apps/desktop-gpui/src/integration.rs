@@ -194,6 +194,74 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() -> Result<()> {
     Ok(())
 }
 
+#[test]
+#[ignore = "requires a real output device; isolated embedded audio runtime"]
+fn embedded_crossfade_persists_and_adopts_the_automatic_successor() -> Result<()> {
+    use sumi_application::{
+        application::{AppOptions, AppRuntime, queue::QueueSource},
+        config::{CROSSFADE_DURATION_MS, EngineSettingsUpdate, TransitionMode},
+    };
+
+    let directory = TestDirectory::create("sumi-crossfade")?;
+    let mut sources = Vec::new();
+    for (name, seconds) in [("outgoing.wav", 3), ("incoming.wav", 5)] {
+        let file = directory.path().join(name);
+        write_wave(&file, seconds)?;
+        sources.push(QueueSource {
+            path: file.canonicalize()?.to_string_lossy().into_owned(),
+            source_key: None,
+        });
+    }
+    let (runtime, services) = AppRuntime::start(AppOptions::in_directory(directory.path()))?;
+    let settings = services.settings();
+    let previous = settings.snapshot()?.blocking_result()?;
+    assert_eq!(previous.desired.transition_mode, TransitionMode::Off);
+    let applied = settings
+        .commit(
+            EngineSettingsUpdate {
+                transition_mode: Some(TransitionMode::Crossfade),
+                ..Default::default()
+            },
+            Some(previous.revision),
+            None,
+        )?
+        .blocking_result()??;
+    assert_eq!(applied.effective.transition_mode, TransitionMode::Crossfade);
+    runtime.shutdown()?;
+
+    let (runtime, services) = AppRuntime::start(AppOptions::in_directory(directory.path()))?;
+    let restored = services.settings().snapshot()?.blocking_result()?;
+    assert_eq!(
+        restored.effective.transition_mode,
+        TransitionMode::Crossfade
+    );
+    let incoming = sources[1].path.clone();
+    let queue = services.queue();
+    queue.replace(sources)?.blocking_result()?;
+    let entries = queue.entries()?.blocking_result()?;
+    queue
+        .play(Some(entries[0].entry_id), None)?
+        .blocking_result()?;
+    let position = eventually_value(
+        || {
+            let snapshot = services.playback().snapshot()?.blocking_result()?;
+            Ok((snapshot.is_playing
+                && snapshot.file_path.as_deref() == Some(incoming.as_str())
+                && snapshot.current_queue_entry_id == Some(entries[1].entry_id))
+            .then_some(snapshot.current_time))
+        },
+        "automatic crossfade publishes the successor",
+    )?;
+    let overlap = f64::from(CROSSFADE_DURATION_MS) / 1_000.0;
+    assert!(
+        (overlap..(overlap + 0.5)).contains(&position),
+        "successor position {position:.3}s"
+    );
+    runtime.shutdown()?;
+    directory.cleanup()?;
+    Ok(())
+}
+
 struct EmbeddedPlaybackScenario {
     audio: PathBuf,
     child: PathBuf,

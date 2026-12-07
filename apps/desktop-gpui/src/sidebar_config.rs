@@ -356,17 +356,17 @@ impl Config {
 
 pub fn menu(menu: Menu, config: WeakEntity<Config>, key: Option<String>) -> Menu {
     let mut menu = menu;
-    if let Some(key) = key {
-        if key != SidebarItem::Home.key() {
-            let owner = config.clone();
-            menu = menu.item(
-                MenuItem::new(crate::tr!("sidebar.hide_from_sidebar"))
-                    .icon(Icon::EyeOff)
-                    .on_click(move |_, _, cx| {
-                        let _ = owner.update(cx, |config, cx| config.hide(key.clone(), cx));
-                    }),
-            );
-        }
+    if let Some(key) = key
+        && key != SidebarItem::Home.key()
+    {
+        let owner = config.clone();
+        menu = menu.item(
+            MenuItem::new(crate::tr!("sidebar.hide_from_sidebar"))
+                .icon(Icon::EyeOff)
+                .on_click(move |_, _, cx| {
+                    let _ = owner.update(cx, |config, cx| config.hide(key.clone(), cx));
+                }),
+        );
     }
     menu.item(
         MenuItem::new(crate::tr!("sidebar.customize_sidebar"))

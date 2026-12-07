@@ -46,7 +46,6 @@ pub struct AccountView {
     #[cfg(windows)]
     web_login: Option<web_login::LoginWindow>,
     _input: Subscription,
-    _covers: Task<()>,
     _accounts: Task<()>,
     _session_timer: Task<()>,
     _activation: Subscription,
@@ -63,15 +62,6 @@ impl AccountView {
         });
         let subscription = cx.subscribe(&input, |_, _, event, cx| {
             if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        });
-        let updates = client.updates.subscribe(crate::updates::COVERS);
-        let covers = crate::updates::observe(updates, cx, |this, cx| {
-            if data::active(&this.accounts)
-                .and_then(|a| a.avatar_url.as_ref())
-                .is_some()
-            {
                 cx.notify();
             }
         });
@@ -146,7 +136,6 @@ impl AccountView {
             #[cfg(windows)]
             web_login: None,
             _input: subscription,
-            _covers: covers,
             _accounts: accounts_task,
             _session_timer: session_timer,
             _activation: activation,

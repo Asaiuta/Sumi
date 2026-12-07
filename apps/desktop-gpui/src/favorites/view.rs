@@ -101,6 +101,7 @@ impl FavoritesView {
 }
 impl Render for FavoritesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::render_probe::record(crate::render_probe::FAVORITES);
         let leaving = self.selected_kind != self.kind;
         let opacity = motion::transition_with_status(
             "favorites-content",

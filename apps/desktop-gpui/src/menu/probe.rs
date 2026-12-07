@@ -17,7 +17,11 @@ pub(crate) fn snapshot(window: &Window, cx: &App) -> Value {
         "selected": host.navigation.selected,
         "focused": host.focus.contains_focused(window, cx),
         "header": menu.entries.iter().find_map(|entry| match entry {
-            Entry::Header { title, subtitle, artwork } => Some(json!({"title":title.as_ref(), "artist":subtitle.as_ref(), "artwork_ready":artwork(window).is_some()})),
+            Entry::Header { title, subtitle, artwork } => Some(json!({
+                "title": title.as_ref(),
+                "artist": subtitle.as_ref(),
+                "artwork_ready": artwork.as_ref().is_some_and(|(cache, key)| cache.is_ready(key)),
+            })),
             _ => None,
         }),
         "entries": menu.entries.iter().map(|entry| match entry {

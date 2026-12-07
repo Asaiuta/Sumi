@@ -15,8 +15,7 @@ tokio = { workspace = true, features = ["sync", "macros", "rt", "net", "time"] }
 tokio-util = { workspace = true }
 toml_edit = "0.22"
 gpui-kit = { version = "=0.9.1", default-features = false, features = ["component"] }
-# Enable the inspector renderer without the facade's optional fast-platform packages.
-gpui-component = { version = "=0.9.1", default-features = false, features = ["inspector"] }
+gpui-component = { version = "=0.9.1", default-features = false }
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json = { workspace = true }
 rust-i18n = "=4.2.4"

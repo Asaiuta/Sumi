@@ -17,8 +17,11 @@ use gpui_kit::{
     *,
 };
 use std::{collections::HashSet, sync::Arc, time::Duration};
-use sumi_application::application::catalog::{
-    CatalogEntry, CatalogId, CatalogKind, CatalogQuery, Continuation, Provider,
+use sumi_application::{
+    TrackId,
+    application::catalog::{
+        CatalogEntry, CatalogId, CatalogKind, CatalogQuery, Continuation, Provider,
+    },
 };
 
 pub struct SearchView {
@@ -56,9 +59,8 @@ pub struct SearchView {
     debounce: Option<Task<()>>,
     prepare: Option<Task<()>>,
     _input: Subscription,
-    cover_revision: u64,
     likes_revision: u64,
-    current_song: Option<sumi_application::TrackId>,
+    current_song: Option<TrackId>,
     _updates: Task<()>,
     _history_errors: Task<()>,
 }
@@ -89,20 +91,17 @@ impl SearchView {
         });
         let updates = client
             .updates
-            .subscribe(crate::updates::TRACK | crate::updates::COVERS | crate::updates::LIKES);
+            .subscribe(crate::updates::TRACK | crate::updates::LIKES);
         let updates_task = crate::updates::observe(updates, cx, |this, cx| {
-            let revision = this.client.covers.revision();
             let likes_revision = this.client.online_likes.snapshot().revision;
             let current_song = this.client.state.snapshot().playback.track_id;
-            let covers_changed = revision != this.cover_revision;
-            let song_changed =
-                likes_revision != this.likes_revision || current_song != this.current_song;
-            this.cover_revision = revision;
+            let in_results = |&id: &TrackId| this.identities.contains(&CatalogId::Track(id));
+            let highlight_changed =
+                this.current_song.filter(in_results) != current_song.filter(in_results);
+            let likes_changed = likes_revision != this.likes_revision;
             this.likes_revision = likes_revision;
             this.current_song = current_song;
-            if (covers_changed && (this.active || this.open))
-                || (song_changed && this.active && this.kind == Kind::Song)
-            {
+            if this.active && this.kind == Kind::Song && (highlight_changed || likes_changed) {
                 cx.notify();
             }
         });
@@ -175,7 +174,6 @@ impl SearchView {
             debounce: None,
             prepare: None,
             _input: subscription,
-            cover_revision: 0,
             likes_revision: 0,
             current_song: None,
             _updates: updates_task,

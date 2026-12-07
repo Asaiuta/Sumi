@@ -5,6 +5,7 @@ struct Group {
     category: Category,
     title: &'static str,
     reason: &'static str,
+    status: Status,
     keys: &'static [&'static str],
 }
 
@@ -12,7 +13,8 @@ impl Group {
     fn settings(&self) -> impl Iterator<Item = Setting> + '_ {
         self.keys.iter().map(|key| {
             Setting::text(self.category, key, self.reason)
-                .with_status(Status::Unavailable { group: self.title })
+                .with_status(self.status)
+                .in_group(self.title)
         })
     }
 }
@@ -21,11 +23,11 @@ pub(super) fn settings() -> impl Iterator<Item = Setting> {
     GROUPS.iter().flat_map(Group::settings)
 }
 
-pub(super) fn row(key: &'static str, view: &SettingsView, cx: &App) -> SettingRow {
+pub(super) fn row(key: &'static str) -> SettingRow {
     let setting = settings()
         .find(|setting| setting.key == key)
         .unwrap_or_else(|| panic!("missing unavailable setting {key}"));
-    view.render_row(setting, div(), div(), cx)
+    SettingRow::standard(setting, div(), div())
 }
 
 pub(super) fn section(title: &'static str, view: &SettingsView, cx: &App) -> Section {
@@ -35,23 +37,17 @@ pub(super) fn section(title: &'static str, view: &SettingsView, cx: &App) -> Sec
         .unwrap_or_else(|| panic!("missing unavailable group {title}"));
     let rows = group
         .settings()
-        .map(|setting| view.render_row(setting, div(), div(), cx));
-    let mut section = view.section(group.title, rows, cx);
-    section.note = Some(group.reason);
-    section
+        .map(|setting| SettingRow::standard(setting, div(), div()));
+    view.section(group.title, rows, cx)
 }
 
 pub(super) fn section_with_keys(
     title: &'static str,
-    reason: &'static str,
     keys: &[&'static str],
     view: &SettingsView,
     cx: &App,
 ) -> Section {
-    let rows = keys.iter().map(|key| row(key, view, cx));
-    let mut section = view.section(title, rows, cx);
-    section.note = Some(reason);
-    section
+    view.section(title, keys.iter().map(|key| row(key)), cx)
 }
 
 const GROUPS: &[Group] = &[
@@ -59,21 +55,14 @@ const GROUPS: &[Group] = &[
         category: Category::General,
         title: "settings.group_protocol",
         reason: "settings.requires_protocol",
+        status: Status::Unavailable,
         keys: &["settings.option_orpheus_protocol"],
-    },
-    Group {
-        category: Category::Player,
-        title: "settings.group_transport",
-        reason: "settings.requires_transport",
-        keys: &[
-            "settings.option_fade_enabled",
-            "settings.option_fade_duration",
-        ],
     },
     Group {
         category: Category::Player,
         title: "settings.group_device_policy",
         reason: "settings.requires_device_policy",
+        status: Status::Unavailable,
         keys: &[
             "settings.option_remember_device_volume",
             "settings.option_pause_on_device_switch",
@@ -82,9 +71,9 @@ const GROUPS: &[Group] = &[
     Group {
         category: Category::Player,
         title: "settings.group_mix",
-        reason: "settings.requires_mix",
+        reason: "settings.requires_automix",
+        status: Status::InDevelopment,
         keys: &[
-            "settings.option_transition_mode",
             "settings.option_automix_components",
             "settings.option_automix_crossfade_fallback",
             "settings.option_transition_preference",
@@ -92,14 +81,16 @@ const GROUPS: &[Group] = &[
     },
     Group {
         category: Category::Player,
-        title: "settings.group_report",
+        title: "settings.scrobble",
         reason: "settings.requires_report",
+        status: Status::Unavailable,
         keys: &["settings.option_netease_scrobble_mode"],
     },
     Group {
         category: Category::Lyrics,
         title: "settings.group_sources",
         reason: "settings.requires_sources",
+        status: Status::Unavailable,
         keys: &[
             "settings.option_lyric_source_preference",
             "settings.option_smart_prefer_online",
@@ -112,6 +103,7 @@ const GROUPS: &[Group] = &[
         category: Category::Lyrics,
         title: "settings.group_ttml",
         reason: "settings.requires_ttml",
+        status: Status::Unavailable,
         keys: &[
             "settings.option_enable_online_ttmllyric",
             "settings.option_amll_db_server",
@@ -121,6 +113,7 @@ const GROUPS: &[Group] = &[
         category: Category::Lyrics,
         title: "settings.group_lyric_content",
         reason: "settings.requires_lyric_content",
+        status: Status::Unavailable,
         keys: &[
             "settings.option_detect_background_lyrics",
             "settings.option_cjk_transform",
@@ -130,6 +123,7 @@ const GROUPS: &[Group] = &[
         category: Category::Lyrics,
         title: "settings.group_rich",
         reason: "settings.requires_rich",
+        status: Status::Unavailable,
         keys: &[
             "settings.option_show_ruby",
             "settings.option_show_word_romanization",
@@ -141,6 +135,7 @@ const GROUPS: &[Group] = &[
         category: Category::Lyrics,
         title: "settings.group_effects",
         reason: "settings.requires_effects",
+        status: Status::Unavailable,
         keys: &[
             "settings.option_lyric_blend_mode",
             "settings.option_enable_balanced_wrap",
@@ -153,6 +148,7 @@ const GROUPS: &[Group] = &[
         category: Category::ExternalLyrics,
         title: "settings.group_island",
         reason: "settings.requires_island",
+        status: Status::Unavailable,
         keys: &[
             "settings.option_dynamic_island_enabled",
             "settings.option_dynamic_island_scale",
@@ -174,6 +170,7 @@ const GROUPS: &[Group] = &[
         category: Category::ExternalLyrics,
         title: "settings.group_taskbar",
         reason: "settings.requires_taskbar",
+        status: Status::Unavailable,
         keys: &[
             "settings.option_taskbar_lyric_enabled",
             "settings.option_taskbar_lyric_position",
@@ -197,6 +194,7 @@ const GROUPS: &[Group] = &[
         category: Category::Hotkeys,
         title: "settings.group_extra_shortcuts",
         reason: "settings.requires_extra_shortcuts",
+        status: Status::Unavailable,
         keys: &[
             "settings.option_toggle_island_key",
             "settings.option_toggle_taskbar_key",
@@ -206,6 +204,7 @@ const GROUPS: &[Group] = &[
         category: Category::Services,
         title: "settings.group_proxy",
         reason: "settings.requires_proxy",
+        status: Status::Unavailable,
         keys: &[
             "settings.option_network_proxy_protocol",
             "settings.option_network_proxy_host",
@@ -218,6 +217,7 @@ const GROUPS: &[Group] = &[
         category: Category::Services,
         title: "settings.group_presence",
         reason: "settings.requires_presence",
+        status: Status::Unavailable,
         keys: &[
             "settings.option_discord_enabled",
             "settings.option_discord_show_when_paused",
@@ -228,6 +228,7 @@ const GROUPS: &[Group] = &[
         category: Category::Services,
         title: "settings.group_lastfm",
         reason: "settings.requires_lastfm",
+        status: Status::Unavailable,
         keys: &[
             "settings.option_lastfm_enabled",
             "settings.option_lastfm_account",
@@ -240,6 +241,7 @@ const GROUPS: &[Group] = &[
         category: Category::Services,
         title: "settings.group_remote",
         reason: "settings.requires_remote",
+        status: Status::Unavailable,
         keys: &[
             "settings.option_external_api_enabled",
             "settings.option_external_api_ws",
@@ -251,12 +253,14 @@ const GROUPS: &[Group] = &[
         category: Category::AiIntegration,
         title: "settings.group_models",
         reason: "settings.requires_models",
+        status: Status::Unavailable,
         keys: &["settings.option_ai_model_config"],
     },
     Group {
         category: Category::MediaSources,
         title: "settings.group_servers",
         reason: "settings.requires_servers",
+        status: Status::Unavailable,
         keys: &[
             "settings.option_subsonic_servers",
             "settings.option_jellyfin_servers",
@@ -267,6 +271,7 @@ const GROUPS: &[Group] = &[
         category: Category::LocalCache,
         title: "settings.group_server_cache",
         reason: "settings.requires_server_cache",
+        status: Status::Unavailable,
         keys: &[
             "settings.option_cache_streaming",
             "settings.option_clear_artist",
@@ -279,6 +284,7 @@ const GROUPS: &[Group] = &[
         category: Category::About,
         title: about::UPDATE_GROUP,
         reason: about::UPDATE_UNAVAILABLE,
+        status: Status::Unavailable,
         keys: &[
             "settings.option_update_channel",
             "settings.option_auto_check_update",

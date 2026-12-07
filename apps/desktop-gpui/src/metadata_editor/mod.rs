@@ -93,7 +93,6 @@ pub struct MetadataEditor {
     error: Option<crate::i18n::Message>,
     diff_open: bool,
     _inputs: Vec<Subscription>,
-    _covers: Task<()>,
 }
 
 impl MetadataEditor {
@@ -148,12 +147,6 @@ impl MetadataEditor {
             }
         })
         .detach();
-        let updates = client.updates.subscribe(crate::updates::COVERS);
-        let covers = crate::updates::observe(updates, cx, |this, cx| {
-            if this.open {
-                cx.notify();
-            }
-        });
         Self {
             client,
             open: false,
@@ -176,7 +169,6 @@ impl MetadataEditor {
             error: None,
             diff_open: false,
             _inputs: subscriptions,
-            _covers: covers,
         }
     }
 

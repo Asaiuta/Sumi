@@ -322,14 +322,11 @@ pub fn menu(
         menu::{Menu, MenuItem},
         track_menu::Action,
     };
-    let covers = client.covers.clone();
-    let artwork_key = target.artwork_key.clone();
-    let mut menu =
-        Menu::default().header(target.title.clone(), target.artist.clone(), move |window| {
-            artwork_key
-                .as_deref()
-                .and_then(|key| covers.get(key, 36., window))
-        });
+    let artwork = target
+        .artwork_key
+        .clone()
+        .map(|key| (client.covers.clone(), key));
+    let mut menu = Menu::default().header(target.title.clone(), target.artist.clone(), artwork);
     let mut playback = Menu::default();
     if target.item.is_none()
         && let Some(path) = target.path.clone()

@@ -6,26 +6,27 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, Weak},
 };
 
-pub const PLAYBACK: u16 = 1;
-pub const TRACK: u16 = 2;
-pub const CATALOG: u16 = 4;
-pub const COVERS: u16 = 8;
-pub const LYRICS: u16 = 16;
-pub const ARTWORK: u16 = 32;
-pub const HISTORY: u16 = 64;
-pub const LIKES: u16 = 128;
-pub const PLAYLISTS: u16 = 256;
-pub const ACCOUNTS: u16 = 512;
-pub const PROVIDERS: u16 = 1024;
-pub const SETTINGS: u16 = 2048;
+pub const PLAYBACK: u32 = 1;
+pub const TRACK: u32 = 2;
+pub const CATALOG: u32 = 4;
+pub const LYRICS: u32 = 16;
+pub const ARTWORK: u32 = 32;
+pub const HISTORY: u32 = 64;
+pub const LIKES: u32 = 128;
+pub const PLAYLISTS: u32 = 256;
+pub const ACCOUNTS: u32 = 512;
+pub const PROVIDERS: u32 = 1024;
+pub const SETTINGS: u32 = 2048;
 /// Transport/output invalidation, excluding periodic position events.
-pub const OUTPUT: u16 = 4096;
+pub const OUTPUT: u32 = 4096;
 /// Committed queue rows or cursor changes; excludes position ticks and metadata.
-pub const QUEUE: u16 = 8192;
-pub const DOWNLOADS: u16 = 16384;
-pub const FEEDBACK: u16 = 32768;
+pub const QUEUE: u32 = 8192;
+pub const DOWNLOADS: u32 = 16384;
+pub const FEEDBACK: u32 = 32768;
+pub const LISTENING: u32 = 1 << 16;
+pub const LOCAL_LIKES: u32 = 1 << 17;
 
-type Subscribers = Vec<(u16, Sender<()>)>;
+type Subscribers = Vec<(u32, Sender<()>)>;
 
 #[derive(Clone, Default)]
 pub struct Updates(Arc<Mutex<Subscribers>>);
@@ -87,7 +88,7 @@ impl Updates {
             poison.into_inner()
         })
     }
-    pub fn subscribe(&self, topics: u16) -> Subscription {
+    pub fn subscribe(&self, topics: u32) -> Subscription {
         let (sender, receiver) = async_channel::bounded(1);
         // Subscribe before reading the initial snapshot so no publication is lost.
         let _ = sender.try_send(());
@@ -102,7 +103,7 @@ impl Updates {
         }
     }
 
-    pub fn publish(&self, topics: u16) {
+    pub fn publish(&self, topics: u32) {
         self.subscribers().retain(|(mask, sender)| {
             if mask & topics != 0 {
                 let _ = sender.try_send(());

@@ -384,9 +384,21 @@ impl RecentView {
 
 impl Render for RecentView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::surface::ContentState;
+
         crate::render_probe::record(crate::render_probe::RECENT);
         self.scroll
             .sync(self.visible.len(), 1, px(crate::track_row::row_height(cx)));
+        let state = if !self.visible.is_empty() {
+            ContentState::Results
+        } else if self.tracks.is_empty() && self.error.is_some() {
+            ContentState::Error
+        } else if self.tracks.is_empty() && self.loading {
+            ContentState::Loading
+        } else {
+            ContentState::Empty
+        };
+        let opacity = state.opacity(window, cx);
         div()
             .size_full()
             .min_h_0()
@@ -396,18 +408,37 @@ impl Render for RecentView {
             .child(self.row_actions.clone())
             .when_some(self.error_banner(cx), |el, banner| el.child(banner))
             .when(!self.visible.is_empty(), |el| {
-                el.child(crate::track_row::heading_with(
-                    true,
-                    false,
-                    crate::track_sort::trigger("history", true, Self::filter, cx),
-                    cx,
-                ))
-                .child(self.track_list(cx))
+                el.child(
+                    crate::track_row::heading_with(
+                        true,
+                        false,
+                        crate::track_sort::trigger("history", true, Self::filter, cx),
+                        cx,
+                    )
+                    .opacity(opacity),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .opacity(opacity)
+                        .child(self.track_list(cx)),
+                )
             })
             .when(!self.tracks.is_empty() && self.visible.is_empty(), |el| {
-                el.child(crate::surface::no_matching_songs(cx))
+                el.child(crate::surface::no_matching_songs(cx).opacity(opacity))
             })
-            .when_some(self.empty_surface(cx), |el, state| el.child(state))
+            .when_some(self.empty_surface(cx), |el, state| {
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .opacity(opacity)
+                        .child(state),
+                )
+            })
             .child(self.clear_confirmation(cx))
     }
 }

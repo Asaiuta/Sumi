@@ -32,35 +32,45 @@ pub enum Row {
 pub struct Layout {
     pub rows: Vec<Row>,
     pub sizes: Rc<Vec<Size<Pixels>>>,
-    key: Option<(f32, bool, bool, bool, bool, SidebarPreferences)>,
+    key: Option<(LayoutInputs, SidebarPreferences)>,
 }
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct LayoutInputs {
+    pub online: bool,
+    pub error: bool,
+    pub expansion: f32,
+    pub covers: bool,
+    pub sources: bool,
+    pub downloads: bool,
+}
+
 impl Layout {
     pub fn invalidate(&mut self) {
         self.key = None;
     }
-    pub fn sync(
+    pub(super) fn sync(
         &mut self,
         groups: &Groups,
-        online: bool,
-        error: bool,
-        expansion: f32,
-        covers: bool,
-        navigation: (bool, bool),
+        inputs: LayoutInputs,
         sidebar: &SidebarPreferences,
     ) {
-        let (sources, downloads) = navigation;
-        let key = (
-            expansion,
-            covers,
-            online,
-            sources,
-            downloads,
-            sidebar.clone(),
-        );
-        if self.key == Some(key.clone()) {
+        if self
+            .key
+            .as_ref()
+            .is_some_and(|(current, preferences)| *current == inputs && preferences == sidebar)
+        {
             return;
         }
-        self.key = Some(key);
+        self.key = Some((inputs, sidebar.clone()));
+        let LayoutInputs {
+            online,
+            error,
+            expansion,
+            covers,
+            sources,
+            downloads,
+        } = inputs;
         self.rows.clear();
         self.rows.push(Row::Navigation);
         if !sidebar.hidden_keys.contains(MY_PLAYLISTS_KEY) {
@@ -176,7 +186,15 @@ mod tests {
         };
         let mut layout = Layout::default();
         let sidebar = SidebarPreferences::default();
-        layout.sync(&groups, true, true, 1., false, (true, false), &sidebar);
+        let expanded = LayoutInputs {
+            online: true,
+            error: true,
+            expansion: 1.,
+            covers: false,
+            sources: true,
+            downloads: false,
+        };
+        layout.sync(&groups, expanded, &sidebar);
         assert_eq!(layout.rows.len(), 7);
         assert!(matches!(layout.rows[2], Row::Owned(1)));
         assert_eq!(
@@ -188,13 +206,25 @@ mod tests {
             749.
         );
         let sizes = layout.sizes.clone();
-        layout.sync(&groups, true, true, 1., false, (true, false), &sidebar);
+        layout.sync(&groups, expanded, &sidebar);
         assert!(Rc::ptr_eq(&sizes, &layout.sizes));
-        layout.sync(&groups, true, true, 0., true, (true, false), &sidebar);
+        let collapsed = LayoutInputs {
+            expansion: 0.,
+            covers: true,
+            ..expanded
+        };
+        layout.sync(&groups, collapsed, &sidebar);
         assert_eq!(layout.sizes[1].height, px(0.));
         assert_eq!(layout.sizes[2].height, px(56.));
         assert_eq!(layout.sizes[3].height, px(9.));
-        layout.sync(&groups, true, true, 0., true, (false, false), &sidebar);
+        layout.sync(
+            &groups,
+            LayoutInputs {
+                sources: false,
+                ..collapsed
+            },
+            &sidebar,
+        );
         assert_eq!(layout.sizes[0].height, px(466.));
         assert_eq!(layout.sizes[2].height, px(56.));
     }

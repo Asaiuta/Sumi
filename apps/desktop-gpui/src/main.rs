@@ -61,6 +61,7 @@ mod online_track;
 mod paged_list;
 mod paint_scale;
 mod palette;
+mod performance_monitor;
 mod platform;
 mod player;
 mod playlist_picker;
@@ -105,10 +106,7 @@ mod workers;
 use gpui_kit::{prelude::FluentBuilder, *};
 use std::sync::Arc;
 
-mod performance_monitor;
-
 struct Desktop {
-    covers: Arc<cover_cache::CoverCache>,
     shell: Entity<shell::Shell>,
     recognition: Entity<recognition::RecognitionDialog>,
     sidebar_config: Entity<sidebar_config::Config>,
@@ -122,13 +120,11 @@ struct Desktop {
     _preferences: Subscription,
     _lyric_library: Subscription,
     _lyric_exclusion: Subscription,
+    _lyric_resolution: Subscription,
     _covers: Task<()>,
     focus: FocusHandle,
     _bounds: Subscription,
     _placement_errors: Task<()>,
-    performance: performance_monitor::Monitor,
-    performance_task: Option<Task<()>>,
-    _performance_preference: Subscription,
 }
 impl Desktop {
     fn new(
@@ -139,11 +135,20 @@ impl Desktop {
         feedback::connect(client.feedback.clone(), window, cx);
         client.configure_lyrics(&cx.global::<preferences::Preferences>().local_lyrics);
         client.configure_lyric_exclusion(&cx.global::<preferences::Preferences>().lyric_exclusion);
+        client
+            .configure_lyric_resolution(&cx.global::<preferences::Preferences>().lyric_resolution);
         let exclusion_client = client.clone();
         let lyric_exclusion =
             preferences::observe(preferences::Scope::LyricExclusion, cx, move |_, cx| {
                 exclusion_client.configure_lyric_exclusion(
                     &cx.global::<preferences::Preferences>().lyric_exclusion,
+                );
+            });
+        let resolution_client = client.clone();
+        let lyric_resolution =
+            preferences::observe(preferences::Scope::LyricResolution, cx, move |_, cx| {
+                resolution_client.configure_lyric_resolution(
+                    &cx.global::<preferences::Preferences>().lyric_resolution,
                 );
             });
         let lyric_client = client.clone();
@@ -181,18 +186,6 @@ impl Desktop {
             },
         );
         let close = cx.new(close::CloseDialog::new);
-        let mut monitor_enabled = cx
-            .global::<preferences::Preferences>()
-            .show_performance_monitor;
-        let performance_preference = cx.observe_global::<preferences::Preferences>(move |_, cx| {
-            let enabled = cx
-                .global::<preferences::Preferences>()
-                .show_performance_monitor;
-            if enabled != monitor_enabled {
-                monitor_enabled = enabled;
-                cx.notify();
-            }
-        });
         actions::init(
             client.clone(),
             window.window_handle(),
@@ -203,6 +196,7 @@ impl Desktop {
             cx,
         );
         desktop_lyrics::init(cx);
+        performance_monitor::init(window.window_handle(), cx);
         platform::connect(client.clone(), cx);
         let preferences = cx.global::<preferences::Preferences>();
         if preferences.auto_play_on_startup || preferences.remember_playback_progress {
@@ -228,8 +222,7 @@ impl Desktop {
                 cx.refresh_windows();
             }
         });
-        let updates = client.updates.subscribe(updates::COVERS);
-        let covers = crate::updates::observe(updates, cx, |_, cx| cx.notify());
+        let covers = client.covers.observe(window, cx);
         let errors = cx.global::<window_state::WindowState>().errors();
         let placement_errors = cx.spawn(async move |this, cx| {
             while let Ok(message) = errors.recv().await {
@@ -242,7 +235,6 @@ impl Desktop {
             }
         });
         Self {
-            covers: client.covers.clone(),
             shell,
             recognition,
             sidebar_config,
@@ -253,6 +245,7 @@ impl Desktop {
             _player_navigation: player_navigation,
             _lyric_library: lyric_library,
             _lyric_exclusion: lyric_exclusion,
+            _lyric_resolution: lyric_resolution,
             _visibility: visibility::observe(window, cx, |_, _, cx| cx.notify()),
             _appearance: appearance,
             _preferences: preferences::observe(preferences::Scope::DesktopLyrics, cx, |_, cx| {
@@ -265,9 +258,6 @@ impl Desktop {
                 window_state::WindowState::capture(window, cx)
             }),
             _placement_errors: placement_errors,
-            performance: performance_monitor::Monitor::default(),
-            performance_task: None,
-            _performance_preference: performance_preference,
         }
     }
 }
@@ -276,42 +266,12 @@ impl Render for Desktop {
         crate::render_probe::record(crate::render_probe::DESKTOP);
         // This uncached window owner runs for every route, including account
         // popups and lists whose content may be replayed from sibling caches.
-        self.covers.release_retired(window);
-        let visible = visibility::is_visible(window, cx);
-        let monitor = visible
-            && cx
-                .global::<preferences::Preferences>()
-                .show_performance_monitor;
-        if monitor {
-            self.performance.record_frame();
-            if self.performance_task.is_none() {
-                let executor = cx.background_executor().clone();
-                self.performance_task = Some(cx.spawn(async move |this, cx| {
-                    let mut start = std::time::Instant::now();
-                    loop {
-                        let (end, memory) = performance_monitor::sample_process(&executor).await;
-                        if this
-                            .update(cx, |desktop, cx| {
-                                desktop
-                                    .performance
-                                    .sample(end.duration_since(start), memory);
-                                cx.notify();
-                            })
-                            .is_err()
-                        {
-                            break;
-                        }
-                        start = end;
-                    }
-                }));
-            }
-        } else if self.performance_task.take().is_some() {
-            self.performance.reset();
-        }
-        if !visible {
+        if !visibility::is_visible(window, cx) {
             return div().size_full().into_any_element();
         }
+        performance_monitor::record_main_render(cx);
         let covered = self.player.read(cx).covers_shell();
+        let player_slot_height = self.player.read(cx).shell_slot_height();
         div()
             .id("desktop-shortcuts")
             .track_focus(&self.focus)
@@ -372,7 +332,14 @@ impl Render for Desktop {
                 .child(self.shell.clone())
             })
             .when(covered, |view| view.child(div().flex_1().min_h_0()))
-            .child(self.player.clone())
+            .child(
+                self.player.clone().independently_cached(
+                    StyleRefinement::default()
+                        .w_full()
+                        .h(player_slot_height)
+                        .flex_shrink_0(),
+                ),
+            )
             .child(self.recognition.clone())
             .child(
                 self.settings
@@ -382,7 +349,6 @@ impl Render for Desktop {
             .child(self.sidebar_config.clone())
             .child(cx.global::<feedback::Feedback>().0.clone())
             .child(self.close.clone())
-            .when(monitor, |view| view.child(self.performance.element(cx)))
             .into_any_element()
     }
 }

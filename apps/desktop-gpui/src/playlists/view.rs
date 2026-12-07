@@ -15,14 +15,14 @@ impl PlaylistSidebar {
         let preferences = cx.global::<crate::preferences::Preferences>();
         self.layout.sync(
             &self.groups,
-            self.online,
-            self.error.is_some(),
-            expansion,
-            preferences.sidebar_playlist_cover,
-            (
-                preferences.media_sources_enabled,
-                crate::downloads::enabled(cx),
-            ),
+            layout::LayoutInputs {
+                online: self.online,
+                error: self.error.is_some(),
+                expansion,
+                covers: preferences.sidebar_playlist_cover,
+                sources: preferences.media_sources_enabled,
+                downloads: crate::downloads::enabled(cx),
+            },
             &preferences.sidebar,
         );
         self.layout.sizes.clone()
@@ -119,6 +119,7 @@ impl PlaylistSidebar {
     fn saved_heading(&self, expanded: f32, cx: &App) -> Div {
         let colors = crate::theme::colors(cx);
         div()
+            .w_full()
             .flex()
             .flex_col()
             .child(
@@ -196,19 +197,11 @@ impl PlaylistSidebar {
                     .cover_media_id
                     .as_ref()
                     .or(playlist.cover_url.as_ref())
-                    .and_then(|id| {
-                        let cover = self.client.covers.get(id, 28. + expanded * 8., window);
-                        if cover.is_none() {
-                            self.awaiting_cover.set(true);
-                        }
-                        cover
-                    })
+                    .and_then(|id| self.client.covers.get(id, 28. + expanded * 8., window))
             })
             .flatten();
         let row = Button::new(id.clone())
-            .ml(px(8. + 4. * expanded))
-            .mr(px(8. + 10. * expanded))
-            .mb(px(4.))
+            .accessibility_label(playlist.name.clone())
             .h(px(if show_cover { 52. } else { 42. }))
             .flex_shrink_0()
             .px(px(if show_cover { 10. + 2. * expanded } else { 12. }))
@@ -280,10 +273,21 @@ impl PlaylistSidebar {
         let row = row.context_menu(move |menu, _, _| {
             crate::sidebar_config::menu(menu, config.clone(), Some(menu_key.clone()))
         });
+        // The virtual list lays this row out as a separate root. Its width
+        // must come from the sidebar before the button can truncate the name.
+        let region = div()
+            .id((id.clone(), "hint-region"))
+            .w_full()
+            .pl(px(8. + 4. * expanded))
+            .pr(px(8. + 10. * expanded))
+            .pb(px(4.))
+            .flex()
+            .flex_col()
+            .child(row);
         if expanded < 0.5 {
             crate::tooltip::hint(
-                (id.clone(), "hint"),
-                div().id((id.clone(), "hint-region")).child(row),
+                (id, "hint"),
+                region,
                 playlist.name.clone(),
                 Placement::Right,
                 window,
@@ -291,7 +295,7 @@ impl PlaylistSidebar {
             )
             .into_any_element()
         } else {
-            row.into_any_element()
+            region.into_any_element()
         }
     }
 }

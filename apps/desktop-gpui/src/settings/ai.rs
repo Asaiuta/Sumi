@@ -446,12 +446,8 @@ impl SettingsView {
         }
         vec![
             unavailable::section("settings.group_models", self, cx),
-            Section {
-                title: "MCP",
-                beta: true,
-                note: None,
-                rows,
-            },
+            self.section("MCP", rows, cx)
+                .with_status(super::Status::Beta),
         ]
     }
 }
@@ -556,7 +552,8 @@ impl Render for Ai {
                         )),
                     )
             }));
-        let dialog = p.dialog(cx)
+        let dialog = p
+            .dialog(cx)
             .layer(3, self.plan.is_none())
             .focus_handle(self.focus.clone())
             .request_close(move |_, window, cx| {

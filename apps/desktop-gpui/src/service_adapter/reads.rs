@@ -128,6 +128,7 @@ struct MetadataRequest {
     lyrics: LyricsRequestControl,
     lyric_revision: u64,
     lyric_dirs: Arc<Vec<String>>,
+    lyric_options: sumi_application::application::assets::LyricResolutionOptions,
     lyric_filter: Arc<crate::lyric_content::Filter>,
 }
 impl MetadataRequest {
@@ -265,10 +266,10 @@ impl ReadService {
         self.metadata_changed(false);
     }
     pub fn seek_completed(&self, request: u64, succeeded: bool) {
-        if let Ok(mut completion) = self.0.seek_completion.lock() {
-            if completion.is_none_or(|previous| request >= previous.request) {
-                *completion = Some(SeekCompletion { request, succeeded });
-            }
+        if let Ok(mut completion) = self.0.seek_completion.lock()
+            && completion.is_none_or(|previous| request >= previous.request)
+        {
+            *completion = Some(SeekCompletion { request, succeeded });
         }
         self.0.updates.publish(PLAYBACK);
     }
@@ -291,6 +292,23 @@ impl ReadService {
     pub fn tags_changed(&self) {
         self.0.covers.invalidate();
         self.metadata_changed(true);
+    }
+    pub fn lyric_resolution_changed(
+        &self,
+        options: sumi_application::application::assets::LyricResolutionOptions,
+    ) {
+        let Ok(mut track) = self.0.track.lock() else {
+            return;
+        };
+        if self.stopped() || track.lyric_options == options {
+            return;
+        }
+        track.lyric_options = options;
+        track.invalidate_lyrics();
+        self.clear_lyrics();
+        drop(track);
+        self.0.updates.publish(LYRICS);
+        let _ = self.0.lyrics_wake.try_send(());
     }
     pub fn lyrics_changed(&self, directories: Option<Vec<String>>) {
         let Ok(mut track) = self.0.track.lock() else {
@@ -585,6 +603,7 @@ impl ReadService {
                 lyrics: control,
                 lyric_revision,
                 lyric_dirs,
+                lyric_options,
                 lyric_filter,
                 ..
             } = request;
@@ -602,7 +621,33 @@ impl ReadService {
             }
             retry = None;
             if need_lyrics {
-                match fetch_lyrics(&self.0.app, lyric_dirs.as_ref().clone(), control) {
+                match fetch_lyrics(
+                    &self.0.app,
+                    lyric_dirs.as_ref().clone(),
+                    lyric_options,
+                    control,
+                    |value| {
+                        let playback = self.0.state.snapshot().playback.clone();
+                        let lines =
+                            lyric_filter.apply(&value.lines, &playback.title, &playback.artist);
+                        if self.publish_current(
+                            &key,
+                            generation,
+                            Some(lyric_revision),
+                            Some(&lyric_filter),
+                            |lyrics, _| {
+                                lyrics.lines = lines;
+                                lyrics.format = value.format;
+                                lyrics.source = value.source;
+                                lyrics.error = None;
+                                lyrics.revision += 1;
+                                self.0.updates.publish(LYRICS);
+                            },
+                        ) {
+                            published_filter = Some(lyric_filter.clone());
+                        }
+                    },
+                ) {
                     Ok(value) => {
                         source = Some(value);
                         need_lyrics = false;

@@ -234,7 +234,8 @@ describe_settings! {
         "settings.application_version",
     );
     CHECK_UPDATE = Setting::text(Category::About, "settings.option_check_update_now", UPDATE_UNAVAILABLE)
-        .with_status(Status::Unavailable { group: UPDATE_GROUP })
+        .with_status(Status::Unavailable)
+        .in_group(UPDATE_GROUP)
         .located_at(settings::APPLICATION_VERSION);
     OPEN_SOURCE_PROJECTS = Setting::text(
         Category::About,

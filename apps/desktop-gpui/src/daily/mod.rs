@@ -60,7 +60,6 @@ pub struct DailyView {
     picker: Option<Entity<crate::playlist_picker::PlaylistPicker>>,
     _account: Subscription,
     _updates: Task<()>,
-    _covers: Task<()>,
     _downloads: Subscription,
 }
 impl EventEmitter<Navigate> for DailyView {}
@@ -97,12 +96,6 @@ impl DailyView {
                 cx.notify();
             }
         });
-        let covers = client.updates.subscribe(crate::updates::COVERS);
-        let covers = crate::updates::observe(covers, cx, |this, cx| {
-            if this.active && this.has_tracks() {
-                cx.notify();
-            }
-        });
         let owner = cx.entity().downgrade();
         Self {
             _downloads: cx.observe(&crate::downloads::owner(cx), |this, _, cx| {
@@ -131,7 +124,6 @@ impl DailyView {
             picker: None,
             _account: subscription,
             _updates: task,
-            _covers: covers,
         }
     }
 

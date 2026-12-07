@@ -32,7 +32,6 @@ pub struct LibraryView {
     detail_collapsed: bool,
     shared_cover_anchor: crate::shared_cover::Anchor,
     shared_cover_epoch: crate::shared_cover::FrameEpoch,
-    cover_revision: u64,
     likes_revision: u64,
     refresh: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -101,12 +100,9 @@ impl LibraryView {
                 },
             ),
         ];
-        let updates = client.updates.subscribe(
-            crate::updates::CATALOG
-                | crate::updates::TRACK
-                | crate::updates::COVERS
-                | crate::updates::LIKES,
-        );
+        let updates = client
+            .updates
+            .subscribe(crate::updates::CATALOG | crate::updates::TRACK | crate::updates::LIKES);
         let updates_task = crate::updates::observe(updates, cx, |this, cx| {
             if this.active {
                 this.sync_catalog(cx);
@@ -119,7 +115,6 @@ impl LibraryView {
         let shared_cover_anchor =
             crate::shared_cover::Anchor::with_frame_epoch(shared_cover_epoch.clone());
         let mut this = Self {
-            cover_revision: client.covers.revision(),
             likes_revision: client.likes.snapshot().revision,
             snapshot: client.state.snapshot(),
             client,
@@ -151,9 +146,6 @@ impl LibraryView {
                 &next.catalog.collections,
             );
         let status_changed = self.snapshot.catalog.status != next.catalog.status;
-        let cover_revision = self.client.covers.revision();
-        let covers_changed = self.cover_revision != cover_revision;
-        self.cover_revision = cover_revision;
         let likes_revision = self.client.likes.snapshot().revision;
         let likes_changed = self.likes_revision != likes_revision;
         self.likes_revision = likes_revision;
@@ -166,12 +158,12 @@ impl LibraryView {
             }
             self.project_tracks(cx);
         } else {
-            let rows_changed = status_changed || covers_changed || likes_changed;
+            let rows_changed = status_changed || likes_changed;
             self.tracks.update(cx, |tracks, cx| {
                 tracks.sync_snapshot(self.snapshot.clone(), rows_changed, cx)
             });
         }
-        if catalog_changed || status_changed || covers_changed {
+        if catalog_changed || status_changed {
             cx.notify();
         }
     }
@@ -515,24 +507,6 @@ fn should_configure_embedded_albums(route: &Route) -> bool {
     matches!(route, Route::ArtistAlbums(_))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::should_configure_embedded_albums;
-    use crate::navigation::Route;
-
-    #[test]
-    fn embedded_albums_are_not_reconfigured_when_leaving_artist_albums() {
-        assert!(!should_configure_embedded_albums(&Route::Album(
-            "Album".into()
-        )));
-        assert!(!should_configure_embedded_albums(&Route::Artist(
-            "Artist".into()
-        )));
-        assert!(should_configure_embedded_albums(&Route::ArtistAlbums(
-            "Artist".into()
-        )));
-    }
-}
 impl Render for LibraryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::render_probe::record(crate::render_probe::LIBRARY);
@@ -587,3 +561,22 @@ impl Render for LibraryView {
 
 #[cfg(all(windows, feature = "native-probe"))]
 pub(crate) mod probe;
+
+#[cfg(test)]
+mod tests {
+    use super::should_configure_embedded_albums;
+    use crate::navigation::Route;
+
+    #[test]
+    fn embedded_albums_are_not_reconfigured_when_leaving_artist_albums() {
+        assert!(!should_configure_embedded_albums(&Route::Album(
+            "Album".into()
+        )));
+        assert!(!should_configure_embedded_albums(&Route::Artist(
+            "Artist".into()
+        )));
+        assert!(should_configure_embedded_albums(&Route::ArtistAlbums(
+            "Artist".into()
+        )));
+    }
+}

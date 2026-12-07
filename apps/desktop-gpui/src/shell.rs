@@ -224,6 +224,8 @@ pub struct Shell {
     shared_cover_cleanup: Option<Task<()>>,
     _navigation: Vec<Subscription>,
     _preferences: Subscription,
+    _route_motion: Subscription,
+    _route_content: Subscription,
 }
 
 impl Shell {
@@ -365,12 +367,16 @@ impl Shell {
             shared_cover: None,
             shared_cover_cleanup: None,
             _navigation: navigation,
-            _preferences: crate::preferences::observe_in(
+            _preferences: crate::preferences::observe(
                 crate::preferences::Scope::Shell,
+                cx,
+                |_, cx| cx.notify(),
+            ),
+            _route_motion: crate::preferences::observe_in(
+                crate::preferences::Scope::RouteMotion,
                 window,
                 cx,
                 |this, window, cx| {
-                    this.invalidate_routes(cx);
                     if !cx.global::<Preferences>().seamless_transition || cx.reduce_motion() {
                         this.cancel_shared_cover(cx);
                     }
@@ -378,13 +384,17 @@ impl Shell {
                         &mut this.route_motion,
                         cx.global::<Preferences>().route_transition,
                         cx.reduce_motion(),
-                    ) {
-                        if this.route_transition.take().is_some() {
-                            this.commit_route(window, cx);
-                        }
+                    ) && this.route_transition.take().is_some()
+                    {
+                        this.commit_route(window, cx);
                     }
                     cx.notify();
                 },
+            ),
+            _route_content: crate::preferences::observe(
+                crate::preferences::Scope::RouteContent,
+                cx,
+                |this, cx| this.invalidate_routes(cx),
             ),
         }
     }

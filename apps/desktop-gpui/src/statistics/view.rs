@@ -3,6 +3,7 @@ use crate::theme::tokens;
 use gpui_kit::{prelude::FluentBuilder, *};
 impl Render for StatisticsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::render_probe::record(crate::render_probe::STATISTICS);
         let width = f32::from(window.viewport_size().width);
         let wide = width >= 1280.;
         let heatmap = self.heatmap(window, cx);

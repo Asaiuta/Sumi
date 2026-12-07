@@ -58,6 +58,12 @@ impl CoverCard {
             window,
             cx,
         );
+        let loaded_opacity = crate::cover_image::loaded_opacity(
+            (id.clone(), "cover-loaded"),
+            image.is_some(),
+            window,
+            cx,
+        );
         div()
             .id(id)
             .w_full()
@@ -82,6 +88,7 @@ impl CoverCard {
                         radius,
                         1. + 0.08 * image_amount,
                         anchor,
+                        loaded_opacity,
                     ))
                     .child(
                         div()

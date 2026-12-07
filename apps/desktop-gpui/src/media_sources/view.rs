@@ -231,6 +231,7 @@ impl MediaSourcesView {
 }
 impl Render for MediaSourcesView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::render_probe::record(crate::render_probe::MEDIA_SOURCES);
         let colors = crate::theme::colors(cx);
         let heading = div()
             .px(px(20.))
