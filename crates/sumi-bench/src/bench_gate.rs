@@ -215,7 +215,7 @@ pub fn parse_args(args: &[String]) -> Result<BenchArgs, String> {
                 return Err(
                     "--enforce was removed; use --check, --candidate-regression-check, or --gate"
                         .into(),
-                )
+                );
             }
             "--gate" => mode = GateMode::Gate,
             "--candidate-regression-check" => candidate_regression_check = true,
@@ -262,7 +262,7 @@ pub fn parse_report_check_args_or_exit(args: &[String]) -> BenchArgs {
 
 #[cfg(test)]
 mod parser_tests {
-    use super::{parse_args, parse_report_check_args, GateMode};
+    use super::{GateMode, parse_args, parse_report_check_args};
 
     #[test]
     fn shared_parser_separates_check_candidate_and_gate_options() {
@@ -411,7 +411,13 @@ pub fn finish(
 /// Environment match gate: a mismatched class, OS, arch or profile is
 /// `Unsupported`, never `Passed`.
 pub fn check_environment(spec: &EnvironmentSpec) -> Result<(), Verdict> {
-    let current = current_environment();
+    check_environment_against(spec, &current_environment())
+}
+
+fn check_environment_against(
+    spec: &EnvironmentSpec,
+    current: &EnvironmentSpec,
+) -> Result<(), Verdict> {
     if !spec.class.is_empty() && spec.class != "any" && spec.class != current.class {
         return Err(Verdict::unsupported(format!(
             "environment class mismatch: spec requires '{}', current benching env is '{}' \
@@ -419,43 +425,55 @@ pub fn check_environment(spec: &EnvironmentSpec) -> Result<(), Verdict> {
             spec.class, current.class
         )));
     }
-    if let Some(os) = &spec.os {
-        if os != "any" && os != current.os.as_deref().unwrap_or("") {
-            return Err(Verdict::unsupported(format!(
-                "os mismatch: spec={os}, current={}",
-                current.os.as_deref().unwrap_or("unknown")
-            )));
-        }
+    if let Some(os) = &spec.os
+        && os != "any"
+        && os != current.os.as_deref().unwrap_or("")
+    {
+        return Err(Verdict::unsupported(format!(
+            "os mismatch: spec={os}, current={}",
+            current.os.as_deref().unwrap_or("unknown")
+        )));
     }
-    if let Some(arch) = &spec.arch {
-        if arch != "any" && arch != current.arch.as_deref().unwrap_or("") {
-            return Err(Verdict::unsupported(format!(
-                "arch mismatch: spec={arch}, current={}",
-                current.arch.as_deref().unwrap_or("unknown")
-            )));
-        }
+    if let Some(arch) = &spec.arch
+        && arch != "any"
+        && arch != current.arch.as_deref().unwrap_or("")
+    {
+        return Err(Verdict::unsupported(format!(
+            "arch mismatch: spec={arch}, current={}",
+            current.arch.as_deref().unwrap_or("unknown")
+        )));
     }
-    if let Some(profile) = &spec.profile {
-        if profile != "any" && profile != current.profile.as_deref().unwrap_or("") {
-            return Err(Verdict::unsupported(format!(
-                "profile mismatch: spec={profile}, current={}",
-                current.profile.as_deref().unwrap_or("unknown")
-            )));
-        }
+    if let Some(profile) = &spec.profile
+        && profile != "any"
+        && profile != current.profile.as_deref().unwrap_or("")
+    {
+        return Err(Verdict::unsupported(format!(
+            "profile mismatch: spec={profile}, current={}",
+            current.profile.as_deref().unwrap_or("unknown")
+        )));
     }
     Ok(())
 }
 
-/// Pure monetary gate evaluation. Order:
-/// 1. contract validation -> `Misconfigured`;
-/// 2. environment class -> `Unsupported`;
-/// 3. deterministic integrity checks -> `IntegrityFailed`;
-/// 4. deadline/tail+budget metrics -> `Failed`;
+/// Evaluate a gate against the current process environment. Order:
+/// 1. deterministic integrity checks -> `IntegrityFailed`;
+/// 2. environment class, OS, arch and profile -> `Unsupported`;
+/// 3. deadline/tail and metric budgets -> `Failed`;
+///    a measured metric missing from the spec -> `Misconfigured`;
 ///    everything else -> `Passed`.
 pub fn evaluate_gate(
     spec: &GateSpec,
     metrics: &[GateMetric],
     ctx: &GateContext,
+) -> Result<Verdict, String> {
+    evaluate_gate_in_environment(spec, metrics, ctx, &current_environment())
+}
+
+fn evaluate_gate_in_environment(
+    spec: &GateSpec,
+    metrics: &[GateMetric],
+    ctx: &GateContext,
+    environment: &EnvironmentSpec,
 ) -> Result<Verdict, String> {
     // Integrity first so a noisy host cannot convert a real correctness bug
     // into a timeout-style verdict.
@@ -470,13 +488,12 @@ pub fn evaluate_gate(
                             metric.name, metric.value_ns
                         )));
                     }
-                    if let Some(m) = spec.metrics.iter().find(|m| m.name == metric.name) {
-                        if m.budget_ns.is_some()
-                            && metric.value_ns > m.budget_ns.unwrap_or(f64::MAX)
-                        {
-                            // Budget belongs to the timing gate; keep the verdict
-                            // failed below. Do not short-circuit here.
-                        }
+                    if let Some(m) = spec.metrics.iter().find(|m| m.name == metric.name)
+                        && m.budget_ns.is_some()
+                        && metric.value_ns > m.budget_ns.unwrap_or(f64::MAX)
+                    {
+                        // Budget belongs to the timing gate; keep the verdict
+                        // failed below. Do not short-circuit here.
                     }
                 }
             }
@@ -489,13 +506,29 @@ pub fn evaluate_gate(
     }
 
     // Env class
-    if let Err(verdict) = check_environment(&spec.environment) {
+    if let Err(verdict) = check_environment_against(&spec.environment, environment) {
         return Ok(verdict);
     }
 
-    // Deadline accounting
+    // Missing tail observations do not invalidate an average-throughput bench.
+    // They must remain explicit in the verdict, never inferred from the spec.
+    let mut not_measured = Vec::new();
     if let Some(deadline) = &spec.deadline {
+        if !ctx.frame_period_ns.is_finite() || ctx.frame_period_ns <= 0.0 {
+            return Ok(Verdict::integrity_failed("invalid frame period"));
+        }
+        if ctx.deadline_miss_rate.is_none() {
+            not_measured.push("deadline_miss_rate");
+        }
+        if ctx.p9999_ns.is_none() {
+            not_measured.push("p99.99");
+        }
         if let Some(miss_rate) = ctx.deadline_miss_rate {
+            if !miss_rate.is_finite() || !(0.0..=1.0).contains(&miss_rate) {
+                return Ok(Verdict::integrity_failed(
+                    "invalid measured deadline miss rate",
+                ));
+            }
             if miss_rate > deadline.target_miss_rate {
                 return Ok(Verdict::failed(format!(
                     "deadline_miss_rate={miss_rate:.9} exceeds target {} \
@@ -507,6 +540,9 @@ pub fn evaluate_gate(
             }
         }
         if let Some(p9999) = ctx.p9999_ns {
+            if !p9999.is_finite() || p9999 < 0.0 {
+                return Ok(Verdict::integrity_failed("invalid measured p99.99"));
+            }
             let budget = deadline.target_p9999_fraction_of_period * ctx.frame_period_ns;
             if p9999 > budget {
                 return Ok(Verdict::failed(format!(
@@ -531,27 +567,34 @@ pub fn evaluate_gate(
                 .budget_fraction_of_period
                 .map(|f| f * ctx.frame_period_ns)
         });
-        if let Some(budget) = budget_ns {
-            if metric.value_ns > budget {
-                return Ok(Verdict::failed(format!(
-                    "metric {} measured {:.3} ns exceeds budget {:.3} ns (source={}, \
+        if let Some(budget) = budget_ns
+            && metric.value_ns > budget
+        {
+            return Ok(Verdict::failed(format!(
+                "metric {} measured {:.3} ns exceeds budget {:.3} ns (source={}, \
                      host_sensitive={})",
-                    metric.name,
-                    metric.value_ns,
-                    budget,
-                    spec_metric.source,
-                    spec_metric.host_sensitive
-                )));
-            }
+                metric.name,
+                metric.value_ns,
+                budget,
+                spec_metric.source,
+                spec_metric.host_sensitive
+            )));
         }
     }
 
-    Ok(Verdict::passed())
+    let mut verdict = Verdict::passed();
+    if !not_measured.is_empty() {
+        verdict.reason = format!(
+            "measured budgets passed; not measured: {}; no claim for unmeasured deadline targets",
+            not_measured.join(", ")
+        );
+    }
+    Ok(verdict)
 }
 
 /// Canned self-test used by `--gate-self-test`: verifies that the evaluator
-/// returns the expected verdicts for pass/fail/env-mismatch/misconfig cases
-/// without running a measurement suite.
+/// returns the expected verdicts for pass/fail/env-mismatch/integrity cases
+/// without running a measurement suite or changing the process environment.
 pub fn gate_self_test() -> Result<(), String> {
     let spec_text = r#"{
         "schema_version": 1,
@@ -567,10 +610,10 @@ pub fn gate_self_test() -> Result<(), String> {
             "target_p9999_fraction_of_period": 0.5
         },
         "environment": {
-            "class": "any",
-            "os": "any",
-            "arch": "any",
-            "profile": "any",
+            "class": "self-test-approved",
+            "os": "self-test-os",
+            "arch": "self-test-arch",
+            "profile": "self-test-profile",
             "requires_warmup": false
         },
         "budget_provenance": "self-test",
@@ -578,6 +621,7 @@ pub fn gate_self_test() -> Result<(), String> {
     }"#;
     let spec: GateSpec = serde_json::from_str(spec_text)
         .map_err(|error| format!("self-test spec parse failed: {error}"))?;
+    let environment = spec.environment.clone();
 
     let ctx = GateContext {
         frame_period_ns: 1_000_000_000.0,
@@ -585,25 +629,27 @@ pub fn gate_self_test() -> Result<(), String> {
         p9999_ns: Some(20_000.0),
     };
 
-    let pass = evaluate_gate(
+    let pass = evaluate_gate_in_environment(
         &spec,
         &[GateMetric {
             name: "buffer_ns",
             value_ns: 1.0,
         }],
         &ctx,
+        &environment,
     )?;
     if pass.kind != VerdictKind::Passed {
         return Err(format!("expected Passed, got {:?}", pass.kind));
     }
 
-    let fail = evaluate_gate(
+    let fail = evaluate_gate_in_environment(
         &spec,
         &[GateMetric {
             name: "buffer_ns",
             value_ns: 200_000.0,
         }],
         &ctx,
+        &environment,
     )?;
     if fail.kind != VerdictKind::Failed {
         return Err(format!(
@@ -612,7 +658,7 @@ pub fn gate_self_test() -> Result<(), String> {
         ));
     }
 
-    let miss = evaluate_gate(
+    let miss = evaluate_gate_in_environment(
         &spec,
         &[GateMetric {
             name: "buffer_ns",
@@ -623,6 +669,7 @@ pub fn gate_self_test() -> Result<(), String> {
             deadline_miss_rate: Some(0.5),
             p9999_ns: Some(20.0),
         },
+        &environment,
     )?;
     if miss.kind != VerdictKind::Failed {
         return Err(format!(
@@ -631,13 +678,14 @@ pub fn gate_self_test() -> Result<(), String> {
         ));
     }
 
-    let integrity = evaluate_gate(
+    let integrity = evaluate_gate_in_environment(
         &spec,
         &[GateMetric {
             name: "buffer_ns",
             value_ns: f64::NAN,
         }],
         &ctx,
+        &environment,
     )?;
     if integrity.kind != VerdictKind::IntegrityFailed {
         return Err(format!(
@@ -646,19 +694,18 @@ pub fn gate_self_test() -> Result<(), String> {
         ));
     }
 
-    // Unsupported on environment mismatch via explicit class override.
-    std::env::set_var("BENCH_GATE_ENV_CLASS", "self-test-approved");
-    let mut env_spec: GateSpec = serde_json::from_str(spec_text).map_err(|e| e.to_string())?;
+    // Unsupported on a mismatch with the explicit self-test environment.
+    let mut env_spec = spec.clone();
     env_spec.environment.class = "ci-approved".to_string();
-    let unsupported = evaluate_gate(
+    let unsupported = evaluate_gate_in_environment(
         &env_spec,
         &[GateMetric {
             name: "buffer_ns",
             value_ns: 1.0,
         }],
         &ctx,
+        &environment,
     )?;
-    std::env::remove_var("BENCH_GATE_ENV_CLASS");
     if unsupported.kind != VerdictKind::Unsupported {
         return Err(format!(
             "expected Unsupported for env mismatch, got {:?}",
@@ -792,11 +839,113 @@ mod tests {
     }
 
     #[test]
+    fn explicit_environment_is_independent_of_process_environment() {
+        let mut environment = EnvironmentSpec {
+            class: format!("{}-test-only", current_environment().class),
+            os: Some("test-os".into()),
+            arch: Some("test-arch".into()),
+            profile: Some("test-profile".into()),
+            requires_warmup: false,
+        };
+        let mut spec: GateSpec = serde_json::from_str(SPEC).unwrap();
+        spec.environment = environment.clone();
+        let metrics = [GateMetric {
+            name: "buffer_ns",
+            value_ns: 500.0,
+        }];
+        let ctx = GateContext {
+            frame_period_ns: 10_000_000.0,
+            deadline_miss_rate: None,
+            p9999_ns: None,
+        };
+
+        let explicit = evaluate_gate_in_environment(&spec, &metrics, &ctx, &environment).unwrap();
+        assert_eq!(explicit.kind, VerdictKind::Passed);
+        let actual = evaluate_gate(&spec, &metrics, &ctx).unwrap();
+        assert_eq!(actual.kind, VerdictKind::Unsupported);
+
+        environment.class.push_str("-mismatch");
+        let mismatched = evaluate_gate_in_environment(&spec, &metrics, &ctx, &environment).unwrap();
+        assert_eq!(mismatched.kind, VerdictKind::Unsupported);
+    }
+
+    #[test]
+    fn self_test_preserves_environment_class() {
+        const ENV_CLASS: &str = "ci-approved";
+        if std::env::var("BENCH_GATE_ENV_CLASS").as_deref() != Ok(ENV_CLASS) {
+            // Set only the child's startup environment so parallel tests keep
+            // their own process environment. The child takes the branch below.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "bench_gate::tests::self_test_preserves_environment_class",
+                    "--nocapture",
+                ])
+                .env("BENCH_GATE_ENV_CLASS", ENV_CLASS)
+                .output()
+                .expect("run self-test with an existing environment class");
+            assert!(
+                output.status.success(),
+                "self-test child failed: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        gate_self_test().expect("canned verdicts must ignore the real environment class");
+        assert_eq!(std::env::var("BENCH_GATE_ENV_CLASS").unwrap(), ENV_CLASS);
+    }
+
+    #[test]
     fn exit_codes_are_stable() {
         assert_eq!(VerdictKind::Passed.exit_code(), 0);
         assert_eq!(VerdictKind::Failed.exit_code(), 1);
         assert_eq!(VerdictKind::Unsupported.exit_code(), 2);
         assert_eq!(VerdictKind::Misconfigured.exit_code(), 2);
         assert_eq!(VerdictKind::IntegrityFailed.exit_code(), 3);
+    }
+    #[test]
+    fn average_budgets_disclose_unmeasured_deadlines() {
+        let mut spec: GateSpec = serde_json::from_str(SPEC).unwrap();
+        spec.deadline = Some(DeadlineSpec {
+            frame_period_ns_provenance: "test period".into(),
+            target_miss_rate: 0.0,
+            target_p9999_fraction_of_period: 1.0,
+        });
+        let ctx = GateContext {
+            frame_period_ns: 10_000.0,
+            deadline_miss_rate: None,
+            p9999_ns: None,
+        };
+        let metrics = [GateMetric {
+            name: "buffer_ns",
+            value_ns: 500.0,
+        }];
+        let verdict = evaluate_gate(&spec, &metrics, &ctx).unwrap();
+        assert_eq!(verdict.kind, VerdictKind::Passed);
+        assert!(
+            verdict
+                .reason
+                .contains("not measured: deadline_miss_rate, p99.99")
+        );
+        let partial = GateContext {
+            deadline_miss_rate: Some(0.0),
+            ..ctx
+        };
+        assert!(
+            evaluate_gate(&spec, &metrics, &partial)
+                .unwrap()
+                .reason
+                .contains("not measured: p99.99")
+        );
+        let invalid = GateContext {
+            p9999_ns: Some(f64::NAN),
+            ..partial
+        };
+        assert_eq!(
+            evaluate_gate(&spec, &metrics, &invalid).unwrap().kind,
+            VerdictKind::IntegrityFailed
+        );
     }
 }

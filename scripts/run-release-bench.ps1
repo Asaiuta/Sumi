@@ -12,7 +12,7 @@ param(
     [switch]$SkipBuild
 )
 
-# Allow callers to pass a cargo-style `--` separator before bench flags.
+# Pass bench flags directly; a bare `--` can fail PowerShell parameter binding before this cleanup.
 if ($BenchArgs.Count -gt 0 -and $BenchArgs[0] -eq '--') {
     $BenchArgs = @($BenchArgs | Select-Object -Skip 1)
 }

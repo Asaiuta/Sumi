@@ -1329,7 +1329,9 @@ impl SimdRingSliceFirTruePeakDetector {
     #[target_feature(enable = "avx")]
     unsafe fn process_avx(&mut self, samples: &[f64], fir: &TruePeakFir) {
         for &sample in samples {
-            self.process_sample_avx(sample, fir);
+            // SAFETY: AVX is enabled for this function; the detector retains
+            // its owned history and fixed-size FIR tables for this sample.
+            unsafe { self.process_sample_avx(sample, fir) };
         }
     }
 
@@ -1343,7 +1345,9 @@ impl SimdRingSliceFirTruePeakDetector {
         fir: &TruePeakFir,
     ) {
         for &sample in samples[start..].iter().step_by(stride) {
-            self.process_sample_avx(sample, fir);
+            // SAFETY: AVX is enabled for this function; the detector retains
+            // its owned history and fixed-size FIR tables for this sample.
+            unsafe { self.process_sample_avx(sample, fir) };
         }
     }
 
@@ -1356,7 +1360,11 @@ impl SimdRingSliceFirTruePeakDetector {
 
         let dot_base = self.write_pos + TRUE_PEAK_DELAY - 11;
         let history = self.history[dot_base..].as_ptr();
-        let [phase1, phase2, phase3] = dot12_3_avx(history, &fir.compact_coeffs_reversed);
+        // SAFETY: AVX is enabled here. write_pos stays in 0..13, so the
+        // duplicated 26-sample history has 12 readable samples at dot_base.
+        // Each coefficient phase also contains exactly 12 samples.
+        let [phase1, phase2, phase3] =
+            unsafe { dot12_3_avx(history, &fir.compact_coeffs_reversed) };
 
         self.max_true_peak = self
             .max_true_peak
@@ -1374,7 +1382,9 @@ impl SimdRingSliceFirTruePeakDetector {
     #[target_feature(enable = "sse2")]
     unsafe fn process_sse2(&mut self, samples: &[f64], fir: &TruePeakFir) {
         for &sample in samples {
-            self.process_sample_sse2(sample, fir);
+            // SAFETY: SSE2 is enabled for this function; the detector retains
+            // its owned history and fixed-size FIR tables for this sample.
+            unsafe { self.process_sample_sse2(sample, fir) };
         }
     }
 
@@ -1388,7 +1398,9 @@ impl SimdRingSliceFirTruePeakDetector {
         fir: &TruePeakFir,
     ) {
         for &sample in samples[start..].iter().step_by(stride) {
-            self.process_sample_sse2(sample, fir);
+            // SAFETY: SSE2 is enabled for this function; the detector retains
+            // its owned history and fixed-size FIR tables for this sample.
+            unsafe { self.process_sample_sse2(sample, fir) };
         }
     }
 
@@ -1401,7 +1413,11 @@ impl SimdRingSliceFirTruePeakDetector {
 
         let dot_base = self.write_pos + TRUE_PEAK_DELAY - 11;
         let history = self.history[dot_base..].as_ptr();
-        let [phase1, phase2, phase3] = dot12_3_sse2(history, &fir.compact_coeffs_reversed);
+        // SAFETY: SSE2 is enabled here. write_pos stays in 0..13, so the
+        // duplicated 26-sample history has 12 readable samples at dot_base.
+        // Each coefficient phase also contains exactly 12 samples.
+        let [phase1, phase2, phase3] =
+            unsafe { dot12_3_sse2(history, &fir.compact_coeffs_reversed) };
 
         self.max_true_peak = self
             .max_true_peak
@@ -1479,16 +1495,26 @@ impl StereoInterleavedFirTruePeakDetector {
 
             let dot_base = (self.write_pos + TRUE_PEAK_DELAY - 11) * 2;
             let history = self.history[dot_base..].as_ptr();
-            let phase1 = dot12_stereo_sse2(history, fir.compact_coeffs_stereo_pairs[0].as_ptr());
-            let phase2 = dot12_stereo_sse2(history, fir.compact_coeffs_stereo_pairs[1].as_ptr());
-            let phase3 = dot12_stereo_sse2(history, fir.compact_coeffs_stereo_pairs[2].as_ptr());
+            // SAFETY: SSE2 is enabled here. write_pos stays in 0..13, so
+            // dot_base leaves 12 readable stereo pairs in the 52-sample history.
+            // Each coefficient phase contains the same 24-sample range.
+            let (phase1, phase2, phase3) = unsafe {
+                (
+                    dot12_stereo_sse2(history, fir.compact_coeffs_stereo_pairs[0].as_ptr()),
+                    dot12_stereo_sse2(history, fir.compact_coeffs_stereo_pairs[1].as_ptr()),
+                    dot12_stereo_sse2(history, fir.compact_coeffs_stereo_pairs[2].as_ptr()),
+                )
+            };
 
             let mut lanes = [0.0_f64; 2];
-            std::arch::x86_64::_mm_storeu_pd(lanes.as_mut_ptr(), phase1);
+            // SAFETY: SSE2 is enabled and lanes has room for both f64 values.
+            unsafe { std::arch::x86_64::_mm_storeu_pd(lanes.as_mut_ptr(), phase1) };
             self.max_true_peak = self.max_true_peak.max(lanes[0].abs()).max(lanes[1].abs());
-            std::arch::x86_64::_mm_storeu_pd(lanes.as_mut_ptr(), phase2);
+            // SAFETY: SSE2 is enabled and lanes has room for both f64 values.
+            unsafe { std::arch::x86_64::_mm_storeu_pd(lanes.as_mut_ptr(), phase2) };
             self.max_true_peak = self.max_true_peak.max(lanes[0].abs()).max(lanes[1].abs());
-            std::arch::x86_64::_mm_storeu_pd(lanes.as_mut_ptr(), phase3);
+            // SAFETY: SSE2 is enabled and lanes has room for both f64 values.
+            unsafe { std::arch::x86_64::_mm_storeu_pd(lanes.as_mut_ptr(), phase3) };
             self.max_true_peak = self.max_true_peak.max(lanes[0].abs()).max(lanes[1].abs());
 
             self.write_pos += 1;
@@ -1832,13 +1858,16 @@ unsafe fn measure_planar_channel_fir_peak_avx_fma(samples: &[f64], fir: &TruePea
         for coeffs in &fir.compact_coeffs {
             let mut acc = _mm256_setzero_pd();
             for (tap, coefficient) in coeffs.iter().enumerate().take(TRUE_PEAK_INTER_SAMPLE_TAPS) {
-                let values = _mm256_loadu_pd(samples.as_ptr().add(n - tap));
+                // SAFETY: AVX is enabled; n >= 11 and tap <= 11 prevent
+                // underflow, while n + 4 <= len bounds all four sample reads.
+                let values = unsafe { _mm256_loadu_pd(samples.as_ptr().add(n - tap)) };
                 let coeff = _mm256_set1_pd(*coefficient);
                 acc = _mm256_fmadd_pd(values, coeff, acc);
             }
 
             let mut lanes = [0.0_f64; 4];
-            _mm256_storeu_pd(lanes.as_mut_ptr(), acc);
+            // SAFETY: AVX is enabled and lanes holds all four f64 values.
+            unsafe { _mm256_storeu_pd(lanes.as_mut_ptr(), acc) };
             peak = peak
                 .max(lanes[0].abs())
                 .max(lanes[1].abs())
@@ -1889,20 +1918,35 @@ unsafe fn dot12_sse2(history: *const f64, coeffs_reversed: *const f64) -> f64 {
 
     #[inline]
     unsafe fn mul2(history: *const f64, coeffs: *const f64, offset: isize) -> __m128d {
-        let samples = _mm_loadu_pd(history.offset(offset));
-        let coeffs = _mm_loadu_pd(coeffs.offset(offset));
-        _mm_mul_pd(samples, coeffs)
+        // SAFETY: the SSE2 caller provides two readable 12-element inputs and
+        // uses only offsets 0, 2, 4, 6, 8 and 10, each leaving two valid f64s.
+        let (samples, coeffs) = unsafe {
+            (
+                _mm_loadu_pd(history.offset(offset)),
+                _mm_loadu_pd(coeffs.offset(offset)),
+            )
+        };
+        // SAFETY: this nested function does not inherit target_feature, but
+        // its only caller is dot12_sse2 with SSE2 enabled.
+        unsafe { _mm_mul_pd(samples, coeffs) }
     }
 
-    let mut acc = mul2(history, coeffs_reversed, 0);
-    acc = _mm_add_pd(acc, mul2(history, coeffs_reversed, 2));
-    acc = _mm_add_pd(acc, mul2(history, coeffs_reversed, 4));
-    acc = _mm_add_pd(acc, mul2(history, coeffs_reversed, 6));
-    acc = _mm_add_pd(acc, mul2(history, coeffs_reversed, 8));
-    acc = _mm_add_pd(acc, mul2(history, coeffs_reversed, 10));
+    // SAFETY: SSE2 is enabled; offset 0 reads elements 0..2 of each 12-element input.
+    let mut acc = unsafe { mul2(history, coeffs_reversed, 0) };
+    // SAFETY: SSE2 is enabled; offset 2 reads elements 2..4 of each 12-element input.
+    acc = _mm_add_pd(acc, unsafe { mul2(history, coeffs_reversed, 2) });
+    // SAFETY: SSE2 is enabled; offset 4 reads elements 4..6 of each 12-element input.
+    acc = _mm_add_pd(acc, unsafe { mul2(history, coeffs_reversed, 4) });
+    // SAFETY: SSE2 is enabled; offset 6 reads elements 6..8 of each 12-element input.
+    acc = _mm_add_pd(acc, unsafe { mul2(history, coeffs_reversed, 6) });
+    // SAFETY: SSE2 is enabled; offset 8 reads elements 8..10 of each 12-element input.
+    acc = _mm_add_pd(acc, unsafe { mul2(history, coeffs_reversed, 8) });
+    // SAFETY: SSE2 is enabled; offset 10 reads elements 10..12 of each 12-element input.
+    acc = _mm_add_pd(acc, unsafe { mul2(history, coeffs_reversed, 10) });
 
     let mut lanes = [0.0_f64; 2];
-    _mm_storeu_pd(lanes.as_mut_ptr(), acc);
+    // SAFETY: SSE2 is enabled and lanes has room for both f64 values.
+    unsafe { _mm_storeu_pd(lanes.as_mut_ptr(), acc) };
     lanes[0] + lanes[1]
 }
 
@@ -1912,11 +1956,15 @@ unsafe fn dot12_3_sse2(
     history: *const f64,
     coeffs_reversed: &[[f64; TRUE_PEAK_INTER_SAMPLE_TAPS]; TRUE_PEAK_PHASES - 1],
 ) -> [f64; TRUE_PEAK_PHASES - 1] {
-    [
-        dot12_sse2(history, coeffs_reversed[0].as_ptr()),
-        dot12_sse2(history, coeffs_reversed[1].as_ptr()),
-        dot12_sse2(history, coeffs_reversed[2].as_ptr()),
-    ]
+    // SAFETY: SSE2 is enabled. The caller supplies 12 readable history
+    // samples, and each fixed-size coefficient phase has the same length.
+    unsafe {
+        [
+            dot12_sse2(history, coeffs_reversed[0].as_ptr()),
+            dot12_sse2(history, coeffs_reversed[1].as_ptr()),
+            dot12_sse2(history, coeffs_reversed[2].as_ptr()),
+        ]
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1932,13 +1980,25 @@ unsafe fn dot12_stereo_sse2(
     let mut tap = 0;
     while tap < TRUE_PEAK_INTER_SAMPLE_TAPS {
         let offset0 = (tap * 2) as isize;
-        let samples0 = _mm_loadu_pd(history_interleaved.offset(offset0));
-        let coeff0 = _mm_loadu_pd(coeffs_stereo_pairs.offset(offset0));
+        // SAFETY: SSE2 is enabled. The caller supplies 24 readable f64s in
+        // both inputs; tap is even in 0..12, so offset0 + 2 <= 24.
+        let (samples0, coeff0) = unsafe {
+            (
+                _mm_loadu_pd(history_interleaved.offset(offset0)),
+                _mm_loadu_pd(coeffs_stereo_pairs.offset(offset0)),
+            )
+        };
         acc0 = _mm_add_pd(acc0, _mm_mul_pd(samples0, coeff0));
 
         let offset1 = ((tap + 1) * 2) as isize;
-        let samples1 = _mm_loadu_pd(history_interleaved.offset(offset1));
-        let coeff1 = _mm_loadu_pd(coeffs_stereo_pairs.offset(offset1));
+        // SAFETY: SSE2 is enabled. tap + 1 <= 11, so the next stereo pair
+        // also lies within both 24-element inputs (offset1 + 2 <= 24).
+        let (samples1, coeff1) = unsafe {
+            (
+                _mm_loadu_pd(history_interleaved.offset(offset1)),
+                _mm_loadu_pd(coeffs_stereo_pairs.offset(offset1)),
+            )
+        };
         acc1 = _mm_add_pd(acc1, _mm_mul_pd(samples1, coeff1));
 
         tap += 2;
@@ -1954,23 +2014,36 @@ unsafe fn dot12_3_avx(
 ) -> [f64; TRUE_PEAK_PHASES - 1] {
     use std::arch::x86_64::{_mm256_add_pd, _mm256_loadu_pd, _mm256_mul_pd, _mm256_storeu_pd};
 
-    let h0 = _mm256_loadu_pd(history);
-    let h4 = _mm256_loadu_pd(history.offset(4));
-    let h8 = _mm256_loadu_pd(history.offset(8));
+    // SAFETY: AVX is enabled and the caller supplies 12 readable f64s;
+    // the three unaligned loads cover exactly elements 0..12.
+    let (h0, h4, h8) = unsafe {
+        (
+            _mm256_loadu_pd(history),
+            _mm256_loadu_pd(history.offset(4)),
+            _mm256_loadu_pd(history.offset(8)),
+        )
+    };
     let mut out = [0.0; TRUE_PEAK_PHASES - 1];
 
     for phase in 0..TRUE_PEAK_PHASES - 1 {
         let coeffs = coeffs_reversed[phase].as_ptr();
-        let c0 = _mm256_loadu_pd(coeffs);
-        let c4 = _mm256_loadu_pd(coeffs.offset(4));
-        let c8 = _mm256_loadu_pd(coeffs.offset(8));
+        // SAFETY: AVX is enabled. Each coefficient phase is a 12-element
+        // array, and these loads cover exactly elements 0..12.
+        let (c0, c4, c8) = unsafe {
+            (
+                _mm256_loadu_pd(coeffs),
+                _mm256_loadu_pd(coeffs.offset(4)),
+                _mm256_loadu_pd(coeffs.offset(8)),
+            )
+        };
 
         let mut acc = _mm256_mul_pd(h0, c0);
         acc = _mm256_add_pd(acc, _mm256_mul_pd(h4, c4));
         acc = _mm256_add_pd(acc, _mm256_mul_pd(h8, c8));
 
         let mut lanes = [0.0_f64; 4];
-        _mm256_storeu_pd(lanes.as_mut_ptr(), acc);
+        // SAFETY: AVX is enabled and lanes holds all four f64 values.
+        unsafe { _mm256_storeu_pd(lanes.as_mut_ptr(), acc) };
         out[phase] = lanes[0] + lanes[1] + lanes[2] + lanes[3];
     }
 

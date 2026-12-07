@@ -1,18 +1,18 @@
 use std::hint::black_box;
 use std::path::Path;
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crossbeam::channel;
 use sumi_application::analysis::SpectrumAnalyzer;
-use sumi_application::player::{SharedState, SpectrumBatch, SpectrumFrame};
+use sumi_application::player::{
+    SPECTRUM_BINS, SharedState, SpectrumBatch,
+    bench_support::{SpectrumQueue, SpectrumWindows},
+};
 use sumi_bench::bench_gate::{self, GateContext, GateMetric, GateMode};
 
 const CHANNELS: usize = 2;
 const SAMPLE_RATE: u32 = 48_000;
 const FFT_SIZE: usize = 2048;
-const NUM_BINS: usize = 256;
+const NUM_BINS: usize = SPECTRUM_BINS;
 const BUFFER_FRAMES: [usize; 4] = [64, 128, 256, 512];
 
 struct Report {
@@ -61,7 +61,7 @@ fn main() {
         NUM_BINS
     );
     println!(
-        "audio_spectrum_handoff_note callback_path=downmix_first_1024_samples_clone_try_send background_path=batch_accumulate_fft_arc_swap_publish excludes=websocket_serialization"
+        "audio_spectrum_handoff_note callback_path=stereo_pack_clone_queue_push background_path=batch_accumulate_stereo_fft_arc_swap_publish"
     );
 
     for frames in BUFFER_FRAMES {
@@ -82,10 +82,10 @@ fn main() {
         );
 
         let send = best_of(trials, || {
-            measure_callback_pack_try_send(&data, frames, callback_iterations)
+            measure_callback_pack_queue_push(&data, frames, callback_iterations)
         });
         println!(
-            "spectrum_callback scenario=pack_clone_try_send frames={} samples={} iterations={} trials={} ns_per_input_sample={:.3} ns_per_buffer={:.3} elapsed_ms={:.3}",
+            "spectrum_callback scenario=pack_clone_queue_push frames={} samples={} iterations={} trials={} ns_per_input_sample={:.3} ns_per_buffer={:.3} elapsed_ms={:.3}",
             frames,
             frames * CHANNELS,
             callback_iterations,
@@ -96,7 +96,7 @@ fn main() {
         );
 
         let background = best_of(trials, || {
-            measure_background_accumulate_analyze_publish(frames, background_iterations)
+            measure_background_accumulate_analyze_publish(&data, frames, background_iterations)
         });
         println!(
             "spectrum_background scenario=accumulate_analyze_publish frames={} samples={} iterations={} trials={} ns_per_input_sample={:.3} ns_per_buffer={:.3} elapsed_ms={:.3}",
@@ -173,51 +173,45 @@ fn measure_callback_pack_only(data: &[f32], frames: usize, iterations: usize) ->
     let start = Instant::now();
 
     for _ in 0..iterations {
-        fill_spectrum_batch(black_box(data), CHANNELS, data.len(), &mut batch);
-        black_box(batch.as_slice());
+        batch.pack(black_box(data), CHANNELS, SAMPLE_RATE, 0);
+        black_box(&batch);
     }
 
     report(start.elapsed(), frames, iterations)
 }
 
-fn measure_callback_pack_try_send(data: &[f32], frames: usize, iterations: usize) -> Report {
-    let (tx, rx) = channel::bounded::<SpectrumBatch>(256);
+fn measure_callback_pack_queue_push(data: &[f32], frames: usize, iterations: usize) -> Report {
+    let queue = SpectrumQueue::new();
     let mut batch = SpectrumBatch::new();
     let start = Instant::now();
 
     for _ in 0..iterations {
-        fill_spectrum_batch(black_box(data), CHANNELS, data.len(), &mut batch);
-        if !batch.is_empty() {
-            let _ = tx.try_send(batch.clone());
-        }
-        while rx.try_recv().is_ok() {}
+        batch.pack(black_box(data), CHANNELS, SAMPLE_RATE, 0);
+        queue.push(batch.clone());
+        while queue.pop().is_some() {}
     }
 
     report(start.elapsed(), frames, iterations)
 }
 
-fn measure_background_accumulate_analyze_publish(frames: usize, iterations: usize) -> Report {
-    let shared = Arc::new(SharedState::new());
-    shared
-        .sample_rate
-        .store(SAMPLE_RATE as u64, Ordering::Relaxed);
-
-    let batch = synthetic_batch(frames);
-    let mut buffer = Vec::with_capacity(FFT_SIZE);
-    let mut analyzer = SpectrumAnalyzer::with_config(
-        sumi_application::analysis::SpectrumConfig::legacy(FFT_SIZE, NUM_BINS),
-        SAMPLE_RATE,
-    )
-    .expect("valid benchmark spectrum analyzer");
+fn measure_background_accumulate_analyze_publish(
+    data: &[f32],
+    frames: usize,
+    iterations: usize,
+) -> Report {
+    let shared = SharedState::new();
+    let batches: Vec<_> = (0..iterations)
+        .map(|i| {
+            let mut batch = SpectrumBatch::new();
+            batch.pack(data, CHANNELS, SAMPLE_RATE, (i * frames) as u64);
+            batch
+        })
+        .collect();
+    let mut windows = SpectrumWindows::new(SAMPLE_RATE).expect("valid benchmark spectrum analyzer");
     let start = Instant::now();
 
-    for _ in 0..iterations {
-        consume_batch(
-            black_box(&batch),
-            &mut buffer,
-            &mut analyzer,
-            shared.as_ref(),
-        );
+    for batch in &batches {
+        windows.push(black_box(batch), &shared);
     }
 
     report(start.elapsed(), frames, iterations)
@@ -247,61 +241,6 @@ fn measure_analyzer_only(iterations: usize) -> Report {
     }
 }
 
-fn consume_batch(
-    batch: &SpectrumBatch,
-    buffer: &mut Vec<f64>,
-    analyzer: &mut SpectrumAnalyzer,
-    shared: &SharedState,
-) {
-    let mut batch_samples = batch.as_slice();
-    while !batch_samples.is_empty() {
-        let needed = FFT_SIZE - buffer.len();
-        let take = needed.min(batch_samples.len());
-        buffer.extend_from_slice(&batch_samples[..take]);
-        batch_samples = &batch_samples[take..];
-
-        if buffer.len() < FFT_SIZE {
-            continue;
-        }
-
-        analyzer.push(buffer);
-        let spectrum = analyzer.spectrum().expect("complete spectrum window");
-        sumi_application::player::bench_support::publish_spectrum_frame_for_bench(
-            shared,
-            SpectrumFrame {
-                sample_rate: SAMPLE_RATE,
-                data: spectrum.to_vec(),
-            },
-        );
-        buffer.clear();
-    }
-}
-
-fn fill_spectrum_batch(
-    data: &[f32],
-    channels: usize,
-    samples_written: usize,
-    batch: &mut SpectrumBatch,
-) {
-    if samples_written == 0 {
-        return;
-    }
-
-    let take = samples_written.min(1024);
-    batch.clear();
-    for i in (0..take).step_by(channels) {
-        let mut sum = 0.0;
-        for c in 0..channels {
-            if i + c < data.len() {
-                sum += data[i + c] as f64;
-            }
-        }
-        if !batch.push(sum / channels as f64) {
-            break;
-        }
-    }
-}
-
 fn report(elapsed: Duration, frames: usize, iterations: usize) -> Report {
     let ns_per_buffer = elapsed.as_nanos() as f64 / iterations as f64;
     Report {
@@ -323,14 +262,6 @@ fn synthetic_interleaved(frames: usize, channels: usize) -> Vec<f32> {
         }
     }
     out
-}
-
-fn synthetic_batch(frames: usize) -> SpectrumBatch {
-    let mut batch = SpectrumBatch::new();
-    for sample in synthetic_mono(frames) {
-        assert!(batch.push(sample));
-    }
-    batch
 }
 
 fn synthetic_mono(frames: usize) -> Vec<f64> {

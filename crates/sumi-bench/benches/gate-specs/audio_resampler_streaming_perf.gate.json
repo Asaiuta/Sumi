@@ -6,15 +6,15 @@
   "trials": 1,
   "percentile": null,
   "deadline": {
-    "frame_period_ns_provenance": "512 input frames at 44.1 kHz = 11_609_977 ns source period",
-    "target_miss_rate": 0.0,
-    "target_p9999_fraction_of_period": 1.0
+    "frame_period_ns_provenance": "512 input frames at 44.1 kHz = 11_609_977 ns input period; miss rate and p99.99 not measured",
+    "target_miss_rate": 0,
+    "target_p9999_fraction_of_period": 1
   },
   "metrics": [
     {
-      "name": "music_44k1_to_48k_borrowed_512_ns_per_input_sample",
-      "budget_fraction_of_period": 1.0,
-      "source": "measured best-of-trial streaming resampler per input sample, quick profile",
+      "name": "music_44k1_to_48k_into_512_ns_per_input_buffer",
+      "budget_fraction_of_period": 1,
+      "source": "best-of-trial mean ns per 512-frame stereo input buffer (1024 scalar samples), quick profile; not a per-call deadline measurement",
       "host_sensitive": true
     }
   ],
@@ -25,6 +25,8 @@
     "profile": "release",
     "requires_warmup": true
   },
-  "budget_provenance": "declared 512-frame input period at 44.1 kHz; resampler is a fraction of the callback period. See docs/performance/playback-latency-benchmark.md gate table.",
-  "integrity_checks": ["finite"]
+  "budget_provenance": "Declared 512-frame input period at 44.1 kHz applied to mean ns/input-buffer throughput. Best trial average is not p99.99 or measured deadline success. See docs/performance/playback-latency-benchmark.md gate table.",
+  "integrity_checks": [
+    "finite"
+  ]
 }

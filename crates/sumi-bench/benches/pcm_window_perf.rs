@@ -9,10 +9,10 @@ use std::time::Instant;
 use crossbeam::queue::ArrayQueue;
 use serde::Serialize;
 use sumi_application::player::bench_support::{
-    create_pcm_window_for_bench, PcmWindowAccessError, PcmWindowGeometry,
+    PcmWindowAccessError, PcmWindowGeometry, create_pcm_window_for_bench,
 };
 use sumi_bench::bench_gate::{self, GateMode};
-use sumi_bench::bench_provenance::{collect as collect_provenance, Provenance, ProvenanceRequest};
+use sumi_bench::bench_provenance::{Provenance, ProvenanceRequest, collect as collect_provenance};
 
 const CHANNELS: usize = 2;
 const SLOT_COUNT: usize = 64;
@@ -172,10 +172,14 @@ fn main() {
         .map(|frames| benchmark_stretch_source(iterations, frames))
         .collect();
     for result in &stretch_source_reads {
-        println!("stretch_window_read frames={} direct_p50_ns={} adapter_p50_ns={} adapter_p99_ns={} allocations={}",
-            result.frames_per_read, result.direct_window_latency_ns.p50,
-            result.stretch_source_latency_ns.p50, result.stretch_source_latency_ns.p99,
-            result.stretch_source_warm_allocations.count);
+        println!(
+            "stretch_window_read frames={} direct_p50_ns={} adapter_p50_ns={} adapter_p99_ns={} allocations={}",
+            result.frames_per_read,
+            result.direct_window_latency_ns.p50,
+            result.stretch_source_latency_ns.p50,
+            result.stretch_source_latency_ns.p99,
+            result.stretch_source_warm_allocations.count
+        );
     }
 
     if check {

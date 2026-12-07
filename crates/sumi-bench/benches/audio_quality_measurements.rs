@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ebur128::Channel;
-use rustfft::{num_complex::Complex, FftPlanner};
+use rustfft::{FftPlanner, num_complex::Complex};
 use serde::Serialize;
 use sumi_application::analysis::LoudnessMeter;
 use sumi_application::config::{PhaseResponse, ResampleQuality};
@@ -1924,11 +1924,11 @@ fn unix_ms() -> u128 {
 }
 
 fn write_report(path: &Path, report: &QualityReport) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .map_err(|err| format!("failed to create '{}': {err}", parent.display()))?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("failed to create '{}': {err}", parent.display()))?;
     }
     let json = serde_json::to_string_pretty(report)
         .map_err(|err| format!("failed to serialize quality report: {err}"))?;
@@ -2183,25 +2183,25 @@ fn check_quality_limits(report: &QualityReport) -> Result<(), String> {
         ));
     }
     let ebu_loudness = &report.loudness_reference.ebu_corpus;
-    if ebu_loudness.available {
-        if let Some(point) = first_failed_ebu_loudness_point(ebu_loudness) {
-            return Err(format!(
-                "EBU loudness reference failed for {}: expected {:.6}, measured {:.6}, error {:.6}",
-                point.file_name, point.expected, point.measured, point.error
-            ));
-        }
+    if ebu_loudness.available
+        && let Some(point) = first_failed_ebu_loudness_point(ebu_loudness)
+    {
+        return Err(format!(
+            "EBU loudness reference failed for {}: expected {:.6}, measured {:.6}, error {:.6}",
+            point.file_name, point.expected, point.measured, point.error
+        ));
     }
     let ebu_true_peak = &report.full_output_true_peak.ebu_true_peak_corpus;
-    if ebu_true_peak.available {
-        if let Some(point) = first_failed_ebu_true_peak_point(ebu_true_peak) {
-            return Err(format!(
-                "EBU true-peak reference failed for {}: expected {:.3} dBTP, measured {:.3} dBTP, error {:.3} dB",
-                point.file_name,
-                point.expected_dbtp,
-                point.measured_input_true_peak_dbtp,
-                point.input_error_db
-            ));
-        }
+    if ebu_true_peak.available
+        && let Some(point) = first_failed_ebu_true_peak_point(ebu_true_peak)
+    {
+        return Err(format!(
+            "EBU true-peak reference failed for {}: expected {:.3} dBTP, measured {:.3} dBTP, error {:.3} dB",
+            point.file_name,
+            point.expected_dbtp,
+            point.measured_input_true_peak_dbtp,
+            point.input_error_db
+        ));
     }
     Ok(())
 }

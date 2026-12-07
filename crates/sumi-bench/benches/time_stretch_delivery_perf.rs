@@ -13,8 +13,8 @@ use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use sumi_application::player::bench_support::stretch::{delivery, Controls, DeliveryIdentity};
-use sumi_bench::bench_provenance::{collect, ProvenanceRequest};
+use sumi_application::player::bench_support::stretch::{Controls, DeliveryIdentity, delivery};
+use sumi_bench::bench_provenance::{ProvenanceRequest, collect};
 
 #[global_allocator]
 static ALLOCATOR: allocations::Observer = allocations::Observer;
@@ -195,7 +195,9 @@ fn main() {
         fixture_paths: vec![
             Path::new("crates/sumi-application/tests/support/stretch_candidate/fixture.rs"),
             Path::new("crates/sumi-application/tests/support/stretch_candidate/allocations.rs"),
-            Path::new("crates/sumi-application/tests/support/stretch_candidate/worker_allocations.rs"),
+            Path::new(
+                "crates/sumi-application/tests/support/stretch_candidate/worker_allocations.rs",
+            ),
             Path::new("crates/sumi-application/tests/support/stretch_candidate/fixture.rs"),
             Path::new("crates/sumi-bench/benches/time_stretch_delivery_perf.rs"),
             Path::new("crates/sumi-application/src/player/stretch/stream.rs"),
@@ -204,7 +206,9 @@ fn main() {
             Path::new("Cargo.lock"),
         ],
         profile: Some("release"),
-        attribution: vec!["audio-engine-core StretchProcessor; timestretch-core 0.16.0, Portable, MIT; bounded worker delivery screen"],
+        attribution: vec![
+            "audio-engine-core StretchProcessor; timestretch-core 0.16.0, Portable, MIT; bounded worker delivery screen",
+        ],
     });
     let mut cells = Vec::with_capacity(81);
     for rate in [44_100, 48_000, 96_000] {
@@ -212,8 +216,12 @@ fn main() {
             for semitones in [-12, 0, 12] {
                 for trial in 0..3 {
                     let cell = measure(rate, speed, semitones, trial, audio_scheduling);
-                    println!("{rate} {speed}x {semitones:+} trial={trial}: shortfalls={} period_exceeded={} callback_max_us={:.2}",
-                        cell.shortfalls, cell.period_exceeded, cell.max_callback_ns as f64 / 1000.0);
+                    println!(
+                        "{rate} {speed}x {semitones:+} trial={trial}: shortfalls={} period_exceeded={} callback_max_us={:.2}",
+                        cell.shortfalls,
+                        cell.period_exceeded,
+                        cell.max_callback_ns as f64 / 1000.0
+                    );
                     cells.push(cell);
                     let report = serde_json::json!({
                         "provenance": provenance,

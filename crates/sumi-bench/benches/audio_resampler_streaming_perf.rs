@@ -117,7 +117,7 @@ fn main() {
         "audio_resampler_streaming_note excludes=decoder,callback_dsp_chain,cpal_device_write,gapless_state_machine"
     );
 
-    let mut gate_candidate = None; // (ns_per_input_sample, from_rate)
+    let mut gate_candidate = None; // (mean ns_per_input_buffer, from_rate)
     for scenario in SCENARIOS {
         for frames in BUFFER_FRAMES {
             let input = synthetic_buffer(frames, CHANNELS, scenario.from_rate);
@@ -143,21 +143,19 @@ fn main() {
                     && matches!(api, ApiPath::Into)
                     && frames == 512
                 {
-                    gate_candidate = Some((report.ns_per_input_sample, 44_100));
+                    gate_candidate = Some((report.ns_per_input_buffer, scenario.from_rate));
                 }
             }
         }
     }
 
     if matches!(gate_mode, GateMode::Check | GateMode::Gate) {
-        let (ns_per_input_sample, from_rate) = gate_candidate.expect("gate scenario executed");
+        let (ns_per_input_buffer, from_rate) = gate_candidate.expect("gate scenario executed");
         let metric = GateMetric {
-            // Name kept stable so this gate stays comparable with its recorded
-            // budget and prior evidence. Its measured path is now the realtime
-            // `resample_into` driver, which replaced the removed
-            // `process_chunk_borrowed` inherent method in core 1.0.
-            name: "music_44k1_to_48k_borrowed_512_ns_per_input_sample",
-            value_ns: ns_per_input_sample,
+            // Best trial's mean throughput for all 512 stereo input frames
+            // (1024 scalar samples). No per-call deadline distribution is measured.
+            name: "music_44k1_to_48k_into_512_ns_per_input_buffer",
+            value_ns: ns_per_input_buffer,
         };
         let ctx = GateContext {
             frame_period_ns: 512.0 * 1_000_000_000.0 / f64::from(from_rate),

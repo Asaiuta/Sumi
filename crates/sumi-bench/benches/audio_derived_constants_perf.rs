@@ -5,8 +5,8 @@ use sumi_application::audio_block::AudioBlockMut;
 use sumi_application::decoder::MediaLocation;
 use sumi_application::loudness_db::TrackLoudness;
 use sumi_application::processor::{
-    process_checked, AtomicVolumeParams, NoiseShaper, NoiseShaperCurve, ProcessBuffers, Saturation,
-    SaturationType, StreamingProcessor, VolumeProcessor,
+    AtomicVolumeParams, NoiseShaper, NoiseShaperCurve, ProcessBuffers, Saturation, SaturationType,
+    StreamingProcessor, VolumeProcessor, process_checked,
 };
 use sumi_bench::bench_gate;
 

@@ -11,7 +11,7 @@ use std::time::Instant;
 use serde::Serialize;
 use stretch_fixture::fixture;
 use sumi_application::processor::stretch::StretchProcessor;
-use sumi_bench::bench_provenance::{collect, ProvenanceRequest};
+use sumi_bench::bench_provenance::{ProvenanceRequest, collect};
 
 #[global_allocator]
 static ALLOCATOR: allocations::Observer = allocations::Observer;
@@ -137,9 +137,13 @@ fn main() {
             for semitones in [-12, 0, 12] {
                 for trial in 1..=3 {
                     let row = measure(rate, speed, semitones, trial);
-                    println!("{rate} Hz {speed}x {semitones:+} st trial {trial}: {:.2} ms/s, step {:.3} ms, buffers {:.2} MiB",
-                        row.processing_ns_per_output_second / 1e6, row.max_step_ns as f64 / 1e6,
-                        (row.kernel_buffer_bytes_excluding_fft_plans + row.adapter_bytes) as f64 / 1_048_576.0);
+                    println!(
+                        "{rate} Hz {speed}x {semitones:+} st trial {trial}: {:.2} ms/s, step {:.3} ms, buffers {:.2} MiB",
+                        row.processing_ns_per_output_second / 1e6,
+                        row.max_step_ns as f64 / 1e6,
+                        (row.kernel_buffer_bytes_excluding_fft_plans + row.adapter_bytes) as f64
+                            / 1_048_576.0
+                    );
                     rows.push(row);
                 }
             }
@@ -155,7 +159,9 @@ fn main() {
             Path::new("Cargo.lock"),
         ],
         profile: Some("release"),
-        attribution: vec!["audio-engine-core StretchProcessor; timestretch-core 0.16.0, Portable, MIT; isolated kernel screen"],
+        attribution: vec![
+            "audio-engine-core StretchProcessor; timestretch-core 0.16.0, Portable, MIT; isolated kernel screen",
+        ],
     });
     let report = serde_json::json!({
         "provenance": provenance,

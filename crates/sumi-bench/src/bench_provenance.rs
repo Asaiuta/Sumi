@@ -10,8 +10,8 @@
 //! that artifacts from different dirty trees or binaries can be detected as
 //! incomparable even when their `gitHead` matches.
 //!
-//! Privacy contract: `dirtyFingerprint` is a SHA-256 over the *normalized*
-//! output of `git status --porcelain` — a hash, never an embedded path list.
+//! Privacy contract: v2 hashes framed Git status, index blob identities and
+//! working-tree content digests, never raw content or a path list in reports.
 //! File names are recorded relative to the repo root only. No tokens,
 //! credentials or unrestricted user paths enter the block.
 
@@ -22,7 +22,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-pub const PROVENANCE_SCHEMA_VERSION: u32 = 1;
+pub const PROVENANCE_SCHEMA_VERSION: u32 = 2;
+pub const DIRTY_FINGERPRINT_PROTOCOL: &str = "sumi-dirty-v2";
 
 /// Inputs the bench/report writer supplies; everything else is probed.
 #[derive(Debug, Clone, Default)]
@@ -37,6 +38,7 @@ pub struct ProvenanceRequest<'a> {
 pub struct SourceIdentity {
     pub git_head: Option<String>,
     pub dirty: bool,
+    pub fingerprint_protocol: String,
     pub dirty_fingerprint: Option<String>,
     pub branch: Option<String>,
 }
@@ -89,14 +91,15 @@ pub struct ComparisonResult {
 pub fn collect(request: &ProvenanceRequest<'_>) -> Provenance {
     let git_head = run_git(&["rev-parse", "HEAD"]);
     let branch = run_git(&["branch", "--show-current"]);
-    let (dirty_lines, dirty_fingerprint) = dirty_fingerprint();
+    let (dirty, dirty_fingerprint) = dirty_fingerprint_at(Path::new("."));
 
     Provenance {
         schema_version: PROVENANCE_SCHEMA_VERSION,
         generated_at: utc_iso8601(),
         source: SourceIdentity {
             git_head,
-            dirty: !dirty_lines.is_empty(),
+            dirty,
+            fingerprint_protocol: DIRTY_FINGERPRINT_PROTOCOL.to_owned(),
             dirty_fingerprint,
             branch,
         },
@@ -111,7 +114,13 @@ pub fn collect(request: &ProvenanceRequest<'_>) -> Provenance {
         fixtures: request
             .fixture_paths
             .iter()
-            .filter_map(|p| hash_file(p).map(|(name, sha256)| FixtureIdentity { name, sha256 }))
+            .map(|p| match hash_file(p) {
+                Some((name, sha256)) => FixtureIdentity { name, sha256 },
+                None => FixtureIdentity {
+                    name: repo_relative(p),
+                    sha256: String::new(),
+                },
+            })
             .collect(),
         attribution: request
             .attribution
@@ -122,53 +131,109 @@ pub fn collect(request: &ProvenanceRequest<'_>) -> Provenance {
 }
 
 /// Compare two provenance blocks for comparability eligibility. A matching
-/// `gitHead` alone is *not* sufficient — the dirty-tree fingerprint must
-/// match, and when present binary/toolchain/host/fixture identity must be
-/// compatible.
+/// `gitHead` alone is *not* sufficient — source, binary, toolchain and host
+/// identities must be nonblank and match, as must the complete fixture set.
 pub fn compare(left: &Provenance, right: &Provenance) -> ComparisonResult {
     let mut mismatches = Vec::new();
 
+    if left.schema_version != PROVENANCE_SCHEMA_VERSION
+        || right.schema_version != PROVENANCE_SCHEMA_VERSION
+    {
+        return ComparisonResult {
+            comparable: false,
+            mismatches: vec!["unsupported-provenance-schema: expected v2; recollect legacy status-only v1 reports".to_owned()],
+        };
+    }
+    if left.source.fingerprint_protocol != DIRTY_FINGERPRINT_PROTOCOL
+        || right.source.fingerprint_protocol != DIRTY_FINGERPRINT_PROTOCOL
+    {
+        mismatches.push("unsupported-dirty-fingerprint-protocol".to_owned());
+    }
     if left.schema_version != right.schema_version {
         mismatches.push(format!(
             "schema-version {} != {}",
             left.schema_version, right.schema_version
         ));
     }
-    if left.source.git_head != right.source.git_head {
-        mismatches.push(format!(
-            "git-head {:?} != {:?}",
-            left.source.git_head, right.source.git_head
-        ));
+    match (
+        left.source.git_head.as_deref(),
+        right.source.git_head.as_deref(),
+    ) {
+        (Some(l), Some(r)) if !l.trim().is_empty() && !r.trim().is_empty() => {
+            if l != r {
+                mismatches.push(format!(
+                    "git-head {:?} != {:?}",
+                    left.source.git_head, right.source.git_head
+                ));
+            }
+        }
+        _ => mismatches.push("missing-git-head".to_owned()),
     }
     match (
         &left.source.dirty_fingerprint,
         &right.source.dirty_fingerprint,
     ) {
-        (Some(l), Some(r)) if l != r => mismatches.push("dirty-tree-differs".to_owned()),
-        (Some(_), Some(_)) => {}
+        (Some(l), Some(r)) if !l.trim().is_empty() && !r.trim().is_empty() => {
+            if l != r {
+                mismatches.push("dirty-tree-differs".to_owned());
+            }
+        }
         _ => mismatches.push("missing-dirty-fingerprint".to_owned()),
     }
     match (&left.build.binary, &right.build.binary) {
-        (Some(l), Some(r)) if l.sha256 != r.sha256 => {
-            mismatches.push("binary-sha-differs".to_owned())
+        (Some(l), Some(r)) if !l.sha256.trim().is_empty() && !r.sha256.trim().is_empty() => {
+            if l.sha256 != r.sha256 {
+                mismatches.push("binary-sha-differs".to_owned());
+            }
         }
-        (Some(_), None) | (None, Some(_)) => mismatches.push("binary-identity-missing".to_owned()),
-        _ => {}
+        _ => mismatches.push("binary-identity-missing".to_owned()),
     }
-    if left.host.os != right.host.os || left.host.arch != right.host.arch {
+    if [left.host.os, left.host.arch, right.host.os, right.host.arch]
+        .iter()
+        .any(|value| value.trim().is_empty())
+    {
+        mismatches.push("host-identity-missing".to_owned());
+    } else if left.host.os != right.host.os || left.host.arch != right.host.arch {
         mismatches.push(format!(
             "host-identity {} {} != {} {}",
             left.host.os, left.host.arch, right.host.os, right.host.arch
         ));
     }
 
-    // Fixture pair check: for every name both sides record, hashes must match.
-    for lf in &left.fixtures {
-        if let Some(rf) = right.fixtures.iter().find(|rf| rf.name == lf.name) {
-            if lf.sha256 != rf.sha256 && !mismatches.iter().any(|m| m == "fixture-sha-differs") {
-                mismatches.push("fixture-sha-differs".to_owned());
+    for (label, l, r) in [
+        ("cpu-class", &left.host.cpu_class, &right.host.cpu_class),
+        ("build-profile", &left.build.profile, &right.build.profile),
+        ("toolchain", &left.build.toolchain, &right.build.toolchain),
+    ] {
+        match (l.as_deref(), r.as_deref()) {
+            (Some(l), Some(r)) if !l.trim().is_empty() && !r.trim().is_empty() => {
+                if l != r {
+                    mismatches.push(format!("{label}-differs"));
+                }
             }
+            _ => mismatches.push(format!("{label}-missing")),
         }
+    }
+    let fixture_set = |fixtures: &[FixtureIdentity]| {
+        let mut entries: Vec<_> = fixtures
+            .iter()
+            .map(|f| (f.name.clone(), f.sha256.clone()))
+            .collect();
+        entries.sort();
+        if entries
+            .iter()
+            .any(|(name, sha)| name.trim().is_empty() || sha.trim().is_empty())
+            || entries.windows(2).any(|w| w[0].0 == w[1].0)
+        {
+            None
+        } else {
+            Some(entries)
+        }
+    };
+    match (fixture_set(&left.fixtures), fixture_set(&right.fixtures)) {
+        (Some(l), Some(r)) if l != r => mismatches.push("fixture-sha-differs".to_owned()),
+        (Some(_), Some(_)) => {}
+        _ => mismatches.push("fixture-identity-missing-or-duplicate".to_owned()),
     }
 
     ComparisonResult {
@@ -177,14 +242,172 @@ pub fn compare(left: &Provenance, right: &Provenance) -> ComparisonResult {
     }
 }
 
-fn dirty_fingerprint() -> (Vec<String>, Option<String>) {
-    let Some(stdout) = run_git(&["status", "--porcelain"]) else {
-        return (Vec::new(), None);
-    };
-    let mut lines: Vec<String> = stdout.lines().map(str::to_owned).collect();
-    lines.sort();
-    let hash = sha256_lines(&lines);
-    (lines, Some(hash))
+// Canonical v2 byte protocol is mirrored in Node's fingerprintRecords.
+fn fingerprint_records(mut records: Vec<[Vec<u8>; 6]>) -> String {
+    records.sort_by(|a, b| a[1].cmp(&b[1]));
+    let mut hash = Sha256::new();
+    hash.update(b"sumi-dirty-v2\0");
+    for record in records {
+        for field in record {
+            hash.update((field.len() as u64).to_be_bytes());
+            hash.update(field);
+        }
+    }
+    format!("{:x}", hash.finalize())
+}
+
+fn git_bytes(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let output = Command::new("git")
+        .current_dir(root)
+        .args(args)
+        .output()
+        .ok()?;
+    output.status.success().then_some(output.stdout)
+}
+
+fn sensitive_path(name: &str) -> bool {
+    name.split('/').any(|part| {
+        let part = part.to_ascii_lowercase();
+        [
+            ".env",
+            ".ssh",
+            ".aws",
+            ".gnupg",
+            "credential",
+            "credentials",
+            "secret",
+            "secrets",
+            "id_rsa",
+            "id_dsa",
+            "id_ecdsa",
+            "id_ed25519",
+        ]
+        .iter()
+        .any(|prefix| part == *prefix || part.starts_with(&format!("{prefix}.")))
+            || [".pem", ".key", ".p12", ".pfx"]
+                .iter()
+                .any(|suffix| part.ends_with(suffix))
+    })
+}
+
+/// A failed probe has no fingerprint. Unknown source state is never clean.
+/// Git's own ignore handling prunes untracked target/node_modules directories.
+/// Sensitive tracked changes and unsupported types make identity unavailable.
+fn dirty_fingerprint_at(cwd: &Path) -> (bool, Option<String>) {
+    let mut dirty = true;
+    let fingerprint = (|| {
+        let root_bytes = git_bytes(cwd, &["rev-parse", "--show-toplevel"])?;
+        let root_text = std::str::from_utf8(&root_bytes)
+            .ok()?
+            .trim_end_matches(['\r', '\n']);
+        let root = Path::new(root_text);
+        let index_bytes = git_bytes(root, &["ls-files", "--stage", "-z"])?;
+        let mut index_entries = std::collections::BTreeMap::<String, Vec<u8>>::new();
+        for entry in index_bytes.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+            let tab = entry.iter().position(|b| *b == b'\t')?;
+            let name = std::str::from_utf8(&entry[tab + 1..]).ok()?.to_owned();
+            let raw = index_entries.entry(name).or_default();
+            raw.extend_from_slice(entry);
+            raw.push(0);
+        }
+        let status = git_bytes(
+            root,
+            &["status", "--porcelain=v1", "-z", "--untracked-files=no"],
+        )?;
+        let mut fields = status.split(|b| *b == 0).filter(|f| !f.is_empty());
+        let mut entries = Vec::new();
+        while let Some(field) = fields.next() {
+            if field.len() < 4 || field[2] != b' ' {
+                return None;
+            }
+            let state = std::str::from_utf8(&field[..2]).ok()?.to_owned();
+            let name = std::str::from_utf8(&field[3..]).ok()?.to_owned();
+            let original = if state.contains(['R', 'C']) {
+                std::str::from_utf8(fields.next()?).ok()?.to_owned()
+            } else {
+                String::new()
+            };
+            entries.push((state, name, original));
+        }
+        let untracked = git_bytes(
+            root,
+            &[
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "--exclude=target/",
+                "--exclude=node_modules/",
+                "-z",
+            ],
+        )?;
+        for field in untracked.split(|b| *b == 0).filter(|f| !f.is_empty()) {
+            let name = std::str::from_utf8(field).ok()?;
+            if !sensitive_path(name) {
+                entries.push(("??".to_owned(), name.to_owned(), String::new()));
+            }
+        }
+        dirty = !entries.is_empty();
+        let mut records = Vec::new();
+        for (state, name, original) in entries {
+            if sensitive_path(&name) || sensitive_path(&original) {
+                return None;
+            }
+            let parts: Vec<_> = name.split('/').collect();
+            if parts
+                .iter()
+                .any(|part| ["..", "target", "node_modules"].contains(part))
+            {
+                return None;
+            }
+            let mut parent = root.to_path_buf();
+            for part in &parts[..parts.len() - 1] {
+                parent.push(part);
+                match std::fs::symlink_metadata(&parent) {
+                    Ok(meta) if meta.is_dir() => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    _ => return None,
+                }
+            }
+            let file = root.join(&name);
+            let (kind, digest) = match std::fs::symlink_metadata(&file) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    let link = std::fs::read_link(&file).ok()?;
+                    let text = link.to_str()?;
+                    ("symlink", format!("{:x}", Sha256::digest(text.as_bytes())))
+                }
+                Ok(meta) if meta.is_file() => {
+                    #[cfg(unix)]
+                    let executable = {
+                        use std::os::unix::fs::PermissionsExt;
+                        meta.permissions().mode() & 0o111 != 0
+                    };
+                    #[cfg(not(unix))]
+                    let executable = false;
+                    (
+                        if executable { "executable" } else { "file" },
+                        format!("{:x}", Sha256::digest(std::fs::read(&file).ok()?)),
+                    )
+                }
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound && state.contains('D') =>
+                {
+                    ("deleted", String::new())
+                }
+                _ => return None,
+            };
+            let index = index_entries.get(&name).cloned().unwrap_or_default();
+            records.push([
+                state.into_bytes(),
+                name.into_bytes(),
+                original.into_bytes(),
+                index,
+                kind.as_bytes().to_vec(),
+                digest.into_bytes(),
+            ]);
+        }
+        Some(fingerprint_records(records))
+    })();
+    (dirty, fingerprint)
 }
 
 fn run_git(args: &[&str]) -> Option<String> {
@@ -195,15 +418,6 @@ fn run_git(args: &[&str]) -> Option<String> {
     String::from_utf8(out.stdout)
         .ok()
         .map(|s| s.trim().to_owned())
-}
-
-fn sha256_lines(lines: &[String]) -> String {
-    let mut hasher = Sha256::new();
-    for line in lines {
-        hasher.update(line.as_bytes());
-        hasher.update(b"\n");
-    }
-    format!("{:x}", hasher.finalize())
 }
 
 fn hash_file(path: &Path) -> Option<(String, String)> {
@@ -298,11 +512,12 @@ mod tests {
 
     fn sample(head: &str, finger: Option<&str>, dirty: bool) -> Provenance {
         Provenance {
-            schema_version: 1,
+            schema_version: PROVENANCE_SCHEMA_VERSION,
             generated_at: "2026-08-08T00:00:00Z".to_owned(),
             source: SourceIdentity {
                 git_head: Some(head.to_owned()),
                 dirty,
+                fingerprint_protocol: DIRTY_FINGERPRINT_PROTOCOL.to_owned(),
                 dirty_fingerprint: finger.map(str::to_owned),
                 branch: Some("feat/desktop-lyric".to_owned()),
             },
@@ -317,7 +532,7 @@ mod tests {
             host: HostIdentity {
                 os: "windows",
                 arch: "x86_64",
-                cpu_class: None,
+                cpu_class: Some("test-cpu".to_owned()),
             },
             fixtures: vec![FixtureIdentity {
                 name: "fixtures/music.wav".to_owned(),
@@ -369,9 +584,10 @@ mod tests {
         let b = sample("abc", Some("fp"), true);
         let r = compare(&a, &b);
         assert!(!r.comparable);
-        assert!(r
-            .mismatches
-            .contains(&"missing-dirty-fingerprint".to_owned()));
+        assert!(
+            r.mismatches
+                .contains(&"missing-dirty-fingerprint".to_owned())
+        );
     }
     #[test]
     fn binary_sha_mismatch_is_incomparable() {
@@ -400,20 +616,6 @@ mod tests {
     }
 
     #[test]
-    fn sha256_lines_is_deterministic_and_path_free() {
-        let lines_1 = vec![" M src/a.rs".to_owned(), "?? apps/x.ts".to_owned()];
-        let h1 = sha256_lines(&lines_1);
-        let h2 = sha256_lines(&lines_1);
-        assert_eq!(h1, h2, "same input must hash identically");
-        assert_eq!(h1.len(), 64);
-        assert!(!h1.contains('/'));
-
-        // Hashing never leaks raw lines; a different tree yields a different hash.
-        let lines_2 = vec![" M src/a.rs".to_owned()];
-        assert_ne!(h1, sha256_lines(&lines_2));
-    }
-
-    #[test]
     fn repo_relative_falls_back_to_basename_outside_repo() {
         // A parent-directory path stays outside the repo regardless of where
         // the process temp directory is configured.
@@ -436,5 +638,210 @@ mod tests {
             "repo-relative names must use '/': {relative}"
         );
         assert_eq!(relative, ".tmp/fixture.wav");
+    }
+    #[test]
+    fn canonical_v2_golden_handles_unicode_newline_empty_and_deleted() {
+        let rows = vec![
+            [
+                " M".to_owned(),
+                "新 曲\n.wav".to_owned(),
+                String::new(),
+                format!("100644 {} 0\t新 曲\n.wav\0", "a".repeat(40)),
+                "file".to_owned(),
+                "b".repeat(64),
+            ],
+            [
+                " D".to_owned(),
+                "gone.wav".to_owned(),
+                String::new(),
+                String::new(),
+                "deleted".to_owned(),
+                String::new(),
+            ],
+            [
+                "??".to_owned(),
+                "empty.wav".to_owned(),
+                String::new(),
+                String::new(),
+                "file".to_owned(),
+                format!("{:x}", Sha256::digest(b"")),
+            ],
+        ];
+        let records: Vec<_> = rows
+            .into_iter()
+            .map(|row| row.map(String::into_bytes))
+            .collect();
+        assert_eq!(
+            fingerprint_records(records.clone()),
+            "6c0bf0b1562e1d826cc2e5ad22a46cf7f39e4fe66484ee1814fc905cdabc7c6f"
+        );
+        let mut reversed = records.clone();
+        reversed.reverse();
+        assert_eq!(fingerprint_records(records), fingerprint_records(reversed));
+    }
+
+    #[test]
+    fn comparison_requires_complete_experiment_identity() {
+        let baseline = sample("abc", Some("fp"), false);
+        for field in ["cpu", "profile", "compiler", "fixture", "binary"] {
+            let mut changed = baseline.clone();
+            match field {
+                "cpu" => changed.host.cpu_class = Some("different CPU".into()),
+                "profile" => changed.build.profile = Some("debug".into()),
+                "compiler" => changed.build.toolchain = Some("different rustc".into()),
+                "fixture" => changed.fixtures.clear(),
+                "binary" => changed.build.binary = None,
+                _ => unreachable!(),
+            }
+            assert!(!compare(&baseline, &changed).comparable, "{field}");
+            assert!(!compare(&changed, &baseline).comparable, "{field}");
+        }
+        let mut no_binary = baseline.clone();
+        no_binary.build.binary = None;
+        assert!(!compare(&no_binary, &no_binary).comparable);
+        let mut legacy = baseline;
+        legacy.schema_version = 1;
+        assert!(
+            compare(&legacy, &legacy).mismatches[0].starts_with("unsupported-provenance-schema")
+        );
+    }
+
+    #[test]
+    fn comparison_rejects_missing_or_blank_required_identities() {
+        let baseline = sample("abc", Some("fp"), false);
+        assert!(compare(&baseline, &baseline).comparable);
+        for (field, reason) in [
+            ("os", "host-identity-missing"),
+            ("arch", "host-identity-missing"),
+            ("cpu", "cpu-class-missing"),
+            ("profile", "build-profile-missing"),
+            ("compiler", "toolchain-missing"),
+            ("binary", "binary-identity-missing"),
+            ("head", "missing-git-head"),
+            ("fingerprint", "missing-dirty-fingerprint"),
+            ("fixture-name", "fixture-identity-missing-or-duplicate"),
+            ("fixture-sha", "fixture-identity-missing-or-duplicate"),
+        ] {
+            for value in [None, Some(""), Some(" \t\r\n"), Some("\u{2003}")] {
+                let mut changed = baseline.clone();
+                match field {
+                    // Required string fields cannot represent absence; exercise direct empty values.
+                    "os" => changed.host.os = value.unwrap_or_default(),
+                    "arch" => changed.host.arch = value.unwrap_or_default(),
+                    "cpu" => changed.host.cpu_class = value.map(str::to_owned),
+                    "profile" => changed.build.profile = value.map(str::to_owned),
+                    "compiler" => changed.build.toolchain = value.map(str::to_owned),
+                    "binary" => match value {
+                        Some(value) => changed.build.binary.as_mut().unwrap().sha256 = value.into(),
+                        None => changed.build.binary = None,
+                    },
+                    "head" => changed.source.git_head = value.map(str::to_owned),
+                    "fingerprint" => changed.source.dirty_fingerprint = value.map(str::to_owned),
+                    "fixture-name" => changed.fixtures[0].name = value.unwrap_or_default().into(),
+                    "fixture-sha" => changed.fixtures[0].sha256 = value.unwrap_or_default().into(),
+                    _ => unreachable!(),
+                }
+                for (left, right) in [
+                    (&changed, &baseline),
+                    (&baseline, &changed),
+                    (&changed, &changed),
+                ] {
+                    let result = compare(left, right);
+                    assert!(!result.comparable, "{field}: {value:?}");
+                    assert_eq!(result.mismatches, vec![reason], "{field}: {value:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn comparison_keeps_nonblank_identity_values_exact() {
+        let baseline = sample("abc", Some("fp"), false);
+        for field in [
+            "os",
+            "arch",
+            "cpu",
+            "profile",
+            "compiler",
+            "binary",
+            "head",
+            "fingerprint",
+            "fixture-name",
+            "fixture-sha",
+        ] {
+            let mut padded = baseline.clone();
+            match field {
+                "os" => padded.host.os = "windows ",
+                "arch" => padded.host.arch = "x86_64 ",
+                "cpu" => padded.host.cpu_class.as_mut().unwrap().push(' '),
+                "profile" => padded.build.profile.as_mut().unwrap().push(' '),
+                "compiler" => padded.build.toolchain.as_mut().unwrap().push(' '),
+                "binary" => padded.build.binary.as_mut().unwrap().sha256.push(' '),
+                "head" => padded.source.git_head.as_mut().unwrap().push(' '),
+                "fingerprint" => padded.source.dirty_fingerprint.as_mut().unwrap().push(' '),
+                "fixture-name" => padded.fixtures[0].name.push(' '),
+                "fixture-sha" => padded.fixtures[0].sha256.push(' '),
+                _ => unreachable!(),
+            }
+            assert!(compare(&padded, &padded).comparable, "{field}");
+            assert!(!compare(&baseline, &padded).comparable, "{field}");
+            assert!(!compare(&padded, &baseline).comparable, "{field}");
+        }
+        let mut empty_fixtures = baseline;
+        empty_fixtures.fixtures.clear();
+        assert!(compare(&empty_fixtures, &empty_fixtures).comparable);
+    }
+
+    #[test]
+    fn content_fingerprint_tracks_worktree_index_rename_and_delete() {
+        let root = std::env::current_dir().unwrap().join(".tmp").join(format!(
+            "provenance-rust-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "Git operation failed");
+        };
+        git(&["init", "-q"]);
+        let file = root.join("新 曲.wav");
+        std::fs::write(&file, b"original").unwrap();
+        git(&["add", "-A"]);
+        git(&[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "seed",
+        ]);
+        let clean = dirty_fingerprint_at(&root).1.unwrap();
+        std::fs::write(&file, b"first").unwrap();
+        let first = dirty_fingerprint_at(&root).1.unwrap();
+        std::fs::write(&file, b"second").unwrap();
+        let second = dirty_fingerprint_at(&root).1.unwrap();
+        assert_ne!(first, second);
+        git(&["add", "-A"]);
+        std::fs::write(&file, b"original").unwrap();
+        let staged = dirty_fingerprint_at(&root).1.unwrap();
+        assert_ne!(staged, clean);
+        git(&["mv", "新 曲.wav", "renamed.wav"]);
+        let renamed = dirty_fingerprint_at(&root).1.unwrap();
+        std::fs::remove_file(root.join("renamed.wav")).unwrap();
+        assert_ne!(renamed, dirty_fingerprint_at(&root).1.unwrap());
+        std::fs::write(root.join("untracked.txt"), b"first").unwrap();
+        let untracked = dirty_fingerprint_at(&root).1.unwrap();
+        std::fs::write(root.join("untracked.txt"), b"second").unwrap();
+        assert_ne!(untracked, dirty_fingerprint_at(&root).1.unwrap());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

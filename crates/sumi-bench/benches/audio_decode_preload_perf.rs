@@ -3,8 +3,8 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use sumi_application::decoder::MediaLocation;
 use sumi_application::StreamingDecoder;
+use sumi_application::decoder::MediaLocation;
 use sumi_bench::bench_gate::{self, GateMode};
 
 const CHANNELS: usize = 2;

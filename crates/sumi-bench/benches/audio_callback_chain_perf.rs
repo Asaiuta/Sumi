@@ -6,9 +6,9 @@ use sumi_application::player::LockfreeDspContext;
 use sumi_application::processor::{
     AtomicCrossfeedParams, AtomicDynamicLoudnessParams, AtomicDynamicLoudnessTelemetry,
     AtomicIirEqParams, AtomicNoiseShaperParams, AtomicPeakLimiterParams, AtomicSaturationParams,
-    AtomicVolumeParams, DspChain, NoiseShaperCurve, SaturationTypeValue, EQ_BANDS,
+    AtomicVolumeParams, DspChain, EQ_BANDS, NoiseShaperCurve, SaturationTypeValue,
 };
-use sumi_bench::bench_gate::{self, exit_for, GateContext, GateMetric, GateMode};
+use sumi_bench::bench_gate::{self, GateContext, GateMetric, GateMode, exit_for};
 
 const CHANNELS: usize = 2;
 const SAMPLE_RATE: u32 = 48_000;

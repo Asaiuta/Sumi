@@ -4,13 +4,13 @@
 use std::hint::black_box;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crossbeam::channel::{bounded, Receiver, Sender};
+use crossbeam::channel::{Receiver, Sender, bounded};
 use image::{DynamicImage, ImageBuffer, ImageFormat, Rgb};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use sumi_bench::bench_gate::{self, GateMode};
 
@@ -414,7 +414,8 @@ fn main() {
         walk.jwalk_skip_hidden_count,
         walk.jwalk_skip_hidden_elapsed.as_secs_f64() * 1_000.0,
         walk.jwalk_collect_path_bytes,
-        walk.manual_all_count.saturating_sub(walk.jwalk_skip_hidden_count)
+        walk.manual_all_count
+            .saturating_sub(walk.jwalk_skip_hidden_count)
     );
     if check {
         assert_eq!(walk.manual_all_count, walk_total_files);
@@ -1835,18 +1836,18 @@ fn record_track_stub_with_identity(
         )
         .optional()
         .expect("read benchmark media item by source path");
-    if let (None, Some(path_media_id)) = (existing_by_id.as_deref(), existing_by_path.as_deref()) {
-        if path_media_id != media_id {
-            tx.execute(
-                "UPDATE media_items SET source_path = ?1, updated_at = ?2 WHERE media_id = ?3",
-                params![
-                    format!("{}#legacy-media-id:{}", track.source_path, path_media_id),
-                    now_epoch_secs_i64(),
-                    path_media_id
-                ],
-            )
-            .expect("release benchmark legacy source path");
-        }
+    if let (None, Some(path_media_id)) = (existing_by_id.as_deref(), existing_by_path.as_deref())
+        && path_media_id != media_id
+    {
+        tx.execute(
+            "UPDATE media_items SET source_path = ?1, updated_at = ?2 WHERE media_id = ?3",
+            params![
+                format!("{}#legacy-media-id:{}", track.source_path, path_media_id),
+                now_epoch_secs_i64(),
+                path_media_id
+            ],
+        )
+        .expect("release benchmark legacy source path");
     }
 
     tx.execute(

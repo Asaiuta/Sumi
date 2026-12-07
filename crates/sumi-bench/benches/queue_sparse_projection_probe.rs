@@ -4,7 +4,7 @@ use std::{
     time::Instant,
 };
 
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use sumi_bench::bench_provenance::{self, ProvenanceRequest};
 

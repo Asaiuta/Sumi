@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use sumi_application::player::bench_support::{
     open_source_seek_bench, pct_rank, relative_guard_violated, source_seek_bench_fixture_path,
 };
-use sumi_bench::bench_gate::{self, exit_for, GateContext, GateMetric, GateMode};
+use sumi_bench::bench_gate::{self, GateContext, GateMetric, GateMode, exit_for};
 use sumi_bench::bench_provenance::{self, ProvenanceRequest};
 
 use serde::Serialize;
@@ -283,9 +283,9 @@ fn main() {
     if candidate_guard_violated {
         std::process::exit(1);
     }
-    if let Some(gate) = gate_json {
-        if gate.exit_code != 0 {
-            std::process::exit(gate.exit_code);
-        }
+    if let Some(gate) = gate_json
+        && gate.exit_code != 0
+    {
+        std::process::exit(gate.exit_code);
     }
 }

@@ -11,13 +11,13 @@ use serde::Serialize;
 use std::{
     path::Path,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use sumi_application::player::bench_support::stretch::{delivery, Controls, DeliveryIdentity};
-use sumi_bench::bench_provenance::{collect, ProvenanceRequest};
+use sumi_application::player::bench_support::stretch::{Controls, DeliveryIdentity, delivery};
+use sumi_bench::bench_provenance::{ProvenanceRequest, collect};
 
 #[global_allocator]
 static ALLOCATOR: allocations::Observer = allocations::Observer;
@@ -341,8 +341,14 @@ fn main() -> Result<(), String> {
         for semitones in [-12, 0, 12] {
             for trial in 0..3 {
                 let cell = measure(&device, &format, speed, semitones, trial)?;
-                println!("{speed}x {semitones:+} trial={trial}: frames={} callbacks={} shortfalls={} deadlines={} max_us={:.2}",
-                    cell.requested_frames, cell.callbacks, cell.shortfalls, cell.deadline_exceeded, cell.max_callback_ns as f64 / 1000.0);
+                println!(
+                    "{speed}x {semitones:+} trial={trial}: frames={} callbacks={} shortfalls={} deadlines={} max_us={:.2}",
+                    cell.requested_frames,
+                    cell.callbacks,
+                    cell.shortfalls,
+                    cell.deadline_exceeded,
+                    cell.max_callback_ns as f64 / 1000.0
+                );
                 cells.push(cell);
                 let report = serde_json::json!({ "provenance": provenance,
                     "device": { "name": name, "sample_rate": format.sample_rate().0, "channels": format.channels(), "sample_format": format.sample_format().to_string() },

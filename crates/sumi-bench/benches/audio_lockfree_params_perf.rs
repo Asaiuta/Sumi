@@ -1,14 +1,14 @@
 use std::hint::black_box;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use sumi_bench::bench_gate;
 
 use sumi_application::processor::{
     AtomicCrossfeedParams, AtomicDynamicLoudnessParams, AtomicIirEqParams, AtomicNoiseShaperParams,
     AtomicPeakLimiterParams, AtomicSaturationParams, AtomicVolumeParams, CrossfeedParamsSnapshot,
-    DynamicLoudnessParamsSnapshot, IirEqParamsSnapshot, NoiseShaperParamsSnapshot,
-    PeakLimiterParamsSnapshot, SaturationParamsSnapshot, VolumeParamsSnapshot, EQ_BANDS,
+    DynamicLoudnessParamsSnapshot, EQ_BANDS, IirEqParamsSnapshot, NoiseShaperParamsSnapshot,
+    PeakLimiterParamsSnapshot, SaturationParamsSnapshot, VolumeParamsSnapshot,
 };
 
 const LOUDNESS_BANDS: usize = 7;
@@ -518,11 +518,7 @@ fn nanos_per_unit(duration: Duration, units: usize) -> f64 {
 }
 
 fn bool_value(value: bool) -> f64 {
-    if value {
-        1.0
-    } else {
-        0.0
-    }
+    if value { 1.0 } else { 0.0 }
 }
 
 fn print_report(name: &str, report: &BenchReport) {

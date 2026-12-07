@@ -1,18 +1,16 @@
 use std::hint::black_box;
 use std::path::{Path, PathBuf};
 
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
-use sumi_bench::bench_gate::{self, exit_for, GateContext, GateMetric, GateMode};
+use sumi_bench::bench_gate::{self, GateContext, GateMetric, GateMode, exit_for};
 use sumi_bench::bench_provenance::{self, ProvenanceRequest};
 
 use serde::Serialize;
-use sumi_application::player::bench_support::{
-    spectrum_channel_for_bench, SpectrumBenchSender, AUDIO_PROCESS_BUFFER_FRAMES,
-};
+use sumi_application::player::bench_support::AUDIO_PROCESS_BUFFER_FRAMES;
 use sumi_application::player::{
-    audio_callback_lockfree, CallbackScratch, FinalNoiseShaper, PlayerState, SharedState,
+    CallbackScratch, FinalNoiseShaper, PlayerState, SharedState, audio_callback_lockfree,
 };
 use sumi_application::processor::{
     AtomicLoudnessState, AtomicNoiseShaperParams, DspChain, NoiseShaperCurve, StreamingResampler,
@@ -65,7 +63,6 @@ struct BenchFixture {
     chain: DspChain,
     final_noise_shaper: FinalNoiseShaper,
     loudness: Arc<AtomicLoudnessState>,
-    spectrum_tx: SpectrumBenchSender,
     resampler: Option<StreamingResampler>,
     scratch: CallbackScratch,
     output: Vec<f32>,
@@ -174,10 +171,7 @@ fn main() {
 
     println!(
         "audio_callback_output_path_perf mode={} channels={} source_sample_rate={} output_sample_rate={} coverage=audio_callback_final_output_path",
-        mode,
-        CHANNELS,
-        SOURCE_SAMPLE_RATE,
-        OUTPUT_SAMPLE_RATE
+        mode, CHANNELS, SOURCE_SAMPLE_RATE, OUTPUT_SAMPLE_RATE
     );
     println!(
         "audio_callback_output_path_note includes=callback_state,loudness_gain_disabled,dsp_chain_empty,optional_resampler,optional_final_noise_shaper,spectrum_pack excludes=decoder,cpal_device_write"
@@ -304,10 +298,10 @@ fn main() {
         );
     }
 
-    if let Some(gate) = gate_json {
-        if gate.exit_code != 0 {
-            std::process::exit(gate.exit_code);
-        }
+    if let Some(gate) = gate_json
+        && gate.exit_code != 0
+    {
+        std::process::exit(gate.exit_code);
     }
 }
 
@@ -400,14 +394,11 @@ fn build_fixture(scenario: Scenario, frames: usize, callback_count: usize) -> Be
         None
     };
 
-    let (spectrum_tx, _spectrum_rx) = spectrum_channel_for_bench(16);
-
     BenchFixture {
         shared,
         chain,
         final_noise_shaper,
         loudness,
-        spectrum_tx,
         resampler,
         scratch: CallbackScratch::new(CHANNELS),
         output: vec![0.0; frames * CHANNELS],
@@ -561,7 +552,6 @@ fn run_callback_once(fixture: &mut BenchFixture, frames: usize) {
             dsp_chain: &mut fixture.chain,
             final_noise_shaper: Some(&mut fixture.final_noise_shaper),
             loudness_state: &fixture.loudness,
-            spectrum_tx: &fixture.spectrum_tx,
             channels: CHANNELS,
             resampler: &mut fixture.resampler,
             scratch: &mut fixture.scratch,
