@@ -1,0 +1,113 @@
+﻿; Sumi 的 Windows 安装包脚本（Inno Setup 6）。
+; 由 scripts/package-installer.ps1 调用：SourceDir / AppVersion / Chinese 语言开关通过 /D 传入。
+; 手动编译：iscc /DSourceDir="D:\AI\AudioPlayer\target\release" installer\sumi.iss
+
+#define AppName "Sumi"
+#define AppPublisher "Sumi contributors"
+#define AppExeName "Sumi.exe"
+#define RepoRoot ".."
+#define SourceBinary "sumi-desktop-gpui.exe"
+
+#ifndef SourceDir
+  #define SourceDir "..\target\release"
+#endif
+
+#ifndef AppVersion
+  #define AppVersion "0.1.0"
+#endif
+
+#ifndef AppVersionQuad
+  #define AppVersionQuad "0.1.0.0"
+#endif
+
+[Setup]
+; AppId 固定不变：升级安装据此识别旧版本，改动会导致新旧版本并存。
+AppId={{B7E4C2A1-8D3F-4A6E-9C15-2F7B0D8E4A93}
+AppName={#AppName}
+AppVersion={#AppVersion}
+AppVerName={#AppName} {#AppVersion}
+AppPublisher={#AppPublisher}
+DefaultDirName={localappdata}\Programs\{#AppName}
+DefaultGroupName={#AppName}
+DisableProgramGroupPage=yes
+AllowNoIcons=yes
+PrivilegesRequired=lowest
+MinVersion=10.0.17763
+OutputDir={#RepoRoot}\output\installer
+OutputBaseFilename=Sumi-{#AppVersion}-x64-setup
+SetupIconFile={#RepoRoot}\apps\desktop-gpui\assets\tray\sumi-light.ico
+UninstallDisplayIcon={app}\{#AppExeName}
+UninstallDisplayName={#AppName}
+LicenseFile={#RepoRoot}\LICENSE
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+; 播放器常驻托盘，升级时必须先关掉占用文件的进程。
+CloseApplications=yes
+RestartApplications=no
+UsePreviousAppDir=yes
+ArchitecturesAllowed=x64compatible
+VersionInfoVersion={#AppVersionQuad}
+VersionInfoProductName={#AppName}
+VersionInfoProductVersion={#AppVersionQuad}
+VersionInfoDescription={#AppName} Setup
+VersionInfoCompany={#AppPublisher}
+VersionInfoCopyright=Copyright (C) 2026 Sumi contributors. AGPL-3.0
+SetupLogging=yes
+
+[Languages]
+#ifdef CHINESE_LANG
+Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+#endif
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[Files]
+Source: "{#SourceDir}\{#SourceBinary}"; DestDir: "{app}"; DestName: "{#AppExeName}"; Flags: ignoreversion
+Source: "{#SourceDir}\avrt.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\mfplat.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\mfreadwrite.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#RepoRoot}\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "{#RepoRoot}\apps\desktop-gpui\assets\licenses\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "{#RepoRoot}\apps\desktop-gpui\assets\README.md"; DestDir: "{app}\licenses"; DestName: "Asset-provenance.md"; Flags: ignoreversion
+Source: "{#RepoRoot}\crates\sumi-application\SIGNATURE-LICENSE-MIT.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function IsChineseLanguage: Boolean;
+begin
+  Result := ActiveLanguage = 'chinesesimplified';
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  DataDir: String;
+  Prompt: String;
+begin
+  if CurUninstallStep <> usPostUninstall then
+    Exit;
+
+  DataDir := ExpandConstant('{localappdata}\Sumi');
+  if not DirExists(DataDir) then
+    Exit;
+
+  if IsChineseLanguage then
+    Prompt := '是否同时删除配置、缓存与曲库索引？' + #13#10 + DataDir + #13#10 + #13#10 +
+              '选择「是」会删除上述目录，不会删除你自己的音乐文件。' + #13#10 +
+              '选择「否」会保留它们，以后重新安装可继续使用。'
+  else
+    Prompt := 'Delete settings, cache and library index as well?' + #13#10 + DataDir + #13#10 + #13#10 +
+              'Yes removes the directory above. Your own music files are never touched.' + #13#10 +
+              'No keeps it for a later reinstall.';
+
+  if MsgBox(Prompt, mbConfirmation, MB_YESNO) = IDYES then
+    DelTree(DataDir, True, True, True);
+end;
