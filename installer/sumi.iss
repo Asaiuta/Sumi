@@ -65,9 +65,6 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#SourceDir}\{#SourceBinary}"; DestDir: "{app}"; DestName: "{#AppExeName}"; Flags: ignoreversion
-Source: "{#SourceDir}\avrt.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#SourceDir}\mfplat.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#SourceDir}\mfreadwrite.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoRoot}\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "{#RepoRoot}\apps\desktop-gpui\assets\licenses\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#RepoRoot}\apps\desktop-gpui\assets\README.md"; DestDir: "{app}\licenses"; DestName: "Asset-provenance.md"; Flags: ignoreversion

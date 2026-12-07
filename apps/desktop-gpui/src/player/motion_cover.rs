@@ -7,7 +7,16 @@ use sumi_application::application::{
     assets::motion::{MotionCoverSource, MotionTrack},
     jobs::Cancellation,
 };
+mod availability;
 mod decoder;
+
+/// 动感封面依赖的 Media Foundation 是否可用，第一次探测后缓存。
+///
+/// 不可用时整条路径都不触发，delay-load 的 stub 因此不会被调用。
+pub fn available() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| availability::all_loadable(&availability::REQUIRED))
+}
 
 struct Worker {
     requests: async_channel::Sender<tokio::sync::oneshot::Sender<anyhow::Result<decoder::Frame>>>,

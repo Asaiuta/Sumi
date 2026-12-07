@@ -109,6 +109,7 @@ Sumi 用 **Rust + GPUI** 从零重写：界面和过渡动画全部由 GPU 原�
 - **不需要额外运行时**：播放本身不依赖 WebView2（只有「官方网页登录」入口会调用系统已装的 WebView2）。
 - **需要自备音乐文件**：Sumi 不带曲库，也不提供音乐下载，本地曲库需指向你自己的音乐目录。
 - **仅 Windows**：暂无 macOS / Linux / 移动端版本；在线功能依赖第三方服务，可用性不由本项目保证。
+- **Windows N 版**：动感封面依赖系统自带的 Media Foundation，N 版需另装微软的 Media Feature Pack；其余功能不受影响。
 
 ## 当前进度
 
@@ -172,6 +173,10 @@ pwsh -NoProfile -File apps/desktop-gpui/scripts/run.ps1
 更详细的开发边界、运行参数与测试说明见 [apps/desktop-gpui/README.md](apps/desktop-gpui/README.md) 与 [docs/testing.md](docs/testing.md)。
 
 </details>
+
+## 底层驱动
+
+本项目的音频处理与重采样管线基于自研的纯 Rust 音频引擎 [audio-engine-core](https://github.com/Asaiuta/audio-engine-core) 构建。如果你对底层 DSP 算法或无锁实时音频管线感兴趣，欢迎前往了解。
 
 ## 致谢
 

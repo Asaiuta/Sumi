@@ -109,6 +109,7 @@ Test setup: i5-12500H / 15.68 GiB / 2560×1440 @ 96 DPI.
 - **No extra runtime needed**: playback itself does not depend on WebView2 (only the "official web login" entry uses the WebView2 Runtime installed on the system).
 - **Bring your own music**: Sumi ships no catalog and offers no music downloads; the local library must point at your own music folders.
 - **Windows only**: there is no macOS / Linux / mobile build yet; online features depend on third-party services, and their availability is not guaranteed by this project.
+- **Windows N editions**: motion covers rely on the system Media Foundation, so N editions need Microsoft's Media Feature Pack installed first; everything else is unaffected.
 
 ## Status
 
@@ -172,6 +173,10 @@ pwsh -NoProfile -File apps/desktop-gpui/scripts/run.ps1
 For the detailed development boundaries, run parameters and test instructions, see [apps/desktop-gpui/README.md](apps/desktop-gpui/README.md) and [docs/testing.md](docs/testing.md).
 
 </details>
+
+## Audio engine
+
+Audio processing and resampling are built on [audio-engine-core](https://github.com/Asaiuta/audio-engine-core), our own pure-Rust audio engine. If you are interested in low-level DSP algorithms or lock-free realtime audio pipelines, it is worth a look.
 
 ## Acknowledgements
 

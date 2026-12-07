@@ -9,6 +9,15 @@ fn main() {
         return;
     }
 
+    // Media Foundation 与 MMCSS 不是可再分发的系统组件，二进制因此不带这些 DLL，
+    // 而是标记为延迟加载：进程不依赖它们启动，缺失时由 availability 探测关闭对应功能。
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        for dll in ["mfplat.dll", "mfreadwrite.dll", "avrt.dll"] {
+            println!("cargo:rustc-link-arg=/DELAYLOAD:{dll}");
+        }
+        println!("cargo:rustc-link-arg=/DEFAULTLIB:delayimp.lib");
+    }
+
     let manifest_dir = PathBuf::from(
         std::env::var_os("CARGO_MANIFEST_DIR")
             .expect("Cargo sets CARGO_MANIFEST_DIR for build scripts"),

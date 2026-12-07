@@ -78,7 +78,7 @@ try {
 
     $targetDir = $env:CARGO_TARGET_DIR
     $sourceDir = Join-Path $targetDir 'release'
-    foreach ($name in @('sumi-desktop-gpui.exe', 'avrt.dll', 'mfplat.dll', 'mfreadwrite.dll')) {
+    foreach ($name in @('sumi-desktop-gpui.exe')) {
         $path = Join-Path $sourceDir $name
         if (-not (Test-Path -LiteralPath $path)) { throw "missing build output: $path" }
     }

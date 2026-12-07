@@ -842,6 +842,7 @@ impl PlayerView {
         let eligible = self.visible
             && self.full
             && !p.reduce_motion
+            && motion_cover::available()
             && playback.file_path.is_some()
             && matches!(p.player_layout, PlayerLayout::Classic | PlayerLayout::Apple)
             && p.motion_cover_source != MotionCoverSource::Off;
